@@ -142,6 +142,9 @@ export interface ServerPaddingConfig {
   cover?: boolean | null;
   cover_jitter_min_ms?: number | null;
   cover_jitter_max_ms?: number | null;
+  cover_window_secs?: number | null;
+  cover_max_frames?: number | null;
+  cover_backoff_percent?: number | null;
   throttle_detect_enabled?: boolean | null;
   throttle_ratio_percent?: number | null;
   throttle_window_secs?: number | null;
@@ -779,6 +782,9 @@ export interface WsPaddingConfig {
   cover?: boolean | null;
   cover_jitter_min_ms?: number | null;
   cover_jitter_max_ms?: number | null;
+  cover_window_secs?: number | null;
+  cover_max_frames?: number | null;
+  cover_backoff_percent?: number | null;
   react_to_throttle?: boolean | null;
 }
 

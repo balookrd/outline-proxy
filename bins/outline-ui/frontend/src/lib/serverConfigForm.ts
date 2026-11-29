@@ -196,6 +196,9 @@ export interface SharedSettingsModel {
     max_bytes: number | null;
     cover_jitter_min_ms: number | null;
     cover_jitter_max_ms: number | null;
+    cover_window_secs: number | null;
+    cover_max_frames: number | null;
+    cover_backoff_percent: number | null;
     throttle_detect_enabled: boolean;
     throttle_ratio_percent: number | null;
     throttle_window_secs: number | null;
@@ -321,6 +324,9 @@ export function sharedFromConfig(cfg: ServerConfigResponse): SharedSettingsModel
       max_bytes: cfg.padding?.max_bytes ?? null,
       cover_jitter_min_ms: cfg.padding?.cover_jitter_min_ms ?? null,
       cover_jitter_max_ms: cfg.padding?.cover_jitter_max_ms ?? null,
+      cover_window_secs: cfg.padding?.cover_window_secs ?? null,
+      cover_max_frames: cfg.padding?.cover_max_frames ?? null,
+      cover_backoff_percent: cfg.padding?.cover_backoff_percent ?? null,
       throttle_detect_enabled: Boolean(cfg.padding?.throttle_detect_enabled),
       throttle_ratio_percent: cfg.padding?.throttle_ratio_percent ?? null,
       throttle_window_secs: cfg.padding?.throttle_window_secs ?? null,
@@ -510,6 +516,9 @@ export function buildSharedPatch(
     'max_bytes',
     'cover_jitter_min_ms',
     'cover_jitter_max_ms',
+    'cover_window_secs',
+    'cover_max_frames',
+    'cover_backoff_percent',
     'throttle_ratio_percent',
     'throttle_window_secs',
     'throttle_sustain_windows',
@@ -711,6 +720,9 @@ export function validateSharedSettings(m: SharedSettingsModel): string | null {
     m.padding.cover_jitter_min_ms > m.padding.cover_jitter_max_ms
   ) {
     return 'Padding cover_jitter_min_ms cannot exceed cover_jitter_max_ms.';
+  }
+  if (m.padding.cover_backoff_percent != null && m.padding.cover_backoff_percent < 100) {
+    return 'Padding cover_backoff_percent must be at least 100.';
   }
 
   if (m.httpFallback.backend.trim() && !m.httpFallback.backend.trim().startsWith('http://')) {

@@ -371,6 +371,17 @@
     }
 
     if (
+      currShared.padding.cover_backoff_percent != null &&
+      currShared.padding.cover_backoff_percent < 100
+    ) {
+      list.push({
+        key: 'padding.cover_backoff_percent',
+        tab: 'camouflage',
+        message: 'Padding cover_backoff_percent must be at least 100.',
+      });
+    }
+
+    if (
       currShared.httpFallback.backend.trim() &&
       !currShared.httpFallback.backend.trim().startsWith('http://')
     ) {
@@ -461,6 +472,7 @@
 
   const padBytesErr = $derived(fieldError('padding.max_bytes'));
   const padJitterErr = $derived(fieldError('padding.jitter_max'));
+  const padBackoffErr = $derived(fieldError('padding.cover_backoff_percent'));
   const hfErr = $derived(fieldError('http_fallback.backend'));
   const sniMatchErr = $derived(fieldError('sni_fallback.match_sni'));
   const sniHelloErr = $derived(fieldError('sni_fallback.max_hello'));
@@ -1807,6 +1819,57 @@
                   {#if padJitterErr}
                     <div id="pad-jitter-err" class="field-error">
                       <span class="err-prefix" aria-hidden="true">Error:</span> {padJitterErr}
+                    </div>
+                  {/if}
+
+                  <div class="form-grid-3">
+                    <div class="fieldrow">
+                      <label for="pad-cwin">cover_window_secs (0 = unlimited)</label>
+                      <input
+                        id="pad-cwin"
+                        type="number"
+                        min="0"
+                        placeholder="10"
+                        class="field-mono"
+                        value={currShared.padding.cover_window_secs ?? ''}
+                        oninput={(e) =>
+                          (currShared.padding.cover_window_secs = optInt(e.currentTarget.value))}
+                      />
+                    </div>
+                    <div class="fieldrow">
+                      <label for="pad-cmax">cover_max_frames (0 = unlimited)</label>
+                      <input
+                        id="pad-cmax"
+                        type="number"
+                        min="0"
+                        placeholder="4"
+                        class="field-mono"
+                        value={currShared.padding.cover_max_frames ?? ''}
+                        oninput={(e) =>
+                          (currShared.padding.cover_max_frames = optInt(e.currentTarget.value))}
+                      />
+                    </div>
+                    <div class="fieldrow">
+                      <label for="pad-cback">cover_backoff_percent</label>
+                      <input
+                        id="pad-cback"
+                        data-val-key="padding.cover_backoff_percent"
+                        type="number"
+                        min="100"
+                        placeholder="150"
+                        class="field-mono"
+                        value={currShared.padding.cover_backoff_percent ?? ''}
+                        aria-invalid={padBackoffErr ? 'true' : 'false'}
+                        aria-describedby={describedBy(padBackoffErr ? 'pad-backoff-err' : null)}
+                        oninput={(e) =>
+                          (currShared.padding.cover_backoff_percent = optInt(e.currentTarget.value))}
+                        onblur={() => onFieldBlur('padding.cover_backoff_percent', 'Padding cover_backoff_percent')}
+                      />
+                    </div>
+                  </div>
+                  {#if padBackoffErr}
+                    <div id="pad-backoff-err" class="field-error">
+                      <span class="err-prefix" aria-hidden="true">Error:</span> {padBackoffErr}
                     </div>
                   {/if}
 
