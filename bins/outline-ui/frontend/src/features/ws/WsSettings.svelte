@@ -125,6 +125,9 @@
   let paddingCover = $state<boolean>(false);
   let paddingCoverJitterMinMs = $state<number>(250);
   let paddingCoverJitterMaxMs = $state<number>(1500);
+  let paddingCoverWindowSecs = $state<number>(10);
+  let paddingCoverMaxFrames = $state<number>(4);
+  let paddingCoverBackoffPercent = $state<number>(150);
   let paddingReactToThrottle = $state<boolean>(false);
 
   // QUIC. `null` = key absent: the client then uses its own default (browser
@@ -264,6 +267,9 @@
         paddingCover = config.padding.cover ?? false;
         paddingCoverJitterMinMs = config.padding.cover_jitter_min_ms ?? 250;
         paddingCoverJitterMaxMs = config.padding.cover_jitter_max_ms ?? 1500;
+        paddingCoverWindowSecs = config.padding.cover_window_secs ?? 10;
+        paddingCoverMaxFrames = config.padding.cover_max_frames ?? 4;
+        paddingCoverBackoffPercent = config.padding.cover_backoff_percent ?? 150;
         paddingReactToThrottle = config.padding.react_to_throttle ?? false;
       }
       quicStreamReceiveWindow = config.quic?.stream_receive_window ?? null;
@@ -304,6 +310,10 @@
     }
     if (paddingCoverJitterMinMs > paddingCoverJitterMaxMs) {
       toast('Cover jitter min_ms cannot exceed max_ms.', 'error');
+      return;
+    }
+    if (paddingCoverBackoffPercent < 100) {
+      toast('Cover backoff percent must be at least 100.', 'error');
       return;
     }
     const directDscpErr = validateDscp(directDscp);
@@ -606,6 +616,18 @@
       }
       if (paddingCoverJitterMaxMs !== (orig.padding?.cover_jitter_max_ms ?? 1500)) {
         paddingPatch.cover_jitter_max_ms = paddingCoverJitterMaxMs;
+        paddingChanged = true;
+      }
+      if (paddingCoverWindowSecs !== (orig.padding?.cover_window_secs ?? 10)) {
+        paddingPatch.cover_window_secs = paddingCoverWindowSecs;
+        paddingChanged = true;
+      }
+      if (paddingCoverMaxFrames !== (orig.padding?.cover_max_frames ?? 4)) {
+        paddingPatch.cover_max_frames = paddingCoverMaxFrames;
+        paddingChanged = true;
+      }
+      if (paddingCoverBackoffPercent !== (orig.padding?.cover_backoff_percent ?? 150)) {
+        paddingPatch.cover_backoff_percent = paddingCoverBackoffPercent;
         paddingChanged = true;
       }
       if (paddingReactToThrottle !== (orig.padding?.react_to_throttle ?? false)) {
@@ -1491,6 +1513,42 @@
                     type="number"
                     min="0"
                     bind:value={paddingCoverJitterMaxMs}
+                    oninput={markDirty}
+                    class="field-mono"
+                  />
+                </div>
+              </div>
+
+              <div class="form-grid-3">
+                <div class="fieldrow">
+                  <label for="cover-window">Cover Window (s, 0 = unlimited)</label>
+                  <input
+                    id="cover-window"
+                    type="number"
+                    min="0"
+                    bind:value={paddingCoverWindowSecs}
+                    oninput={markDirty}
+                    class="field-mono"
+                  />
+                </div>
+                <div class="fieldrow">
+                  <label for="cover-max-frames">Cover Max Frames (0 = unlimited)</label>
+                  <input
+                    id="cover-max-frames"
+                    type="number"
+                    min="0"
+                    bind:value={paddingCoverMaxFrames}
+                    oninput={markDirty}
+                    class="field-mono"
+                  />
+                </div>
+                <div class="fieldrow">
+                  <label for="cover-backoff">Cover Backoff (%)</label>
+                  <input
+                    id="cover-backoff"
+                    type="number"
+                    min="100"
+                    bind:value={paddingCoverBackoffPercent}
                     oninput={markDirty}
                     class="field-mono"
                   />
