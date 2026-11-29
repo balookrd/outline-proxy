@@ -3375,7 +3375,7 @@ dependencies = [
 
 [[package]]
 name = "outline-client"
-version = "26.11.3"
+version = "26.11.4"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -3421,7 +3421,7 @@ dependencies = [
 
 [[package]]
 name = "outline-metrics"
-version = "26.11.3"
+version = "26.11.4"
 dependencies = [
  "anyhow",
  "parking_lot 0.13.0",
@@ -3431,7 +3431,7 @@ dependencies = [
 
 [[package]]
 name = "outline-net"
-version = "26.11.3"
+version = "26.11.4"
 dependencies = [
  "anyhow",
  "bytes",
@@ -3447,7 +3447,7 @@ dependencies = [
 
 [[package]]
 name = "outline-routing"
-version = "26.11.3"
+version = "26.11.4"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -3458,7 +3458,7 @@ dependencies = [
 
 [[package]]
 name = "outline-server"
-version = "26.11.3"
+version = "26.11.4"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -3516,7 +3516,7 @@ dependencies = [
 
 [[package]]
 name = "outline-transport"
-version = "26.11.3"
+version = "26.11.4"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3564,7 +3564,7 @@ dependencies = [
 
 [[package]]
 name = "outline-tun"
-version = "26.11.3"
+version = "26.11.4"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -3599,7 +3599,7 @@ dependencies = [
 
 [[package]]
 name = "outline-ui"
-version = "26.11.3"
+version = "26.11.4"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -3632,7 +3632,7 @@ dependencies = [
 
 [[package]]
 name = "outline-uplink"
-version = "26.11.3"
+version = "26.11.4"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -3661,7 +3661,7 @@ dependencies = [
 
 [[package]]
 name = "outline-windows"
-version = "26.11.3"
+version = "26.11.4"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -3685,7 +3685,7 @@ dependencies = [
 
 [[package]]
 name = "outline-wire"
-version = "26.11.3"
+version = "26.11.4"
 dependencies = [
  "base64 0.23.1",
  "blake3",
@@ -5030,7 +5030,7 @@ dependencies = [
 
 [[package]]
 name = "shadowsocks-crypto"
-version = "26.11.3"
+version = "26.11.4"
 dependencies = [
  "aes",
  "aws-lc-rs",
@@ -5138,7 +5138,7 @@ dependencies = [
 
 [[package]]
 name = "socks5-proto"
-version = "26.11.3"
+version = "26.11.4"
 dependencies = [
  "blake3",
  "outline-wire",
