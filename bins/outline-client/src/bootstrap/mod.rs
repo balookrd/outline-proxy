@@ -176,6 +176,9 @@ pub async fn run_with_config(config: AppConfig, args: Args, tun_fd: Option<TunFd
             cover: config.padding.cover,
             cover_jitter_min_ms: config.padding.cover_jitter_min_ms,
             cover_jitter_max_ms: config.padding.cover_jitter_max_ms,
+            cover_window_secs: config.padding.cover_window_secs,
+            cover_max_frames: config.padding.cover_max_frames,
+            cover_backoff_percent: config.padding.cover_backoff_percent,
         },
         config.padding.enabled,
     );

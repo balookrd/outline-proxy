@@ -46,9 +46,16 @@ pub struct CarrierPadding {
     /// Emit idle cover frames (`real_len = 0`, pad only) on a quiet link.
     pub cover: bool,
     /// Jitter floor / ceiling (ms) between cover frames. Each idle gap is a
-    /// fresh uniform draw in `[min, max]`.
+    /// fresh uniform draw in `[min, max]`, scaled by `cover_backoff_percent`
+    /// per step.
     pub cover_jitter_min_ms: u64,
     pub cover_jitter_max_ms: u64,
+    /// Active cover window after the last real write (seconds). `0` = unlimited.
+    pub cover_window_secs: u64,
+    /// Maximum cover frames emitted per idle spell. `0` = unlimited.
+    pub cover_max_frames: u32,
+    /// Per-frame interval backoff in percent (`150` = 1.5x per step; `100` = flat).
+    pub cover_backoff_percent: u32,
 }
 
 impl CarrierPadding {
@@ -60,6 +67,9 @@ impl CarrierPadding {
             cover: false,
             cover_jitter_min_ms: 0,
             cover_jitter_max_ms: 0,
+            cover_window_secs: 0,
+            cover_max_frames: 0,
+            cover_backoff_percent: 100,
         }
     }
 
@@ -76,12 +86,19 @@ impl CarrierPadding {
 
     /// Builds [`CoverParams`] when both padding and cover traffic are enabled.
     pub(crate) const fn cover_params(&self) -> Option<CoverParams> {
-        CoverParams::new(
+        match CoverParams::new(
             self.scheme,
             self.cover,
             self.cover_jitter_min_ms,
             self.cover_jitter_max_ms,
-        )
+        ) {
+            Some(p) => Some(p.with_limits(
+                self.cover_window_secs,
+                self.cover_max_frames,
+                self.cover_backoff_percent,
+            )),
+            None => None,
+        }
     }
 }
 

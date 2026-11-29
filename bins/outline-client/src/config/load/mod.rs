@@ -241,6 +241,7 @@ fn resolve_padding(section: Option<&PaddingSection>) -> PaddingConfig {
         .cover_jitter_max_ms
         .unwrap_or(d.cover_jitter_max_ms)
         .max(cover_jitter_min_ms);
+    let cover_backoff_percent = s.cover_backoff_percent.unwrap_or(d.cover_backoff_percent).max(100);
     PaddingConfig {
         enabled: s.enabled.unwrap_or(d.enabled),
         min_bytes,
@@ -248,6 +249,9 @@ fn resolve_padding(section: Option<&PaddingSection>) -> PaddingConfig {
         cover: s.cover.unwrap_or(d.cover),
         cover_jitter_min_ms,
         cover_jitter_max_ms,
+        cover_window_secs: s.cover_window_secs.unwrap_or(d.cover_window_secs),
+        cover_max_frames: s.cover_max_frames.unwrap_or(d.cover_max_frames),
+        cover_backoff_percent,
         react_to_throttle: s.react_to_throttle.unwrap_or(d.react_to_throttle),
     }
 }

@@ -124,6 +124,9 @@ pub struct PaddingConfigView {
     pub cover: Option<bool>,
     pub cover_jitter_min_ms: Option<u64>,
     pub cover_jitter_max_ms: Option<u64>,
+    pub cover_window_secs: Option<u64>,
+    pub cover_max_frames: Option<u32>,
+    pub cover_backoff_percent: Option<u32>,
     pub react_to_throttle: Option<bool>,
 }
 
@@ -258,6 +261,9 @@ pub struct PaddingConfigPatch {
     pub cover: Option<bool>,
     pub cover_jitter_min_ms: Option<u64>,
     pub cover_jitter_max_ms: Option<u64>,
+    pub cover_window_secs: Option<u64>,
+    pub cover_max_frames: Option<u32>,
+    pub cover_backoff_percent: Option<u32>,
     pub react_to_throttle: Option<bool>,
 }
 
@@ -659,6 +665,18 @@ fn extract_padding(doc: &DocumentMut) -> Option<PaddingConfigView> {
             .get("cover_jitter_max_ms")
             .and_then(|v| v.as_integer())
             .map(|n| n as u64),
+        cover_window_secs: tbl
+            .get("cover_window_secs")
+            .and_then(|v| v.as_integer())
+            .map(|n| n as u64),
+        cover_max_frames: tbl
+            .get("cover_max_frames")
+            .and_then(|v| v.as_integer())
+            .map(|n| n as u32),
+        cover_backoff_percent: tbl
+            .get("cover_backoff_percent")
+            .and_then(|v| v.as_integer())
+            .map(|n| n as u32),
         react_to_throttle: tbl.get("react_to_throttle").and_then(|v| v.as_bool()),
     })
 }
@@ -797,6 +815,11 @@ fn validate_patch_fields(patch: &WsConfigPatch) -> Result<(), String> {
             && min > max
         {
             return Err("padding cover_jitter_min_ms cannot exceed max_ms".to_owned());
+        }
+        if let Some(backoff) = padding.cover_backoff_percent
+            && backoff < 100
+        {
+            return Err("padding cover_backoff_percent must be at least 100".to_owned());
         }
     }
 
@@ -1343,6 +1366,15 @@ fn apply_padding_patch(doc: &mut DocumentMut, patch: &PaddingConfigPatch) {
     }
     if let Some(jmax) = patch.cover_jitter_max_ms {
         tbl.insert("cover_jitter_max_ms", value(jmax as i64));
+    }
+    if let Some(w) = patch.cover_window_secs {
+        tbl.insert("cover_window_secs", value(w as i64));
+    }
+    if let Some(m) = patch.cover_max_frames {
+        tbl.insert("cover_max_frames", value(m as i64));
+    }
+    if let Some(b) = patch.cover_backoff_percent {
+        tbl.insert("cover_backoff_percent", value(b as i64));
     }
     if let Some(r) = patch.react_to_throttle {
         tbl.insert("react_to_throttle", value(r));

@@ -142,7 +142,7 @@ where
                         if !send_or_report(&mut ws_sink, m, options.diag_writer, KIND_CTRL).await {
                             return;
                         }
-                        cover.rearm();
+                        cover.on_activity();
                     },
                     None => ctrl_open = false,
                 },
@@ -187,7 +187,7 @@ where
                             return;
                         }
                         drop(permit);
-                        cover.rearm();
+                        cover.on_activity();
                     },
                     None => {
                         take_pending_held(&mut held_rx, &mut held);
@@ -201,10 +201,10 @@ where
                     if !flush_held(&mut ws_sink, &mut held, options.diag_writer).await {
                         return;
                     }
-                    cover.rearm();
+                    cover.on_activity();
                 },
                 // Never ahead of a held header: the hold timer flushes it first.
-                _ = cover.wait(), if cover.is_enabled() && held.is_none() => {
+                _ = cover.wait(), if cover.is_active() && held.is_none() => {
                     if let Some(frame) = cover.frame()
                         && !send_or_report(
                             &mut ws_sink,
@@ -216,7 +216,7 @@ where
                     {
                         return;
                     }
-                    cover.rearm();
+                    cover.on_cover_sent();
                 },
             }
         }
