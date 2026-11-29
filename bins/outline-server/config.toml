@@ -292,6 +292,9 @@ kind = "ws_ss_udp"
 # cover = false                            # idle pad-only cover frames (downlink)
 # cover_jitter_min_ms = 250                # idle-gap floor before a cover frame
 # cover_jitter_max_ms = 1500               # idle-gap ceiling
+# cover_window_secs = 10                   # active cover window after last real write (0 = unlimited)
+# cover_max_frames = 4                     # max cover frames per idle spell (0 = unlimited)
+# cover_backoff_percent = 150              # per-frame interval backoff % (100 = flat)
 
 [access_keys]
 # Used for generated Outline access keys.

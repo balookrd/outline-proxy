@@ -80,14 +80,19 @@ until an operator turns padding on.
 ## Cover traffic
 
 With `cover = true`, an idle connection emits pad-only cover frames
-(`real_len = 0`) at an interval drawn uniformly from
-`[cover_jitter_min_ms, cover_jitter_max_ms]`, so periods of silence do not show
-in the timing. The timer resets after every real write, so cover frames fire
-only on an idle link and never interleave with live traffic. The client emits
-cover on the uplink writer, the server on the downlink writer. A cover frame is
-a binary data frame, never a WebSocket Ping, so it is safe on the H3 carrier:
-it cannot escalate to the connection-level `H3_INTERNAL_ERROR` that a
-server-originated Ping can cause. The receiver's decoder drops cover frames.
+(`real_len = 0`, at least `16` bytes of padding when `max_bytes >= 16`) at an
+interval drawn uniformly from `[cover_jitter_min_ms, cover_jitter_max_ms]` and
+scaled by `cover_backoff_percent` on each consecutive cover frame (`150` = 1.5×
+per step; `100` = flat). Cover emission is bounded to an active window after
+the last real write (`cover_window_secs`, default `10`, `0` = unlimited) and at
+most `cover_max_frames` frames per idle spell (default `4`, `0` = unlimited),
+after which the timer sleeps until the next real write wakes it up. The timer
+resets after every real write, so cover frames fire only on an idle link and
+never interleave with live traffic. The client emits cover on the uplink writer,
+the server on the downlink writer. A cover frame is a binary data frame, never a
+WebSocket Ping, so it is safe on the H3 carrier: it cannot escalate to the
+connection-level `H3_INTERNAL_ERROR` that a server-originated Ping can cause.
+The receiver's decoder drops cover frames.
 
 ## Early-session shaping
 
@@ -276,6 +281,9 @@ max_bytes = 256                          # max pad per frame (0 = no framing)
 cover = false                            # idle pad-only cover frames (downlink)
 cover_jitter_min_ms = 250                # idle-gap floor before a cover frame
 cover_jitter_max_ms = 1500               # idle-gap ceiling
+cover_window_secs = 10                   # active cover window after last real write (0 = unlimited)
+cover_max_frames = 4                     # max cover frames per idle spell (0 = unlimited)
+cover_backoff_percent = 150              # per-frame interval backoff % (100 = flat)
 
 # Downstream-throttle detection (padded SS/VLESS, TCP+UDP, WS/XHTTP). Off by default.
 throttle_detect_enabled = false          # watch throughput, nudge client to switch uplink
@@ -307,6 +315,9 @@ max_bytes = 256              # max pad per frame (0 = no framing)
 cover = false                # idle pad-only cover frames (uplink)
 cover_jitter_min_ms = 250
 cover_jitter_max_ms = 1500
+cover_window_secs = 10       # active cover window after last real write (0 = unlimited)
+cover_max_frames = 4         # max cover frames per idle spell (0 = unlimited)
+cover_backoff_percent = 150  # per-frame interval backoff % (100 = flat)
 react_to_throttle = false    # act on a server throttle signal (penalise + switch uplink)
 
 # Pad only your own server, even with the global default off:
