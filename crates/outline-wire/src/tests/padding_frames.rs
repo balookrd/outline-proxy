@@ -4,7 +4,7 @@ use rand::{SeedableRng, rngs::StdRng};
 
 use super::*;
 use crate::early_shape::ShapeDirection;
-use crate::padding::PaddingDecoder;
+use crate::padding::{PADDING_FRAME_HEADER_LEN, PaddingDecoder};
 
 const SCHEME: PaddingScheme = PaddingScheme::new(16, 96);
 
@@ -220,4 +220,48 @@ fn outbound_framer_splits_by_h2_cap_and_updates_cap() {
         decoded.extend_from_slice(&real);
     }
     assert_eq!(decoded, payload.as_ref());
+}
+
+#[test]
+fn cover_frame_never_emits_zero_pad_when_scheme_allows_bytes() {
+    let scheme = PaddingScheme::new(0, 256);
+    let params = CoverParams::new(scheme, true, 250, 1500).unwrap();
+    let mut rng = StdRng::seed_from_u64(42);
+    for _ in 0..200 {
+        let raw = params.frame(&mut rng);
+        assert!(
+            raw.len() >= PADDING_FRAME_HEADER_LEN + usize::from(MIN_COVER_PAD_BYTES),
+            "cover frame too small: {}",
+            raw.len()
+        );
+    }
+}
+
+#[test]
+fn cover_frame_clamps_min_pad_when_scheme_max_is_smaller() {
+    let scheme = PaddingScheme::new(0, 8);
+    let params = CoverParams::new(scheme, true, 250, 1500).unwrap();
+    let mut rng = StdRng::seed_from_u64(7);
+    for _ in 0..50 {
+        let raw = params.frame(&mut rng);
+        assert_eq!(raw.len(), PADDING_FRAME_HEADER_LEN + 8);
+    }
+}
+
+#[test]
+fn cover_backoff_scales_gap_with_step_and_respects_floor_100() {
+    let scheme = PaddingScheme::new(0, 256);
+    let fixed = CoverParams::new(scheme, true, 100, 100)
+        .unwrap()
+        .with_limits(0, 0, 200);
+    let mut rng = StdRng::seed_from_u64(1);
+    assert_eq!(fixed.next_gap_for_step(0, &mut rng), Duration::from_millis(100));
+    assert_eq!(fixed.next_gap_for_step(1, &mut rng), Duration::from_millis(200));
+    assert_eq!(fixed.next_gap_for_step(2, &mut rng), Duration::from_millis(400));
+
+    let clamped = CoverParams::new(scheme, true, 100, 100)
+        .unwrap()
+        .with_limits(0, 0, 50);
+    assert_eq!(clamped.backoff_percent, 100);
+    assert_eq!(clamped.next_gap_for_step(3, &mut rng), Duration::from_millis(100));
 }
