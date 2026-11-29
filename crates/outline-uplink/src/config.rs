@@ -829,6 +829,18 @@ pub struct LoadBalancingConfig {
     /// equal-or-higher-weight sibling. `None` (the default) disables the
     /// check independently of [`Self::loss_failover_ratio`].
     pub loss_failover_duration: Option<Duration>,
+    /// Strict-mode latency-driven failover: minimum absolute RTT gap
+    /// (`active_rtt >= best_rtt + delta`) required to start/keep a latency-elevated
+    /// episode on the active uplink. `None` (default) disables latency failover.
+    pub latency_failover_delta: Option<Duration>,
+    /// Optional relative RTT multiplier (`active_rtt >= best_rtt * ratio`)
+    /// required alongside [`Self::latency_failover_delta`]. `1.0` (default)
+    /// disables the ratio check so only `delta` applies.
+    pub latency_failover_ratio: f64,
+    /// How long the active uplink's latency must continuously exceed the
+    /// fastest healthy stable sibling before failing over. `None` (default)
+    /// disables latency failover.
+    pub latency_failover_duration: Option<Duration>,
     /// In `routing_scope = "global"`, controls whether UDP health gates the
     /// active uplink alongside TCP health. When `false` (default), UDP probe
     /// failures and UDP cooldown are informational only — used in score
@@ -1142,6 +1154,10 @@ impl LoadBalancingConfig {
     /// the two sides of the freshness check can never drift apart.
     pub(crate) fn loss_max_staleness(&self) -> Duration {
         self.loss_sample_interval.saturating_mul(3)
+    }
+
+    pub(crate) fn latency_failover_armed(&self) -> bool {
+        self.latency_failover_delta.is_some() && self.latency_failover_duration.is_some()
     }
 }
 

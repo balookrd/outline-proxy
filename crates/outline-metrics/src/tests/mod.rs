@@ -66,6 +66,8 @@ fn snapshot_uplink(name: &str) -> UplinkSnapshot {
         udp_carrier_loss_packets: None,
         tcp_loss_elevated_ms: None,
         udp_loss_elevated_ms: None,
+        tcp_latency_elevated_ms: None,
+        udp_latency_elevated_ms: None,
         tcp_inflated_latency_ms: None,
         udp_inflated_latency_ms: None,
         tcp_penalty_ms: None,
@@ -1362,6 +1364,88 @@ fn record_loss_failover_increments_a_dedicated_counter() {
             "outline_ws_uplink_failovers_total{from_uplink=\"primary\",group=\"main\",to_uplink=\"backup\",transport=\"tcp\"} 1"
         ),
         "generic failover counter must stay independent of the loss-driven one:\n{rendered}"
+    );
+}
+
+#[test]
+fn latency_elevated_seconds_is_rendered_per_uplink_and_transport() {
+    let _guard = test_guard();
+    init();
+
+    let mut uplink = snapshot_uplink("primary");
+    uplink.tcp_latency_elevated_ms = Some(90_000);
+    uplink.udp_latency_elevated_ms = Some(0);
+    let mut snap = empty_snapshot();
+    snap.uplinks = vec![uplink];
+
+    let rendered = render_prometheus(&[snap]).expect("render metrics");
+    assert!(
+        rendered.contains(
+            "outline_ws_uplink_latency_elevated_seconds{group=\"main\",transport=\"tcp\",uplink=\"primary\"} 90"
+        ),
+        "expected tcp latency_elevated_seconds=90 in:\n{rendered}"
+    );
+    assert!(
+        rendered.contains(
+            "outline_ws_uplink_latency_elevated_seconds{group=\"main\",transport=\"udp\",uplink=\"primary\"} 0"
+        ),
+        "expected armed-but-quiet udp latency_elevated_seconds=0 in:\n{rendered}"
+    );
+}
+
+#[test]
+fn an_uplink_with_no_latency_failover_armed_publishes_no_latency_elevated_series() {
+    let _guard = test_guard();
+    init();
+
+    let mut snap = empty_snapshot();
+    snap.uplinks = vec![snapshot_uplink("primary")];
+
+    let rendered = render_prometheus(&[snap]).expect("render metrics");
+    assert!(!rendered.contains("outline_ws_uplink_latency_elevated_seconds"));
+}
+
+#[test]
+fn render_prometheus_clears_a_disabled_latency_elevated_series() {
+    let _guard = test_guard();
+    init();
+
+    let mut elevated = snapshot_uplink("primary");
+    elevated.udp_latency_elevated_ms = Some(30_000);
+    let mut snap = empty_snapshot();
+    snap.uplinks = vec![elevated];
+    render_prometheus(&[snap]).expect("render first snapshot");
+
+    let mut cleared = empty_snapshot();
+    cleared.uplinks = vec![snapshot_uplink("primary")];
+    let rendered = render_prometheus(&[cleared]).expect("render cleared snapshot");
+    assert!(
+        !rendered.contains("outline_ws_uplink_latency_elevated_seconds{"),
+        "latency-elevated series should be cleared when disabled:\n{rendered}"
+    );
+}
+
+#[test]
+fn record_latency_failover_increments_a_dedicated_counter() {
+    let _guard = test_guard();
+    init();
+
+    record_latency_failover("tcp", "main", "latency_primary", "latency_backup");
+    record_latency_failover("tcp", "main", "latency_primary", "latency_backup");
+    record_failover("tcp", "main", "latency_primary", "latency_backup");
+
+    let rendered = render_prometheus(&[empty_snapshot()]).expect("render metrics");
+    assert!(
+        rendered.contains(
+            "outline_ws_uplink_latency_failovers_total{from_uplink=\"latency_primary\",group=\"main\",to_uplink=\"latency_backup\",transport=\"tcp\"} 2"
+        ),
+        "latency-failover counter missing or wrong in:\n{rendered}"
+    );
+    assert!(
+        rendered.contains(
+            "outline_ws_uplink_failovers_total{from_uplink=\"latency_primary\",group=\"main\",to_uplink=\"latency_backup\",transport=\"tcp\"} 1"
+        ),
+        "generic failover counter must stay independent of the latency-driven one:\n{rendered}"
     );
 }
 

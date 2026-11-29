@@ -118,6 +118,9 @@ fn lb(bypass_when_down: bool) -> LoadBalancingConfig {
         carrier_degraded_failover: None,
         loss_failover_ratio: 0.0,
         loss_failover_duration: None,
+        latency_failover_delta: None,
+        latency_failover_ratio: 1.0,
+        latency_failover_duration: None,
         runtime_failure_window: Duration::from_secs(60),
         chunk0_failure_window: Duration::from_secs(300),
         global_udp_strict_health: false,
@@ -246,6 +249,30 @@ async fn snapshot_omits_the_episode_entirely_while_disarmed() {
 
     assert_eq!(snap.uplinks[0].tcp_loss_elevated_ms, None);
     assert_eq!(snap.uplinks[0].udp_loss_elevated_ms, None);
+}
+
+#[tokio::test]
+async fn snapshot_reports_latency_elevated_when_armed_and_omits_when_disarmed() {
+    let disarmed = manager(false);
+    let snap = disarmed.snapshot().await;
+    assert_eq!(snap.uplinks[0].tcp_latency_elevated_ms, None);
+    assert_eq!(snap.uplinks[0].udp_latency_elevated_ms, None);
+
+    let mut config = lb(false);
+    config.latency_failover_delta = Some(Duration::from_millis(120));
+    config.latency_failover_duration = Some(Duration::from_secs(180));
+    let armed =
+        UplinkManager::new_for_test("main", vec![uplink()], probe_disabled(), config).unwrap();
+    let snap = armed.snapshot().await;
+    assert_eq!(snap.uplinks[0].tcp_latency_elevated_ms, Some(0));
+    assert_eq!(snap.uplinks[0].udp_latency_elevated_ms, Some(0));
+
+    let now = tokio::time::Instant::now();
+    armed.inner.with_status_mut(0, |status| {
+        status.tcp.latency_elevated_since = Some(now - Duration::from_secs(45));
+    });
+    let snap = armed.snapshot().await;
+    assert!(snap.uplinks[0].tcp_latency_elevated_ms.is_some_and(|ms| ms >= 45_000));
 }
 
 #[tokio::test]

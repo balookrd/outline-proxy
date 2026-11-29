@@ -256,6 +256,36 @@ fn loss_failover_ratio_accepts_the_boundary_values() {
 }
 
 #[test]
+fn latency_failover_defaults_off_and_zero_disables() {
+    let lb_empty = section("");
+    let cfg = load_balancing_config(Some(&lb_empty)).unwrap();
+    assert_eq!(cfg.latency_failover_delta, None);
+    assert_eq!(cfg.latency_failover_ratio, 1.0);
+    assert_eq!(cfg.latency_failover_duration, None);
+
+    let lb_zero = section(
+        r#"
+        latency_failover_delta_ms = 0
+        latency_failover_ratio = 1.5
+        latency_failover_secs = 0
+    "#,
+    );
+    let cfg_zero = load_balancing_config(Some(&lb_zero)).unwrap();
+    assert_eq!(cfg_zero.latency_failover_delta, None);
+    assert_eq!(cfg_zero.latency_failover_ratio, 1.5);
+    assert_eq!(cfg_zero.latency_failover_duration, None);
+}
+
+#[test]
+fn latency_failover_ratio_rejects_values_below_one() {
+    for bad in ["0.9", "-1.0"] {
+        let lb = section(&format!("latency_failover_ratio = {bad}"));
+        let err = load_balancing_config(Some(&lb)).unwrap_err().to_string();
+        assert!(err.contains("latency_failover_ratio"), "input {bad:?}: got {err}");
+    }
+}
+
+#[test]
 fn reselect_sync_requires_reselect_at() {
     let lb = section(
         r#"

@@ -484,6 +484,20 @@ pub fn record_loss_failover(
         .inc();
 }
 
+/// Counts a strict-mode active-uplink switch caused by
+/// `latency_failover_delta_ms` / `latency_failover_secs`.
+pub fn record_latency_failover(
+    transport: &'static str,
+    group: &str,
+    from_uplink: &str,
+    to_uplink: &str,
+) {
+    METRICS
+        .uplink_latency_failovers_total
+        .with_label_values(&[transport, group, from_uplink, to_uplink])
+        .inc();
+}
+
 /// Counts SOCKS5 TCP sessions that were forcibly aborted because the active
 /// uplink changed away from the one the session was pinned to (strict
 /// `active_passive` mode). The session is closed with TCP RST so the client

@@ -1563,6 +1563,31 @@ above:
   that surfaces a TCP-loss-driven switch is counted under
   `transport="tcp"`, not `"udp"`.
 
+### Latency-driven failover for a pinned active uplink
+
+In `mode = "active_passive"` with `auto_failback = false`, an active uplink
+whose path suffers high RTT / bufferbloat while probes still pass and packet
+loss stays low would otherwise remain pinned until `reselect_at`. Three knobs
+on `[outline.load_balancing]` / `[[uplink_group]]` enable continuous
+latency-driven soft-failover (`SwitchIntent::Failover`):
+
+- `latency_failover_delta_ms` (`u64`, default `0` / unset) — minimum absolute
+  RTT gap (`active_rtt >= best_rtt + delta`) against the fastest healthy,
+  probe-stable (`consecutive_successes >= probe.min_failures`),
+  equal-or-higher-weight sibling. `0` disables the check.
+- `latency_failover_ratio` (`f64`, default `1.0`, must be `>= 1.0`) — optional
+  relative multiplier (`active_rtt >= best_rtt * ratio`) required alongside
+  `latency_failover_delta_ms`. At `1.0` only the delta applies.
+- `latency_failover_secs` (`u64`, default `0` / unset) — how long the gap must
+  persist **continuously** before switching to the fastest eligible sibling.
+
+Companion metrics:
+- `outline_ws_uplink_latency_elevated_seconds{group, transport, uplink}` —
+  duration of the active latency-failover episode (`0` when armed and quiet;
+  absent when disabled).
+- `outline_ws_uplink_latency_failovers_total{transport, group, from_uplink,
+  to_uplink}` — switches triggered by `latency_failover_*`.
+
 ### Load-balancing config example
 
 `[outline.load_balancing]` for the inline shape, and the same

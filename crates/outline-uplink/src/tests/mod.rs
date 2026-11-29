@@ -48,6 +48,9 @@ pub(crate) fn lb() -> LoadBalancingConfig {
         carrier_degraded_failover: None,
         loss_failover_ratio: 0.0,
         loss_failover_duration: None,
+        latency_failover_delta: None,
+        latency_failover_ratio: 1.0,
+        latency_failover_duration: None,
         runtime_failure_window: Duration::from_secs(60),
         chunk0_failure_window: Duration::from_secs(300),
         global_udp_strict_health: false,
@@ -2941,4 +2944,177 @@ async fn loss_failover_duration_unset_disables_the_check() {
         second[0].uplink.name, "primary",
         "loss_failover_duration unset must disable the check regardless of loss_failover_ratio"
     );
+}
+
+fn latency_failover_manager(
+    delta_ms: Option<u64>,
+    ratio: f64,
+    duration: Option<Duration>,
+) -> (UplinkManager, TargetAddr) {
+    let mut config = lb();
+    config.mode = LoadBalancingMode::ActivePassive;
+    config.routing_scope = RoutingScope::Global;
+    config.latency_failover_delta = delta_ms.map(Duration::from_millis);
+    config.latency_failover_ratio = ratio;
+    config.latency_failover_duration = duration;
+    let manager = UplinkManager::new_for_test(
+        "test",
+        vec![
+            make_uplink("primary", "wss://primary.example.com/tcp"),
+            make_uplink("slow_backup", "wss://slow.example.com/tcp"),
+            make_uplink("fast_backup", "wss://fast.example.com/tcp"),
+        ],
+        probe_enabled(),
+        config,
+    )
+    .unwrap();
+    (manager, TargetAddr::Domain("example.com".to_string(), 443))
+}
+
+#[tokio::test]
+async fn latency_failover_moves_to_fastest_healthy_sibling_after_duration() {
+    let (manager, target) = latency_failover_manager(Some(100), 1.5, Some(Duration::from_secs(60)));
+    set_tcp_status(&manager, 0, true, 50).await;
+    set_udp_status(&manager, 0, true, 50).await;
+    set_tcp_status(&manager, 1, true, 120).await;
+    set_udp_status(&manager, 1, true, 120).await;
+    set_tcp_status(&manager, 2, true, 80).await;
+    set_udp_status(&manager, 2, true, 80).await;
+    stage_tcp_probe_streak(&manager, 1, 2).await;
+    stage_tcp_probe_streak(&manager, 2, 2).await;
+
+    let first = manager.tcp_candidates(&target).await;
+    assert_eq!(first[0].uplink.name, "primary");
+
+    // Primary degrades to 300ms (>= 80 + 100 and >= 80 * 1.5 = 120).
+    set_tcp_status(&manager, 0, true, 300).await;
+    let now = Instant::now();
+    manager
+        .evaluate_latency_failover_episodes(now - Duration::from_secs(70))
+        .await;
+    manager.evaluate_latency_failover_episodes(now).await;
+
+    let second = manager.tcp_candidates(&target).await;
+    assert_eq!(second[0].uplink.name, "fast_backup");
+    assert_eq!(manager.active_uplinks_snapshot().intent, crate::types::SwitchIntent::Failover);
+
+    // Episode timestamp must be cleared on both old and new active to prevent ping-pong.
+    let old_elevated = manager.inner.with_status(0, |s| s.tcp.latency_elevated_since);
+    let new_elevated = manager.inner.with_status(2, |s| s.tcp.latency_elevated_since);
+    assert_eq!(old_elevated, None);
+    assert_eq!(new_elevated, None);
+}
+
+#[tokio::test]
+async fn latency_failover_does_not_move_before_duration_threshold() {
+    let (manager, target) = latency_failover_manager(Some(100), 1.5, Some(Duration::from_secs(60)));
+    set_tcp_status(&manager, 0, true, 50).await;
+    set_tcp_status(&manager, 1, true, 120).await;
+    set_tcp_status(&manager, 2, true, 80).await;
+    stage_tcp_probe_streak(&manager, 2, 2).await;
+    assert_eq!(manager.tcp_candidates(&target).await[0].uplink.name, "primary");
+
+    set_tcp_status(&manager, 0, true, 300).await;
+    let now = Instant::now();
+    manager
+        .evaluate_latency_failover_episodes(now - Duration::from_secs(20))
+        .await;
+    manager.evaluate_latency_failover_episodes(now).await;
+
+    assert_eq!(manager.tcp_candidates(&target).await[0].uplink.name, "primary");
+}
+
+#[tokio::test]
+async fn latency_failover_clears_episode_when_active_recovers_or_all_degrade() {
+    let (manager, target) = latency_failover_manager(Some(100), 1.5, Some(Duration::from_secs(60)));
+    set_tcp_status(&manager, 0, true, 50).await;
+    set_tcp_status(&manager, 1, true, 80).await;
+    set_tcp_status(&manager, 2, true, 80).await;
+    stage_tcp_probe_streak(&manager, 1, 2).await;
+    stage_tcp_probe_streak(&manager, 2, 2).await;
+    assert_eq!(manager.tcp_candidates(&target).await[0].uplink.name, "primary");
+
+    let t0 = Instant::now();
+    set_tcp_status(&manager, 0, true, 300).await;
+    manager.evaluate_latency_failover_episodes(t0).await;
+    assert!(
+        manager
+            .inner
+            .with_status(0, |s| s.tcp.latency_elevated_since)
+            .is_some()
+    );
+
+    // All siblings also degrade -> episode clears.
+    set_tcp_status(&manager, 1, true, 260).await;
+    set_tcp_status(&manager, 2, true, 260).await;
+    manager
+        .evaluate_latency_failover_episodes(t0 + Duration::from_secs(10))
+        .await;
+    assert_eq!(manager.inner.with_status(0, |s| s.tcp.latency_elevated_since), None);
+}
+
+#[tokio::test]
+async fn latency_failover_ignores_unstable_candidates() {
+    let (manager, target) = latency_failover_manager(Some(100), 1.5, Some(Duration::from_secs(60)));
+    set_tcp_status(&manager, 0, true, 50).await;
+    set_tcp_status(&manager, 1, true, 80).await;
+    set_tcp_status(&manager, 2, true, 80).await;
+    // Do NOT stage consecutive_successes >= min_failures (1) on backups.
+    assert_eq!(manager.tcp_candidates(&target).await[0].uplink.name, "primary");
+
+    set_tcp_status(&manager, 0, true, 300).await;
+    let now = Instant::now();
+    manager
+        .evaluate_latency_failover_episodes(now - Duration::from_secs(90))
+        .await;
+    assert_eq!(manager.inner.with_status(0, |s| s.tcp.latency_elevated_since), None);
+    assert_eq!(manager.tcp_candidates(&target).await[0].uplink.name, "primary");
+}
+
+#[tokio::test]
+async fn latency_failover_enforces_both_delta_and_ratio() {
+    let (manager, target) = latency_failover_manager(Some(100), 2.0, Some(Duration::from_secs(60)));
+    set_tcp_status(&manager, 0, true, 50).await;
+    set_tcp_status(&manager, 1, true, 150).await;
+    set_tcp_status(&manager, 2, true, 150).await;
+    stage_tcp_probe_streak(&manager, 1, 2).await;
+    stage_tcp_probe_streak(&manager, 2, 2).await;
+    assert_eq!(manager.tcp_candidates(&target).await[0].uplink.name, "primary");
+
+    // 260ms >= 150 + 100 (delta ok), but 260 < 150 * 2.0 = 300 (ratio not met).
+    set_tcp_status(&manager, 0, true, 260).await;
+    let now = Instant::now();
+    manager
+        .evaluate_latency_failover_episodes(now - Duration::from_secs(90))
+        .await;
+    assert_eq!(manager.inner.with_status(0, |s| s.tcp.latency_elevated_since), None);
+    assert_eq!(manager.tcp_candidates(&target).await[0].uplink.name, "primary");
+
+    // 320ms >= 150 + 100 and >= 150 * 2.0 -> episode starts and switches after duration.
+    set_tcp_status(&manager, 0, true, 320).await;
+    manager
+        .evaluate_latency_failover_episodes(now - Duration::from_secs(90))
+        .await;
+    assert!(
+        manager
+            .inner
+            .with_status(0, |s| s.tcp.latency_elevated_since)
+            .is_some()
+    );
+    assert_eq!(manager.tcp_candidates(&target).await[0].uplink.name, "slow_backup");
+}
+
+#[tokio::test]
+async fn latency_failover_ignores_expired_rtt() {
+    let (manager, target) = latency_failover_manager(Some(100), 1.0, Some(Duration::from_secs(60)));
+    set_tcp_status(&manager, 0, true, 50).await;
+    set_tcp_status(&manager, 1, true, 80).await;
+    stage_tcp_probe_streak(&manager, 1, 2).await;
+    assert_eq!(manager.tcp_candidates(&target).await[0].uplink.name, "primary");
+
+    set_tcp_status(&manager, 0, true, 300).await;
+    // Advance far past rtt_ewma_halflife * EXPIRY_HALFLIVES so RTT slots expire.
+    let future = Instant::now() + Duration::from_secs(10_000);
+    manager.evaluate_latency_failover_episodes(future).await;
+    assert_eq!(manager.inner.with_status(0, |s| s.tcp.latency_elevated_since), None);
 }

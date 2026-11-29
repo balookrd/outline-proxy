@@ -98,6 +98,7 @@ pub(super) struct UplinkFields {
     pub(super) uplink_payload_integrity_errors_total: IntCounterVec,
     pub(super) uplink_failovers_total: IntCounterVec,
     pub(super) uplink_loss_failovers_total: IntCounterVec,
+    pub(super) uplink_latency_failovers_total: IntCounterVec,
     pub(super) uplink_mid_session_retries_total: IntCounterVec,
     pub(super) uplink_health: GaugeVec,
     pub(super) uplink_health_effective: GaugeVec,
@@ -108,6 +109,7 @@ pub(super) struct UplinkFields {
     pub(super) uplink_carrier_loss_ratio: GaugeVec,
     pub(super) uplink_carrier_loss_observed_packets: GaugeVec,
     pub(super) uplink_loss_elevated_seconds: GaugeVec,
+    pub(super) uplink_latency_elevated_seconds: GaugeVec,
     pub(super) uplink_latency_inflated_seconds: GaugeVec,
     pub(super) uplink_penalty_seconds: GaugeVec,
     pub(super) uplink_effective_latency_seconds: GaugeVec,
@@ -208,6 +210,16 @@ pub(super) fn build(registry: &Registry) -> UplinkFields {
          that triggered this reassessment — under routing_scope = \"global\" the gate is \
          always TCP, so a UDP dispatch that surfaces a TCP-loss-driven switch is counted \
          under transport=\"tcp\", not \"udp\".",
+        ["transport", "group", "from_uplink", "to_uplink"]
+    );
+    let uplink_latency_failovers_total = register_labeled!(
+        registry,
+        IntCounterVec,
+        "outline_ws_uplink_latency_failovers_total",
+        "Strict-mode active-uplink switches caused by latency_failover_delta_ms / \
+         latency_failover_secs (a pinned active uplink whose latency continuously exceeded \
+         the fastest healthy stable sibling beyond the configured threshold). `transport` is \
+         the gate transport that made the decision.",
         ["transport", "group", "from_uplink", "to_uplink"]
     );
     let uplink_mid_session_retries_total = register_labeled!(
@@ -311,6 +323,15 @@ pub(super) fn build(registry: &Registry) -> UplinkFields {
          loss_failover_ratio (the loss-driven strict-mode failover episode). Absent while no \
          episode is running. Compare against loss_failover_secs to see how close an uplink is \
          to a loss-driven failover before it fires.",
+        ["group", "transport", "uplink"]
+    );
+    let uplink_latency_elevated_seconds = register_labeled!(
+        registry,
+        GaugeVec,
+        "outline_ws_uplink_latency_elevated_seconds",
+        "How long the active uplink's latency has continuously exceeded the fastest healthy \
+         stable sibling beyond latency_failover_delta_ms / latency_failover_ratio. Absent \
+         when latency failover is disabled; 0 when armed with no active episode.",
         ["group", "transport", "uplink"]
     );
     let uplink_latency_inflated_seconds = register_labeled!(
@@ -591,6 +612,7 @@ pub(super) fn build(registry: &Registry) -> UplinkFields {
         uplink_payload_integrity_errors_total,
         uplink_failovers_total,
         uplink_loss_failovers_total,
+        uplink_latency_failovers_total,
         uplink_mid_session_retries_total,
         uplink_health,
         uplink_health_effective,
@@ -601,6 +623,7 @@ pub(super) fn build(registry: &Registry) -> UplinkFields {
         uplink_carrier_loss_ratio,
         uplink_carrier_loss_observed_packets,
         uplink_loss_elevated_seconds,
+        uplink_latency_elevated_seconds,
         uplink_latency_inflated_seconds,
         uplink_penalty_seconds,
         uplink_effective_latency_seconds,

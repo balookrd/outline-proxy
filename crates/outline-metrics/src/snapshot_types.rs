@@ -170,6 +170,14 @@ pub struct UplinkSnapshot {
     /// UDP counterpart to [`Self::tcp_loss_elevated_ms`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub udp_loss_elevated_ms: Option<u128>,
+    /// How long the TCP active uplink has continuously lagged behind the
+    /// fastest healthy stable sibling beyond `latency_failover_delta_ms` /
+    /// `latency_failover_ratio`, in milliseconds. `None` when disabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tcp_latency_elevated_ms: Option<u128>,
+    /// UDP counterpart to [`Self::tcp_latency_elevated_ms`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub udp_latency_elevated_ms: Option<u128>,
     /// Latency selection actually ranks TCP by: the active wire's RTT EWMA,
     /// falling back to primary's EWMA and then the last probe sample, after
     /// carrier-loss inflation and age-weighting. At `loss_latency_penalty_k =

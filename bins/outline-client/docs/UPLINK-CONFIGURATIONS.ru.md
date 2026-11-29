@@ -1584,6 +1584,34 @@ carrier-degraded failover. И строка лога, и причина в руч
   UDP-dispatch, вскрывший переключение, вызванное потерями на TCP,
   считается под `transport="tcp"`, а не `"udp"`.
 
+### Latency-driven failover для закреплённого активного аплинка
+
+В `mode = "active_passive"` с `auto_failback = false` активный аплинк, у
+которого вырос RTT / bufferbloat при живых пробах и низких потерях пакетов,
+иначе остаётся закреплённым до `reselect_at`. Три параметра в
+`[outline.load_balancing]` / `[[uplink_group]]` включают непрерывный
+мягкий софтсвич по задержке (`SwitchIntent::Failover`):
+
+- `latency_failover_delta_ms` (`u64`, по умолчанию `0` / не задано) —
+  минимальный абсолютный проигрыш по RTT (`active_rtt >= best_rtt + delta`)
+  относительно самого быстрого здорового и стабильного
+  (`consecutive_successes >= probe.min_failures`) соседа с весом
+  `>= active_weight`. `0` отключает проверку.
+- `latency_failover_ratio` (`f64`, по умолчанию `1.0`, `>= 1.0`) —
+  опциональный относительный множитель (`active_rtt >= best_rtt * ratio`),
+  проверяемый вместе с `latency_failover_delta_ms`. При `1.0` действует
+  только `delta`.
+- `latency_failover_secs` (`u64`, по умолчанию `0` / не задано) — сколько
+  секунд отставание должно держаться **непрерывно** до переключения на
+  самого быстрого подходящего соседа.
+
+Сопутствующие метрики:
+- `outline_ws_uplink_latency_elevated_seconds{group, transport, uplink}` —
+  длительность текущего эпизода повышенной задержки (`0`, когда механизм
+  взведён и эпизода нет; отсутствует, когда выключен).
+- `outline_ws_uplink_latency_failovers_total{transport, group, from_uplink,
+  to_uplink}` — счётчик переключений, вызванных `latency_failover_*`.
+
 ### Пример конфига балансировки
 
 `[outline.load_balancing]` для inline-формы и те же поля,

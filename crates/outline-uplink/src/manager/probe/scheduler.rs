@@ -588,6 +588,7 @@ impl UplinkManager {
         // waiting for traffic — an idle TUN client right after a restart that
         // restored a now-dead active uplink would otherwise never fail over.
         // No-op for active_active and for a still-healthy active.
+        self.evaluate_latency_failover_episodes(Instant::now()).await;
         self.reselect_strict_active_after_probe().await;
     }
 }
