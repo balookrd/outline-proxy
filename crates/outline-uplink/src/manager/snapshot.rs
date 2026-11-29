@@ -325,6 +325,7 @@ impl UplinkManager {
             // also what makes "no episode" a meaningful zero rather than an
             // absence.
             let loss_failover_armed = self.inner.load_balancing.loss_failover_ratio > 0.0;
+            let latency_failover_armed = self.inner.load_balancing.latency_failover_armed();
             let rtt_halflife = self.inner.load_balancing.rtt_ewma_halflife;
             // Carrier loss for the wire new sessions currently land on.
             // `observed_packets` is only meaningful once a window has
@@ -432,6 +433,16 @@ impl UplinkManager {
                 udp_loss_elevated_ms: loss_elevated_ms(
                     status.udp.loss_elevated_since,
                     loss_failover_armed,
+                    now,
+                ),
+                tcp_latency_elevated_ms: loss_elevated_ms(
+                    status.tcp.latency_elevated_since,
+                    latency_failover_armed,
+                    now,
+                ),
+                udp_latency_elevated_ms: loss_elevated_ms(
+                    status.udp.latency_elevated_since,
+                    latency_failover_armed,
                     now,
                 ),
                 tcp_inflated_latency_ms: view.tcp.base_latency.map(|v| v.as_millis()),

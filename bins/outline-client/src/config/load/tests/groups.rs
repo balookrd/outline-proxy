@@ -215,6 +215,41 @@ fn uplink_group_lb_fields_wire_loss_failover_knobs() {
 }
 
 #[test]
+fn uplink_group_lb_fields_wire_latency_failover_knobs() {
+    let toml_str = r#"
+        [socks5]
+        listen = "127.0.0.1:1080"
+
+        [[uplink_group]]
+        name = "main"
+        latency_failover_delta_ms = 120
+        latency_failover_ratio = 1.5
+        latency_failover_secs = 180
+
+        [[uplinks]]
+        name = "alpha"
+        group = "main"
+        transport = "ws"
+        tcp_ws_url = "wss://primary.example.com/secret/tcp"
+        tcp_mode = "h1"
+        method = "chacha20-ietf-poly1305"
+        password = "Secret0"
+    "#;
+
+    let groups = run_load_groups(toml_str);
+    assert_eq!(groups.len(), 1);
+    assert_eq!(
+        groups[0].load_balancing.latency_failover_delta,
+        Some(std::time::Duration::from_millis(120)),
+    );
+    assert_eq!(groups[0].load_balancing.latency_failover_ratio, 1.5);
+    assert_eq!(
+        groups[0].load_balancing.latency_failover_duration,
+        Some(std::time::Duration::from_secs(180)),
+    );
+}
+
+#[test]
 fn shuffle_wires_in_uplink_group_isolates_groups() {
     // Two uplinks in different groups must NOT be deduped against
     // each other — `shuffle_wire_chains_per_group` is keyed on the

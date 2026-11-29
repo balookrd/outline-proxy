@@ -681,6 +681,9 @@ pub(crate) struct UplinkGroupSection {
     /// Unset (default) disables the check independently of
     /// `loss_failover_ratio`.
     pub(super) loss_failover_secs: Option<u64>,
+    pub(super) latency_failover_delta_ms: Option<u64>,
+    pub(super) latency_failover_ratio: Option<f64>,
+    pub(super) latency_failover_secs: Option<u64>,
     /// Window over which consecutive runtime (data-plane) failures are
     /// counted toward the health-flip escalation. A new failure arriving
     /// later than this window after the previous one resets the streak to
@@ -966,6 +969,9 @@ pub(crate) struct LoadBalancingSection {
     /// Unset (default) disables the check independently of
     /// `loss_failover_ratio`.
     pub(super) loss_failover_secs: Option<u64>,
+    pub(super) latency_failover_delta_ms: Option<u64>,
+    pub(super) latency_failover_ratio: Option<f64>,
+    pub(super) latency_failover_secs: Option<u64>,
     /// Window over which consecutive runtime (data-plane) failures are
     /// counted toward the health-flip escalation. A new failure arriving
     /// later than this window after the previous one resets the streak to

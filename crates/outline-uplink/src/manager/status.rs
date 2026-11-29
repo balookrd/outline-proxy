@@ -154,6 +154,10 @@ pub(crate) struct PerTransportStatus {
     /// `UplinkManager::loss_failover_switch_target` through the
     /// [`TransportSelectionView`] projection below.
     pub(crate) loss_elevated_since: Option<Instant>,
+    /// Start of this transport's current continuous latency-elevated episode:
+    /// the active uplink's latency has continuously lagged behind the fastest
+    /// healthy stable sibling beyond `latency_failover_delta` / `ratio`.
+    pub(crate) latency_elevated_since: Option<Instant>,
     /// `(wire, when)` of the most recent sampling tick that recorded a
     /// *qualifying* carrier-loss window (met `loss_sample_min_packets`) for
     /// whichever wire was active at that moment. Distinct from "the ratio is
@@ -333,6 +337,13 @@ impl UplinkStatus {
         }
     }
 
+    pub(crate) fn of_mut(&mut self, kind: TransportKind) -> &mut PerTransportStatus {
+        match kind {
+            TransportKind::Tcp => &mut self.tcp,
+            TransportKind::Udp => &mut self.udp,
+        }
+    }
+
     /// The latency to *report to a user* for the wire currently carrying
     /// `transport`, or `None` when nothing recent enough has measured it.
     ///
@@ -404,10 +415,15 @@ pub(crate) struct TransportSelectionView {
     pub(crate) descent_window_until: Option<Instant>,
     pub(crate) descent_window_started_at: Option<Instant>,
     pub(crate) base_latency: Option<Duration>,
+    pub(crate) base_latency_fresh: bool,
     /// Copy of [`PerTransportStatus::loss_elevated_since`], for the
     /// loss-driven strict-mode failover check
     /// (`UplinkManager::loss_failover_switch_target`).
     pub(crate) loss_elevated_since: Option<Instant>,
+    /// Start of this transport's current continuous latency-elevated episode:
+    /// the active uplink's latency has continuously lagged behind the fastest
+    /// healthy stable sibling beyond `latency_failover_delta` / `ratio`.
+    pub(crate) latency_elevated_since: Option<Instant>,
     /// This transport's active-wire loss ratio
     /// ([`PerTransportStatus::active_wire_loss`]), copied out so the
     /// loss-driven failover check can read a *candidate's* own loss without
@@ -543,7 +559,17 @@ impl PerTransportStatus {
             descent_window_until: self.descent.until(),
             descent_window_started_at: self.descent.window_started_at(),
             base_latency: self.base_latency_with(config, now),
+            base_latency_fresh: config.rtt_ewma_halflife.is_zero()
+                || self
+                    .active_wire_rtt_slot()
+                    .value_if_unexpired(config.rtt_ewma_halflife, now)
+                    .is_some()
+                || self
+                    .rtt_ewma
+                    .value_if_unexpired(config.rtt_ewma_halflife, now)
+                    .is_some(),
             loss_elevated_since: self.loss_elevated_since,
+            latency_elevated_since: self.latency_elevated_since,
             loss_ratio: self.active_wire_loss().ratio(),
             loss_ratio_fresh: self.loss_is_fresh(config.loss_max_staleness(), now),
         }
@@ -685,6 +711,14 @@ impl PerTransportStatus {
     /// must not wave a not-recently-confirmed candidate onto the leg; only
     /// a genuinely unmeasured candidate, which carries no number to
     /// mistrust, keeps the separate "absence is not evidence of loss" rule).
+    pub(crate) fn update_latency_elevated_since(&mut self, elevated: bool, now: Instant) {
+        self.latency_elevated_since = if elevated {
+            self.latency_elevated_since.or(Some(now))
+        } else {
+            None
+        };
+    }
+
     pub(crate) fn loss_is_fresh(&self, max_staleness: Duration, now: Instant) -> bool {
         let active_wire = self.active_wire;
         self.loss_last_qualifying_at.is_some_and(|(wire, t)| {

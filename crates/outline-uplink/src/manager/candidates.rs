@@ -720,6 +720,122 @@ impl UplinkManager {
         })
     }
 
+    fn latency_gap_exceeds(
+        active_rtt: Duration,
+        best_rtt: Duration,
+        delta: Duration,
+        ratio: f64,
+    ) -> bool {
+        active_rtt >= best_rtt.saturating_add(delta)
+            && active_rtt.as_secs_f64() >= best_rtt.as_secs_f64() * ratio
+    }
+
+    fn fastest_eligible_latency_candidate(
+        &self,
+        candidates: &[CandidateState],
+        active_index: usize,
+        gate_transport: TransportKind,
+    ) -> Option<(usize, Duration)> {
+        let active_weight = self.inner.uplinks[active_index].weight;
+        let min_streak = self.inner.probe.min_failures as u32;
+        candidates
+            .iter()
+            .filter(|c| {
+                c.index != active_index
+                    && c.healthy
+                    && self.inner.uplinks[c.index].weight >= active_weight
+                    && c.status.of(gate_transport).consecutive_successes >= min_streak
+            })
+            .filter_map(|c| {
+                let t = c.status.of(gate_transport);
+                t.base_latency_fresh
+                    .then_some(t.base_latency)
+                    .flatten()
+                    .map(|rtt| (c.index, rtt))
+            })
+            .min_by_key(|(_, rtt)| *rtt)
+    }
+
+    /// Evaluate and update `latency_elevated_since` for every uplink on each
+    /// gate transport. Called at the end of every probe cycle (and directly in
+    /// unit tests) so the episode clock advances and clears even when no new
+    /// client connections arrive.
+    pub(crate) async fn evaluate_latency_failover_episodes(&self, now: Instant) {
+        let lb = &self.inner.load_balancing;
+        if lb.mode != LoadBalancingMode::ActivePassive || !lb.latency_failover_armed() {
+            for index in 0..self.inner.uplinks.len() {
+                self.inner.with_status_mut(index, |status| {
+                    status.tcp.latency_elevated_since = None;
+                    status.udp.latency_elevated_since = None;
+                });
+            }
+            return;
+        }
+        let Some(delta) = lb.latency_failover_delta else {
+            return;
+        };
+        let ratio = lb.latency_failover_ratio;
+        let gate_transports: &[TransportKind] = match lb.routing_scope {
+            RoutingScope::Global => &[TransportKind::Tcp],
+            RoutingScope::PerUplink => &[TransportKind::Tcp, TransportKind::Udp],
+            RoutingScope::PerFlow | RoutingScope::PerClient => return,
+        };
+
+        for &gate_transport in gate_transports {
+            let active_index = self.active_uplink_index_for_transport(gate_transport).await;
+            let candidates = self.build_candidate_states(gate_transport, now);
+            let elevated = active_index.and_then(|act_idx| {
+                let active = candidates.iter().find(|c| c.index == act_idx && c.healthy)?;
+                let act_status = active.status.of(gate_transport);
+                if !act_status.base_latency_fresh {
+                    return None;
+                }
+                let active_rtt = act_status.base_latency?;
+                let (_, best_rtt) =
+                    self.fastest_eligible_latency_candidate(&candidates, act_idx, gate_transport)?;
+                Some(Self::latency_gap_exceeds(active_rtt, best_rtt, delta, ratio))
+            }) == Some(true);
+
+            for index in 0..self.inner.uplinks.len() {
+                let is_active = active_index == Some(index);
+                self.inner.with_status_mut(index, |status| {
+                    status
+                        .of_mut(gate_transport)
+                        .update_latency_elevated_since(is_active && elevated, now);
+                });
+            }
+        }
+    }
+
+    fn latency_failover_switch_target(
+        &self,
+        candidates: &[CandidateState],
+        active_index: usize,
+        gate_transport: TransportKind,
+        now: Instant,
+    ) -> Option<(usize, Duration, Duration)> {
+        let lb = &self.inner.load_balancing;
+        let delta = lb.latency_failover_delta?;
+        let duration = lb.latency_failover_duration?;
+        let active = candidates.iter().find(|c| c.index == active_index)?;
+        let act_status = active.status.of(gate_transport);
+        if !act_status.base_latency_fresh {
+            return None;
+        }
+        let active_rtt = act_status.base_latency?;
+        let elevated_since = active.status.of(gate_transport).latency_elevated_since?;
+        if now.saturating_duration_since(elevated_since) < duration {
+            return None;
+        }
+        let (best_index, best_rtt) =
+            self.fastest_eligible_latency_candidate(candidates, active_index, gate_transport)?;
+        if !Self::latency_gap_exceeds(active_rtt, best_rtt, delta, lb.latency_failover_ratio) {
+            return None;
+        }
+        let pos = candidates.iter().position(|c| c.index == best_index)?;
+        Some((pos, active_rtt, best_rtt))
+    }
+
     fn build_candidate_states(
         &self,
         transport: TransportKind,
@@ -1019,6 +1135,65 @@ impl UplinkManager {
                                 &self.inner.uplinks[active_index].name,
                                 &target.uplink.name,
                             );
+                            self.set_active_uplink_index_for_transport(
+                                transport,
+                                target.index,
+                                reason,
+                                crate::types::SwitchIntent::Failover,
+                            )
+                            .await;
+                            let key = strict_route_key(
+                                transport,
+                                self.inner.load_balancing.routing_scope,
+                            );
+                            self.store_sticky_route(&key, target.index).await;
+                        }
+                        return vec![UplinkCandidate {
+                            index: target.index,
+                            uplink: target.uplink,
+                        }];
+                    }
+                    if let Some((pos, active_rtt, best_rtt)) = self.latency_failover_switch_target(
+                        &candidates,
+                        active_index,
+                        gate_transport,
+                        now,
+                    ) {
+                        let target = candidates[pos].clone();
+                        let reason = format!(
+                            "latency-driven failover: active \"{}\" ran {}ms RTT vs \"{}\" {}ms \
+                             continuously beyond the configured duration; switching to faster \
+                             sibling",
+                            self.inner.uplinks[active_index].name,
+                            active_rtt.as_millis(),
+                            target.uplink.name,
+                            best_rtt.as_millis(),
+                        );
+                        tracing::info!(
+                            group = %self.inner.group_name,
+                            from = %self.inner.uplinks[active_index].name,
+                            to = %target.uplink.name,
+                            transport = ?gate_transport,
+                            active_rtt_ms = active_rtt.as_millis() as u64,
+                            best_rtt_ms = best_rtt.as_millis() as u64,
+                            "latency-driven failover: switching strict active uplink"
+                        );
+                        if commit_selection {
+                            outline_metrics::record_latency_failover(
+                                match gate_transport {
+                                    TransportKind::Tcp => "tcp",
+                                    TransportKind::Udp => "udp",
+                                },
+                                &self.inner.group_name,
+                                &self.inner.uplinks[active_index].name,
+                                &target.uplink.name,
+                            );
+                            self.inner.with_status_mut(active_index, |status| {
+                                status.of_mut(gate_transport).latency_elevated_since = None;
+                            });
+                            self.inner.with_status_mut(target.index, |status| {
+                                status.of_mut(gate_transport).latency_elevated_since = None;
+                            });
                             self.set_active_uplink_index_for_transport(
                                 transport,
                                 target.index,

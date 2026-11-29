@@ -38,6 +38,7 @@ impl Metrics {
         self.uplink_carrier_loss_ratio.reset();
         self.uplink_carrier_loss_observed_packets.reset();
         self.uplink_loss_elevated_seconds.reset();
+        self.uplink_latency_elevated_seconds.reset();
         self.uplink_latency_inflated_seconds.reset();
         self.uplink_penalty_seconds.reset();
         self.uplink_effective_latency_seconds.reset();
@@ -258,6 +259,16 @@ impl Metrics {
                 }
                 if let Some(elevated_ms) = uplink.udp_loss_elevated_ms {
                     self.uplink_loss_elevated_seconds
+                        .with_label_values(&[group, "udp", &uplink.name])
+                        .set(elevated_ms as f64 / 1000.0);
+                }
+                if let Some(elevated_ms) = uplink.tcp_latency_elevated_ms {
+                    self.uplink_latency_elevated_seconds
+                        .with_label_values(&[group, "tcp", &uplink.name])
+                        .set(elevated_ms as f64 / 1000.0);
+                }
+                if let Some(elevated_ms) = uplink.udp_latency_elevated_ms {
+                    self.uplink_latency_elevated_seconds
                         .with_label_values(&[group, "udp", &uplink.name])
                         .set(elevated_ms as f64 / 1000.0);
                 }

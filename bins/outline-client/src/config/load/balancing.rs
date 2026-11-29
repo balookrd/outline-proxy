@@ -45,6 +45,10 @@ pub(crate) fn load_balancing_config(
     if !(loss_failover_ratio.is_finite() && (0.0..=1.0).contains(&loss_failover_ratio)) {
         bail!("load_balancing.loss_failover_ratio must be in the range [0, 1]");
     }
+    let latency_failover_ratio = lb.and_then(|l| l.latency_failover_ratio).unwrap_or(1.0);
+    if !(latency_failover_ratio.is_finite() && latency_failover_ratio >= 1.0) {
+        bail!("load_balancing.latency_failover_ratio must be finite and >= 1.0");
+    }
     let mode = lb.and_then(|l| l.mode).unwrap_or(LoadBalancingMode::ActiveActive);
     let routing_scope = lb.and_then(|l| l.routing_scope).unwrap_or(RoutingScope::PerFlow);
     let has_reselect_at = lb.and_then(|l| l.reselect_at.as_ref()).is_some_and(|v| !v.is_empty());
@@ -141,6 +145,15 @@ pub(crate) fn load_balancing_config(
         // no companion duration this could scale off, and inventing one
         // would silently turn the ratio knob live.
         loss_failover_duration: match lb.and_then(|l| l.loss_failover_secs) {
+            Some(0) | None => None,
+            Some(secs) => Some(Duration::from_secs(secs)),
+        },
+        latency_failover_delta: match lb.and_then(|l| l.latency_failover_delta_ms) {
+            Some(0) | None => None,
+            Some(ms) => Some(Duration::from_millis(ms)),
+        },
+        latency_failover_ratio,
+        latency_failover_duration: match lb.and_then(|l| l.latency_failover_secs) {
             Some(0) | None => None,
             Some(secs) => Some(Duration::from_secs(secs)),
         },
