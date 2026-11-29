@@ -53,6 +53,9 @@ impl JitteredTicker {
 struct CoverTimerInner {
     params: CoverParams,
     sleep: Pin<Box<Sleep>>,
+    idle_since: Instant,
+    frames_sent: u32,
+    sleeping: bool,
 }
 
 /// Optional cover-traffic timer for WebSocket writer loops.
@@ -65,13 +68,18 @@ pub struct CoverTimer {
 
 impl CoverTimer {
     /// Creates a new cover timer, arming the first deadline immediately if
-    /// `params` is `Some`.
+    /// `params` is `Some` and the initial gap fits inside `window_secs`.
     pub fn new(params: Option<CoverParams>) -> Self {
         let inner = params.map(|params| {
-            let gap = params.next_gap(&mut rand::rng());
+            let now = Instant::now();
+            let gap = params.next_gap_for_step(0, &mut rand::rng());
+            let sleeping = params.window_secs > 0 && gap > Duration::from_secs(params.window_secs);
             CoverTimerInner {
                 params,
-                sleep: Box::pin(sleep_until(Instant::now() + gap)),
+                sleep: Box::pin(sleep_until(now + gap)),
+                idle_since: now,
+                frames_sent: 0,
+                sleeping,
             }
         });
         Self { inner }
@@ -82,22 +90,58 @@ impl CoverTimer {
         self.inner.is_some()
     }
 
-    /// Waits until the next cover-frame deadline (or pends forever when
-    /// disabled). Cancel-safe: dropping the future before completion leaves the
-    /// armed deadline untouched.
-    pub async fn wait(&mut self) {
-        match self.inner.as_mut() {
-            Some(inner) => inner.sleep.as_mut().await,
-            None => std::future::pending::<()>().await,
+    /// Returns `true` when cover traffic is enabled and not currently sleeping.
+    pub const fn is_active(&self) -> bool {
+        match self.inner.as_ref() {
+            Some(inner) => !inner.sleeping,
+            None => false,
         }
     }
 
-    /// Rearms the deadline from `Instant::now()` using a fresh random gap.
-    /// No-op when cover traffic is disabled.
-    pub fn rearm(&mut self) {
+    /// Waits until the next cover-frame deadline (or pends forever when
+    /// disabled or sleeping). Cancel-safe: dropping the future before
+    /// completion leaves the armed deadline untouched.
+    pub async fn wait(&mut self) {
+        match self.inner.as_mut() {
+            Some(inner) if !inner.sleeping => inner.sleep.as_mut().await,
+            _ => std::future::pending::<()>().await,
+        }
+    }
+
+    /// Resets the idle window after real traffic was sent and wakes the timer.
+    pub fn on_activity(&mut self) {
         if let Some(inner) = self.inner.as_mut() {
-            let gap = inner.params.next_gap(&mut rand::rng());
-            inner.sleep.as_mut().reset(Instant::now() + gap);
+            let now = Instant::now();
+            let gap = inner.params.next_gap_for_step(0, &mut rand::rng());
+            inner.idle_since = now;
+            inner.frames_sent = 0;
+            inner.sleeping =
+                inner.params.window_secs > 0 && gap > Duration::from_secs(inner.params.window_secs);
+            if !inner.sleeping {
+                inner.sleep.as_mut().reset(now + gap);
+            }
+        }
+    }
+
+    /// Records an emitted cover frame and either schedules the next backed-off
+    /// deadline or puts the timer to sleep until the next real activity.
+    pub fn on_cover_sent(&mut self) {
+        if let Some(inner) = self.inner.as_mut() {
+            inner.frames_sent = inner.frames_sent.saturating_add(1);
+            if inner.params.max_frames > 0 && inner.frames_sent >= inner.params.max_frames {
+                inner.sleeping = true;
+                return;
+            }
+            let now = Instant::now();
+            let gap = inner.params.next_gap_for_step(inner.frames_sent, &mut rand::rng());
+            if inner.params.window_secs > 0 {
+                let window_end = inner.idle_since + Duration::from_secs(inner.params.window_secs);
+                if now + gap > window_end {
+                    inner.sleeping = true;
+                    return;
+                }
+            }
+            inner.sleep.as_mut().reset(now + gap);
         }
     }
 
@@ -156,7 +200,7 @@ mod tests {
         let mut timer = CoverTimer::new(None);
         assert!(!timer.is_enabled());
         assert!(timer.frame().is_none());
-        timer.rearm();
+        timer.on_activity();
         assert!(
             tokio::time::timeout(Duration::from_secs(3600), timer.wait())
                 .await
@@ -191,7 +235,7 @@ mod tests {
         // Rearm after advancing time and verify the next deadline moves forward.
         tokio::time::advance(Duration::from_millis(50)).await;
         let before_rearm = Instant::now();
-        timer.rearm();
+        timer.on_activity();
         timer.wait().await;
         let second_elapsed = Instant::now() - before_rearm;
         assert!(
@@ -199,5 +243,53 @@ mod tests {
                 && second_elapsed <= Duration::from_millis(200),
             "unexpected rearmed cover gap: {second_elapsed:?}"
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cover_timer_sleeps_after_max_frames_and_wakes_on_activity() {
+        let scheme = PaddingScheme::new(0, 64);
+        let params = CoverParams::new(scheme, true, 100, 100)
+            .unwrap()
+            .with_limits(0, 2, 100);
+        let mut timer = CoverTimer::new(Some(params));
+
+        // Frame 1
+        tokio::time::advance(Duration::from_millis(100)).await;
+        timer.wait().await;
+        timer.on_cover_sent();
+        assert!(timer.is_active());
+
+        // Frame 2 -> hits max_frames = 2 -> sleeps
+        tokio::time::advance(Duration::from_millis(100)).await;
+        timer.wait().await;
+        timer.on_cover_sent();
+        assert!(!timer.is_active());
+
+        // Real activity wakes timer back up
+        timer.on_activity();
+        assert!(timer.is_active());
+        tokio::time::advance(Duration::from_millis(100)).await;
+        timer.wait().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cover_timer_sleeps_when_window_expires() {
+        let scheme = PaddingScheme::new(0, 64);
+        let params = CoverParams::new(scheme, true, 400, 400)
+            .unwrap()
+            .with_limits(1, 0, 100); // 1s window, unlimited frames
+        let mut timer = CoverTimer::new(Some(params));
+
+        // t=400ms -> frame 1; next would be t=800ms (<= 1000ms) -> still active
+        tokio::time::advance(Duration::from_millis(400)).await;
+        timer.wait().await;
+        timer.on_cover_sent();
+        assert!(timer.is_active());
+
+        // t=800ms -> frame 2; next would be t=1200ms (> 1000ms) -> sleeps
+        tokio::time::advance(Duration::from_millis(400)).await;
+        timer.wait().await;
+        timer.on_cover_sent();
+        assert!(!timer.is_active());
     }
 }
