@@ -138,6 +138,12 @@ impl PaddingScheme {
         self.max_pad > 0
     }
 
+    /// Smallest pad one frame can carry under this scheme; `0` when no minimum
+    /// is enforced.
+    pub const fn min_pad(self) -> u16 {
+        self.min_pad
+    }
+
     /// Largest pad one frame can carry under this scheme; `0` when disabled.
     /// Lets a caller budget the worst-case framed size of a message.
     pub const fn max_pad(self) -> u16 {

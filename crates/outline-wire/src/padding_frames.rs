@@ -181,16 +181,30 @@ pub fn frame_message<R: Rng + ?Sized>(scheme: PaddingScheme, bytes: Bytes, rng: 
     Bytes::from(out)
 }
 
+/// Default active cover window after the last real write (seconds). `0` = unlimited.
+pub const DEFAULT_COVER_WINDOW_SECS: u64 = 10;
+/// Default maximum cover frames emitted per idle spell. `0` = unlimited.
+pub const DEFAULT_COVER_MAX_FRAMES: u32 = 4;
+/// Default per-frame interval backoff in percent (`150` = 1.5x per step; `100` = flat).
+pub const DEFAULT_COVER_BACKOFF_PERCENT: u32 = 150;
+/// Minimum pad bytes on a cover frame (clamped to `scheme.max_pad()`), so
+/// `min_pad = 0` never produces bare 4-byte `[0, 0, 0, 0]` cover frames.
+pub const MIN_COVER_PAD_BYTES: u16 = 16;
+
 /// Parameters controlling periodic cover traffic on a padded carrier.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CoverParams {
     pub scheme: PaddingScheme,
     pub jitter_min_ms: u64,
     pub jitter_max_ms: u64,
+    pub window_secs: u64,
+    pub max_frames: u32,
+    pub backoff_percent: u32,
 }
 
 impl CoverParams {
-    /// Builds cover parameters when both `scheme` and `cover` are enabled.
+    /// Builds cover parameters when both `scheme` and `cover` are enabled,
+    /// using the default window, frame cap, and backoff settings.
     pub const fn new(
         scheme: PaddingScheme,
         cover: bool,
@@ -198,24 +212,73 @@ impl CoverParams {
         jitter_max_ms: u64,
     ) -> Option<Self> {
         if scheme.is_enabled() && cover {
-            Some(Self { scheme, jitter_min_ms, jitter_max_ms })
+            Some(Self {
+                scheme,
+                jitter_min_ms,
+                jitter_max_ms,
+                window_secs: DEFAULT_COVER_WINDOW_SECS,
+                max_frames: DEFAULT_COVER_MAX_FRAMES,
+                backoff_percent: DEFAULT_COVER_BACKOFF_PERCENT,
+            })
         } else {
             None
         }
     }
 
+    /// Overrides the idle window, per-spell frame cap, and backoff factor
+    /// (clamping `backoff_percent` to at least `100`).
+    pub const fn with_limits(
+        mut self,
+        window_secs: u64,
+        max_frames: u32,
+        backoff_percent: u32,
+    ) -> Self {
+        self.window_secs = window_secs;
+        self.max_frames = max_frames;
+        self.backoff_percent = if backoff_percent < 100 { 100 } else { backoff_percent };
+        self
+    }
+
     /// Draws the next cover interval uniformly in `[jitter_min_ms, jitter_max_ms]`.
     pub fn next_gap<R: Rng + ?Sized>(&self, rng: &mut R) -> Duration {
+        self.next_gap_for_step(0, rng)
+    }
+
+    /// Draws the cover interval for `step` (0-indexed within the current idle
+    /// spell), scaling by `backoff_percent` per step and capping at the window
+    /// or `16 * max_jitter`.
+    pub fn next_gap_for_step<R: Rng + ?Sized>(&self, step: u32, rng: &mut R) -> Duration {
         let span = self
             .jitter_max_ms
             .saturating_sub(self.jitter_min_ms)
             .saturating_add(1);
-        Duration::from_millis(self.jitter_min_ms + rng.random::<u64>() % span)
+        let base_ms = self.jitter_min_ms + rng.random::<u64>() % span;
+        let pct = u128::from(self.backoff_percent.max(100));
+        let mut scaled = u128::from(base_ms);
+        let ceiling_ms: u128 = if self.window_secs > 0 {
+            u128::from(self.window_secs).saturating_mul(1000)
+        } else {
+            u128::from(self.jitter_max_ms.max(self.jitter_min_ms)).saturating_mul(16)
+        };
+        for _ in 0..step.min(16) {
+            scaled = scaled.saturating_mul(pct) / 100;
+            if ceiling_ms > 0 && scaled >= ceiling_ms {
+                scaled = ceiling_ms;
+                break;
+            }
+        }
+        Duration::from_millis(scaled.min(u128::from(u64::MAX)) as u64)
     }
 
-    /// Builds one pad-only cover frame (`real_len = 0`).
+    /// Builds one pad-only cover frame (`real_len = 0`), ensuring at least
+    /// `MIN_COVER_PAD_BYTES` (clamped to `scheme.max_pad()`) of padding.
     pub fn frame<R: Rng + ?Sized>(&self, rng: &mut R) -> Bytes {
-        frame_message(self.scheme, Bytes::new(), rng)
+        let min_pad = self
+            .scheme
+            .min_pad()
+            .max(MIN_COVER_PAD_BYTES.min(self.scheme.max_pad()));
+        let cover_scheme = PaddingScheme::new(min_pad, self.scheme.max_pad());
+        frame_message(cover_scheme, Bytes::new(), rng)
     }
 }
 
