@@ -185,11 +185,8 @@ async fn writer_emits_cover_frames_on_quiet_channel_when_enabled() {
 
     // Fixed 100 ms gap (min == max) makes the cadence deterministic under
     // paused virtual time.
-    let cover = Some(CoverParams {
-        scheme: PaddingScheme::new(8, 8),
-        jitter_min_ms: 100,
-        jitter_max_ms: 100,
-    });
+    let cover = CoverParams::new(PaddingScheme::new(8, 8), true, 100, 100)
+        .map(|c| c.with_limits(0, 0, 100));
 
     let task = tokio::spawn(run_ws_writer::<MockWs>(
         writer,
@@ -230,11 +227,8 @@ async fn writer_holds_cover_while_datagrams_flow_and_resumes_when_they_stop() {
     let (ctrl_tx, ctrl_rx) = mpsc::channel::<MockMsg>(8);
     let (data_tx, data_rx) = mpsc::channel::<MockMsg>(8);
     let activity = Arc::new(DatagramActivity::default());
-    let cover = Some(CoverParams {
-        scheme: PaddingScheme::new(8, 8),
-        jitter_min_ms: 100,
-        jitter_max_ms: 100,
-    });
+    let cover = CoverParams::new(PaddingScheme::new(8, 8), true, 100, 100)
+        .map(|c| c.with_limits(0, 0, 100));
 
     let task = tokio::spawn(run_ws_writer::<MockWs>(
         writer,
@@ -267,6 +261,46 @@ async fn writer_holds_cover_while_datagrams_flow_and_resumes_when_they_stop() {
         "cover must resume once the datagram downlink goes quiet (got {})",
         counters.send.load(Ordering::SeqCst),
     );
+
+    drop(ctrl_tx);
+    drop(data_tx);
+    let _ = task.await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn writer_stops_cover_after_max_frames_and_wakes_on_activity() {
+    let counters = Arc::new(Counters::default());
+    let writer = MockWriter(Arc::clone(&counters));
+    let (ctrl_tx, ctrl_rx) = mpsc::channel::<MockMsg>(8);
+    let (data_tx, data_rx) = mpsc::channel::<MockMsg>(8);
+    let cover = CoverParams::new(PaddingScheme::new(8, 8), true, 100, 100)
+        .map(|c| c.with_limits(0, 2, 100));
+
+    let task = tokio::spawn(run_ws_writer::<MockWs>(
+        writer,
+        ctrl_rx,
+        data_rx,
+        test_metrics(),
+        Transport::Tcp,
+        Protocol::Http1,
+        AppProtocol::Shadowsocks,
+        cover,
+        None,
+        None,
+    ));
+
+    // Advance well past 2 gaps: only 2 cover frames may be sent before sleeping.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(counters.send.load(Ordering::SeqCst), 2);
+
+    // Real data write wakes the cover timer for another 2-frame spell.
+    data_tx
+        .send(MockMsg::Binary(Bytes::from_static(b"hi")))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    // 2 initial cover + 1 real data + 2 new cover = 5
+    assert_eq!(counters.send.load(Ordering::SeqCst), 5);
 
     drop(ctrl_tx);
     drop(data_tx);

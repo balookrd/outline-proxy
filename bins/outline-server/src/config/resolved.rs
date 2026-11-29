@@ -256,6 +256,9 @@ pub struct PaddingConfig {
     pub cover: bool,
     pub cover_jitter_min_ms: u64,
     pub cover_jitter_max_ms: u64,
+    pub cover_window_secs: u64,
+    pub cover_max_frames: u32,
+    pub cover_backoff_percent: u32,
     /// Carrier paths padding applies to: the endpoints with `padded = true`
     /// (see `Config.endpoints`). A connection is padded only when its matched
     /// path is in this set, so third-party clients (Happ, Outline, xray,
@@ -288,6 +291,9 @@ impl Default for PaddingConfig {
             cover: false,
             cover_jitter_min_ms: 250,
             cover_jitter_max_ms: 1500,
+            cover_window_secs: outline_wire::padding_frames::DEFAULT_COVER_WINDOW_SECS,
+            cover_max_frames: outline_wire::padding_frames::DEFAULT_COVER_MAX_FRAMES,
+            cover_backoff_percent: outline_wire::padding_frames::DEFAULT_COVER_BACKOFF_PERCENT,
             padded_paths: Vec::new(),
             throttle_detect_enabled: false,
             throttle_ratio_percent: 200,
@@ -321,12 +327,19 @@ impl PaddingConfig {
             .cover_jitter_max_ms
             .unwrap_or(d.cover_jitter_max_ms)
             .max(cover_jitter_min_ms);
+        let cover_backoff_percent = section
+            .cover_backoff_percent
+            .unwrap_or(d.cover_backoff_percent)
+            .max(100);
         Self {
             min_bytes,
             max_bytes,
             cover: section.cover.unwrap_or(d.cover),
             cover_jitter_min_ms,
             cover_jitter_max_ms,
+            cover_window_secs: section.cover_window_secs.unwrap_or(d.cover_window_secs),
+            cover_max_frames: section.cover_max_frames.unwrap_or(d.cover_max_frames),
+            cover_backoff_percent,
             // Filled in by the loader from `Config.endpoints` right after this
             // call returns — `[padding]` itself carries no path list anymore.
             padded_paths: Vec::new(),

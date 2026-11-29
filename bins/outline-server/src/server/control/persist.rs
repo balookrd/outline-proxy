@@ -384,6 +384,12 @@ pub(super) struct PaddingConfigPatch {
     #[serde(default)]
     pub cover_jitter_max_ms: FieldPatch<u64>,
     #[serde(default)]
+    pub cover_window_secs: FieldPatch<u64>,
+    #[serde(default)]
+    pub cover_max_frames: FieldPatch<u32>,
+    #[serde(default)]
+    pub cover_backoff_percent: FieldPatch<u32>,
+    #[serde(default)]
     pub throttle_detect_enabled: FieldPatch<bool>,
     #[serde(default)]
     pub throttle_ratio_percent: FieldPatch<u32>,
@@ -689,6 +695,9 @@ fn patch_toml_config(original: &str, patch: &ServerConfigPatch) -> Result<String
         apply_bool(table, "cover", &p.cover);
         apply_int(table, "cover_jitter_min_ms", &p.cover_jitter_min_ms);
         apply_int(table, "cover_jitter_max_ms", &p.cover_jitter_max_ms);
+        apply_int(table, "cover_window_secs", &p.cover_window_secs);
+        apply_int(table, "cover_max_frames", &p.cover_max_frames);
+        apply_int(table, "cover_backoff_percent", &p.cover_backoff_percent);
         apply_bool(table, "throttle_detect_enabled", &p.throttle_detect_enabled);
         apply_int(table, "throttle_ratio_percent", &p.throttle_ratio_percent);
         apply_int(table, "throttle_window_secs", &p.throttle_window_secs);
