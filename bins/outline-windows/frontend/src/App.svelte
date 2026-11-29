@@ -427,11 +427,8 @@
 
   async function handleFooterClick() {
     if (isCheckingUpdate || isInstallingUpdate) return;
-    if (availableUpdate) {
-      showUpdateModal = true;
-      return;
-    }
     isCheckingUpdate = true;
+    updateError = null;
     updateStatus = 'проверка обновлений…';
     try {
       const res = await checkForUpdates();
@@ -440,6 +437,7 @@
         updateStatus = `доступно ${res.update.label}`;
         showUpdateModal = true;
       } else {
+        availableUpdate = null;
         updateStatus = 'актуальная версия';
         setTimeout(() => {
           if (!availableUpdate && !isCheckingUpdate && !isInstallingUpdate && updateStatus === 'актуальная версия') {
@@ -460,12 +458,29 @@
   }
 
   async function handleInstallUpdate() {
-    if (!availableUpdate) return;
-    isInstallingUpdate = true;
+    if (isInstallingUpdate) return;
     updateError = null;
+    let target = availableUpdate;
+    if (!target) {
+      try {
+        const res = await checkForUpdates();
+        if (res.status === 'available') {
+          availableUpdate = res.update;
+          target = res.update;
+        } else {
+          availableUpdate = null;
+          showUpdateModal = false;
+          return;
+        }
+      } catch (err: any) {
+        updateError = typeof err === 'string' ? err : err?.message || String(err);
+        return;
+      }
+    }
+    isInstallingUpdate = true;
     updateProgressPercent = 0;
     try {
-      await installUpdate(availableUpdate);
+      await installUpdate(target);
     } catch (err: any) {
       isInstallingUpdate = false;
       updateError = typeof err === 'string' ? err : err?.message || String(err);
@@ -915,6 +930,7 @@
     onClose={() => {
       if (!isInstallingUpdate) {
         showUpdateModal = false;
+        updateError = null;
       }
     }}
   />

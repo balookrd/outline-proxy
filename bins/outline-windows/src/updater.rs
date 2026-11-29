@@ -118,6 +118,8 @@ impl UpdateManager {
     pub fn finish_install_failed(&self) -> UpdateState {
         let mut lock = self.state.write().unwrap();
         lock.installing = false;
+        lock.available = None;
+        lock.status = None;
         lock.clone()
     }
 
@@ -127,10 +129,6 @@ impl UpdateManager {
         app: Option<&tauri::AppHandle>,
         state: &crate::AppState,
     ) -> Result<UpdateCheckResult, String> {
-        if !interactive && let Some(info) = self.state().available {
-            return Ok(UpdateCheckResult::Available(info));
-        }
-
         if !self.begin_check(interactive) {
             return Err("Update check is already in progress".to_string());
         }
@@ -165,7 +163,6 @@ impl UpdateManager {
             let initial = state.update_manager.state();
             if !initial.checking
                 && !initial.installing
-                && initial.available.is_none()
                 && let Err(e) = state.update_manager.run_check(false, Some(&app), &state).await
             {
                 tracing::warn!("Startup update check failed: {e}");
@@ -179,7 +176,7 @@ impl UpdateManager {
             loop {
                 ticker.tick().await;
                 let st = state.update_manager.state();
-                if st.checking || st.installing || st.available.is_some() {
+                if st.checking || st.installing {
                     continue;
                 }
                 if is_periodic_check_due(

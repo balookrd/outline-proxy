@@ -67,12 +67,27 @@ fn test_update_manager_check_transitions() {
 #[test]
 fn test_update_manager_install_lifecycle() {
     let mgr = UpdateManager::new();
+    let upd = sample_update();
+    assert!(mgr.begin_check(false));
+    let st = mgr.finish_check(&Ok(UpdateCheckResult::Available(upd.clone())), false);
+    assert_eq!(st.available.as_ref(), Some(&upd));
+
+    // A background refresh can replace a stale cached update with a newer one.
+    let mut newer = upd.clone();
+    newer.label = "nightly · 9999999".to_string();
+    assert!(mgr.begin_check(false));
+    let st = mgr.finish_check(&Ok(UpdateCheckResult::Available(newer.clone())), false);
+    assert_eq!(st.available.as_ref(), Some(&newer));
+
     assert!(mgr.begin_install());
     assert!(!mgr.begin_install());
     assert!(!mgr.begin_check(true));
     assert!(mgr.state().installing);
 
+    // Failed install clears cached available state so a stale asset cannot get stuck.
     let st = mgr.finish_install_failed();
     assert!(!st.installing);
+    assert_eq!(st.available, None);
+    assert_eq!(st.status, None);
     assert!(mgr.begin_check(false));
 }

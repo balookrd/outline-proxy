@@ -71,7 +71,7 @@ object UpdateCoordinator {
         scope.launch {
             delay(UpdateSchedule.STARTUP_DELAY_MS)
             val current = _state.value
-            if (current.checking || current.downloading || current.downloadedApk != null || current.available != null) {
+            if (current.checking || current.downloading || current.downloadedApk != null) {
                 return@launch
             }
             _state.update { it.copy(checking = true) }
@@ -83,6 +83,11 @@ object UpdateCoordinator {
                 is UpdateChecker.Result.Available -> {
                     store.recordCheck(now)
                     store.saveAvailable(result, buildId)
+                    if (UpdateSchedule.shouldNotify(result.label, store.lastNotifiedLabel()) &&
+                        UpdateNotification.show(appCtx, result)
+                    ) {
+                        store.markNotified(result.label)
+                    }
                     _state.update {
                         it.copy(
                             checking = false,
@@ -99,6 +104,7 @@ object UpdateCoordinator {
                         it.copy(
                             checking = false,
                             available = null,
+                            status = if (it.available != null) null else it.status,
                         )
                     }
                 }
@@ -111,7 +117,8 @@ object UpdateCoordinator {
 
     /**
      * Interactive check triggered from the Home footer or an update notification.
-     * Reuses a known available release without re-querying GitHub.
+     * Always queries GitHub so rolling nightly tags and changelogs are fresh
+     * before showing the download dialog.
      */
     fun checkManually(
         context: Context,
@@ -120,11 +127,7 @@ object UpdateCoordinator {
         val appCtx = context.applicationContext
         val current = _state.value
         if (current.checking || current.downloading) return
-        current.available?.let { known ->
-            UpdateNotification.cancel(appCtx)
-            onAvailable(known)
-            return
-        }
+        UpdateNotification.cancel(appCtx)
 
         _state.update {
             it.copy(
@@ -207,9 +210,11 @@ object UpdateCoordinator {
                     }
                 }
                 is UpdateChecker.Download.Failed -> {
+                    UpdateStore(appCtx).clearAvailable()
                     _state.update {
                         it.copy(
                             downloading = false,
+                            available = null,
                             status = appCtx.getString(R.string.upd_download_failed, outcome.reason),
                         )
                     }
