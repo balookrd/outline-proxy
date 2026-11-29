@@ -116,6 +116,7 @@ fn cover_requires_enabled_scheme() {
         cover: true,
         cover_jitter_min_ms: 250,
         cover_jitter_max_ms: 1500,
+        ..CarrierPadding::disabled()
     };
     assert!(!p.cover_enabled());
 

@@ -408,6 +408,7 @@ async fn try_read_packet_skips_padding_cover_frames_and_returns_none_when_empty(
         cover: false,
         cover_jitter_min_ms: 0,
         cover_jitter_max_ms: 0,
+        ..CarrierPadding::disabled()
     };
 
     let channel = Arc::new(MockChannel::waiting());

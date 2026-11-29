@@ -82,6 +82,9 @@ pub struct PaddingConfig {
     pub cover: bool,
     pub cover_jitter_min_ms: u64,
     pub cover_jitter_max_ms: u64,
+    pub cover_window_secs: u64,
+    pub cover_max_frames: u32,
+    pub cover_backoff_percent: u32,
     /// React to a server-initiated downstream-throttle signal by penalising the
     /// current uplink and migrating away. Default `false`. Independent of
     /// `enabled`, but a signal only ever arrives on a carrier that has padding
@@ -99,6 +102,9 @@ impl Default for PaddingConfig {
             cover: false,
             cover_jitter_min_ms: 250,
             cover_jitter_max_ms: 1500,
+            cover_window_secs: outline_wire::padding_frames::DEFAULT_COVER_WINDOW_SECS,
+            cover_max_frames: outline_wire::padding_frames::DEFAULT_COVER_MAX_FRAMES,
+            cover_backoff_percent: outline_wire::padding_frames::DEFAULT_COVER_BACKOFF_PERCENT,
             react_to_throttle: false,
         }
     }

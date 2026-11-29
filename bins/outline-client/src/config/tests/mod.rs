@@ -2530,3 +2530,52 @@ async fn load_config_rejects_out_of_range_dscp_values() {
         );
     }
 }
+
+#[tokio::test]
+async fn load_config_applies_padding_cover_bounds_defaults_and_overrides() {
+    let tmp = TempDir::new().unwrap();
+    let default_args = super::Args::parse_from(["test"]);
+
+    let default_path = tmp.path().join("default.toml");
+    std::fs::write(
+        &default_path,
+        r#"
+        tcp_ws_url = "wss://example.com/secret/tcp"
+        method = "chacha20-ietf-poly1305"
+        password = "Secret0"
+
+        [socks5]
+        listen = "127.0.0.1:1080"
+        "#,
+    )
+    .unwrap();
+    let cfg = load_config(&default_path, &default_args).await.unwrap();
+    assert_eq!(cfg.padding.cover_window_secs, 10);
+    assert_eq!(cfg.padding.cover_max_frames, 4);
+    assert_eq!(cfg.padding.cover_backoff_percent, 150);
+
+    let custom_path = tmp.path().join("custom.toml");
+    std::fs::write(
+        &custom_path,
+        r#"
+        tcp_ws_url = "wss://example.com/secret/tcp"
+        method = "chacha20-ietf-poly1305"
+        password = "Secret0"
+
+        [socks5]
+        listen = "127.0.0.1:1080"
+
+        [padding]
+        enabled = true
+        cover = true
+        cover_window_secs = 25
+        cover_max_frames = 8
+        cover_backoff_percent = 50
+        "#,
+    )
+    .unwrap();
+    let cfg = load_config(&custom_path, &default_args).await.unwrap();
+    assert_eq!(cfg.padding.cover_window_secs, 25);
+    assert_eq!(cfg.padding.cover_max_frames, 8);
+    assert_eq!(cfg.padding.cover_backoff_percent, 100);
+}

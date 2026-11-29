@@ -281,6 +281,7 @@ async fn lead_in_cover_rides_with_the_held_header_on_about_half_of_sessions() {
             cover: false,
             cover_jitter_min_ms: 0,
             cover_jitter_max_ms: 0,
+            ..crate::carrier_padding::CarrierPadding::disabled()
         },
         false,
     );

@@ -144,6 +144,12 @@ pub(super) struct PaddingSection {
     /// Defaults 250 / 1500.
     pub(super) cover_jitter_min_ms: Option<u64>,
     pub(super) cover_jitter_max_ms: Option<u64>,
+    /// Active cover window after the last real write (seconds). `0` = unlimited. Default 10.
+    pub(super) cover_window_secs: Option<u64>,
+    /// Maximum cover frames emitted per idle spell. `0` = unlimited. Default 4.
+    pub(super) cover_max_frames: Option<u32>,
+    /// Per-frame interval backoff in percent (`150` = 1.5x per step; `100` = flat). Default 150.
+    pub(super) cover_backoff_percent: Option<u32>,
     /// React to a server downstream-throttle signal by penalising the current
     /// uplink and migrating away. Default `false`.
     pub(super) react_to_throttle: Option<bool>,
