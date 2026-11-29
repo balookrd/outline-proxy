@@ -47,13 +47,10 @@ public final class UpdateController {
         }
     }
 
-    /// Footer / menu click: show a known update, otherwise ask GitHub.
+    /// Footer / menu click: always ask GitHub so rolling nightly assets and
+    /// release notes are fresh before showing the dialog.
     public func checkInteractively() {
         if busy { return }
-        if let update = available {
-            presentDialog(for: update)
-            return
-        }
         busy = true
         status = "проверка обновлений…"
         Task {
@@ -67,6 +64,7 @@ public final class UpdateController {
                 presentDialog(for: update)
             case .upToDate:
                 markChecked()
+                available = nil
                 status = "актуальная версия"
             case .failed(let reason):
                 status = "не удалось проверить: \(reason)"
@@ -77,7 +75,7 @@ public final class UpdateController {
     /// Quiet startup / weekly check: an available build only shows up in the footer
     /// and the menu — nothing is downloaded until the user asks.
     private func checkInBackground(force: Bool) {
-        if busy || available != nil { return }
+        if busy { return }
         let last = UserDefaults.standard.double(forKey: Self.lastCheckKey)
         guard UpdateSchedule.isDue(lastCheck: last, now: Date().timeIntervalSince1970, force: force) else {
             return
@@ -93,6 +91,10 @@ public final class UpdateController {
                 status = "доступно \(update.label) — нажмите"
             case .upToDate:
                 markChecked()
+                if available != nil {
+                    available = nil
+                    status = nil
+                }
             case .failed:
                 // Silent: the next hourly tick retries.
                 break
@@ -147,6 +149,7 @@ public final class UpdateController {
                 }
             } catch {
                 busy = false
+                available = nil
                 status = "ошибка загрузки: \(error.localizedDescription)"
                 return
             }

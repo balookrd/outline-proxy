@@ -265,13 +265,7 @@ fn handle_tray_menu_event(app: &AppHandle, state: &Arc<AppState>, event_id: &str
         },
         "check_updates" => {
             let current = state.update_manager.state();
-            if current.available.is_some() {
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                    let _ = app.emit("navigate", "update");
-                }
-            } else if !current.checking && !current.installing {
+            if !current.checking && !current.installing {
                 let app_clone = app.clone();
                 let state_clone = state.clone();
                 tauri::async_runtime::spawn(async move {
