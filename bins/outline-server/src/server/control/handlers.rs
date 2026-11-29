@@ -351,6 +351,9 @@ pub(super) struct PaddingConfigView {
     pub cover: Option<bool>,
     pub cover_jitter_min_ms: Option<u64>,
     pub cover_jitter_max_ms: Option<u64>,
+    pub cover_window_secs: Option<u64>,
+    pub cover_max_frames: Option<u32>,
+    pub cover_backoff_percent: Option<u32>,
     pub throttle_detect_enabled: Option<bool>,
     pub throttle_ratio_percent: Option<u32>,
     pub throttle_window_secs: Option<u64>,
@@ -672,6 +675,9 @@ pub(super) async fn get_config(State(state): State<ControlState>) -> axum::respo
             cover: df.cover,
             cover_jitter_min_ms: df.cover_jitter_min_ms,
             cover_jitter_max_ms: df.cover_jitter_max_ms,
+            cover_window_secs: df.cover_window_secs,
+            cover_max_frames: df.cover_max_frames,
+            cover_backoff_percent: df.cover_backoff_percent,
             throttle_detect_enabled: df.throttle_detect_enabled,
             throttle_ratio_percent: df.throttle_ratio_percent,
             throttle_window_secs: df.throttle_window_secs,
@@ -686,6 +692,9 @@ pub(super) async fn get_config(State(state): State<ControlState>) -> axum::respo
             cover: Some(state.config.padding.cover),
             cover_jitter_min_ms: Some(state.config.padding.cover_jitter_min_ms),
             cover_jitter_max_ms: Some(state.config.padding.cover_jitter_max_ms),
+            cover_window_secs: Some(state.config.padding.cover_window_secs),
+            cover_max_frames: Some(state.config.padding.cover_max_frames),
+            cover_backoff_percent: Some(state.config.padding.cover_backoff_percent),
             throttle_detect_enabled: Some(state.config.padding.throttle_detect_enabled),
             throttle_ratio_percent: Some(state.config.padding.throttle_ratio_percent),
             throttle_window_secs: Some(state.config.padding.throttle_window_secs),
@@ -911,6 +920,14 @@ pub(super) async fn patch_config(
             return error_response(
                 StatusCode::BAD_REQUEST,
                 "padding cover_jitter_min_ms cannot exceed cover_jitter_max_ms",
+            );
+        }
+        if let FieldPatch::Set(Some(backoff)) = &pad.cover_backoff_percent
+            && *backoff < 100
+        {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "padding cover_backoff_percent must be at least 100",
             );
         }
     }

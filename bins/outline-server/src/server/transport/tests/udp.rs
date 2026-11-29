@@ -1336,11 +1336,7 @@ async fn padded_datagram_ingest_and_reply_round_trip() -> Result<()> {
         })),
     ));
 
-    let cover = CoverParams {
-        scheme,
-        jitter_min_ms: 100,
-        jitter_max_ms: 100,
-    };
+    let cover = CoverParams::new(scheme, true, 100, 100).unwrap();
     pair.client
         .send_datagram(encode_datagram(quarter_id, &cover.frame(&mut rand::rng())))?;
     let packet = client_datagram(&user, upstream_addr, b"query")?;

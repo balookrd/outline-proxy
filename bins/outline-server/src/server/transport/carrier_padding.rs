@@ -70,6 +70,7 @@ pub(in crate::server) fn cover_for_path(path: &str) -> Option<CoverParams> {
         p.cover_jitter_min_ms,
         p.cover_jitter_max_ms,
     )
+    .map(|c| c.with_limits(p.cover_window_secs, p.cover_max_frames, p.cover_backoff_percent))
 }
 
 /// Resolves downstream-throttle detection parameters for `path`: `Some` only

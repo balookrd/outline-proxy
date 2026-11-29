@@ -2724,6 +2724,9 @@ pub(in crate::server::tests) fn enable_combined_padding_globals() {
         cover: false,
         cover_jitter_min_ms: 0,
         cover_jitter_max_ms: 0,
+        cover_window_secs: 0,
+        cover_max_frames: 0,
+        cover_backoff_percent: 100,
         padded_paths: vec![
             COMBINED_PADDED_PATH.to_string(),
             SS_TCP_PADDED_PATH.to_string(),
@@ -2742,6 +2745,9 @@ pub(in crate::server::tests) fn enable_combined_padding_globals() {
             cover: false,
             cover_jitter_min_ms: 0,
             cover_jitter_max_ms: 0,
+            cover_window_secs: 0,
+            cover_max_frames: 0,
+            cover_backoff_percent: 100,
         },
         // Default off: only the padded dial (wrapped in the per-uplink override
         // scope) pads; every other dial in the binary stays on the plain wire.
@@ -4724,6 +4730,9 @@ async fn cluster_edge_throttle_hint_injects_octl_to_client() -> Result<()> {
         cover: false,
         cover_jitter_min_ms: 0,
         cover_jitter_max_ms: 0,
+        cover_window_secs: 0,
+        cover_max_frames: 0,
+        cover_backoff_percent: 100,
         padded_paths: vec![PATH.to_string()],
         throttle_detect_enabled: true,
         throttle_ratio_percent: 200,

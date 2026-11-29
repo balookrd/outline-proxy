@@ -83,19 +83,21 @@ pub(super) async fn run_ws_writer<T: WsSocket>(
                                 &mut writer, m, &metrics, transport_kind, protocol, app_protocol,
                                 monitor.as_ref(),
                             ).await?;
-                            cover_timer.rearm();
+                            cover_timer.on_activity();
                         },
                         None => break,
                     },
                     _ = flush_tick.tick() => T::flush(&mut writer).await?,
-                    _ = cover_timer.wait(), if cover_timer.is_enabled() => {
-                        if !datagrams_since(&datagram_activity, &mut datagrams_seen) {
+                    _ = cover_timer.wait(), if cover_timer.is_active() => {
+                        if datagrams_since(&datagram_activity, &mut datagrams_seen) {
+                            cover_timer.on_activity();
+                        } else {
                             send_cover::<T>(
                                 &mut writer, &metrics, transport_kind, protocol, app_protocol,
                                 &cover_timer,
                             ).await?;
+                            cover_timer.on_cover_sent();
                         }
-                        cover_timer.rearm();
                     },
                     _ = throttle_signalled(&monitor), if monitor.is_some() => {
                         send_control_frame::<T>(&mut writer).await?;
@@ -110,19 +112,21 @@ pub(super) async fn run_ws_writer<T: WsSocket>(
                                 &mut writer, m, &metrics, transport_kind, protocol, app_protocol,
                                 monitor.as_ref(),
                             ).await?;
-                            cover_timer.rearm();
+                            cover_timer.on_activity();
                         },
                         None => break,
                     },
                     _ = flush_tick.tick() => T::flush(&mut writer).await?,
-                    _ = cover_timer.wait(), if cover_timer.is_enabled() => {
-                        if !datagrams_since(&datagram_activity, &mut datagrams_seen) {
+                    _ = cover_timer.wait(), if cover_timer.is_active() => {
+                        if datagrams_since(&datagram_activity, &mut datagrams_seen) {
+                            cover_timer.on_activity();
+                        } else {
                             send_cover::<T>(
                                 &mut writer, &metrics, transport_kind, protocol, app_protocol,
                                 &cover_timer,
                             ).await?;
+                            cover_timer.on_cover_sent();
                         }
-                        cover_timer.rearm();
                     },
                     _ = throttle_signalled(&monitor), if monitor.is_some() => {
                         send_control_frame::<T>(&mut writer).await?;

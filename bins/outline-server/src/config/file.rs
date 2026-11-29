@@ -394,6 +394,12 @@ pub(crate) struct PaddingSection {
     /// `[cover_jitter_min_ms, cover_jitter_max_ms]`. Defaults 250 / 1500.
     pub cover_jitter_min_ms: Option<u64>,
     pub cover_jitter_max_ms: Option<u64>,
+    /// Active cover window after the last real write (seconds). `0` = unlimited. Default 10.
+    pub cover_window_secs: Option<u64>,
+    /// Maximum cover frames emitted per idle spell. `0` = unlimited. Default 4.
+    pub cover_max_frames: Option<u32>,
+    /// Per-frame interval backoff in percent (`150` = 1.5x per step; `100` = flat). Default 150.
+    pub cover_backoff_percent: Option<u32>,
     /// Detect downstream throttling on a padded VLESS-over-WS carrier and nudge
     /// the client (via a control cover frame) to switch uplinks. Default
     /// `false`. Only padded paths can ever signal (the notice rides a cover
