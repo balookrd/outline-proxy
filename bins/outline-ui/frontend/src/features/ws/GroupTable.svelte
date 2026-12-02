@@ -34,6 +34,9 @@
     groupFingerprintChip,
     uplinkFingerprintChip,
     rttTooltip,
+    lossTooltip,
+    primarySwitchLatencyMs,
+    switchLatencyTooltip,
     type RowTone,
     type ActivateButtonState,
     type SoftButtonState,
@@ -190,6 +193,7 @@
       <div>TCP wire chain</div>
       <div>UDP wire chain</div>
       <div>RTT</div>
+      <div title="Latency used for failover and uplink ranking (after loss inflation and decay)">Rank</div>
       <div>Loss · Wt</div>
       <div>Action</div>
     </div>
@@ -198,8 +202,11 @@
       {@const tcp = legWireChain(uplink, 'tcp')}
       {@const udp = legWireChain(uplink, 'udp')}
       {@const ratio = primaryLossRatio(uplink)}
+      {@const lossTip = lossTooltip(uplink)}
       {@const rtt = primaryRttMs(uplink)}
       {@const rttTip = rttTooltip(uplink)}
+      {@const switchLat = primarySwitchLatencyMs(uplink)}
+      {@const switchLatTip = switchLatencyTooltip(uplink)}
       {@const fp = fpHomogeneous ? null : uplinkFingerprintChip(uplink)}
       <div class="uprow">
         <!-- Quick visual echo of the Status column: reuses the same
@@ -220,7 +227,8 @@
         <div title={uplink.active_tcp_reason ?? undefined}><WireChain links={tcp.links} activeIdx={tcp.activeIdx} /></div>
         <div title={uplink.active_udp_reason ?? undefined}><WireChain links={udp.links} activeIdx={udp.activeIdx} /></div>
         <div class="metric" title={rttTip || undefined}>{formatRtt(rtt)}</div>
-        <div>
+        <div class="metric" title={switchLatTip || undefined}>{formatRtt(switchLat)}</div>
+        <div title={lossTip || undefined}>
           {#if ratio == null}
             <span class="muted mono">—</span>
           {:else}

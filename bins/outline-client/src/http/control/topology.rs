@@ -128,6 +128,13 @@ struct ControlUplinkTopology {
     weight: f64,
     tcp_score_ms: Option<u128>,
     udp_score_ms: Option<u128>,
+    /// Loss-inflated and decay-blended base latency used by latency-driven
+    /// failover (`latency_failover_delta` / `latency_failover_ratio`) and as
+    /// the input to `*_score_ms`. Omitted when absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tcp_inflated_latency_ms: Option<u128>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    udp_inflated_latency_ms: Option<u128>,
     /// Smoothed per-transport probe RTT (EWMA over `rtt_ewma_alpha`).
     /// Independent of `selection_score`, which in `routing_scope = "global"`
     /// is one combined value per uplink and is therefore equal across
@@ -177,6 +184,11 @@ struct ControlUplinkTopology {
     /// the row out of "Healthy" when the *active* leg is above threshold.
     tcp_carrier_loss_ratio: Option<f64>,
     udp_carrier_loss_ratio: Option<f64>,
+    /// Cumulative packets behind `*_carrier_loss_ratio`, omitted when absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tcp_carrier_loss_packets: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    udp_carrier_loss_packets: Option<u64>,
     last_error: Option<String>,
     /// `notAfter` of the soonest-expiring TLS certificate among this uplink's
     /// endpoints (Unix milliseconds), or `None` until the first cert check
@@ -391,6 +403,8 @@ fn build_uplink_topology(
         weight: uplink.weight,
         tcp_score_ms: uplink.tcp_score_ms,
         udp_score_ms: uplink.udp_score_ms,
+        tcp_inflated_latency_ms: uplink.tcp_inflated_latency_ms,
+        udp_inflated_latency_ms: uplink.udp_inflated_latency_ms,
         tcp_rtt_ewma_ms: uplink.tcp_rtt_ewma_ms,
         udp_rtt_ewma_ms: uplink.udp_rtt_ewma_ms,
         tcp_active_wire_rtt_ewma_ms: uplink.tcp_active_wire_rtt_ewma_ms,
@@ -402,6 +416,8 @@ fn build_uplink_topology(
         udp_health_effective: uplink.udp_health_effective,
         tcp_carrier_loss_ratio: uplink.tcp_carrier_loss_ratio,
         udp_carrier_loss_ratio: uplink.udp_carrier_loss_ratio,
+        tcp_carrier_loss_packets: uplink.tcp_carrier_loss_packets,
+        udp_carrier_loss_packets: uplink.udp_carrier_loss_packets,
         udp_healthy: uplink.udp_healthy,
         last_error: uplink.last_error.clone(),
         cert_not_after_unix_ms: uplink.cert_not_after_unix_ms,

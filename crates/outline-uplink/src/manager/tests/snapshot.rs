@@ -422,3 +422,66 @@ async fn snapshot_clears_mode_cap_once_the_downgrade_window_expires() {
         "an expired window must stop publishing a cap",
     );
 }
+
+/// Carrier loss ratios and observed-packet counts published in the snapshot
+/// (Prometheus gauges and `/control/topology`) must obey the same
+/// `loss_max_staleness` freshness bound that `update_loss_elevated_since` and
+/// failover candidate filtering already use. Without this gate, a standby
+/// uplink whose warm carrier sends light keepalives below
+/// `loss_sample_min_packets` keeps its pre-failover loss ratio frozen in the
+/// UI indefinitely.
+#[tokio::test(start_paused = true)]
+async fn snapshot_clears_carrier_loss_once_staleness_expires() {
+    let manager = manager(false);
+    let now = tokio::time::Instant::now();
+    manager.inner.with_status_mut(0, |status| {
+        assert!(status.tcp.record_wire_loss_window(0, 500, 100, 50, 1.0));
+        status.tcp.loss_last_qualifying_at = Some((0, now));
+        assert!(status.udp.record_wire_loss_window(0, 300, 100, 50, 1.0));
+        status.udp.loss_last_qualifying_at = Some((0, now));
+    });
+
+    let snap = manager.snapshot().await;
+    assert_eq!(
+        snap.uplinks[0].tcp_carrier_loss_ratio,
+        Some(0.2),
+        "a fresh qualifying window must publish TCP carrier loss ratio",
+    );
+    assert_eq!(
+        snap.uplinks[0].tcp_carrier_loss_packets,
+        Some(500),
+        "a fresh qualifying window must publish TCP observed packets",
+    );
+    assert!(
+        snap.uplinks[0]
+            .udp_carrier_loss_ratio
+            .is_some_and(|r| (r - 1.0 / 3.0).abs() < 1e-9),
+        "a fresh qualifying window must publish UDP carrier loss ratio",
+    );
+    assert_eq!(
+        snap.uplinks[0].udp_carrier_loss_packets,
+        Some(300),
+        "a fresh qualifying window must publish UDP observed packets",
+    );
+
+    // Past `loss_max_staleness()` (3 × 30 s = 90 s): both ratio and packets
+    // must clear so stale standby readings disappear from metrics and UI.
+    tokio::time::advance(Duration::from_secs(91)).await;
+    let snap = manager.snapshot().await;
+    assert_eq!(
+        snap.uplinks[0].tcp_carrier_loss_ratio, None,
+        "stale TCP carrier loss ratio must not be published",
+    );
+    assert_eq!(
+        snap.uplinks[0].tcp_carrier_loss_packets, None,
+        "stale TCP carrier loss packets must not be published",
+    );
+    assert_eq!(
+        snap.uplinks[0].udp_carrier_loss_ratio, None,
+        "stale UDP carrier loss ratio must not be published",
+    );
+    assert_eq!(
+        snap.uplinks[0].udp_carrier_loss_packets, None,
+        "stale UDP carrier loss packets must not be published",
+    );
+}

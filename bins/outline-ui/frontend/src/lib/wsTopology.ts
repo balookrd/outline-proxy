@@ -11,6 +11,7 @@
 // components) so the extraction/threshold logic — the intricate part of this
 // task — is unit-testable without a running backend; see wsTopology.test.ts.
 import type { Uplink, Group, WireChainEntry } from './types';
+import { formatLossPct } from './format';
 
 type Leg = 'tcp' | 'udp';
 
@@ -473,5 +474,49 @@ export function rttTooltip(u: Uplink): string {
   const parts: string[] = [];
   if (tcpRtt != null) parts.push(`tcp: ${tcpRtt}ms${rttAgeSuffix(u.tcp_active_wire_rtt_age_ms)}`);
   if (udpRtt != null) parts.push(`udp: ${udpRtt}ms${rttAgeSuffix(u.udp_active_wire_rtt_age_ms)}`);
+  return parts.join(' · ');
+}
+
+function formatPacketCount(packets: number | null | undefined): string {
+  if (typeof packets !== 'number' || !Number.isFinite(packets)) return '';
+  if (packets >= 1_000_000) return ` (${(packets / 1_000_000).toFixed(1)}M pkts)`;
+  if (packets >= 1_000) return ` (${(packets / 1_000).toFixed(1)}k pkts)`;
+  return ` (${Math.round(packets)} pkts)`;
+}
+
+// Per-leg carrier-loss breakdown tooltip for the collapsed "Loss · Wt" column:
+// mirrors rttTooltip() by rendering `<leg>: <pct>[ (<pkts>)]` for each measured
+// leg joined with " · ". Empty string when neither leg has a reading.
+export function lossTooltip(u: Uplink): string {
+  const tcpLoss = legLossRatio(u, 'tcp');
+  const udpLoss = legLossRatio(u, 'udp');
+  const parts: string[] = [];
+  if (tcpLoss != null) parts.push(`tcp: ${formatLossPct(tcpLoss * 100)}${formatPacketCount(u.tcp_carrier_loss_packets)}`);
+  if (udpLoss != null) parts.push(`udp: ${formatLossPct(udpLoss * 100)}${formatPacketCount(u.udp_carrier_loss_packets)}`);
+  return parts.join(' · ');
+}
+
+// Primary latency (ms) driving failover and uplink ranking: prefers the
+// loss-inflated/decay-blended base latency (`*_inflated_latency_ms`, TCP first)
+// and falls back to `*_score_ms` for older backends that do not expose it yet.
+export function primarySwitchLatencyMs(u: Uplink): number | null {
+  return u.tcp_inflated_latency_ms ?? u.udp_inflated_latency_ms ?? u.tcp_score_ms ?? u.udp_score_ms ?? null;
+}
+
+// Breakdown tooltip for the Rank/Switch latency column: inflated per-leg
+// latencies plus the selection score (collapsed when TCP and UDP share one
+// global score, split when they diverge).
+export function switchLatencyTooltip(u: Uplink): string {
+  const parts: string[] = [];
+  if (u.tcp_inflated_latency_ms != null) parts.push(`tcp: ${u.tcp_inflated_latency_ms}ms`);
+  if (u.udp_inflated_latency_ms != null) parts.push(`udp: ${u.udp_inflated_latency_ms}ms`);
+  const tcpScore = u.tcp_score_ms;
+  const udpScore = u.udp_score_ms;
+  if (tcpScore != null && udpScore != null && tcpScore === udpScore) {
+    parts.push(`score: ${tcpScore}ms`);
+  } else {
+    if (tcpScore != null) parts.push(`score tcp: ${tcpScore}ms`);
+    if (udpScore != null) parts.push(`score udp: ${udpScore}ms`);
+  }
   return parts.join(' · ');
 }

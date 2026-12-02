@@ -327,13 +327,26 @@ impl UplinkManager {
             let loss_failover_armed = self.inner.load_balancing.loss_failover_ratio > 0.0;
             let latency_failover_armed = self.inner.load_balancing.latency_failover_armed();
             let rtt_halflife = self.inner.load_balancing.rtt_ewma_halflife;
-            // Carrier loss for the wire new sessions currently land on.
+            // Carrier loss for the wire new sessions currently land on, gated
+            // on the same `loss_max_staleness` freshness bound that
+            // `update_loss_elevated_since` and failover candidate filtering
+            // use: a standby wire whose carrier keeps ticking below
+            // `loss_sample_min_packets` (e.g. warm-pool keepalives) never
+            // triggers `emptied_wires`, so without this gate its pre-failover
+            // ratio would stay frozen in metrics and the UI indefinitely.
             // `observed_packets` is only meaningful once a window has
             // qualified — gate it on `ratio` so an unmeasured uplink
             // publishes neither, rather than a packets count with no ratio
             // to explain it.
-            let tcp_loss = status.tcp.active_wire_loss();
-            let udp_loss = status.udp.active_wire_loss();
+            let max_loss_staleness = self.inner.load_balancing.loss_max_staleness();
+            let tcp_loss = status
+                .tcp
+                .loss_is_fresh(max_loss_staleness, now)
+                .then(|| status.tcp.active_wire_loss());
+            let udp_loss = status
+                .udp
+                .loss_is_fresh(max_loss_staleness, now)
+                .then(|| status.udp.active_wire_loss());
             // XHTTP submode visibility: configured shape comes from the
             // `?mode=` query on the dial URL; the per-host stream-one
             // block lives in the transport-crate cache. We expose both
@@ -421,10 +434,12 @@ impl UplinkManager {
                 udp_effective_latency_ms: duration_to_millis_option(udp_effective_latency),
                 tcp_score_ms: duration_to_millis_option(tcp_score),
                 udp_score_ms: duration_to_millis_option(udp_score),
-                tcp_carrier_loss_ratio: tcp_loss.ratio(),
-                udp_carrier_loss_ratio: udp_loss.ratio(),
-                tcp_carrier_loss_packets: tcp_loss.ratio().map(|_| tcp_loss.observed_packets()),
-                udp_carrier_loss_packets: udp_loss.ratio().map(|_| udp_loss.observed_packets()),
+                tcp_carrier_loss_ratio: tcp_loss.and_then(|l| l.ratio()),
+                udp_carrier_loss_ratio: udp_loss.and_then(|l| l.ratio()),
+                tcp_carrier_loss_packets: tcp_loss
+                    .and_then(|l| l.ratio().map(|_| l.observed_packets())),
+                udp_carrier_loss_packets: udp_loss
+                    .and_then(|l| l.ratio().map(|_| l.observed_packets())),
                 tcp_loss_elevated_ms: loss_elevated_ms(
                     status.tcp.loss_elevated_since,
                     loss_failover_armed,
