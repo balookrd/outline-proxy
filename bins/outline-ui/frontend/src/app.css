@@ -64,7 +64,7 @@
   --font-mono: 'Fira Code', ui-monospace, 'SF Mono', Menlo, monospace;
   --shadow: 0 1px 0 rgba(255,255,255,.03) inset, 0 8px 24px -12px rgba(0,0,0,.6);
   /* single source of truth for the topology grid so header and rows stay locked */
-  --topo-cols: minmax(104px,.72fr) 88px 104px minmax(210px,2.1fr) minmax(210px,2.1fr) 66px 104px 120px;
+  --topo-cols: minmax(104px,.72fr) 88px 104px minmax(195px,2fr) minmax(195px,2fr) 66px 66px 104px 120px;
 }
 
 /* No explicit data-theme yet (first paint / never toggled) — follow the OS. */
@@ -522,8 +522,8 @@ tbody tr:hover { background: color-mix(in srgb, var(--surface-3) 30%, transparen
 .uprow .chip, .uprow .wchip-full { height: 22px; padding-top: 0; padding-bottom: 0; }
 .uprow .wchip-full { display: inline-flex; align-items: center; }
 /* right-align the numeric + action columns in both header and rows */
-.uprow > div:nth-child(6), .uprow > div:nth-child(7),
-.colhead-row > div:nth-child(6), .colhead-row > div:nth-child(7), .colhead-row > div:nth-child(8) { text-align: right; }
+.uprow > div:nth-child(6), .uprow > div:nth-child(7), .uprow > div:nth-child(8),
+.colhead-row > div:nth-child(6), .colhead-row > div:nth-child(7), .colhead-row > div:nth-child(8), .colhead-row > div:nth-child(9) { text-align: right; }
 .colhead-row { display: grid; grid-template-columns: var(--topo-cols); gap: var(--sp-3);
   padding: 7px var(--sp-4); font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em; color: var(--fg-dim); border-bottom: 1px solid var(--border-soft); }
 .actioncell { display: flex; gap: 4px; justify-content: flex-end; }

@@ -459,6 +459,13 @@ export interface Uplink {
   udp_health_effective: boolean | null;
   tcp_rtt_ewma_ms: number | null;
   udp_rtt_ewma_ms: number | null;
+  // Selection score (ms) used for uplink ranking — includes penalties/weight.
+  tcp_score_ms?: number | null;
+  udp_score_ms?: number | null;
+  // Loss-inflated / decay-blended base latency (ms) used by latency-driven
+  // failover and as the input to *_score_ms. skip_serializing_if Option::is_none.
+  tcp_inflated_latency_ms?: number | null;
+  udp_inflated_latency_ms?: number | null;
   // skip_serializing_if Option::is_none — absent, not null, until a wire flip
   // has produced its own measurement.
   tcp_active_wire_rtt_ewma_ms?: number | null;
@@ -471,6 +478,10 @@ export interface Uplink {
   udp_active_wire_rtt_age_ms?: number | null;
   tcp_carrier_loss_ratio: number | null;
   udp_carrier_loss_ratio: number | null;
+  // Cumulative packets observed behind *_carrier_loss_ratio — skip_serializing_if
+  // Option::is_none (and absent on older backends). Drives lossTooltip() in wsTopology.ts.
+  tcp_carrier_loss_packets?: number | null;
+  udp_carrier_loss_packets?: number | null;
   last_error: string | null;
   active_global: boolean;
   active_global_reason: string | null;

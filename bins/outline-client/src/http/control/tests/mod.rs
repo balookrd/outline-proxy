@@ -189,14 +189,14 @@ fn snapshot_fixture() -> Vec<UplinkManagerSnapshot> {
                 udp_active_wire_rtt_age_ms: None,
                 tcp_carrier_loss_ratio: Some(0.44),
                 udp_carrier_loss_ratio: Some(0.006),
-                tcp_carrier_loss_packets: None,
-                udp_carrier_loss_packets: None,
+                tcp_carrier_loss_packets: Some(12_345),
+                udp_carrier_loss_packets: Some(678),
                 tcp_loss_elevated_ms: None,
                 udp_loss_elevated_ms: None,
                 tcp_latency_elevated_ms: None,
                 udp_latency_elevated_ms: None,
-                tcp_inflated_latency_ms: None,
-                udp_inflated_latency_ms: None,
+                tcp_inflated_latency_ms: Some(151),
+                udp_inflated_latency_ms: Some(143),
                 tcp_penalty_ms: None,
                 udp_penalty_ms: None,
                 tcp_effective_latency_ms: None,
@@ -430,11 +430,17 @@ fn topology_serialization_shape_has_active_flags() {
     // renders green. The active TCP leg here is losing 44%.
     assert_eq!(u1["tcp_carrier_loss_ratio"], 0.44);
     assert_eq!(u1["udp_carrier_loss_ratio"], 0.006);
+    assert_eq!(u1["tcp_carrier_loss_packets"], 12_345);
+    assert_eq!(u1["udp_carrier_loss_packets"], 678);
+    assert_eq!(u1["tcp_inflated_latency_ms"], 151);
+    assert_eq!(u1["udp_inflated_latency_ms"], 143);
     let u0 = &json["instance"]["groups"][0]["uplinks"][0];
     assert_eq!(u0["configured_fallbacks"], serde_json::json!([]));
     assert_eq!(u0["tcp_active_wire"], 0);
     // A leg with no verdict yet stays absent rather than reading as 0% loss.
     assert!(u0["tcp_carrier_loss_ratio"].is_null());
+    assert!(u0.get("tcp_carrier_loss_packets").is_none());
+    assert!(u0.get("tcp_inflated_latency_ms").is_none());
 }
 
 #[test]

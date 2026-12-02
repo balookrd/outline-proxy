@@ -29,6 +29,9 @@ import {
   groupFingerprintChip,
   rttAgeSuffix,
   rttTooltip,
+  lossTooltip,
+  primarySwitchLatencyMs,
+  switchLatencyTooltip,
 } from './wsTopology';
 import type { Uplink, Group, WireChainEntry } from './types';
 
@@ -513,5 +516,87 @@ describe('rttTooltip — dashboard.html weightCell() RTT portion (~:1139-1148)',
   });
   it('empty string when neither leg has a reading', () => {
     expect(rttTooltip(baseUplink({ tcp_rtt_ewma_ms: null, udp_rtt_ewma_ms: null }))).toBe('');
+  });
+});
+
+describe('lossTooltip — per-leg carrier loss breakdown with optional packet counts', () => {
+  it('formats both legs with compact packet counts', () => {
+    const u = baseUplink({
+      tcp_carrier_loss_ratio: 0.2225,
+      udp_carrier_loss_ratio: 0.3337,
+      tcp_carrier_loss_packets: 620_869,
+      udp_carrier_loss_packets: 4_591,
+    });
+    expect(lossTooltip(u)).toBe('tcp: 22.3% (620.9k pkts) · udp: 33.4% (4.6k pkts)');
+  });
+  it('formats small and million-scale packet counts cleanly', () => {
+    const u = baseUplink({
+      tcp_carrier_loss_ratio: 0,
+      udp_carrier_loss_ratio: 0.015,
+      tcp_carrier_loss_packets: 420,
+      udp_carrier_loss_packets: 2_244_815,
+    });
+    expect(lossTooltip(u)).toBe('tcp: 0% (420 pkts) · udp: 1.5% (2.2M pkts)');
+  });
+  it('omits packet counts when older backends do not send them', () => {
+    const u = baseUplink({
+      tcp_carrier_loss_ratio: 0.05,
+      udp_carrier_loss_ratio: 0.123,
+    });
+    expect(lossTooltip(u)).toBe('tcp: 5.0% · udp: 12.3%');
+  });
+  it('skips an unmeasured leg', () => {
+    const u = baseUplink({
+      tcp_carrier_loss_ratio: null,
+      udp_carrier_loss_ratio: 0.334,
+      udp_carrier_loss_packets: 4_591,
+    });
+    expect(lossTooltip(u)).toBe('udp: 33.4% (4.6k pkts)');
+  });
+  it('empty string when neither leg has a reading', () => {
+    expect(lossTooltip(baseUplink({ tcp_carrier_loss_ratio: null, udp_carrier_loss_ratio: null }))).toBe('');
+  });
+});
+
+describe('primarySwitchLatencyMs / switchLatencyTooltip — failover and ranking latency', () => {
+  it('prefers TCP inflated latency, then UDP inflated latency, then score fallback', () => {
+    expect(
+      primarySwitchLatencyMs(
+        baseUplink({ tcp_inflated_latency_ms: 151, udp_inflated_latency_ms: 143, tcp_score_ms: 158 }),
+      ),
+    ).toBe(151);
+    expect(
+      primarySwitchLatencyMs(
+        baseUplink({ tcp_inflated_latency_ms: null, udp_inflated_latency_ms: 143, tcp_score_ms: 158 }),
+      ),
+    ).toBe(143);
+    expect(primarySwitchLatencyMs(baseUplink({ tcp_score_ms: 158, udp_score_ms: 158 }))).toBe(158);
+    expect(primarySwitchLatencyMs(baseUplink({ tcp_score_ms: null, udp_score_ms: 210 }))).toBe(210);
+    expect(primarySwitchLatencyMs(baseUplink())).toBeNull();
+  });
+
+  it('formats inflated TCP/UDP breakdown plus collapsed score when TCP and UDP scores match', () => {
+    const u = baseUplink({
+      tcp_inflated_latency_ms: 151,
+      udp_inflated_latency_ms: 143,
+      tcp_score_ms: 158,
+      udp_score_ms: 158,
+    });
+    expect(switchLatencyTooltip(u)).toBe('tcp: 151ms · udp: 143ms · score: 158ms');
+  });
+
+  it('formats separate tcp/udp scores when they differ (per_uplink / per_flow scope)', () => {
+    const u = baseUplink({
+      tcp_inflated_latency_ms: 151,
+      udp_inflated_latency_ms: 90,
+      tcp_score_ms: 160,
+      udp_score_ms: 95,
+    });
+    expect(switchLatencyTooltip(u)).toBe('tcp: 151ms · udp: 90ms · score tcp: 160ms · score udp: 95ms');
+  });
+
+  it('still produces a score tooltip on older backends without inflated_latency_ms', () => {
+    expect(switchLatencyTooltip(baseUplink({ tcp_score_ms: 158, udp_score_ms: 158 }))).toBe('score: 158ms');
+    expect(switchLatencyTooltip(baseUplink())).toBe('');
   });
 });
