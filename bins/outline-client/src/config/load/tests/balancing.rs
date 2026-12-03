@@ -286,6 +286,44 @@ fn latency_failover_ratio_rejects_values_below_one() {
 }
 
 #[test]
+fn loss_downgrade_defaults_and_validation() {
+    let lb_empty = section("");
+    let cfg = load_balancing_config(Some(&lb_empty)).unwrap();
+    assert_eq!(cfg.loss_downgrade_ratio, 0.0);
+    assert_eq!(cfg.loss_downgrade_duration, None);
+    assert_eq!(cfg.mode_downgrade_max_duration, Duration::from_secs(60 * 15));
+
+    let lb_valid = section(
+        r#"
+        mode_downgrade_secs = 45
+        mode_downgrade_max_secs = 300
+        loss_downgrade_ratio = 0.05
+        loss_downgrade_secs = 60
+    "#,
+    );
+    let cfg_valid = load_balancing_config(Some(&lb_valid)).unwrap();
+    assert_eq!(cfg_valid.mode_downgrade_duration, Duration::from_secs(45));
+    assert_eq!(cfg_valid.mode_downgrade_max_duration, Duration::from_secs(300));
+    assert_eq!(cfg_valid.loss_downgrade_ratio, 0.05);
+    assert_eq!(cfg_valid.loss_downgrade_duration, Some(Duration::from_secs(60)));
+
+    for bad in ["-0.01", "1.01"] {
+        let lb = section(&format!("loss_downgrade_ratio = {bad}"));
+        let err = load_balancing_config(Some(&lb)).unwrap_err().to_string();
+        assert!(err.contains("loss_downgrade_ratio"), "input {bad:?}: got {err}");
+    }
+
+    let lb_bad_max = section(
+        r#"
+        mode_downgrade_secs = 60
+        mode_downgrade_max_secs = 30
+    "#,
+    );
+    let err = load_balancing_config(Some(&lb_bad_max)).unwrap_err().to_string();
+    assert!(err.contains("mode_downgrade_max_secs"), "got {err}");
+}
+
+#[test]
 fn reselect_sync_requires_reselect_at() {
     let lb = section(
         r#"

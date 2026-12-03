@@ -361,6 +361,9 @@ pub(crate) fn make_lb(mode_downgrade_duration: std::time::Duration) -> LoadBalan
     LoadBalancingConfig {
         mode: LoadBalancingMode::ActiveActive,
         carrier_degraded_failover: None,
+        mode_downgrade_max_duration: std::time::Duration::from_secs(900),
+        loss_downgrade_ratio: 0.0,
+        loss_downgrade_duration: None,
         loss_failover_ratio: 0.0,
         loss_failover_duration: None,
         latency_failover_delta: None,
@@ -3695,5 +3698,74 @@ fn shuffle_wires_probe_advance_bumps_round_counter() {
         snap.tcp.healthy,
         Some(false),
         "round not yet exhausted: gate must hold uplink-level healthy flip",
+    );
+}
+
+#[tokio::test]
+async fn loss_downgrade_caps_all_h3_wires_and_ignores_h2_wires() {
+    let mut cfg = vless_xhttp_primary();
+    let mut fb_h3 = ws_alt_floor_fallback(true);
+    fb_h3.tcp_mode = TransportMode::WsH3;
+    let mut fb_h2 = ws_alt_floor_fallback(true);
+    fb_h2.tcp_mode = TransportMode::WsH2;
+    cfg.fallbacks = vec![fb_h3, fb_h2];
+    let manager = manager_with_strict_global_uplink(cfg, 2);
+
+    let now = tokio::time::Instant::now();
+    assert!(manager.downgrade_h3_wires_on_loss(0, TransportKind::Tcp, 0.12, now));
+
+    assert_eq!(manager.effective_tcp_mode_for_wire(0, 0).await, TransportMode::XhttpH2);
+    assert_eq!(manager.effective_tcp_mode_for_wire(0, 1).await, TransportMode::WsH2);
+    assert_eq!(manager.effective_tcp_mode_for_wire(0, 2).await, TransportMode::WsH2);
+
+    // Calling again while already capped to H2 must be a no-op (TCP loss must
+    // never push XhttpH2 down to XhttpH1).
+    assert!(!manager.downgrade_h3_wires_on_loss(0, TransportKind::Tcp, 0.25, now));
+    assert_eq!(manager.effective_tcp_mode_for_wire(0, 0).await, TransportMode::XhttpH2);
+
+    let snap = manager.read_status_for_test(0);
+    assert!(
+        snap.tcp
+            .descent
+            .recovery_cooldown_active(now + std::time::Duration::from_secs(30))
+    );
+    assert!(snap.tcp.descent.loss_window_active(now));
+    assert_eq!(snap.tcp.fallback_mode_downgrades.len(), 1, "only H3 fallback wire gets a slot");
+}
+
+#[tokio::test]
+async fn loss_downgrade_respects_carrier_downgrade_opt_out() {
+    let mut cfg = vless_xhttp_primary();
+    cfg.carrier_downgrade = false;
+    let manager = manager_with_strict_global_uplink(cfg, 2);
+
+    let now = tokio::time::Instant::now();
+    assert!(!manager.downgrade_h3_wires_on_loss(0, TransportKind::Tcp, 0.20, now));
+    assert_eq!(manager.effective_tcp_mode_for_wire(0, 0).await, TransportMode::XhttpH3);
+}
+
+#[tokio::test]
+async fn loss_downgrade_cap_survives_shuffle_reroll() {
+    let mut cfg = vless_xhttp_primary();
+    let mut fb_h3 = ws_alt_floor_fallback(true);
+    fb_h3.tcp_mode = TransportMode::WsH3;
+    cfg.fallbacks = vec![fb_h3];
+    cfg.shuffle_wires = true;
+    let manager = manager_with_strict_global_uplink(cfg, 2);
+
+    let now = tokio::time::Instant::now();
+    assert!(manager.downgrade_h3_wires_on_loss(0, TransportKind::Tcp, 0.15, now));
+
+    manager.rotate_active_wire(0);
+
+    assert_eq!(
+        manager.effective_tcp_mode_for_wire(0, 0).await,
+        TransportMode::XhttpH2,
+        "primary H3→H2 loss cap must survive shuffle_timer reroll",
+    );
+    assert_eq!(
+        manager.effective_tcp_mode_for_wire(0, 1).await,
+        TransportMode::WsH2,
+        "fallback H3→H2 loss cap must survive shuffle_timer reroll",
     );
 }

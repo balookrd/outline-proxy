@@ -45,6 +45,18 @@ pub(crate) fn load_balancing_config(
     if !(loss_failover_ratio.is_finite() && (0.0..=1.0).contains(&loss_failover_ratio)) {
         bail!("load_balancing.loss_failover_ratio must be in the range [0, 1]");
     }
+    let loss_downgrade_ratio = lb.and_then(|l| l.loss_downgrade_ratio).unwrap_or(0.0);
+    if !(loss_downgrade_ratio.is_finite() && (0.0..=1.0).contains(&loss_downgrade_ratio)) {
+        bail!("load_balancing.loss_downgrade_ratio must be in the range [0, 1]");
+    }
+    let downgrade_secs = lb.and_then(|l| l.mode_downgrade_secs).unwrap_or(60);
+    let mode_downgrade_max_secs = match lb.and_then(|l| l.mode_downgrade_max_secs) {
+        Some(secs) if secs < downgrade_secs => {
+            bail!("load_balancing.mode_downgrade_max_secs must be >= mode_downgrade_secs");
+        },
+        Some(secs) => secs,
+        None => downgrade_secs.saturating_mul(15),
+    };
     let latency_failover_ratio = lb.and_then(|l| l.latency_failover_ratio).unwrap_or(1.0);
     if !(latency_failover_ratio.is_finite() && latency_failover_ratio >= 1.0) {
         bail!("load_balancing.latency_failover_ratio must be finite and >= 1.0");
@@ -123,15 +135,18 @@ pub(crate) fn load_balancing_config(
         failure_penalty_halflife: Duration::from_secs(
             lb.and_then(|l| l.failure_penalty_halflife_secs).unwrap_or(60),
         ),
-        mode_downgrade_duration: Duration::from_secs(
-            lb.and_then(|l| l.mode_downgrade_secs).unwrap_or(60),
-        ),
+        mode_downgrade_duration: Duration::from_secs(downgrade_secs),
+        mode_downgrade_max_duration: Duration::from_secs(mode_downgrade_max_secs),
+        loss_downgrade_ratio,
+        loss_downgrade_duration: match lb.and_then(|l| l.loss_downgrade_secs) {
+            Some(0) | None => None,
+            Some(secs) => Some(Duration::from_secs(secs)),
+        },
         // Default: 3 × mode_downgrade_secs — one isolated descent window
         // (a single flap installs exactly `mode_downgrade_secs` of cap)
         // can never cross the threshold; only a window continuously
         // re-extended by ongoing carrier failures does. `0` disables.
         carrier_degraded_failover: {
-            let downgrade_secs = lb.and_then(|l| l.mode_downgrade_secs).unwrap_or(60);
             match lb.and_then(|l| l.carrier_degraded_failover_secs) {
                 Some(0) => None,
                 Some(secs) => Some(Duration::from_secs(secs)),

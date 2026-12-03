@@ -67,6 +67,21 @@ pub(crate) struct CarrierDescentState {
     /// cap is cleared only when this reaches the caller's streak
     /// threshold.
     recovery_probe_success_streak: u32,
+    /// Exponential backoff level for repeated loss-driven H3→H2 downgrade
+    /// episodes (`0` → `1×`, `1` → `2×`, `2` → `4×`, …, capped at
+    /// `mode_downgrade_max_duration`).
+    loss_escalation: u32,
+    /// Deadline of the most recent loss-driven H3→H2 downgrade window.
+    /// Used both to preserve the route-wide H3 cap across `shuffle_timer`
+    /// wire rotations while active, and to decide whether a subsequent
+    /// loss episode qualifies for backoff escalation.
+    last_loss_window_until: Option<Instant>,
+    /// Duration of the most recent loss-driven H3→H2 downgrade window.
+    /// Paired with [`Self::last_loss_window_until`]: if a new loss episode
+    /// fires within `2 × last_loss_window_duration` after the previous
+    /// window expired, [`Self::loss_escalation`] increments; otherwise it
+    /// resets to `0`.
+    last_loss_window_duration: Option<Duration>,
 }
 
 /// Inputs for one descent trigger, precomputed by the caller from the
@@ -116,6 +131,20 @@ pub(crate) struct DescentApplied {
     pub(crate) cap_changed: bool,
     /// The cap now in effect.
     pub(crate) updated_cap: TransportMode,
+}
+
+/// Outcome of [`CarrierDescentState::apply_loss_downgrade`].
+pub(crate) struct LossDowngradeApplied {
+    /// Effective duration chosen for this episode (after exponential backoff).
+    pub(crate) duration: Duration,
+    /// Resulting window deadline (never shortened relative to an existing window).
+    pub(crate) until: Instant,
+    /// Backoff escalation level applied (`0` = base, `1` = 2×, `2` = 4×, ...).
+    pub(crate) escalation: u32,
+    /// Whether the cap value changed on this slot.
+    pub(crate) cap_changed: bool,
+    /// Whether the deadline moved forward.
+    pub(crate) advances_deadline: bool,
 }
 
 /// Outcome of [`CarrierDescentState::walk_up`].
@@ -211,6 +240,115 @@ impl CarrierDescentState {
     #[cfg(test)]
     pub(crate) fn recovery_streak(&self) -> u32 {
         self.recovery_probe_success_streak
+    }
+
+    #[cfg(test)]
+    pub(crate) fn loss_escalation(&self) -> u32 {
+        self.loss_escalation
+    }
+
+    /// `true` while a route-wide loss-driven H3→H2 downgrade window is active.
+    /// Used by `shuffle_timer` wire rotation to avoid clearing the cap when
+    /// rotating across H3 wires that share the same lossy ISP→exit route.
+    pub(crate) fn loss_window_active(&self, now: Instant) -> bool {
+        self.last_loss_window_until.is_some_and(|t| t > now)
+    }
+
+    /// Compute and record the next exponential-backoff window duration for a
+    /// loss-driven H3→H2 downgrade episode.
+    ///
+    /// If the previous loss window expired (or is still active) within
+    /// `2 × prev_duration` of `now`, [`Self::loss_escalation`] increments
+    /// (`base → 2× → 4× → …`, clamped to `max_duration`); otherwise it resets
+    /// to `0`.
+    pub(crate) fn compute_loss_window(
+        &mut self,
+        now: Instant,
+        base: Duration,
+        max: Duration,
+    ) -> (Duration, u32) {
+        let within_observation = self
+            .last_loss_window_until
+            .zip(self.last_loss_window_duration)
+            .is_some_and(|(until, prev_dur)| now <= until + prev_dur.saturating_mul(2));
+        if within_observation {
+            self.loss_escalation = self.loss_escalation.saturating_add(1);
+        } else {
+            self.loss_escalation = 0;
+        }
+        let max_bound = max.max(base);
+        let multiplier = 1u32.checked_shl(self.loss_escalation).unwrap_or(u32::MAX);
+        let duration = base.saturating_mul(multiplier).min(max_bound);
+        self.last_loss_window_until = Some(now + duration);
+        self.last_loss_window_duration = Some(duration);
+        (duration, self.loss_escalation)
+    }
+
+    /// Install or extend a cap until an already-chosen `new_until` deadline
+    /// for a loss-driven downgrade, parking the recovery probe cooldown until
+    /// window expiry so light H3 recovery probes cannot lift the cap early.
+    pub(crate) fn apply_loss_cap_until(
+        &mut self,
+        now: Instant,
+        new_until: Instant,
+        new_cap: TransportMode,
+    ) -> (bool, bool, Instant) {
+        let prev_until = self.until;
+        let prev_cap = self.capped_to;
+        let window_active = prev_until.is_some_and(|t| t > now);
+        let newly_started = prev_until.is_none_or(|t| t < now);
+        let advances_deadline = prev_until.is_none_or(|t| t < new_until);
+        let updated_until = prev_until.map_or(new_until, |prev| prev.max(new_until));
+
+        let updated_cap = match prev_cap {
+            Some(prev)
+                if window_active
+                    && family(prev) == family(new_cap)
+                    && rank(prev) < rank(new_cap) =>
+            {
+                prev
+            },
+            _ => new_cap,
+        };
+        let cap_changed = prev_cap != Some(updated_cap);
+
+        if advances_deadline {
+            self.until = Some(updated_until);
+        }
+        if newly_started {
+            self.window_started_at = Some(now);
+        }
+        self.capped_to = Some(updated_cap);
+        self.recovery_probe_cooldown_until = Some(
+            self.recovery_probe_cooldown_until
+                .map_or(updated_until, |c| c.max(updated_until)),
+        );
+        self.recovery_probe_success_streak = 0;
+        self.post_recovery_grace_descent_attempts = 0;
+        self.last_recovery_success_at = None;
+
+        (cap_changed, advances_deadline, updated_until)
+    }
+
+    /// Apply a loss-driven H3→H2 downgrade with exponential backoff on this
+    /// primary slot.
+    pub(crate) fn apply_loss_downgrade(
+        &mut self,
+        now: Instant,
+        base: Duration,
+        max: Duration,
+        new_cap: TransportMode,
+    ) -> LossDowngradeApplied {
+        let (duration, escalation) = self.compute_loss_window(now, base, max);
+        let (cap_changed, advances_deadline, until) =
+            self.apply_loss_cap_until(now, now + duration, new_cap);
+        LossDowngradeApplied {
+            duration,
+            until,
+            escalation,
+            cap_changed,
+            advances_deadline,
+        }
     }
 
     /// Apply one descent trigger to the slot. The caller has already

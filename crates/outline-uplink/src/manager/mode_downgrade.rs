@@ -45,6 +45,8 @@
 //! rank at a time by [`UplinkManager::walk_up_mode_downgrade_for_wire`],
 //! and the final hop onto the configured rank is left to the window's TTL.
 
+use std::time::Duration;
+
 use tokio::time::Instant;
 use tracing::{debug, warn};
 
@@ -868,6 +870,168 @@ fn wire_capped_or_configured(
         return configured;
     };
     slot.descent.active_cap(Instant::now()).unwrap_or(configured)
+}
+
+/// Returns `true` when `mode` is a QUIC/HTTP3 carrier eligible for
+/// loss-driven H3→H2 downgrade.
+pub(crate) fn is_h3_mode(mode: TransportMode) -> bool {
+    matches!(mode, TransportMode::WsH3 | TransportMode::XhttpH3)
+}
+
+impl UplinkManager {
+    /// Downgrade all H3-configured wires of `(index, transport)` to H2
+    /// (`WsH3 → WsH2`, `XhttpH3 → XhttpH2`) when sustained QUIC packet loss
+    /// exceeds `loss_downgrade_ratio` for `loss_downgrade_duration`.
+    ///
+    /// Returns `true` when at least one H3 wire was capped, `false` when the
+    /// trigger is a no-op (opt-out via `carrier_downgrade = false`, active wire
+    /// is not currently running H3, or no H3 wire exists on this uplink).
+    pub(crate) fn downgrade_h3_wires_on_loss(
+        &self,
+        index: usize,
+        transport: TransportKind,
+        observed_ratio: f64,
+        now: Instant,
+    ) -> bool {
+        let uplink = &self.inner.uplinks[index];
+        if !uplink.carrier_downgrade {
+            return false;
+        }
+        if !matches!(uplink.transport, UplinkTransport::Ss | UplinkTransport::Vless) {
+            return false;
+        }
+        let base_duration = self.inner.load_balancing.mode_downgrade_duration;
+        let max_duration = self.inner.load_balancing.mode_downgrade_max_duration;
+
+        let primary_configured = match transport {
+            TransportKind::Tcp => uplink.tcp_dial_mode(),
+            TransportKind::Udp => uplink.udp_dial_mode(),
+        };
+
+        let mut capped_wires: u32 = 0;
+        let mut applied_duration = Duration::ZERO;
+        let mut applied_escalation: u32 = 0;
+        let mut invalidate_warm = false;
+
+        self.inner.with_status_mut(index, |status| {
+            let per = status.of_mut(transport);
+            let active_wire = per.active_wire;
+
+            // Only fire when the active wire's *effective* carrier is still H3.
+            // TCP packet loss on an already-downgraded H2 (or H2-configured)
+            // wire must never push H2 down to H1.
+            let active_effective = if active_wire == 0 {
+                per.descent.active_cap(now).unwrap_or(primary_configured)
+            } else {
+                let slot_idx = (active_wire - 1) as usize;
+                match uplink.fallbacks.get(slot_idx) {
+                    Some(fb)
+                        if matches!(fb.transport, UplinkTransport::Ss | UplinkTransport::Vless) =>
+                    {
+                        let cfg = match transport {
+                            TransportKind::Tcp => fb.tcp_dial_mode(),
+                            TransportKind::Udp => fb.udp_dial_mode(),
+                        };
+                        per.fallback_mode_downgrades
+                            .get(slot_idx)
+                            .and_then(|s| s.descent.active_cap(now))
+                            .unwrap_or(cfg)
+                    },
+                    _ => return,
+                }
+            };
+            if !is_h3_mode(active_effective) {
+                return;
+            }
+
+            // Compute backoff window on the primary descent slot (which holds
+            // the uplink-level escalation state for this transport). If wire 0
+            // itself is H3, install its cap at the same time; otherwise just
+            // advance the backoff state and apply the resulting deadline to all
+            // H3 fallback wires.
+            let target_until = if is_h3_mode(primary_configured) {
+                if let Some(new_cap) = one_step_down(primary_configured) {
+                    let applied =
+                        per.descent
+                            .apply_loss_downgrade(now, base_duration, max_duration, new_cap);
+                    applied_duration = applied.duration;
+                    applied_escalation = applied.escalation;
+                    capped_wires += 1;
+                    if applied.cap_changed {
+                        per.consecutive_successes = 0;
+                    }
+                    if applied.advances_deadline || applied.cap_changed {
+                        invalidate_warm = true;
+                    }
+                    applied.until
+                } else {
+                    return;
+                }
+            } else {
+                let (dur, esc) = per.descent.compute_loss_window(now, base_duration, max_duration);
+                applied_duration = dur;
+                applied_escalation = esc;
+                now + dur
+            };
+
+            // Cap every H3 fallback wire on this uplink to the same deadline so
+            // `shuffle_timer` cannot rotate traffic onto an uncapped H3 sibling.
+            for (slot_idx, fb) in uplink.fallbacks.iter().enumerate() {
+                if !matches!(fb.transport, UplinkTransport::Ss | UplinkTransport::Vless) {
+                    continue;
+                }
+                let fb_cfg = match transport {
+                    TransportKind::Tcp => fb.tcp_dial_mode(),
+                    TransportKind::Udp => fb.udp_dial_mode(),
+                };
+                if !is_h3_mode(fb_cfg) {
+                    continue;
+                }
+                let Some(fb_cap) = one_step_down(fb_cfg) else {
+                    continue;
+                };
+                if per.fallback_mode_downgrades.len() <= slot_idx {
+                    per.fallback_mode_downgrades
+                        .resize_with(slot_idx + 1, Default::default);
+                }
+                let (cap_changed, advances, _) = per.fallback_mode_downgrades[slot_idx]
+                    .descent
+                    .apply_loss_cap_until(now, target_until, fb_cap);
+                capped_wires += 1;
+                if active_wire == (slot_idx as u8 + 1) && (cap_changed || advances) {
+                    invalidate_warm = true;
+                }
+            }
+
+            if capped_wires > 0 {
+                per.loss_downgrade_elevated_since = None;
+            }
+        });
+
+        if capped_wires == 0 {
+            return false;
+        }
+        if invalidate_warm {
+            match transport {
+                TransportKind::Udp => {
+                    super::probe::warm_udp::clear(self.inner.warm_udp_probe_slot(index));
+                },
+                TransportKind::Tcp => {
+                    super::probe::warm_tcp::clear(self.inner.warm_tcp_probe_slot(index));
+                },
+            }
+        }
+        warn!(
+            uplink = %uplink.name,
+            transport = ?transport,
+            loss_pct = format_args!("{:.1}", observed_ratio * 100.0),
+            downgrade_secs = applied_duration.as_secs(),
+            escalation = applied_escalation,
+            capped_wires,
+            "sustained H3 carrier packet loss, capping H3 wires to H2 with backoff"
+        );
+        true
+    }
 }
 
 /// Synchronous "is the wire at the floor of its carrier-downgrade

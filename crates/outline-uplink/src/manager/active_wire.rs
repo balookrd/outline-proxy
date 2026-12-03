@@ -645,8 +645,10 @@ impl UplinkManager {
                     // next time the reroll lands there — and, because walk-up
                     // and the recovery probe are primary-only, that stale cap
                     // could otherwise outlive the condition that installed it.
-                    st.descent.reset_window_for_wire_change();
-                    st.fallback_mode_downgrades.clear();
+                    if !st.descent.loss_window_active(now) {
+                        st.descent.reset_window_for_wire_change();
+                        st.fallback_mode_downgrades.clear();
+                    }
                 }
                 // Pin the freshly-rolled wire for the standard mode-downgrade
                 // duration window, except when we happen to roll back to

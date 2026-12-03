@@ -250,6 +250,41 @@ fn uplink_group_lb_fields_wire_latency_failover_knobs() {
 }
 
 #[test]
+fn uplink_group_lb_fields_wire_loss_downgrade_knobs() {
+    let toml_str = r#"
+        [socks5]
+        listen = "127.0.0.1:1080"
+
+        [[uplink_group]]
+        name = "main"
+        mode_downgrade_secs = 60
+        mode_downgrade_max_secs = 600
+        loss_downgrade_ratio = 0.05
+        loss_downgrade_secs = 60
+
+        [[uplinks]]
+        name = "alpha"
+        group = "main"
+        transport = "ws"
+        tcp_ws_url = "wss://example.com/tcp"
+        method = "chacha20-ietf-poly1305"
+        password = "secret"
+    "#;
+
+    let groups = run_load_groups(toml_str);
+    assert_eq!(groups.len(), 1);
+    assert_eq!(
+        groups[0].load_balancing.mode_downgrade_max_duration,
+        std::time::Duration::from_secs(600),
+    );
+    assert_eq!(groups[0].load_balancing.loss_downgrade_ratio, 0.05);
+    assert_eq!(
+        groups[0].load_balancing.loss_downgrade_duration,
+        Some(std::time::Duration::from_secs(60)),
+    );
+}
+
+#[test]
 fn shuffle_wires_in_uplink_group_isolates_groups() {
     // Two uplinks in different groups must NOT be deduped against
     // each other — `shuffle_wire_chains_per_group` is keyed on the

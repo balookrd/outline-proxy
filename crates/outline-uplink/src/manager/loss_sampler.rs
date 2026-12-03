@@ -22,6 +22,7 @@ struct LossApplyTuning {
     /// sharing one sampling pass, not one time constant.
     rtt_alpha: f64,
     loss_failover_ratio: f64,
+    loss_downgrade_ratio: f64,
     max_staleness: std::time::Duration,
 }
 
@@ -55,6 +56,7 @@ fn apply_loss_collection(
         loss_alpha,
         rtt_alpha,
         loss_failover_ratio,
+        loss_downgrade_ratio,
         max_staleness,
     } = tuning;
     for reading in &collection.rtts {
@@ -95,6 +97,12 @@ fn apply_loss_collection(
     status
         .udp
         .update_loss_elevated_since(loss_failover_ratio, now, max_staleness);
+    status
+        .tcp
+        .update_loss_downgrade_elevated_since(loss_downgrade_ratio, now, max_staleness);
+    status
+        .udp
+        .update_loss_downgrade_elevated_since(loss_downgrade_ratio, now, max_staleness);
 }
 
 impl UplinkManager {
@@ -191,6 +199,8 @@ impl UplinkManager {
         // constant.
         let rtt_alpha = self.inner.load_balancing.rtt_ewma_alpha;
         let loss_failover_ratio = self.inner.load_balancing.loss_failover_ratio;
+        let loss_downgrade_ratio = self.inner.load_balancing.loss_downgrade_ratio;
+        let loss_downgrade_duration = self.inner.load_balancing.loss_downgrade_duration;
         // See `LoadBalancingConfig::loss_max_staleness` for what this bounds
         // and why the active-episode and candidate-filter freshness checks
         // share one definition of it.
@@ -200,6 +210,7 @@ impl UplinkManager {
             loss_alpha: alpha,
             rtt_alpha,
             loss_failover_ratio,
+            loss_downgrade_ratio,
             max_staleness,
         };
         let now = Instant::now();
@@ -213,9 +224,31 @@ impl UplinkManager {
             // at all, or a warm-standby carrier that stopped producing
             // qualifying windows) still needs that staleness reassessed
             // every tick, or the episode would freeze instead of aging out.
+            let mut triggers: [Option<f64>; 2] = [None, None];
             self.inner.with_status_mut(index, |status| {
                 apply_loss_collection(status, &collection, tuning, now);
+                if loss_downgrade_ratio > 0.0
+                    && let Some(dur) = loss_downgrade_duration
+                {
+                    for (slot_idx, transport) in [(0, TransportKind::Tcp), (1, TransportKind::Udp)]
+                    {
+                        let per = status.of(transport);
+                        if let Some(since) = per.loss_downgrade_elevated_since
+                            && now.saturating_duration_since(since) >= dur
+                            && let Some(ratio) = per.active_wire_loss().ratio()
+                        {
+                            triggers[slot_idx] = Some(ratio);
+                        }
+                    }
+                }
             });
+            for (transport, maybe_ratio) in
+                [(TransportKind::Tcp, triggers[0]), (TransportKind::Udp, triggers[1])]
+            {
+                if let Some(ratio) = maybe_ratio {
+                    self.downgrade_h3_wires_on_loss(index, transport, ratio, now);
+                }
+            }
             if !collection.windows.is_empty() || !collection.emptied_wires.is_empty() {
                 debug!(
                     uplink = %self.inner.uplinks[index].name,
