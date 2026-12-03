@@ -259,6 +259,11 @@ pub(super) struct SharedH3Connection {
     /// ALL active H3 streams on the shared connection, causing a cascade of
     /// reconnects and rapid FD growth.
     closed: AtomicBool,
+    /// Soft-retirement deadline for source-port rotation: once reached,
+    /// `is_open()` turns `false` so new streams dial a fresh QUIC endpoint
+    /// (new ephemeral UDP source port) while existing streams keep draining on
+    /// this `Arc<SharedH3Connection>` undisturbed.
+    retire_at: tokio::time::Instant,
     // conn_life diagnostics: counts every WS stream opened on this connection
     // (observed at close by the driver task) to correlate session_death bursts
     // with a single underlying connection's death.
@@ -301,7 +306,13 @@ impl Drop for CarrierActiveGuard {
 
 impl SharedH3Connection {
     pub(super) fn is_open(&self) -> bool {
-        !self.closed.load(Ordering::Relaxed) && self.connection.close_reason().is_none()
+        self.is_open_at(tokio::time::Instant::now())
+    }
+
+    pub(super) fn is_open_at(&self, now: tokio::time::Instant) -> bool {
+        !self.closed.load(Ordering::Relaxed)
+            && self.connection.close_reason().is_none()
+            && now < self.retire_at
     }
 
     /// Number of live WS streams currently multiplexed on this carrier.
@@ -940,6 +951,7 @@ async fn connect_h3_connection(
         send_request: Mutex::new(send_request),
         idle_sweeps: AtomicU32::new(0),
         closed: AtomicBool::new(false),
+        retire_at: tokio::time::Instant::now() + crate::quic::sample_h3_carrier_max_age(),
         streams_opened,
         active_streams: Arc::new(AtomicU64::new(0)),
         _connection_guard: H3ConnectionGuard(connection_handle),
