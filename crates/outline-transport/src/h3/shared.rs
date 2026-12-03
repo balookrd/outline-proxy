@@ -951,7 +951,8 @@ async fn connect_h3_connection(
         send_request: Mutex::new(send_request),
         idle_sweeps: AtomicU32::new(0),
         closed: AtomicBool::new(false),
-        retire_at: tokio::time::Instant::now() + crate::quic::sample_h3_carrier_max_age(),
+        retire_at: tokio::time::Instant::now()
+            + crate::shared_cache::sample_pooled_carrier_max_age(),
         streams_opened,
         active_streams: Arc::new(AtomicU64::new(0)),
         _connection_guard: H3ConnectionGuard(connection_handle),
