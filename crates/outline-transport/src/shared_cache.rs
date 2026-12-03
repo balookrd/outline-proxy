@@ -453,6 +453,28 @@ where
 
 // ── Idle-carrier reaping ──────────────────────────────────────────────────────
 
+/// Lower bound for a pooled carrier's soft-retirement lifetime (15 min).
+/// After `retire_at`, the pooled H2 / H3 carrier stops accepting *new* streams
+/// (opening a fresh transport socket with a new ephemeral source port) while
+/// existing streams drain undisturbed on their `Arc`.
+pub(crate) const POOLED_CARRIER_MAX_AGE_MIN: std::time::Duration =
+    std::time::Duration::from_secs(15 * 60);
+
+/// Upper bound for a pooled carrier's soft-retirement lifetime (30 min).
+/// Wide jitter prevents sibling slots in the same pool from expiring in unison.
+pub(crate) const POOLED_CARRIER_MAX_AGE_MAX: std::time::Duration =
+    std::time::Duration::from_secs(30 * 60);
+
+/// Draw a jittered soft-retirement lifetime in
+/// `[POOLED_CARRIER_MAX_AGE_MIN, POOLED_CARRIER_MAX_AGE_MAX]` for a freshly
+/// dialed pooled carrier (`ws_h2`, `ws_h3`, `xhttp_h3`).
+pub(crate) fn sample_pooled_carrier_max_age() -> std::time::Duration {
+    use rand::RngExt;
+    let min_secs = POOLED_CARRIER_MAX_AGE_MIN.as_secs();
+    let max_secs = POOLED_CARRIER_MAX_AGE_MAX.as_secs();
+    std::time::Duration::from_secs(rand::rng().random_range(min_secs..=max_secs))
+}
+
 /// One carrier as the reaper sees it.
 #[cfg_attr(not(feature = "h3"), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

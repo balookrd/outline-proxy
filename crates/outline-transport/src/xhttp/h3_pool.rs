@@ -521,7 +521,8 @@ async fn dial(
         sessions_opened,
         idle_sweeps: AtomicU32::new(0),
         closed: AtomicBool::new(false),
-        retire_at: tokio::time::Instant::now() + crate::quic::sample_h3_carrier_max_age(),
+        retire_at: tokio::time::Instant::now()
+            + crate::shared_cache::sample_pooled_carrier_max_age(),
         _connection_guard: H3ConnectionGuard(connection),
         _driver_task: driver_task,
         _pmtu_recorder: pmtu_recorder,

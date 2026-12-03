@@ -247,6 +247,11 @@ struct SharedH2Connection {
     // .ready() independently; hyper's H2 layer handles flow-control internally.
     send_request: H2SendRequestHandle,
     closed: Arc<AtomicBool>,
+    /// Soft-retirement deadline for source-port rotation: once reached,
+    /// `is_open()` turns `false` so new streams dial a fresh TCP/TLS/H2
+    /// connection (new ephemeral TCP source port) while existing streams keep
+    /// draining on this `Arc<SharedH2Connection>` undisturbed.
+    retire_at: tokio::time::Instant,
     // conn_life diagnostics: counts every WS stream opened on this connection
     // (observed at close by the driver task) to correlate session_death bursts
     // with a single underlying connection's death.
@@ -265,7 +270,11 @@ struct SharedH2Connection {
 
 impl SharedH2Connection {
     fn is_open(&self) -> bool {
-        !self.closed.load(Ordering::Acquire)
+        self.is_open_at(tokio::time::Instant::now())
+    }
+
+    fn is_open_at(&self, now: tokio::time::Instant) -> bool {
+        !self.closed.load(Ordering::Acquire) && now < self.retire_at
     }
 
     async fn open_websocket(
@@ -681,6 +690,8 @@ async fn connect_h2_connection(
         id,
         send_request,
         closed,
+        retire_at: tokio::time::Instant::now()
+            + crate::shared_cache::sample_pooled_carrier_max_age(),
         streams_opened,
         loss_probe,
         _driver_task: driver_task,
