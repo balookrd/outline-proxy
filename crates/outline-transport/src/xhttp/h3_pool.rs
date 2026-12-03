@@ -156,6 +156,11 @@ pub(super) struct SharedXhttpH3Connection {
     /// already running. Closing the QUIC connection outright would kill them
     /// all — the mistake [`crate::h3`] documents.
     closed: AtomicBool,
+    /// Soft-retirement deadline for source-port rotation: once reached,
+    /// `is_open()` turns `false` so new sessions dial a fresh QUIC endpoint
+    /// (new ephemeral UDP source port) while existing sessions keep draining
+    /// undisturbed on this `Arc<SharedXhttpH3Connection>`.
+    retire_at: tokio::time::Instant,
     _connection_guard: H3ConnectionGuard,
     _driver_task: AbortOnDrop,
     /// Path MTU cache recorder; it holds a strong connection handle, so the
@@ -169,7 +174,13 @@ pub(super) struct SharedXhttpH3Connection {
 
 impl SharedXhttpH3Connection {
     fn is_open(&self) -> bool {
-        !self.closed.load(Ordering::Relaxed) && self.connection.close_reason().is_none()
+        self.is_open_at(tokio::time::Instant::now())
+    }
+
+    fn is_open_at(&self, now: tokio::time::Instant) -> bool {
+        !self.closed.load(Ordering::Relaxed)
+            && self.connection.close_reason().is_none()
+            && now < self.retire_at
     }
 
     fn active(&self) -> u64 {
@@ -510,6 +521,7 @@ async fn dial(
         sessions_opened,
         idle_sweeps: AtomicU32::new(0),
         closed: AtomicBool::new(false),
+        retire_at: tokio::time::Instant::now() + crate::quic::sample_h3_carrier_max_age(),
         _connection_guard: H3ConnectionGuard(connection),
         _driver_task: driver_task,
         _pmtu_recorder: pmtu_recorder,

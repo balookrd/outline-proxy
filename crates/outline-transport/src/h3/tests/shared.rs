@@ -179,3 +179,20 @@ async fn dial_family_defaults_to_chromium_and_follows_the_pinned_one() {
     })
     .await;
 }
+
+#[test]
+fn h3_carrier_max_age_is_jittered_within_bounds() {
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..64 {
+        let d = crate::quic::sample_h3_carrier_max_age();
+        assert!(
+            d >= crate::quic::H3_CARRIER_MAX_AGE_MIN && d <= crate::quic::H3_CARRIER_MAX_AGE_MAX,
+            "sampled max age {d:?} out of bounds",
+        );
+        seen.insert(d);
+    }
+    assert!(
+        seen.len() > 1,
+        "sampled max ages must be jittered so sibling slots do not expire in unison"
+    );
+}
