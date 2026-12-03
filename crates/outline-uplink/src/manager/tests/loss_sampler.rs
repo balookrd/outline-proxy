@@ -189,6 +189,7 @@ fn tuning(min_packets: u64, loss_alpha: f64, loss_failover_ratio: f64) -> LossAp
         loss_alpha,
         rtt_alpha: 1.0,
         loss_failover_ratio,
+        loss_downgrade_ratio: 0.0,
         max_staleness: MAX_STALENESS,
     }
 }
@@ -642,5 +643,38 @@ fn an_emptied_wire_forgets_its_path_rtt() {
         status.tcp.path_rtt.value(),
         None,
         "a wire with no carrier left is unmeasured, not last-known-good",
+    );
+}
+
+#[test]
+fn apply_loss_collection_tracks_loss_downgrade_episode_independently_of_failover() {
+    let mut status = UplinkStatus::default();
+    let t0 = Instant::now();
+    let tuning = LossApplyTuning {
+        min_packets: 1,
+        loss_alpha: 1.0,
+        rtt_alpha: 1.0,
+        loss_failover_ratio: 0.0,
+        loss_downgrade_ratio: 0.05,
+        max_staleness: MAX_STALENESS,
+    };
+
+    apply_loss_collection(&mut status, &window(0, 100, 10), tuning, t0);
+    assert_eq!(status.tcp.loss_elevated_since, None, "failover disabled");
+    assert_eq!(status.tcp.loss_downgrade_elevated_since, Some(t0));
+
+    let t1 = t0 + Duration::from_secs(30);
+    apply_loss_collection(&mut status, &window(0, 100, 12), tuning, t1);
+    assert_eq!(
+        status.tcp.loss_downgrade_elevated_since,
+        Some(t0),
+        "continuous episode preserves its original start timestamp",
+    );
+
+    let t2 = t1 + Duration::from_secs(30);
+    apply_loss_collection(&mut status, &window(0, 100, 1), tuning, t2);
+    assert_eq!(
+        status.tcp.loss_downgrade_elevated_since, None,
+        "a single clean tick clears the downgrade episode",
     );
 }

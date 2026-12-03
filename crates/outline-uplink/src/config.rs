@@ -789,6 +789,20 @@ pub struct LoadBalancingConfig {
     pub failure_penalty_halflife: Duration,
     /// How long to downgrade from H3 to H2 after an H3 runtime error.
     pub mode_downgrade_duration: Duration,
+    /// Upper bound for exponential backoff of loss-driven H3→H2 downgrade
+    /// windows (`base → 2× → 4× → … → max`). Defaults to `15 × mode_downgrade_duration`.
+    pub mode_downgrade_max_duration: Duration,
+    /// Loss-driven H3→H2 carrier downgrade: loss ratio (in `[0, 1]`) above
+    /// which an active QUIC/H3 carrier counts as loss-degraded for downgrade.
+    /// `0.0` (the default) disables the check independently of
+    /// [`Self::loss_downgrade_duration`].
+    pub loss_downgrade_ratio: f64,
+    /// How long an active QUIC/H3 wire's loss ratio must stay **continuously**
+    /// above [`Self::loss_downgrade_ratio`] before all H3 wires of that uplink
+    /// (for the affected transport) are capped to H2 with exponential backoff.
+    /// `None` (the default) disables the check independently of
+    /// [`Self::loss_downgrade_ratio`].
+    pub loss_downgrade_duration: Option<Duration>,
     /// Strict-mode (active/passive) carrier-quality failover: when the active
     /// uplink has been **continuously** carrier-degraded (running below its
     /// configured carrier under an unbroken descent window — e.g. every dial

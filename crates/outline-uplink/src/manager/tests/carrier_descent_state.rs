@@ -367,3 +367,73 @@ fn degraded_since_survives_walk_up_but_not_clears() {
     state.reset_window_for_wire_change();
     assert_eq!(state.degraded_since(mid), None);
 }
+
+#[test]
+fn loss_downgrade_installs_cap_and_parks_recovery_cooldown_until_expiry() {
+    let mut state = CarrierDescentState::default();
+    let now = Instant::now();
+    let base = Duration::from_secs(60);
+    let max = Duration::from_secs(900);
+
+    let applied = state.apply_loss_downgrade(now, base, max, TransportMode::WsH2);
+    assert_eq!(applied.duration, Duration::from_secs(60));
+    assert_eq!(applied.escalation, 0);
+    assert!(applied.cap_changed);
+    assert!(applied.advances_deadline);
+    assert_eq!(state.active_cap(now), Some(TransportMode::WsH2));
+    assert!(state.loss_window_active(now));
+    assert!(state.recovery_cooldown_active(now + Duration::from_secs(59)));
+    assert!(!state.recovery_cooldown_active(now + Duration::from_secs(60)));
+    assert!(!state.loss_window_active(now + Duration::from_secs(60)));
+}
+
+#[test]
+fn loss_downgrade_escalates_exponentially_and_caps_at_max() {
+    let mut state = CarrierDescentState::default();
+    let t0 = Instant::now();
+    let base = Duration::from_secs(60);
+    let max = Duration::from_secs(300);
+
+    let a0 = state.apply_loss_downgrade(t0, base, max, TransportMode::WsH2);
+    assert_eq!(a0.duration, Duration::from_secs(60));
+    assert_eq!(a0.escalation, 0);
+    assert_eq!(state.loss_escalation(), 0);
+
+    // Re-trigger shortly after the first window expires (within 2 × 60s).
+    let t1 = t0 + Duration::from_secs(90);
+    let a1 = state.apply_loss_downgrade(t1, base, max, TransportMode::WsH2);
+    assert_eq!(a1.duration, Duration::from_secs(120));
+    assert_eq!(a1.escalation, 1);
+
+    // Re-trigger within 2 × 120s after t1 + 120s.
+    let t2 = t1 + Duration::from_secs(180);
+    let a2 = state.apply_loss_downgrade(t2, base, max, TransportMode::WsH2);
+    assert_eq!(a2.duration, Duration::from_secs(240));
+    assert_eq!(a2.escalation, 2);
+
+    // Next escalation would be 480s, clamped to max = 300s.
+    let t3 = t2 + Duration::from_secs(300);
+    let a3 = state.apply_loss_downgrade(t3, base, max, TransportMode::WsH2);
+    assert_eq!(a3.duration, Duration::from_secs(300));
+    assert_eq!(a3.escalation, 3);
+}
+
+#[test]
+fn loss_downgrade_resets_escalation_after_clean_observation_window() {
+    let mut state = CarrierDescentState::default();
+    let t0 = Instant::now();
+    let base = Duration::from_secs(60);
+    let max = Duration::from_secs(900);
+
+    let _ = state.apply_loss_downgrade(t0, base, max, TransportMode::WsH2);
+    let t1 = t0 + Duration::from_secs(90);
+    let a1 = state.apply_loss_downgrade(t1, base, max, TransportMode::WsH2);
+    assert_eq!(a1.escalation, 1);
+    assert_eq!(a1.duration, Duration::from_secs(120));
+
+    // Clean run longer than 2 × 120s after window expiry (t1 + 120s + 241s).
+    let t2 = t1 + Duration::from_secs(120 + 241);
+    let a2 = state.apply_loss_downgrade(t2, base, max, TransportMode::WsH2);
+    assert_eq!(a2.escalation, 0);
+    assert_eq!(a2.duration, Duration::from_secs(60));
+}

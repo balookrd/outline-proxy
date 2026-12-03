@@ -661,6 +661,17 @@ pub(crate) struct UplinkGroupSection {
     /// H3 → H2) is still accepted. Default: 60.
     #[serde(alias = "h3_downgrade_secs")]
     pub(super) mode_downgrade_secs: Option<u64>,
+    /// Upper bound for exponential backoff of loss-driven H3→H2 downgrade
+    /// windows (`base → 2× → 4× → … → max`). Default: `15 * mode_downgrade_secs`.
+    pub(super) mode_downgrade_max_secs: Option<u64>,
+    /// Loss-driven H3→H2 carrier downgrade: loss ratio (in `[0, 1]`) above
+    /// which an active QUIC/H3 carrier counts as loss-degraded for downgrade.
+    /// `0.0` (default) disables the check independently of `loss_downgrade_secs`.
+    pub(super) loss_downgrade_ratio: Option<f64>,
+    /// How long `loss_downgrade_ratio` must be exceeded **continuously** on an
+    /// active H3 wire before all H3 wires of that uplink (for that transport)
+    /// are capped to H2 with exponential backoff. Unset or `0` disables.
+    pub(super) loss_downgrade_secs: Option<u64>,
     /// Strict-mode carrier-quality failover: switch the active uplink away
     /// once it has been continuously carrier-degraded (dialing below its
     /// configured carrier, e.g. capped `ws_h3 -> ws_h2`) for this many
@@ -949,6 +960,17 @@ pub(crate) struct LoadBalancingSection {
     /// H3 → H2) is still accepted. Default: 60.
     #[serde(alias = "h3_downgrade_secs")]
     pub(super) mode_downgrade_secs: Option<u64>,
+    /// Upper bound for exponential backoff of loss-driven H3→H2 downgrade
+    /// windows (`base → 2× → 4× → … → max`). Default: `15 * mode_downgrade_secs`.
+    pub(super) mode_downgrade_max_secs: Option<u64>,
+    /// Loss-driven H3→H2 carrier downgrade: loss ratio (in `[0, 1]`) above
+    /// which an active QUIC/H3 carrier counts as loss-degraded for downgrade.
+    /// `0.0` (default) disables the check independently of `loss_downgrade_secs`.
+    pub(super) loss_downgrade_ratio: Option<f64>,
+    /// How long `loss_downgrade_ratio` must be exceeded **continuously** on an
+    /// active H3 wire before all H3 wires of that uplink (for that transport)
+    /// are capped to H2 with exponential backoff. Unset or `0` disables.
+    pub(super) loss_downgrade_secs: Option<u64>,
     /// Strict-mode carrier-quality failover: switch the active uplink away
     /// once it has been continuously carrier-degraded (dialing below its
     /// configured carrier, e.g. capped `ws_h3 -> ws_h2`) for this many

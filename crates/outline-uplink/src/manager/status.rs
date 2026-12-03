@@ -154,6 +154,13 @@ pub(crate) struct PerTransportStatus {
     /// `UplinkManager::loss_failover_switch_target` through the
     /// [`TransportSelectionView`] projection below.
     pub(crate) loss_elevated_since: Option<Instant>,
+    /// Start of this transport's current continuous loss-downgrade episode:
+    /// the active-wire loss ratio ([`Self::active_wire_loss`]) has been
+    /// above `LoadBalancingConfig::loss_downgrade_ratio` on every sampling
+    /// tick since this timestamp, with no clean tick in between. Kept
+    /// separate from [`Self::loss_elevated_since`] so `loss_downgrade_ratio`
+    /// and `loss_failover_ratio` can be configured independently.
+    pub(crate) loss_downgrade_elevated_since: Option<Instant>,
     /// Start of this transport's current continuous latency-elevated episode:
     /// the active uplink's latency has continuously lagged behind the fastest
     /// healthy stable sibling beyond `latency_failover_delta` / `ratio`.
@@ -686,6 +693,29 @@ impl PerTransportStatus {
             && self.active_wire_loss().ratio().is_some_and(|ratio| ratio > threshold);
         self.loss_elevated_since = if elevated {
             self.loss_elevated_since.or(Some(now))
+        } else {
+            None
+        };
+    }
+
+    /// Maintain [`Self::loss_downgrade_elevated_since`] with the exact same
+    /// freshness and continuous-episode discipline as
+    /// [`Self::update_loss_elevated_since`], against
+    /// `LoadBalancingConfig::loss_downgrade_ratio`.
+    pub(crate) fn update_loss_downgrade_elevated_since(
+        &mut self,
+        threshold: f64,
+        now: Instant,
+        max_staleness: Duration,
+    ) {
+        if threshold <= 0.0 {
+            self.loss_downgrade_elevated_since = None;
+            return;
+        }
+        let elevated = self.loss_is_fresh(max_staleness, now)
+            && self.active_wire_loss().ratio().is_some_and(|ratio| ratio > threshold);
+        self.loss_downgrade_elevated_since = if elevated {
+            self.loss_downgrade_elevated_since.or(Some(now))
         } else {
             None
         };
