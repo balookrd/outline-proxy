@@ -1110,3 +1110,28 @@ fn the_head_room_is_bounded_by_a_window_of_bandwidth() {
         "the head-room must be clamped to a window of bandwidth",
     );
 }
+
+/// Regression: if a loss episode pins `inflight_hi` below `1.25 × BDP` (e.g.
+/// at `min_pipe = 4 × MSS = 4800`), `cwnd` is capped at `inflight_hi` so
+/// `bytes_in_pipe` can never reach `1.25 × BDP`. Without capping the gain-up
+/// retirement target by `inflight_hi`, a clean gain-up phase deadlocks forever
+/// and `inflight_hi` is never lifted back to `usize::MAX`.
+#[test]
+fn probe_bw_gain_up_target_respects_pinned_inflight_hi() {
+    let t0 = Instant::now();
+    let mut bbr = cruising(t0);
+    bbr.btlbw_bps = 13_000_000; // ~104 Mbps
+    bbr.min_rtt = Duration::from_millis(90);
+    let mss = 1200usize;
+
+    // Unpinned: target is the full `1.25 × BDP`.
+    let unpinned = probe_bw_gain_up_target(&bbr, mss, 1.25);
+    assert_eq!(unpinned, inflight_for_gain(&bbr, mss, 1.25));
+    assert!(unpinned > 1_000_000);
+
+    // Pinned at 4800 B: target must be reachable while cwnd is capped at 4800 B.
+    bbr.inflight_hi = 4_800;
+    let pinned = probe_bw_gain_up_target(&bbr, mss, 1.25);
+    assert_eq!(pinned, 3_600);
+    assert!(pinned <= bbr.inflight_hi - mss);
+}
