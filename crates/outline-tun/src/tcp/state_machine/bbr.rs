@@ -756,8 +756,8 @@ fn update_mode(state: &mut TcpFlowState, now: Instant) {
             let mss = server_max_segment_payload(state);
             let pipe = bytes_in_pipe(state);
             let advance = if gain > 1.0 {
-                is_full_length
-                    && (state.bbr.loss_in_round || pipe >= inflight_for_gain(&state.bbr, mss, gain))
+                let target = probe_bw_gain_up_target(&state.bbr, mss, gain);
+                is_full_length && (state.bbr.loss_in_round || pipe >= target)
             } else if gain < 1.0 {
                 is_full_length || bdp_bytes(&state.bbr).is_some_and(|bdp| pipe <= bdp)
             } else {
@@ -802,6 +802,24 @@ fn update_mode(state: &mut TcpFlowState, now: Instant) {
                 Some(_) => {},
             }
         },
+    }
+}
+
+/// In-flight target that retires a `PROBE_BW` gain-up phase (`gain > 1.0`).
+///
+/// Normally this is `inflight_for_gain(bbr, mss, gain)` (`1.25 × BDP`). When a
+/// prior loss episode has pinned `bbr.inflight_hi`, however, `cwnd` itself is
+/// capped at `inflight_hi` (so `bytes_in_pipe` can never reach `1.25 × BDP`,
+/// and may sit up to `mss - 1` bytes below `inflight_hi` when the next segment
+/// does not fit). Capping the retirement target at `inflight_hi - mss` ensures
+/// the gain-up phase still retires once the pinned window is filled, allowing
+/// the cycle to advance and lift `inflight_hi` on the next clean probe.
+pub(in crate::tcp) fn probe_bw_gain_up_target(bbr: &BbrState, mss: usize, gain: f64) -> usize {
+    let raw = inflight_for_gain(bbr, mss, gain);
+    if bbr.inflight_hi == usize::MAX {
+        raw
+    } else {
+        raw.min(bbr.inflight_hi.saturating_sub(mss))
     }
 }
 
