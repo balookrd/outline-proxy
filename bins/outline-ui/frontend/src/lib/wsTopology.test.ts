@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   legHealthy,
   isHealthy,
+  isSingleExitGroup,
   isUplinkActive,
   legLossRatio,
   activeLegLossy,
@@ -200,6 +201,51 @@ describe('uplinkRole — dashboard.html uplinkRole() (:1020-1026)', () => {
     expect(uplinkRole(baseUplink({ active_tcp: true, active_udp: true }))).toBe('tcp, udp');
   });
   it('nothing active is standby', () => expect(uplinkRole(baseUplink())).toBe('standby'));
+});
+
+describe('single_exit presentation (active_active + cluster_resume_enabled)', () => {
+  const exitUplink = baseUplink({ name: 'garage-bee', active_global: true });
+  const ingressUplink = baseUplink({ name: 'nuxt-msk', active_global: false });
+  const downUplink = baseUplink({ name: 'nuxt2-msk', tcp_healthy: false, udp_healthy: false });
+  const disabledUplink = baseUplink({ name: 'nuxt2-bee', admin_disabled: true });
+  const singleExitGroup = baseGroup({
+    load_balancing_mode: 'active_active',
+    routing_scope: 'per_flow',
+    cluster_resume_enabled: true,
+    global_active_uplink: 'garage-bee',
+    uplinks: [exitUplink, ingressUplink, downUplink, disabledUplink],
+  });
+
+  it('detects active_active cluster group with pinned exit', () => {
+    expect(isSingleExitGroup(singleExitGroup)).toBe(true);
+    expect(
+      isSingleExitGroup(baseGroup({ load_balancing_mode: 'active_passive', cluster_resume_enabled: true, global_active_uplink: 'garage-bee' })),
+    ).toBe(false);
+    expect(
+      isSingleExitGroup(baseGroup({ load_balancing_mode: 'active_active', cluster_resume_enabled: true, global_active_uplink: null, uplinks: [ingressUplink] })),
+    ).toBe(false);
+  });
+
+  it('labels roles as exit / ingress / standby and marks all healthy uplinks Active (good)', () => {
+    expect(uplinkRole(exitUplink, singleExitGroup)).toBe('exit');
+    expect(uplinkRole(ingressUplink, singleExitGroup)).toBe('ingress');
+    expect(uplinkRole(downUplink, singleExitGroup)).toBe('standby');
+    expect(uplinkRole(disabledUplink, singleExitGroup)).toBe('standby');
+
+    expect(uplinkRowTone(exitUplink, singleExitGroup)).toBe('good');
+    expect(uplinkRowTone(ingressUplink, singleExitGroup)).toBe('good');
+    expect(uplinkRowTone(downUplink, singleExitGroup)).toBe('bad');
+    expect(uplinkRowTone(disabledUplink, singleExitGroup)).toBe('off');
+  });
+
+  it('keeps Activate and Soft switch enabled on healthy ingress uplinks and disabled on current exit', () => {
+    expect(activateButtonState('good', true)).toBe('active');
+    expect(activateButtonState('good', false)).toBe('live');
+    expect(activateButtonState('bad', false)).toBe('down');
+    expect(softButtonState('good', true, true)).toBe('active');
+    expect(softButtonState('good', true, false)).toBe('live');
+    expect(softButtonState('bad', true, false)).toBe('hidden');
+  });
 });
 
 describe('parseWireMode — Variant B tunnel/carrier split', () => {

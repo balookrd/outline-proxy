@@ -144,7 +144,7 @@
           <input id="group-reselect-interval" class="field-mono" type="text" bind:value={fields.reselectInterval} placeholder="10h / 1h30m" />
         </div>
       {/if}
-      <span class="hint">Reselect requires mode = active_passive and routing_scope = global/per_uplink.</span>
+      <span class="hint">Reselect requires active_passive (global/per_uplink) or active_active + shared_resume (single_exit).</span>
     </fieldset>
 
     <fieldset class="fieldset">
