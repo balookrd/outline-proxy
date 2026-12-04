@@ -42,7 +42,7 @@ use super::types::{ActiveUplinksSnapshot, TransportKind, Uplink, UplinkManager};
 
 impl UplinkManager {
     pub async fn initialize_strict_active_selection(&self) {
-        if !self.strict_global_active_uplink() && !self.strict_per_uplink_active_uplink() {
+        if !self.has_global_active_slot() && !self.strict_per_uplink_active_uplink() {
             return;
         }
 
@@ -60,6 +60,19 @@ impl UplinkManager {
                 self.probe_all().await;
             }
             self.reselect_active_uplink("startup_sync", true).await;
+            return;
+        }
+
+        if self.single_exit_uplink() {
+            let needs_initial_probe = {
+                let active = self.inner.active_uplinks.read().await;
+                active.global.is_none()
+                    || active.global_reason.as_deref() == Some("initial single_exit selection")
+            };
+            if self.inner.probe.enabled() && needs_initial_probe {
+                self.probe_all().await;
+                self.reselect_single_exit_after_probe().await;
+            }
             return;
         }
 
@@ -118,24 +131,13 @@ impl UplinkManager {
         }
     }
 
-    /// Probe-driven failover for strict (global / per-uplink) active selection.
-    ///
-    /// `probe_all` flips the active uplink's health but does NOT re-run
-    /// selection — strict selection otherwise only re-evaluates when a client
-    /// dial arrives (or once at startup, which skips a restored-from-state
-    /// active uplink because it is already chosen). An idle strict client —
-    /// e.g. a TUN client right after a restart that restored a now-dead active
-    /// uplink — would therefore keep the probe-dead active pinned until traffic
-    /// happens to flow, the "dead active uplink never fails over" symptom.
-    ///
-    /// Re-running strict selection at the end of each probe cycle promotes a
-    /// healthy standby as soon as the probe confirms the active is down:
-    /// `should_keep` is false for an unhealthy active, so the candidate sort
-    /// switches away from it. A still-healthy active is kept (no-op) — with
-    /// `auto_failback` off selection never leaves a healthy active, and with it
-    /// on the existing min_failures-gated failback rules apply unchanged. No-op
-    /// for `active_active` (no single strict active to re-evaluate).
+    /// Probe-driven failover for strict (global / per-uplink) active selection,
+    /// plus exit-slot failover for `single_exit` groups.
     pub(crate) async fn reselect_strict_active_after_probe(&self) {
+        if self.single_exit_uplink() {
+            self.reselect_single_exit_after_probe().await;
+            return;
+        }
         if self.strict_global_active_uplink() {
             // Global gates on TCP and folds UDP into the same decision, so a
             // single re-selection pass covers both legs.
@@ -204,7 +206,31 @@ impl UplinkManager {
         let find = |name: Option<String>| -> Option<usize> {
             name.and_then(|n| uplinks.iter().position(|u| u.name == n))
         };
-        let initial_global = find(initial_global_active);
+        let single_exit = load_balancing.single_exit_enabled();
+        let restored_global = find(initial_global_active);
+        let initial_global = restored_global.or_else(|| {
+            if !single_exit {
+                return None;
+            }
+            uplinks
+                .iter()
+                .enumerate()
+                .filter(|(_, u)| !initial_disabled.iter().any(|n| n == &u.name))
+                .max_by(|(i_a, a), (i_b, b)| {
+                    a.weight
+                        .partial_cmp(&b.weight)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                        .then_with(|| i_b.cmp(i_a))
+                })
+                .map(|(i, _)| i)
+        });
+        let initial_global_reason = if restored_global.is_some() {
+            Some("restored from state".to_string())
+        } else if initial_global.is_some() {
+            Some("initial single_exit selection".to_string())
+        } else {
+            None
+        };
         let initial_tcp = find(initial_tcp_active);
         let initial_udp = find(initial_udp_active);
         let (active_uplinks_tx, _) = watch::channel(ActiveUplinksSnapshot {
@@ -217,7 +243,7 @@ impl UplinkManager {
         });
         let active_uplinks = RwLock::new(ActiveUplinks {
             global: initial_global,
-            global_reason: initial_global.map(|_| "restored from state".to_string()),
+            global_reason: initial_global_reason,
             tcp: initial_tcp,
             tcp_reason: initial_tcp.map(|_| "restored from state".to_string()),
             udp: initial_udp,
@@ -303,8 +329,8 @@ impl UplinkManager {
                 shutdown_tx,
                 active_uplinks_tx,
                 admin_enabled,
-                pinned_home_id: parking_lot::Mutex::new(None),
-                home_affinity_active: std::sync::atomic::AtomicBool::new(false),
+                pinned_home_id: parking_lot::Mutex::new(self::state::PinnedHomeState::default()),
+                home_affinity_active: std::sync::atomic::AtomicBool::new(single_exit),
             }),
         })
     }

@@ -89,6 +89,7 @@ fn lb() -> LoadBalancingConfig {
         mode: LoadBalancingMode::ActivePassive,
         routing_scope: RoutingScope::Global,
         shared_resume: false,
+        single_exit: false,
         sticky_ttl: Duration::from_secs(300),
         hysteresis: Duration::from_millis(50),
         failure_cooldown: Duration::from_secs(10),
@@ -580,5 +581,58 @@ async fn sync_startup_overrides_a_restored_active_uplink() {
         restored.active_uplinks_snapshot().global,
         fresh.active_uplinks_snapshot().global,
         "a restarted node must land where a freshly started one does"
+    );
+}
+
+#[tokio::test]
+async fn single_exit_reselect_switches_away_from_current_exit_host_and_falls_back_when_no_other_host()
+ {
+    let mut a1 = uplink("a1");
+    a1.tcp_ws_url = Some(Url::parse("wss://host-a.example.com/1/tcp").unwrap());
+    a1.udp_ws_url = Some(Url::parse("wss://host-a.example.com/1/udp").unwrap());
+    a1.weight = 2.0;
+
+    let mut a2 = uplink("a2");
+    a2.tcp_ws_url = Some(Url::parse("wss://host-a.example.com/2/tcp").unwrap());
+    a2.udp_ws_url = Some(Url::parse("wss://host-a.example.com/2/udp").unwrap());
+    a2.weight = 1.0;
+
+    let mut b1 = uplink("b1");
+    b1.tcp_ws_url = Some(Url::parse("wss://host-b.example.com/tcp").unwrap());
+    b1.udp_ws_url = Some(Url::parse("wss://host-b.example.com/udp").unwrap());
+    b1.weight = 1.0;
+
+    let cfg = LoadBalancingConfig {
+        mode: LoadBalancingMode::ActiveActive,
+        routing_scope: RoutingScope::PerFlow,
+        shared_resume: true,
+        single_exit: true,
+        ..lb()
+    };
+    let mgr = UplinkManager::new_for_test("cluster", vec![a1, a2, b1], probe(), cfg).unwrap();
+    for idx in 0..mgr.uplinks().len() {
+        mgr.inner.with_status_mut(idx, |s| s.tcp.healthy = Some(true));
+    }
+    assert_eq!(mgr.active_uplinks_snapshot().global, Some(0));
+
+    // Must skip a2 (same primary_host as a1) and land on b1.
+    for seed in 1u64..=10 {
+        mgr.set_active_uplink_by_name("a1", None, true).await.unwrap();
+        let mut rng = StdRng::seed_from_u64(seed);
+        let outcome = mgr.reselect_active_uplink_with_rng("scheduled", true, &mut rng).await;
+        assert!(
+            matches!(&outcome, ReselectOutcome::Switched { to, .. } if to == "b1"),
+            "seed {seed}: expected switch to b1 (host-b), got {outcome:?}"
+        );
+    }
+
+    // When host-b goes down, reselect falls back to a healthy peer on the same host (a2).
+    mgr.set_active_uplink_by_name("a1", None, true).await.unwrap();
+    mgr.inner.with_status_mut(2, |s| s.tcp.healthy = Some(false));
+    let mut rng = StdRng::seed_from_u64(42);
+    let outcome = mgr.reselect_active_uplink_with_rng("scheduled", true, &mut rng).await;
+    assert!(
+        matches!(&outcome, ReselectOutcome::Switched { to, .. } if to == "a2"),
+        "expected same-host fallback to a2, got {outcome:?}"
     );
 }

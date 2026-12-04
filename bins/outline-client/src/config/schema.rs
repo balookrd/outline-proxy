@@ -624,6 +624,11 @@ pub(crate) struct UplinkGroupSection {
     /// `false` — only enable for a group whose uplinks are edges of one
     /// server-side `[cluster]`. See `docs/CLUSTER-DEPLOY.md`.
     pub(super) shared_resume: Option<bool>,
+    /// Pin all sessions in an `active_active` cluster group (`shared_resume = true`)
+    /// to a single exit host via `X-Outline-Home-Affinity` while entering over
+    /// all healthy uplinks. Defaults to `true` when `mode = "active_active"` and
+    /// `shared_resume = true`; set `false` to disable.
+    pub(super) single_exit: Option<bool>,
     pub(super) sticky_ttl_secs: Option<u64>,
     pub(super) hysteresis_ms: Option<u64>,
     pub(super) failure_cooldown_secs: Option<u64>,
@@ -923,6 +928,11 @@ pub(crate) struct LoadBalancingSection {
     /// `false` — only enable for a group whose uplinks are edges of one
     /// server-side `[cluster]`. See `docs/CLUSTER-DEPLOY.md`.
     pub(super) shared_resume: Option<bool>,
+    /// Pin all sessions in an `active_active` cluster group (`shared_resume = true`)
+    /// to a single exit host via `X-Outline-Home-Affinity` while entering over
+    /// all healthy uplinks. Defaults to `true` when `mode = "active_active"` and
+    /// `shared_resume = true`; set `false` to disable.
+    pub(super) single_exit: Option<bool>,
     pub(super) sticky_ttl_secs: Option<u64>,
     pub(super) hysteresis_ms: Option<u64>,
     pub(super) failure_cooldown_secs: Option<u64>,

@@ -15,25 +15,33 @@
 
 use std::io;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use bytes::Bytes;
 use metrics::Counter;
+use outline_wire::cluster::ShardId;
 use quinn::{RecvStream, SendStream, VarInt};
 use tokio::io::AsyncWriteExt;
 use tokio::net::UdpSocket;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::OwnedSemaphorePermit;
+use tracing::debug;
 
 use crate::crypto::MAX_CHUNK_SIZE;
 use crate::metrics::Metrics;
 use crate::server::cluster::mesh::{
-    CloseIntent, CloseReason, FreshSessionKind, MAX_USER_LEN, MeshFraming, MeshShape, MeshStream,
-    PooledRelay, UPSTREAM_ACK_FRAME_LEN, UpstreamAckFrame, UserFrame, write_datagram,
-    write_fresh_target_frame,
+    CloseIntent, CloseReason, FreshSessionKind, MAX_USER_LEN, MeshFraming, MeshPeerPool, MeshShape,
+    MeshStream, OpenHeader, PooledRelay, UPSTREAM_ACK_FRAME_LEN, UpstreamAckFrame, UserFrame,
+    write_datagram, write_fresh_target_frame,
 };
 use crate::server::relay::UpstreamRead;
+
+/// Maximum age of a pre-opened `x-outline-home-affinity` mesh stream before
+/// `Edge` transparently opens a fresh stream on attach. Must remain strictly
+/// below the home's `USER_FRAME_WAIT` (5 s) so a carrier taken from a client's
+/// `warm_standby` pool never sends its setup frames into a timed-out stream.
+const HOME_AFFINITY_REUSE_WINDOW: Duration = Duration::from_secs(3);
 
 /// Read granularity of the mesh→client direction on the edge, and the upper
 /// bound on a single read from the home: a peer can never drive a larger
@@ -59,6 +67,13 @@ pub(in crate::server) enum UpstreamSource {
     Mesh(MeshUpstreamSetup),
 }
 
+struct HomeAffinityReconnect {
+    pool: Arc<MeshPeerPool>,
+    shard: ShardId,
+    header: OpenHeader,
+    ack_wait: Duration,
+}
+
 /// An opened — but not yet completed — v5 mesh relay, waiting for the user the
 /// edge is about to authenticate.
 ///
@@ -78,6 +93,12 @@ pub(in crate::server) struct MeshUpstreamSetup {
     /// `true` when this relay opens a brand-new session on the home node
     /// (`x-outline-home-affinity`) rather than claiming a parked session.
     home_affinity: bool,
+    /// When the initial mesh stream was opened.
+    opened_at: Instant,
+    /// Reconnect metadata for `home_affinity` streams so connections parked in a
+    /// client's `warm_standby` pool past `HOME_AFFINITY_REUSE_WINDOW` can
+    /// transparently open a fresh `MeshStream` at attach time.
+    fresh_reconnect: Option<Box<HomeAffinityReconnect>>,
     /// Bounds every mesh operation: the setup exchange below, and each uplink
     /// write once the relay runs.
     budget: Duration,
@@ -166,16 +187,26 @@ impl MeshUpstreamSetup {
         pooled: PooledRelay,
         ack_prefix: bool,
         home_affinity: bool,
+        reconnect: Option<(Arc<MeshPeerPool>, Duration)>,
         budget: Duration,
         shape: MeshShape,
         metrics: &Arc<Metrics>,
     ) -> Self {
-        let (send, recv, permit) = pooled.into_parts();
+        let (send, recv, permit, shard, header) = pooled.into_parts_with_meta();
+        let fresh_reconnect = if home_affinity {
+            reconnect.map(|(pool, ack_wait)| {
+                Box::new(HomeAffinityReconnect { pool, shard, header, ack_wait })
+            })
+        } else {
+            None
+        };
         Self {
             stream: MeshStream { send, recv },
             permit: Arc::new(permit),
             ack_prefix,
             home_affinity,
+            opened_at: Instant::now(),
+            fresh_reconnect,
             budget,
             shape,
             metrics: Arc::clone(metrics),
@@ -184,6 +215,13 @@ impl MeshUpstreamSetup {
 
     pub(in crate::server::transport) fn is_home_affinity(&self) -> bool {
         self.home_affinity
+    }
+
+    #[cfg(test)]
+    pub(in crate::server::transport) fn backdate_opened_at_for_test(&mut self, ago: Duration) {
+        if let Some(earlier) = self.opened_at.checked_sub(ago) {
+            self.opened_at = earlier;
+        }
     }
 
     /// The shape of the park the home is holding for this relay.
@@ -284,23 +322,83 @@ impl MeshUpstreamSetup {
         self.attach_with_fresh(user, Some(kind)).await
     }
 
+    async fn attach_common(
+        self,
+        user: &str,
+        fresh_kind: Option<&FreshSessionKind>,
+    ) -> Result<(
+        SendStream,
+        RecvStream,
+        Arc<OwnedSemaphorePermit>,
+        u64,
+        Duration,
+        MeshShape,
+        Arc<Metrics>,
+    )> {
+        let MeshUpstreamSetup {
+            mut stream,
+            permit,
+            ack_prefix,
+            home_affinity: _,
+            opened_at,
+            fresh_reconnect,
+            budget,
+            shape,
+            metrics,
+        } = self;
+
+        let expired = fresh_kind.is_some()
+            && fresh_reconnect.is_some()
+            && opened_at.elapsed() >= HOME_AFFINITY_REUSE_WINDOW;
+
+        if !expired {
+            match Self::exchange(
+                &mut stream.send,
+                &mut stream.recv,
+                user,
+                fresh_kind,
+                ack_prefix,
+                budget,
+            )
+            .await
+            {
+                Ok(acked) => {
+                    return Ok((stream.send, stream.recv, permit, acked, budget, shape, metrics));
+                },
+                Err(error) if fresh_kind.is_some() && fresh_reconnect.is_some() => {
+                    debug!(
+                        ?error,
+                        "pre-opened home-affinity mesh stream failed at attach; reopening"
+                    );
+                },
+                Err(error) => return Err(error),
+            }
+        }
+
+        let reconnect = fresh_reconnect
+            .expect("unreachable: expired/retry arm only executes when fresh_reconnect is Some");
+        let code = VarInt::from_u32(CloseReason::Abort.code());
+        let _ = stream.send.reset(code);
+        let _ = stream.recv.stop(code);
+        drop(permit);
+
+        let mut pooled = reconnect.pool.open_relay(reconnect.shard, &reconnect.header).await?;
+        let _new_shape = pooled.await_ack(reconnect.ack_wait).await?;
+        let (mut new_send, mut new_recv, new_permit) = pooled.into_parts();
+        let acked =
+            Self::exchange(&mut new_send, &mut new_recv, user, fresh_kind, ack_prefix, budget)
+                .await?;
+        Ok((new_send, new_recv, Arc::new(new_permit), acked, budget, shape, metrics))
+    }
+
     async fn attach_with_fresh(
         self,
         user: &str,
         fresh_kind: Option<&FreshSessionKind>,
     ) -> Result<MeshUpstreamHalves> {
-        let MeshUpstreamSetup {
-            stream: MeshStream { mut send, mut recv },
-            permit,
-            ack_prefix,
-            home_affinity: _,
-            budget,
-            shape,
-            metrics,
-        } = self;
+        let (send, recv, permit, upstream_acked, budget, shape, metrics) =
+            self.attach_common(user, fresh_kind).await?;
         let counters = MeshRelayCounters::new(shape.framing(), &metrics);
-        let upstream_acked =
-            Self::exchange(&mut send, &mut recv, user, fresh_kind, ack_prefix, budget).await?;
 
         Ok(MeshUpstreamHalves {
             writer: UpstreamWriter::Mesh {
@@ -350,18 +448,9 @@ impl MeshUpstreamSetup {
         user: &str,
         fresh_kind: Option<&FreshSessionKind>,
     ) -> Result<MeshDatagramHalves> {
-        let MeshUpstreamSetup {
-            stream: MeshStream { mut send, mut recv },
-            permit,
-            ack_prefix,
-            home_affinity: _,
-            budget,
-            shape,
-            metrics,
-        } = self;
+        let (send, recv, permit, _acked, budget, shape, metrics) =
+            self.attach_common(user, fresh_kind).await?;
         let counters = MeshRelayCounters::new(shape.framing(), &metrics);
-        let _acked =
-            Self::exchange(&mut send, &mut recv, user, fresh_kind, ack_prefix, budget).await?;
         Ok(MeshDatagramHalves {
             send,
             recv,

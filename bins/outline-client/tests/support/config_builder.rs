@@ -397,6 +397,7 @@ pub struct UplinkSpec {
     pub shuffle_wires: Option<bool>,
     pub carrier_downgrade: Option<bool>,
     pub padding: Option<bool>,
+    pub ipv4_only: Option<bool>,
 }
 
 impl UplinkSpec {
@@ -410,6 +411,7 @@ impl UplinkSpec {
             shuffle_wires: None,
             carrier_downgrade: None,
             padding: None,
+            ipv4_only: None,
         }
     }
 
@@ -421,6 +423,11 @@ impl UplinkSpec {
     /// Per-uplink carrier-padding override (`[[outline.uplinks]] padding`).
     pub fn padding(mut self, on: bool) -> Self {
         self.padding = Some(on);
+        self
+    }
+
+    pub fn with_ipv4_only(mut self, on: bool) -> Self {
+        self.ipv4_only = Some(on);
         self
     }
 
@@ -441,6 +448,9 @@ impl UplinkSpec {
         if let Some(b) = self.padding {
             let _ = writeln!(out, "padding = {b}");
         }
+        if let Some(b) = self.ipv4_only {
+            let _ = writeln!(out, "ipv4_only = {b}");
+        }
         for (wire, creds) in &self.fallbacks {
             let _ = writeln!(out, "\n[[outline.uplinks.fallbacks]]");
             let _ = writeln!(out, "transport = \"{}\"", wire.transport());
@@ -455,6 +465,7 @@ pub struct GroupSpec {
     pub mode: String,
     pub routing_scope: String,
     pub shared_resume: bool,
+    pub sticky_ttl_secs: Option<u64>,
     pub warm_standby_udp: Option<usize>,
     pub failure_cooldown_secs: u64,
     pub tcp_chunk0_failover_timeout_secs: u64,
@@ -476,6 +487,7 @@ impl GroupSpec {
             mode: mode.to_string(),
             routing_scope: routing_scope.to_string(),
             shared_resume: false,
+            sticky_ttl_secs: None,
             warm_standby_udp: None,
             failure_cooldown_secs: 1,
             tcp_chunk0_failover_timeout_secs: 1,
@@ -490,6 +502,11 @@ impl GroupSpec {
 
     pub fn with_shared_resume(mut self, enabled: bool) -> Self {
         self.shared_resume = enabled;
+        self
+    }
+
+    pub fn with_sticky_ttl_secs(mut self, secs: u64) -> Self {
+        self.sticky_ttl_secs = Some(secs);
         self
     }
 
@@ -516,6 +533,9 @@ impl GroupSpec {
         let _ = writeln!(out, "routing_scope = \"{}\"", self.routing_scope);
         if self.shared_resume {
             let _ = writeln!(out, "shared_resume = true");
+        }
+        if let Some(ttl) = self.sticky_ttl_secs {
+            let _ = writeln!(out, "sticky_ttl_secs = {ttl}");
         }
         if let Some(n) = self.warm_standby_udp {
             let _ = writeln!(out, "warm_standby_udp = {n}");

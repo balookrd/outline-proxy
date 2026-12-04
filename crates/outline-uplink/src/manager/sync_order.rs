@@ -129,8 +129,16 @@ impl UplinkManager {
         let order = self.sync_order(key);
         let previous = previous_slot_key(key, &self.inner.load_balancing.reselect_at);
         let excluded = self.sync_order(previous).first().copied();
-        self.first_eligible(&order, gate, scope, now, excluded)
-            .or_else(|| self.first_eligible(&order, gate, scope, now, None))
+        let excluded_host = if self.single_exit_uplink() {
+            excluded
+                .and_then(|idx| self.inner.uplinks.get(idx))
+                .and_then(|u| Self::uplink_primary_host(u, gate))
+        } else {
+            None
+        };
+        self.first_eligible(&order, gate, scope, now, excluded, excluded_host)
+            .or_else(|| self.first_eligible(&order, gate, scope, now, excluded, None))
+            .or_else(|| self.first_eligible(&order, gate, scope, now, None, None))
     }
 
     /// First index of `order` this node may actually use right now:
@@ -144,12 +152,18 @@ impl UplinkManager {
         scope: RoutingScope,
         now: Instant,
         exclude: Option<usize>,
+        exclude_host: Option<&str>,
     ) -> Option<usize> {
         order.iter().copied().find(|&index| {
             if exclude == Some(index) || !self.inner.admin_enabled(index) {
                 return false;
             }
             let uplink = &self.inner.uplinks[index];
+            if exclude_host.is_some_and(|eh| {
+                Self::uplink_primary_host(uplink, gate).is_some_and(|h| h.eq_ignore_ascii_case(eh))
+            }) {
+                return false;
+            }
             if !supports_transport_for_scope(uplink, gate, scope) {
                 return false;
             }

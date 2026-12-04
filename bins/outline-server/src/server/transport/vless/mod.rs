@@ -708,20 +708,33 @@ where
     // dial is consulted: the home owns every sub-connection, and it opens new
     // ones for `New` frames too.
     if let Some(setup) = state.mesh_upstream.take() {
-        return attach_mesh_upstream(
+        let home_affinity = setup.is_home_affinity();
+        match attach_mesh_upstream(
             state,
             setup,
-            request,
-            user,
+            &request,
+            user.clone(),
             server,
             route,
-            outbound,
+            &outbound,
             MeshAttach {
                 target_display: Arc::from("vless-mux"),
                 kind: MeshAttachKind::Mux,
             },
         )
-        .await;
+        .await
+        {
+            Ok(()) => return Ok(()),
+            Err(error) if home_affinity => {
+                debug!(
+                    user = user.label(),
+                    path = %route.path,
+                    error = %format!("{:#}", error.into_inner()),
+                    "home-affinity vless mux mesh relay failed at attach; falling back to local outbound"
+                );
+            },
+            Err(error) => return Err(error),
+        }
     }
 
     // Resume attempt: if the client offered a Session ID and the

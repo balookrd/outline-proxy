@@ -104,6 +104,7 @@ fn lb_global() -> LoadBalancingConfig {
         mode: LoadBalancingMode::ActivePassive,
         routing_scope: RoutingScope::Global,
         shared_resume: false,
+        single_exit: false,
         sticky_ttl: Duration::from_secs(300),
         hysteresis: Duration::from_millis(50),
         failure_cooldown: Duration::from_secs(10),
@@ -1133,4 +1134,186 @@ async fn home_affinity_activates_on_failover_and_clears_on_operator_and_reselect
     manager.test_set_tcp_health(1, true, 15).await;
     let _ = manager.reselect_active_uplink("scheduled", true).await;
     assert_eq!(manager.current_home_affinity(), None);
+}
+
+#[tokio::test]
+async fn single_exit_ordered_candidates_distributes_across_hosts_despite_rtt_and_holds_sticky_without_hysteresis()
+ {
+    let mut exit_a = healthy_uplink("exit-a", 1.0);
+    exit_a.tcp_ws_url = Some(Url::parse("wss://exit-a.fleet.example/tcp").unwrap());
+    exit_a.udp_ws_url = Some(Url::parse("wss://exit-a.fleet.example/udp").unwrap());
+
+    let mut exit_b = healthy_uplink("exit-b", 1.0);
+    exit_b.tcp_ws_url = Some(Url::parse("wss://exit-b.fleet.example/tcp").unwrap());
+    exit_b.udp_ws_url = Some(Url::parse("wss://exit-b.fleet.example/udp").unwrap());
+
+    let mut lb = lb_global();
+    lb.mode = LoadBalancingMode::ActiveActive;
+    lb.routing_scope = RoutingScope::PerFlow;
+    lb.shared_resume = true;
+    lb.single_exit = true;
+    lb.sticky_ttl = Duration::from_secs(300);
+    lb.hysteresis = Duration::from_millis(5);
+
+    let manager =
+        UplinkManager::new_for_test("cluster", vec![exit_a, exit_b], probe_enabled(), lb).unwrap();
+    // Large RTT disparity (10 ms vs 200 ms) must not starve equal-weight ingress uplinks.
+    manager.test_set_tcp_health(0, true, 10).await;
+    manager.test_set_tcp_health(1, true, 200).await;
+
+    let mut seen_a = 0usize;
+    let mut seen_b = 0usize;
+    for i in 0..32 {
+        let target = TargetAddr::Domain(format!("host-{i}.example"), 443);
+        let selected = manager.tcp_candidates(&target).await;
+        match selected[0].uplink.name.as_str() {
+            "exit-a" => seen_a += 1,
+            "exit-b" => seen_b += 1,
+            other => panic!("unexpected uplink {other}"),
+        }
+    }
+    assert!(
+        seen_a > 0 && seen_b > 0,
+        "expected both uplinks to be picked: a={seen_a}, b={seen_b}"
+    );
+
+    // Confirm sticky route on slower uplink (index 1, 200 ms vs 10 ms) and check
+    // repeated queries stay pinned without hysteresis switching.
+    let sticky_target = TargetAddr::Domain("sticky.example".to_string(), 443);
+    manager
+        .confirm_selected_uplink_for(TransportKind::Tcp, Some(&sticky_target), None, 1)
+        .await;
+    for _ in 0..8 {
+        let selected = manager.tcp_candidates(&sticky_target).await;
+        assert_eq!(selected[0].uplink.name, "exit-b");
+    }
+}
+
+#[tokio::test]
+async fn single_exit_cold_start_seeding_guard_and_stale_epoch_rejection() {
+    let mut exit_a1 = healthy_uplink("exit-a-1", 2.0);
+    exit_a1.tcp_ws_url = Some(Url::parse("wss://exit-a.fleet.example/1/tcp").unwrap());
+    exit_a1.udp_ws_url = Some(Url::parse("wss://exit-a.fleet.example/1/udp").unwrap());
+
+    let mut exit_a2 = healthy_uplink("exit-a-2", 1.0);
+    exit_a2.tcp_ws_url = Some(Url::parse("wss://exit-a.fleet.example/2/tcp").unwrap());
+    exit_a2.udp_ws_url = Some(Url::parse("wss://exit-a.fleet.example/2/udp").unwrap());
+
+    let mut exit_b = healthy_uplink("exit-b", 1.0);
+    exit_b.tcp_ws_url = Some(Url::parse("wss://exit-b.fleet.example/tcp").unwrap());
+    exit_b.udp_ws_url = Some(Url::parse("wss://exit-b.fleet.example/udp").unwrap());
+
+    let mut lb = lb_global();
+    lb.mode = LoadBalancingMode::ActiveActive;
+    lb.routing_scope = RoutingScope::PerFlow;
+    lb.shared_resume = true;
+    lb.single_exit = true;
+
+    let manager =
+        UplinkManager::new_for_test("cluster", vec![exit_a1, exit_a2, exit_b], probe_enabled(), lb)
+            .unwrap();
+    manager.test_set_tcp_health(0, true, 20).await;
+    manager.test_set_tcp_health(1, true, 20).await;
+    manager.test_set_tcp_health(2, true, 10).await;
+    assert_eq!(manager.active_uplinks_snapshot().global, Some(0));
+
+    let (affinity, epoch0) = manager.current_home_affinity_with_epoch();
+    assert_eq!(affinity, None);
+
+    // Foreign host exit-b (index 2) racing ahead at cold start must NOT seed pinned_home_id
+    // while exit-a is still healthy.
+    let sid_b = outline_transport::SessionId::from_bytes([0xBB; 16]);
+    manager.record_issued_session_id_for_uplink(2, None, epoch0, Some(sid_b));
+    assert_eq!(manager.current_home_affinity(), None);
+
+    // A peer uplink sharing exit-a host (exit-a-2, index 1) IS allowed to seed.
+    let sid_a = outline_transport::SessionId::from_bytes([0xAA; 16]);
+    manager.record_issued_session_id_for_uplink(1, None, epoch0, Some(sid_a));
+    assert_eq!(manager.current_home_affinity(), Some(sid_a));
+
+    // Clearing home affinity increments epoch and drops subsequent updates carrying old epoch.
+    manager.clear_home_affinity();
+    assert_eq!(manager.current_home_affinity(), None);
+    let (_, epoch1) = manager.current_home_affinity_with_epoch();
+    assert!(epoch1 > epoch0);
+
+    manager.record_issued_session_id_for_uplink(0, None, epoch0, Some(sid_b));
+    assert_eq!(manager.current_home_affinity(), None);
+
+    let sid_a2 = outline_transport::SessionId::from_bytes([0xCC; 16]);
+    manager.record_issued_session_id_for_uplink(0, None, epoch1, Some(sid_a2));
+    assert_eq!(manager.current_home_affinity(), Some(sid_a2));
+}
+
+#[tokio::test]
+async fn single_exit_failover_has_no_auto_failback_when_old_exit_recovers() {
+    let mut exit_a = healthy_uplink("exit-a", 2.0);
+    exit_a.tcp_ws_url = Some(Url::parse("wss://exit-a.fleet.example/tcp").unwrap());
+    exit_a.udp_ws_url = Some(Url::parse("wss://exit-a.fleet.example/udp").unwrap());
+
+    let mut exit_b = healthy_uplink("exit-b", 1.0);
+    exit_b.tcp_ws_url = Some(Url::parse("wss://exit-b.fleet.example/tcp").unwrap());
+    exit_b.udp_ws_url = Some(Url::parse("wss://exit-b.fleet.example/udp").unwrap());
+
+    let mut lb = lb_global();
+    lb.mode = LoadBalancingMode::ActiveActive;
+    lb.routing_scope = RoutingScope::PerFlow;
+    lb.shared_resume = true;
+    lb.single_exit = true;
+    lb.auto_failback = true;
+
+    let manager =
+        UplinkManager::new_for_test("cluster", vec![exit_a, exit_b], probe_enabled(), lb).unwrap();
+    manager.test_set_tcp_health(0, true, 15).await;
+    manager.test_set_tcp_health(1, true, 15).await;
+    assert_eq!(manager.active_uplinks_snapshot().global, Some(0));
+
+    // Old exit fails -> exit role fails over to exit-b (index 1).
+    manager.test_set_tcp_health(0, false, 15).await;
+    manager.reselect_single_exit_after_probe().await;
+    assert_eq!(manager.active_uplinks_snapshot().global, Some(1));
+
+    // Old exit recovers -> single_exit must stay on exit-b (no auto_failback).
+    manager.test_set_tcp_health(0, true, 5).await;
+    manager.reselect_single_exit_after_probe().await;
+    assert_eq!(manager.active_uplinks_snapshot().global, Some(1));
+}
+
+#[tokio::test]
+async fn single_exit_manual_switch_changes_exit_host_and_clears_pinned_id() {
+    let mut exit_a = healthy_uplink("exit-a", 2.0);
+    exit_a.tcp_ws_url = Some(Url::parse("wss://exit-a.fleet.example/tcp").unwrap());
+    exit_a.udp_ws_url = Some(Url::parse("wss://exit-a.fleet.example/udp").unwrap());
+
+    let mut exit_b = healthy_uplink("exit-b", 1.0);
+    exit_b.tcp_ws_url = Some(Url::parse("wss://exit-b.fleet.example/tcp").unwrap());
+    exit_b.udp_ws_url = Some(Url::parse("wss://exit-b.fleet.example/udp").unwrap());
+
+    let mut lb = lb_global();
+    lb.mode = LoadBalancingMode::ActiveActive;
+    lb.routing_scope = RoutingScope::PerFlow;
+    lb.shared_resume = true;
+    lb.single_exit = true;
+
+    let manager =
+        UplinkManager::new_for_test("cluster", vec![exit_a, exit_b], probe_enabled(), lb).unwrap();
+    manager.test_set_tcp_health(0, true, 15).await;
+    manager.test_set_tcp_health(1, true, 15).await;
+
+    let (_, epoch0) = manager.current_home_affinity_with_epoch();
+    let sid_a = outline_transport::SessionId::from_bytes([0x11; 16]);
+    manager.record_issued_session_id_for_uplink(0, None, epoch0, Some(sid_a));
+    assert_eq!(manager.current_home_affinity(), Some(sid_a));
+
+    let (idx, changed) = manager.set_active_uplink_by_name("exit-b", None, true).await.unwrap();
+    assert_eq!(idx, 1);
+    assert!(changed);
+    assert_eq!(manager.active_uplinks_snapshot().global, Some(1));
+    assert_eq!(manager.current_home_affinity(), None);
+
+    let (_, epoch1) = manager.current_home_affinity_with_epoch();
+    assert!(epoch1 > epoch0);
+    let sid_b = outline_transport::SessionId::from_bytes([0x22; 16]);
+    manager.record_issued_session_id_for_uplink(1, None, epoch1, Some(sid_b));
+    assert_eq!(manager.current_home_affinity(), Some(sid_b));
 }

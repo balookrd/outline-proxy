@@ -149,9 +149,10 @@ tun2udp + tun2tcp"]
 - hysteresis against switching on small score differences
 - runtime failover
 - `auto_failback = false` by default: the active uplink changes only on failure, never back to a recovered primary on its own
+- `single_exit` (auto-enabled by default when `mode = "active_active"` and `shared_resume = true`, opt-out via `single_exit = false`): distributes new flows weighted-randomly across all healthy uplinks (`weight × penalty_weight × loss_factor`, ignoring small RTT differences and RTT-hysteresis on live sticky routes) while routing every flow's egress through a single pinned cluster node via `X-Outline-Home-Affinity`. Fails over to another node if the pinned exit host dies (without `auto_failback`), and supports manual/scheduled exit switching. See [docs/UPLINK-CONFIGURATIONS.md](docs/UPLINK-CONFIGURATIONS.md)
 - warm-standby WebSocket pools for TCP and UDP
 - active-uplink selection persisted across restarts (TOML state file, debounced async writes)
-- scheduled weighted re-selection of the strict active uplink (`active_passive` only): wall-clock `reselect_at` slots or a fixed `reselect_interval`; the rotation always excludes the current active and weights candidates by health/penalty like `health_weighted_selection`; `POST /control/reselect` triggers it on demand. See "Scheduled re-selection" in [docs/UPLINK-CONFIGURATIONS.md](docs/UPLINK-CONFIGURATIONS.md).
+- scheduled weighted re-selection of the strict active uplink (`active_passive` with `global`/`per_uplink`) or the pinned exit host (`active_active` with `single_exit`): wall-clock `reselect_at` slots or a fixed `reselect_interval`; the rotation always excludes the current active (and uplinks sharing the current exit `primary_host` under `single_exit`) and weights candidates by health/penalty like `health_weighted_selection`; `POST /control/reselect` triggers it on demand. See "Scheduled re-selection" in [docs/UPLINK-CONFIGURATIONS.md](docs/UPLINK-CONFIGURATIONS.md).
 - deterministic variant of that rotation (`reselect_sync = true`, requires `reselect_at`): the slot order is derived from group name, uplink names, local day and slot index instead of a random draw, so independent nodes with the same group config pick the same uplink — one egress address for clients that reach either node — without exchanging any messages.
 
 ### Health probing
@@ -894,7 +895,7 @@ Auto-failback (`auto_failback`, default `false`):
 - `false`: the active uplink is replaced only when it fails (enters cooldown or turns unhealthy). While it is healthy it stays active even if a higher-priority uplink has recovered. This avoids the connection resets a proactive return to the primary causes.
 - `true`: while the current active is healthy and a probe-healthy candidate with a higher `weight` (or equal weight and lower config index) exists, traffic returns to that candidate after it has passed `min_failures` consecutive probe cycles. Priority is `weight`, not EWMA, because the active uplink's EWMA rises under load. Failback only moves toward higher weight; moving to a lower-weight uplink requires a probe-confirmed failover.
 
-Scheduled re-selection: `reselect_at` (wall-clock `"HH:MM"` slots, due for up to 90 s after the configured time) or `reselect_interval` (a fixed period) forces a weighted-random rotation of the strict active uplink in `active_passive` mode. The current active is always excluded; the winner is drawn among healthy, enabled, non-cooldown candidates weighted by `penalty_weight × weight` (floored by `health_weight_floor`). The two keys are mutually exclusive; both require `active_passive`. `POST /control/reselect` runs the same rotation on demand. See "Scheduled re-selection" in [docs/UPLINK-CONFIGURATIONS.md](docs/UPLINK-CONFIGURATIONS.md).
+Scheduled re-selection: `reselect_at` (wall-clock `"HH:MM"` slots, due for up to 90 s after the configured time) or `reselect_interval` (a fixed period) forces a weighted-random rotation of the strict active uplink in `active_passive` mode, or of the pinned exit host in `active_active` + `single_exit` mode. The current active is always excluded (and under `single_exit`, all uplinks sharing the current exit `primary_host` are excluded when another healthy host exists); the winner is drawn among healthy, enabled, non-cooldown candidates weighted by `penalty_weight × weight` (floored by `health_weight_floor`). The two keys are mutually exclusive; both require either `active_passive` (`global`/`per_uplink` scope) or `active_active` with `shared_resume = true` and `single_exit = true`. `POST /control/reselect` runs the same rotation on demand. See "Scheduled re-selection" in [docs/UPLINK-CONFIGURATIONS.md](docs/UPLINK-CONFIGURATIONS.md).
 
 **Warning:** with `auto_failback = true` the draw can land on a lower-weight uplink, and the next run of consecutive healthy probes on the higher-weight uplink reverts the move through failback. Give the group equal `weight` if the scheduled move must stick, or keep `auto_failback = false` (the default).
 
@@ -1261,7 +1262,7 @@ Responses: `200` on success; `400` when the uplink/group is unknown or the group
 }
 ```
 
-`POST /control/reselect` runs the weighted-random re-selection that `reselect_at` / `reselect_interval` perform, outside their schedule. It applies to an `active_passive` group with a single strict active slot (`global` or `per_uplink` scope); other groups return `outcome: "skipped"`.
+`POST /control/reselect` runs the weighted-random re-selection that `reselect_at` / `reselect_interval` perform, outside their schedule. It applies to an `active_passive` group with a single strict active slot (`global` or `per_uplink` scope) or an `active_active` cluster group with `single_exit = true`; other groups return `outcome: "skipped"`.
 
 ```json
 {
@@ -1282,7 +1283,7 @@ Responses: `200` on success; `400` when the uplink/group is unknown or the group
 }
 ```
 
-`outcome` is `switched`, `no_candidate` (no eligible uplink left after excluding the current active and disabled / unhealthy / cooldown uplinks) or `skipped` (the group is not `active_passive` or has no single strict active slot). The outline-ui dashboard shows it as the per-group **Reselect** button; unlike the soft switch, it is offered whether or not `cluster_resume_enabled` is set.
+`outcome` is `switched`, `no_candidate` (no eligible uplink left after excluding the current active and disabled / unhealthy / cooldown uplinks) or `skipped` (the group has neither a strict active slot nor `single_exit` enabled). The outline-ui dashboard shows it as the per-group **Reselect** button; unlike the soft switch, it is offered whether or not `cluster_resume_enabled` is set.
 
 `/control/uplinks` edits the `[[outline.uplinks]]` array in the TOML file on disk. Mutation responses include `apply_required: true` when `/control/apply` can activate the staged change; `restart_required` is reserved for changes that cannot be hot-applied.
 

@@ -61,8 +61,30 @@ where
     // same reason a local resume hit ignores it: the parked target is
     // authoritative, and the parked socket is already connected to it.
     if let Some(setup) = state.mesh_upstream.take() {
-        return attach_mesh_udp_upstream(state, setup, request, user, server, route, outbound)
-            .await;
+        let home_affinity = setup.is_home_affinity();
+        match attach_mesh_udp_upstream(
+            state,
+            setup,
+            &request,
+            user.clone(),
+            server,
+            route,
+            &outbound,
+        )
+        .await
+        {
+            Ok(()) => return Ok(()),
+            Err(error) if home_affinity => {
+                debug!(
+                    user = user.label(),
+                    path = %route.path,
+                    target = %target_display,
+                    error = %format!("{:#}", error.into_inner()),
+                    "home-affinity vless udp mesh relay failed at attach; falling back to local outbound"
+                );
+            },
+            Err(error) => return Err(error),
+        }
     }
 
     // Resume attempt: re-attach a parked single-target VLESS-UDP
@@ -374,28 +396,22 @@ pub(super) async fn forward_vless_udp_client_frames(
 async fn attach_mesh_udp_upstream<Msg>(
     state: &mut VlessRelayState,
     setup: MeshUpstreamSetup,
-    request: vless::VlessRequest,
+    request: &vless::VlessRequest,
     user: VlessUser,
     server: &VlessWsServerCtx,
     route: &VlessWsRouteCtx,
-    outbound: VlessWsOutbound<'_, Msg>,
+    outbound: &VlessWsOutbound<'_, Msg>,
 ) -> Result<(), VlessFrameError>
 where
     Msg: Send + 'static,
 {
     // The relay is only usable for a `Udp` command if the home acked a
-    // single-target VLESS-UDP park; anything else must have been released by
-    // `vless::keep_mesh_upstream_for` before this call, and the caller's
-    // `state.mesh_upstream.take()` therefore hands over a matching setup or
-    // nothing. Asserted here, where the assumption is *used*, because the check
-    // that establishes it lives in another module and a future dispatch arm
-    // could reach this function without going through it. Debug-only: on release
-    // a mismatch still fails safely — the home re-probes the shape it advertised
-    // before it consumes the park, and refuses this relay without destroying it.
-    debug_assert_eq!(
-        setup.shape(),
-        MeshShape::VlessUdpSingle,
-        "a vless udp session may only attach to a relay acked for a vless udp park",
+    // single-target VLESS-UDP park (or is a brand-new `home_affinity` relay,
+    // which commits no shape before the USER + FreshSessionKind frames arrive);
+    // anything else must have been released by `vless::keep_mesh_upstream_for`.
+    debug_assert!(
+        setup.is_home_affinity() || setup.shape() == MeshShape::VlessUdpSingle,
+        "a vless udp session may only attach to a relay acked for a vless udp park (or home_affinity)",
     );
     let user_id = user.label_arc();
     // For logs only, and deliberately the target the *client* asked for: the

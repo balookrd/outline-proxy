@@ -2731,3 +2731,126 @@ async fn a_mesh_downlink_fault_never_reparks_a_relayed_mux() {
     let _ = target.await;
     let _ = edge.await;
 }
+
+/// A pre-opened `x-outline-home-affinity` stream whose age exceeds
+/// `HOME_AFFINITY_REUSE_WINDOW` (simulating a connection parked in a client's
+/// `warm_standby` pool) must transparently reset the stale stream and open a
+/// fresh relay stream on `attach_fresh`, without tripping `bad_setup`.
+#[tokio::test]
+async fn stale_home_affinity_setup_reopens_mesh_stream_on_attach_fresh() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let psk = b"home-affinity-reopen-psk";
+    let registry = ringless_registry();
+    let (home_cluster, services) = home_runtime(psk, 8, Arc::clone(&registry));
+    let home_addr = home_cluster.endpoint.local_addr().unwrap();
+
+    // Real TCP echo target the Home connects out to on attach.
+    let target_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target_addr = target_listener.local_addr().unwrap();
+    let target_task = tokio::spawn(async move {
+        let (mut sock, _) = target_listener.accept().await.unwrap();
+        let mut buf = [0u8; 64];
+        let n = sock.read(&mut buf).await.unwrap();
+        sock.write_all(&buf[..n]).await.unwrap();
+    });
+
+    // Home accept loop.
+    let home_ep = home_cluster.endpoint.clone();
+    let home_cluster_bg = Arc::clone(&home_cluster);
+    let home_services_bg = Arc::clone(&services);
+    let home_accept = tokio::spawn(async move {
+        if let Some(Ok(conn)) = home_ep.accept().await {
+            handle_mesh_connection(conn, home_cluster_bg, home_services_bg).await;
+        }
+    });
+
+    // Edge cluster pool pointing shard 1 -> home_addr.
+    let edge_metrics = test_metrics();
+    let edge_ep = MeshEndpoint::bind(loopback(), &MeshIdentity::derive(psk).unwrap()).unwrap();
+    let shard = outline_wire::cluster::ShardId::new(1).unwrap();
+    let mut peers = HashMap::new();
+    peers.insert(shard, home_addr);
+    let edge_cluster = Arc::new(ClusterCtx {
+        pool: Arc::new(MeshPeerPool::new(edge_ep.clone(), peers, 8)),
+        endpoint: edge_ep,
+        relay_budget: Duration::from_secs(5),
+        relay_permits: Arc::new(Semaphore::new(8)),
+        metrics: Arc::clone(&edge_metrics),
+    });
+
+    let advert = crate::server::transport::resume_headers::EdgeResumeAdvert {
+        session_id: SessionId::from_bytes([77u8; 16]),
+        resume_capable: true,
+        ack_prefix: false,
+        symmetric_replay: false,
+        down_acked: 0,
+        home_affinity: true,
+    };
+    let (pooled, shape) = crate::server::transport::mesh_relay::open_edge_relay(
+        &edge_cluster,
+        shard,
+        &advert,
+        MeshFraming::Tcp,
+        MeshProtocol::Ss,
+        SocketAddr::from((Ipv4Addr::LOCALHOST, 50000)),
+    )
+    .await
+    .expect("phase 1 home-affinity OPEN must be acked");
+
+    let edge_upstream = crate::server::transport::mesh_relay::edge_upstream(
+        pooled,
+        shape,
+        &advert,
+        &edge_cluster,
+        &edge_metrics,
+        &registry,
+    );
+    let crate::server::transport::upstream_source::UpstreamSource::Mesh(mut setup) =
+        edge_upstream.source
+    else {
+        panic!("expected mesh upstream");
+    };
+    // Backdate past HOME_AFFINITY_REUSE_WINDOW so attach_fresh must open a
+    // second relay stream instead of writing into the first one.
+    setup.backdate_opened_at_for_test(Duration::from_secs(10));
+
+    let kind = crate::server::cluster::mesh::FreshSessionKind::Tcp(TargetAddr::IpV4(
+        Ipv4Addr::LOCALHOST,
+        target_addr.port(),
+    ));
+    let halves = setup
+        .attach_fresh("beerloga", &kind)
+        .await
+        .expect("reopened home-affinity stream must attach cleanly");
+    let crate::server::transport::upstream_source::UpstreamWriter::Mesh { mut send, .. } =
+        halves.writer
+    else {
+        panic!("expected mesh writer");
+    };
+    let mut reader = halves.reader;
+    send.write_all(b"ping-affinity").await.unwrap();
+    let mut reply = BytesMut::new();
+    loop {
+        use crate::server::relay::UpstreamRead as _;
+        reader.readable().await.unwrap();
+        if reader.try_read_buf(&mut reply).unwrap() == 0 {
+            break;
+        }
+        if reply.as_ref() == b"ping-affinity" {
+            break;
+        }
+    }
+    assert_eq!(reply.as_ref(), b"ping-affinity");
+    drop(send);
+    drop(reader);
+
+    // The aborted initial stream must not count as a bad_setup rejection.
+    let rendered = home_cluster.metrics.render_prometheus();
+    assert_eq!(rejected(&rendered, "bad_setup"), 0, "{rendered}");
+
+    home_cluster.endpoint.shutdown().await;
+    edge_cluster.endpoint.shutdown().await;
+    let _ = target_task.await;
+    let _ = home_accept.await;
+}

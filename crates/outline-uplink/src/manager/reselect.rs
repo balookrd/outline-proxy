@@ -238,7 +238,7 @@ impl UplinkManager {
         // bypass that validation, so guard here too (defence in depth;
         // `reselect_active_uplink` itself would also just no-op with
         // `Skipped`, this only avoids spawning idle tasks for it).
-        if lb.mode != LoadBalancingMode::ActivePassive {
+        if lb.mode != LoadBalancingMode::ActivePassive && !self.single_exit_uplink() {
             return;
         }
         if let Some(interval) = lb.reselect_interval {
@@ -325,11 +325,15 @@ impl UplinkManager {
         soft: bool,
         rng: &mut R,
     ) -> ReselectOutcome {
-        if self.inner.load_balancing.mode != LoadBalancingMode::ActivePassive {
-            return ReselectOutcome::Skipped { reason: "not active_passive" };
+        if self.inner.load_balancing.mode != LoadBalancingMode::ActivePassive
+            && !self.single_exit_uplink()
+        {
+            return ReselectOutcome::Skipped {
+                reason: "not active_passive or single_exit",
+            };
         }
         let applied_soft = soft && self.inner.load_balancing.shared_resume;
-        if self.strict_global_active_uplink() {
+        if self.has_global_active_slot() {
             return self.reselect_global(reason, applied_soft, rng).await;
         }
         if self.strict_per_uplink_active_uplink() {
@@ -347,14 +351,11 @@ impl UplinkManager {
 
     /// One weighted draw among uplinks eligible for `gate`'s health/cooldown/
     /// penalty, excluding `exclude` (that transport's own current active
-    /// index — the forced-rotation exclusion), every administratively
-    /// disabled uplink, and every uplink that cannot carry `gate` at all
-    /// under `scope` (mirrors the `supports_transport_for_scope` filter every
-    /// other candidate builder applies — see `build_candidate_states` /
-    /// `has_any_healthy` in `manager/candidates.rs`). Without this, a
-    /// UDP-incapable uplink whose status happens to read UDP-healthy could
-    /// win the strict UDP active slot. Returns `None` when no eligible
-    /// candidate remains.
+    /// index — the forced-rotation exclusion, and in `single_exit` mode also
+    /// all siblings sharing its primary host when alternatives exist), every
+    /// administratively disabled uplink, and every uplink that cannot carry
+    /// `gate` at all under `scope`. Returns `None` when no eligible candidate
+    /// remains.
     fn draw_reselect_candidate<R: RngExt + ?Sized>(
         &self,
         gate: TransportKind,
@@ -362,12 +363,40 @@ impl UplinkManager {
         exclude: Option<usize>,
         rng: &mut R,
     ) -> Option<usize> {
+        let exclude_host = if self.single_exit_uplink() {
+            exclude
+                .and_then(|idx| self.inner.uplinks.get(idx))
+                .and_then(|u| Self::uplink_primary_host(u, gate))
+        } else {
+            None
+        };
+        if let Some(host) = exclude_host
+            && let Some(picked) =
+                self.draw_reselect_candidate_filtered(gate, scope, exclude, Some(host), rng)
+        {
+            return Some(picked);
+        }
+        self.draw_reselect_candidate_filtered(gate, scope, exclude, None, rng)
+    }
+
+    fn draw_reselect_candidate_filtered<R: RngExt + ?Sized>(
+        &self,
+        gate: TransportKind,
+        scope: RoutingScope,
+        exclude: Option<usize>,
+        exclude_host: Option<&str>,
+        rng: &mut R,
+    ) -> Option<usize> {
         let now = Instant::now();
         let floor = self.inner.load_balancing.health_weight_floor;
         let mut candidates: Vec<usize> = Vec::new();
         let mut weights: Vec<f64> = Vec::new();
         for (index, uplink) in self.inner.uplinks.iter().enumerate() {
+            let same_excluded_host = exclude_host.is_some_and(|eh| {
+                Self::uplink_primary_host(uplink, gate).is_some_and(|h| h.eq_ignore_ascii_case(eh))
+            });
             if exclude == Some(index)
+                || same_excluded_host
                 || !self.inner.admin_enabled(index)
                 || !supports_transport_for_scope(uplink, gate, scope)
             {
@@ -413,7 +442,11 @@ impl UplinkManager {
         // switch does.
         let intent = crate::types::SwitchIntent::from_operator_soft(soft);
         self.clear_home_affinity();
-        let scope = self.inner.load_balancing.routing_scope;
+        let scope = if self.single_exit_uplink() {
+            RoutingScope::Global
+        } else {
+            self.inner.load_balancing.routing_scope
+        };
         let gate = strict_gate_transport(scope, TransportKind::Tcp);
         let current = self.inner.active_uplinks.read().await.global;
         let sync = self.inner.load_balancing.reselect_sync;
@@ -438,12 +471,16 @@ impl UplinkManager {
         let from = current.map(|i| self.inner.uplinks[i].name.clone());
         let to = self.inner.uplinks[target].name.clone();
         // Same commit shape as the carrier-degraded soft failover: slot +
-        // sticky reseed, health/EWMA/penalty state left untouched (NOT the
-        // clean-slate reset a manual operator switch performs).
+        // sticky reseed (skipped for single_exit so ingress keeps spreading),
+        // health/EWMA/penalty state left untouched.
         self.set_active_uplink_index_for_transport(TransportKind::Tcp, target, reason, intent)
             .await;
-        let key = strict_route_key(TransportKind::Tcp, scope);
-        self.store_sticky_route(&key, target).await;
+        if self.single_exit_uplink() {
+            self.clear_all_standby_pools().await;
+        } else {
+            let key = strict_route_key(TransportKind::Tcp, scope);
+            self.store_sticky_route(&key, target).await;
+        }
         info!(
             group = %self.inner.group_name,
             from = ?from,

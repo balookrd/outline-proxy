@@ -43,6 +43,7 @@ fn lb_with_mode(
         mode,
         routing_scope,
         shared_resume: false,
+        single_exit: false,
         sticky_ttl: Duration::from_secs(300),
         hysteresis: Duration::from_millis(50),
         failure_cooldown: Duration::from_secs(10),

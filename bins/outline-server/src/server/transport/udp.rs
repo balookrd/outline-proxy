@@ -897,6 +897,11 @@ impl MeshUdpEdge {
         }
     }
 
+    fn is_home_affinity_unattached(&self) -> bool {
+        self.attached.is_none()
+            && self.setup.as_ref().is_some_and(MeshUpstreamSetup::is_home_affinity)
+    }
+
     /// Forwards one authenticated client datagram to the home.
     ///
     /// `Err` means the mesh itself is unusable — the edge has no other upstream,
@@ -1174,17 +1179,35 @@ async fn ingest_udp_binary(
         let started_at = std::time::Instant::now();
         match authenticate_udp_datagram(server, route, session, &data) {
             Ok(Some(packet)) => {
-                // The mesh is this carrier's only upstream, so a broken one ends
-                // the session: the client redials and the home still holds the
-                // park.
-                edge.forward(server, route, &packet, response_sender, started_at)
-                    .await?;
+                // The mesh is this carrier's only upstream for resume, so a broken
+                // one ends the session unless this is a brand-new `home_affinity`
+                // carrier that failed at attach time — in which case we can drop
+                // the unattached relay and serve the flow locally on this edge.
+                let home_affinity_unattached = edge.is_home_affinity_unattached();
+                match edge
+                    .forward(server, route, &packet, response_sender, started_at)
+                    .await
+                {
+                    Ok(()) => return Ok(()),
+                    Err(error) if home_affinity_unattached && edge.attached.is_none() => {
+                        debug!(
+                            user = %packet.user.id(),
+                            path = %route.path,
+                            error = %format!("{error:#}"),
+                            "home-affinity ss-udp mesh relay failed at attach; falling back to local outbound"
+                        );
+                        *mesh = None;
+                    },
+                    Err(error) => return Err(error),
+                }
             },
             // Dropped on purpose (a replay, or the replay store full).
-            Ok(None) => {},
-            Err(error) => warn!(?error, "udp datagram relay failed"),
+            Ok(None) => return Ok(()),
+            Err(error) => {
+                warn!(?error, "udp datagram relay failed");
+                return Ok(());
+            },
         }
-        return Ok(());
     }
     if in_flight.len() >= UDP_MAX_CONCURRENT_RELAY_TASKS {
         server.metrics.record_udp_relay_drop(

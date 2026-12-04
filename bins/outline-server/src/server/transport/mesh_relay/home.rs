@@ -139,6 +139,13 @@ pub(super) fn refuse_relay(stream: MeshStream, reason: CloseReason) {
 /// any other malformed setup.
 pub(super) const USER_FRAME_WAIT: Duration = Duration::from_secs(5);
 
+/// Returns `true` when `read_user_frame` failed because the peer closed or
+/// reset the mesh stream before sending a `UserFrame` (e.g., an idle
+/// `warm_standby` connection torn down on the edge).
+fn is_idle_stream_close(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<quinn::ReadExactError>().is_some()
+}
+
 /// Reads the second-phase USER frame off a v5 relay stream.
 ///
 /// Bounded by construction: one length byte, then at most [`MAX_USER_LEN`]
@@ -582,19 +589,41 @@ async fn serve_home_affinity_fresh(
         return Err(error);
     }
 
-    let setup = tokio::time::timeout(USER_FRAME_WAIT, async {
-        let user = read_user_frame(&mut stream.recv).await?;
-        let kind = crate::server::cluster::mesh::read_fresh_target_frame(&mut stream.recv).await?;
-        Ok::<_, anyhow::Error>((user, kind))
-    })
-    .await;
-
-    let (user, fresh_kind) = match setup {
-        Ok(Ok(pair)) => pair,
+    let user = match tokio::time::timeout(USER_FRAME_WAIT, read_user_frame(&mut stream.recv)).await
+    {
+        Ok(Ok(user)) => user,
+        Ok(Err(error)) if is_idle_stream_close(&error) => {
+            debug!(?error, "home-affinity relay closed before user frame");
+            refuse_relay(stream, CloseReason::Abort);
+            return Ok(());
+        },
         Ok(Err(error)) => {
             cluster.metrics.record_mesh_relay_rejected("bad_setup");
             cluster.metrics.record_mesh_relay_outcome("error", CLOSE_NONE);
-            debug!(?error, "refusing a home-affinity relay with invalid setup frames");
+            debug!(?error, "refusing a home-affinity relay with invalid user frame");
+            refuse_relay(stream, CloseReason::Abort);
+            return Ok(());
+        },
+        Err(_elapsed) => {
+            // Pre-opened home-affinity carriers in client warm-standby pools
+            // sit idle past `USER_FRAME_WAIT`; closing them cleanly on timeout
+            // is expected pool churn rather than a setup error.
+            debug!("home-affinity relay timed out waiting for user frame; closing idle stream");
+            refuse_relay(stream, CloseReason::Abort);
+            return Ok(());
+        },
+    };
+    let fresh_kind = match tokio::time::timeout(
+        USER_FRAME_WAIT,
+        crate::server::cluster::mesh::read_fresh_target_frame(&mut stream.recv),
+    )
+    .await
+    {
+        Ok(Ok(kind)) => kind,
+        Ok(Err(error)) => {
+            cluster.metrics.record_mesh_relay_rejected("bad_setup");
+            cluster.metrics.record_mesh_relay_outcome("error", CLOSE_NONE);
+            debug!(?error, "refusing a home-affinity relay with invalid target frame");
             refuse_relay(stream, CloseReason::Abort);
             return Ok(());
         },
