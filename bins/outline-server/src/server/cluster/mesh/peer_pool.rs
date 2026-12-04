@@ -27,6 +27,8 @@ pub(in crate::server) struct PooledRelay {
     /// shape to the home's ack (a VLESS carrier). Kept from the header so
     /// [`Self::await_ack`] reads the ack byte the same way the home wrote it.
     committed_shape: Option<MeshShape>,
+    shard: ShardId,
+    open_header: OpenHeader,
     _permit: OwnedSemaphorePermit,
 }
 
@@ -58,6 +60,14 @@ impl PooledRelay {
         self,
     ) -> (quinn::SendStream, quinn::RecvStream, OwnedSemaphorePermit) {
         (self.stream.send, self.stream.recv, self._permit)
+    }
+
+    /// Splits into the owned stream halves, pool permit, target shard, and the
+    /// `OpenHeader` that initiated this relay.
+    pub(in crate::server) fn into_parts_with_meta(
+        self,
+    ) -> (quinn::SendStream, quinn::RecvStream, OwnedSemaphorePermit, ShardId, OpenHeader) {
+        (self.stream.send, self.stream.recv, self._permit, self.shard, self.open_header)
     }
 }
 
@@ -105,6 +115,8 @@ impl MeshPeerPool {
         Ok(PooledRelay {
             stream,
             committed_shape: header.committed_shape(),
+            shard,
+            open_header: header.clone(),
             _permit: permit,
         })
     }

@@ -715,6 +715,13 @@ pub struct LoadBalancingConfig {
     /// independent servers — sharing a resume id across unrelated homes would
     /// only ever miss. See `docs/CLUSTER-DEPLOY.md`.
     pub shared_resume: bool,
+    /// Pin all sessions in an `active_active` cluster group (`shared_resume = true`)
+    /// to a single exit node via `X-Outline-Home-Affinity` while still spreading
+    /// ingress flows across all healthy uplinks. Defaults to `true` when
+    /// `mode = "active_active"` and `shared_resume = true` (explicitly
+    /// configurable to `false`). Always `false` in `active_passive` or without
+    /// `shared_resume`.
+    pub single_exit: bool,
     pub sticky_ttl: Duration,
     pub hysteresis: Duration,
     pub failure_cooldown: Duration,
@@ -1172,6 +1179,12 @@ impl LoadBalancingConfig {
 
     pub(crate) fn latency_failover_armed(&self) -> bool {
         self.latency_failover_delta.is_some() && self.latency_failover_duration.is_some()
+    }
+
+    /// Returns `true` when single-exit mesh pinning is active for an
+    /// `active_active` cluster group (`shared_resume = true`).
+    pub fn single_exit_enabled(&self) -> bool {
+        self.mode == LoadBalancingMode::ActiveActive && self.shared_resume && self.single_exit
     }
 }
 

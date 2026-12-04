@@ -220,7 +220,13 @@ impl UplinkManager {
             TransportKind::Tcp,
             ws.loss_probe(),
         );
-        self.record_issued_session_id(ws.issued_session_id());
+        let (expected_affinity, epoch) = self.current_home_affinity_with_epoch();
+        self.record_issued_session_id_for_uplink(
+            candidate.index,
+            expected_affinity,
+            epoch,
+            ws.issued_session_id(),
+        );
         Some(ws)
     }
 
@@ -558,9 +564,11 @@ impl UplinkManager {
         // dial; a fallback that omits it inherits the parent's at load time, so
         // the fleet's shape is unaffected.
         let mut resume_opts = resume_options(&dial);
+        let (affinity, affinity_epoch) = self.current_home_affinity_with_epoch();
         if resume_opts.resume_request.is_none() && resume_opts.home_affinity.is_none() {
-            resume_opts.home_affinity = self.current_home_affinity();
+            resume_opts.home_affinity = affinity;
         }
+        let sent_home_affinity = resume_opts.home_affinity;
         let ws = crate::dial::dial_in_wire_scope(
             &candidate.uplink,
             spec.fingerprint_profile,
@@ -573,7 +581,12 @@ impl UplinkManager {
         )
         .await
         .with_context(|| TransportOperation::Connect { target: format!("to {}", url) })?;
-        self.record_issued_session_id(ws.issued_session_id());
+        self.record_issued_session_id_for_uplink(
+            candidate.index,
+            sent_home_affinity,
+            affinity_epoch,
+            ws.issued_session_id(),
+        );
         // Attribution follows the wire that was actually dialed. Filing this
         // under the primary wire — which is what this function did while it
         // could only ever dial the primary — puts the loss verdict in a slot
@@ -763,6 +776,7 @@ impl UplinkManager {
                 });
             let affinity_manager = self.clone();
             let session_id_manager = self.clone();
+            let vless_index = candidate.index;
             let mux = VlessUdpSessionMux::new_with_limits(
                 Arc::clone(&self.inner.dns_cache),
                 udp_ws_url.clone(),
@@ -781,8 +795,14 @@ impl UplinkManager {
             .with_resume_scope(self.resume_scope(&candidate.uplink.name).to_string())
             .with_resume_store(resume_store.clone())
             .with_home_affinity_fn(Arc::new(move || affinity_manager.current_home_affinity()))
-            .with_on_session_id_fn(Arc::new(move |id| {
-                session_id_manager.record_issued_session_id(id);
+            .with_on_session_id_fn(Arc::new(move |sent_affinity, id| {
+                let epoch = session_id_manager.current_home_affinity_epoch();
+                session_id_manager.record_issued_session_id_for_uplink(
+                    vless_index,
+                    sent_affinity,
+                    epoch,
+                    id,
+                );
             }))
             .with_uplink_binding(binding());
             return Ok(UdpSessionTransport::Vless(mux));
@@ -830,7 +850,13 @@ impl UplinkManager {
                 // it into this carrier's store or the flow would have no id of its
                 // own and could never migrate — the reused-standby path was the one
                 // place a TUN UDP flow silently lost its resume identity.
-                self.record_issued_session_id(ws.issued_session_id());
+                let (expected_affinity, epoch) = self.current_home_affinity_with_epoch();
+                self.record_issued_session_id_for_uplink(
+                    candidate.index,
+                    expected_affinity,
+                    epoch,
+                    ws.issued_session_id(),
+                );
                 resume_store
                     .ss()
                     .store_if_issued(udp_resume_key, ws.issued_session_id());
@@ -881,11 +907,8 @@ impl UplinkManager {
         // is read when `from_websocket` builds the transport (after the dial
         // returns), so the scope must wrap the whole future. The global default
         // is unaffected by an absent override.
-        let home_affinity = if udp_resume_request.is_none() {
-            self.current_home_affinity()
-        } else {
-            None
-        };
+        let (affinity, affinity_epoch) = self.current_home_affinity_with_epoch();
+        let home_affinity = if udp_resume_request.is_none() { affinity } else { None };
         let connect = UdpWsTransport::connect_with_resume_and_affinity(
             cache,
             udp_ws_url,
@@ -905,7 +928,12 @@ impl UplinkManager {
                 .with_context(|| TransportOperation::Connect {
                     target: format!("to {}", udp_ws_url),
                 })?;
-        self.record_issued_session_id(udp_issued);
+        self.record_issued_session_id_for_uplink(
+            candidate.index,
+            home_affinity,
+            affinity_epoch,
+            udp_issued,
+        );
         resume_store.ss().store_if_issued(udp_resume_key, udp_issued);
         // Attribution follows the wire that was actually dialed — see the TCP
         // twin (`connect_tcp_ws_fresh_internal`) for why filing this under

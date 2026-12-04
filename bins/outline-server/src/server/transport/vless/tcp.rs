@@ -224,21 +224,34 @@ where
     // above is deliberately ignored for the same reason a local resume hit
     // ignores it: the parked target is authoritative.
     if let Some(setup) = state.mesh_upstream.take() {
-        attach_mesh_upstream(
+        let home_affinity = setup.is_home_affinity();
+        match attach_mesh_upstream(
             state,
             setup,
-            request,
-            user,
+            &request,
+            user.clone(),
             server,
             route,
-            outbound,
+            &outbound,
             MeshAttach {
                 target_display: Arc::from(target_display.as_str()),
                 kind: MeshAttachKind::Tcp,
             },
         )
-        .await?;
-        return Ok(());
+        .await
+        {
+            Ok(()) => return Ok(()),
+            Err(error) if home_affinity => {
+                debug!(
+                    user = user.label(),
+                    path = %route.path,
+                    target = %target_display,
+                    error = %format!("{:#}", error.into_inner()),
+                    "home-affinity vless tcp mesh relay failed at attach; falling back to local outbound"
+                );
+            },
+            Err(error) => return Err(error),
+        }
     }
 
     // Resume attempt: re-attach to a parked VLESS-TCP upstream when the
@@ -692,11 +705,11 @@ pub(super) struct MeshAttach {
 pub(super) async fn attach_mesh_upstream<Msg>(
     state: &mut VlessRelayState,
     setup: MeshUpstreamSetup,
-    request: vless::VlessRequest,
+    request: &vless::VlessRequest,
     user: VlessUser,
     server: &VlessWsServerCtx,
     route: &VlessWsRouteCtx,
-    outbound: VlessWsOutbound<'_, Msg>,
+    outbound: &VlessWsOutbound<'_, Msg>,
     attach: MeshAttach,
 ) -> Result<(), VlessFrameError>
 where

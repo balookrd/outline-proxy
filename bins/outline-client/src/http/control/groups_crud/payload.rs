@@ -33,6 +33,7 @@ pub(super) struct GroupPayload {
     pub(super) mode: Option<String>,
     pub(super) routing_scope: Option<String>,
     pub(super) shared_resume: Option<bool>,
+    pub(super) single_exit: Option<bool>,
     pub(super) sticky_ttl_secs: Option<u64>,
     pub(super) hysteresis_ms: Option<u64>,
     pub(super) failure_cooldown_secs: Option<u64>,

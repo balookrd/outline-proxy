@@ -34,9 +34,16 @@ impl<'a> StandbyCtx<'a> {
     /// HTTP/3 datagrams on an HTTP/3 (`ws_h3`, `xhttp_h3`) SS wire: the offer
     /// rides the request headers, so a pooled carrier that skipped it could
     /// never use them.
+    #[cfg(test)]
     pub(super) fn pool_resume_options(&self) -> outline_transport::DialResumeOptions {
-        let home_affinity = self.manager.current_home_affinity();
-        match self.transport {
+        self.pool_resume_options_with_epoch().0
+    }
+
+    pub(super) fn pool_resume_options_with_epoch(
+        &self,
+    ) -> (outline_transport::DialResumeOptions, u64) {
+        let (home_affinity, epoch) = self.manager.current_home_affinity_with_epoch();
+        let opts = match self.transport {
             TransportKind::Tcp => outline_transport::DialResumeOptions {
                 home_affinity,
                 ..outline_transport::DialResumeOptions::new_session()
@@ -47,7 +54,8 @@ impl<'a> StandbyCtx<'a> {
                 home_affinity,
                 ..outline_transport::DialResumeOptions::default()
             },
-        }
+        };
+        (opts, epoch)
     }
 
     /// Whether this pool's dials must negotiate XHTTP datagram record framing.
@@ -246,7 +254,41 @@ impl<'a> StandbyCtx<'a> {
     /// far cheaper than a mis-credentialed carrier, and the refill loop that
     /// queued this dial will simply stop (see `refill`'s `None` arm) rather
     /// than chase a wire that has already moved once.
+    #[cfg(test)]
     pub(super) async fn try_pool_dialed_stream(&self, ws: TransportStream) -> Option<usize> {
+        let epoch = self.manager.current_home_affinity_epoch();
+        self.try_pool_dialed_stream_for_epoch(ws, None, epoch, false).await
+    }
+
+    pub(super) async fn try_pool_dialed_stream_for_epoch(
+        &self,
+        ws: TransportStream,
+        dialed_affinity: Option<outline_transport::SessionId>,
+        dialed_epoch: u64,
+        enforce_single_exit: bool,
+    ) -> Option<usize> {
+        if enforce_single_exit && self.manager.single_exit_uplink() {
+            let (cur_affinity, cur_epoch) = self.manager.current_home_affinity_with_epoch();
+            if dialed_epoch != cur_epoch {
+                debug!(
+                    uplink = %self.uplink.name,
+                    transport = ?self.transport,
+                    "dropping a warm-standby dial: exit epoch changed while dial was in flight",
+                );
+                return None;
+            }
+            if dialed_affinity.is_none()
+                && cur_affinity.is_some()
+                && !self.manager.uplink_shares_exit_host(self.index)
+            {
+                debug!(
+                    uplink = %self.uplink.name,
+                    transport = ?self.transport,
+                    "dropping a warm-standby dial: non-exit host dialed without home_affinity after exit shard was seeded",
+                );
+                return None;
+            }
+        }
         let outcome = self.pool.lock().await.push_for_wire(self.wire, self.desired, ws);
         match outcome {
             PushOutcome::Pooled(len) => Some(len),
@@ -330,6 +372,8 @@ impl<'a> StandbyCtx<'a> {
             // with handshakes the wire's config never asked for. Everything else
             // the dial's shape depends on comes off the wire too — see the
             // option builders below.
+            let (dial_resume, dial_epoch) = self.pool_resume_options_with_epoch();
+            let dialed_affinity = dial_resume.home_affinity;
             let ws = crate::dial::dial_in_wire_scope(
                 self.uplink,
                 self.fingerprint_profile,
@@ -353,7 +397,7 @@ impl<'a> StandbyCtx<'a> {
                         // A pooled TCP carrier becomes some session's first
                         // carrier, so it dials as a new session would — the
                         // advertisement is what gives that session a ring.
-                        .with_resume(self.pool_resume_options())
+                        .with_resume(dial_resume)
                         // Resolved against THIS wire's family — see
                         // `dial_datagram_records`.
                         .with_datagram_records(self.dial_datagram_records()),
@@ -386,6 +430,13 @@ impl<'a> StandbyCtx<'a> {
                         break;
                     }
 
+                    self.manager.record_issued_session_id_for_uplink(
+                        self.index,
+                        dialed_affinity,
+                        dial_epoch,
+                        ws.issued_session_id(),
+                    );
+
                     // Read the probe before the stream is handed to
                     // `try_pool_dialed_stream`, which either moves it into the
                     // pool or drops it — `loss_probe()` borrows, it does not
@@ -393,7 +444,10 @@ impl<'a> StandbyCtx<'a> {
                     // that returns.
                     let probe = ws.loss_probe();
 
-                    match self.try_pool_dialed_stream(ws).await {
+                    match self
+                        .try_pool_dialed_stream_for_epoch(ws, dialed_affinity, dial_epoch, true)
+                        .await
+                    {
                         Some(len) => {
                             // The warm pool follows the active wire
                             // (`self.wire`), so attribution must too — filing

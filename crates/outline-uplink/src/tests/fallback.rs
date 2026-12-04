@@ -371,6 +371,7 @@ pub(crate) fn make_lb(mode_downgrade_duration: std::time::Duration) -> LoadBalan
         latency_failover_duration: None,
         routing_scope: RoutingScope::PerFlow,
         shared_resume: false,
+        single_exit: false,
         sticky_ttl: std::time::Duration::from_secs(300),
         hysteresis: std::time::Duration::from_millis(50),
         failure_cooldown: std::time::Duration::from_secs(10),

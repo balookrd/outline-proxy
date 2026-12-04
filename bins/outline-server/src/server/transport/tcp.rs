@@ -1543,21 +1543,37 @@ where
         // target parsed above is deliberately ignored for the same reason a
         // local resume hit ignores it: the parked target is authoritative.
         if let Some(setup) = state.mesh_upstream.take() {
-            attach_mesh_upstream(
+            let home_affinity = setup.is_home_affinity();
+            match attach_mesh_upstream(
                 state,
                 setup,
-                user,
+                user.clone(),
                 Arc::clone(&user_id),
                 decryptor,
                 server,
                 route,
                 &outbound,
-                target,
-                target_display,
+                target.clone(),
+                Arc::clone(&target_display),
             )
-            .await?;
-            plaintext_buffer.drain(..consumed);
-            return forward_plaintext_to_writer(state, plaintext_buffer, route.protocol).await;
+            .await
+            {
+                Ok(()) => {
+                    plaintext_buffer.drain(..consumed);
+                    return forward_plaintext_to_writer(state, plaintext_buffer, route.protocol)
+                        .await;
+                },
+                Err(error) if home_affinity => {
+                    debug!(
+                        user = user.id(),
+                        path = %route.path,
+                        target = %target_display,
+                        error = %format!("{:#}", error.into_inner()),
+                        "home-affinity tcp mesh relay failed at attach; falling back to local outbound"
+                    );
+                },
+                Err(error) => return Err(error),
+            }
         }
 
         // Resume attempt: if the client offered a Session ID and the

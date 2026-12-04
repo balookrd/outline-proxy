@@ -40,7 +40,7 @@ impl std::fmt::Debug for UplinkManager {
 /// lock is cheaper than three.
 #[derive(Clone, Default)]
 pub(crate) struct ActiveUplinks {
-    /// Global active index (used in `strict_global_active` mode).
+    /// Global active index (used in `strict_global_active` and `single_exit` modes).
     pub(crate) global: Option<usize>,
     pub(crate) global_reason: Option<String>,
     /// Per-transport TCP active index (used in `strict_per_uplink` mode).
@@ -49,6 +49,15 @@ pub(crate) struct ActiveUplinks {
     /// Per-transport UDP active index (used in `strict_per_uplink` mode).
     pub(crate) udp: Option<usize>,
     pub(crate) udp_reason: Option<String>,
+}
+
+/// Pinned exit home `SessionId` and a monotonic generation counter incremented
+/// on every manual switch / reselect clear so late in-flight dials from an
+/// earlier exit epoch cannot resurrect a stale home shard.
+#[derive(Clone, Copy, Default)]
+pub(super) struct PinnedHomeState {
+    pub(super) id: Option<outline_transport::SessionId>,
+    pub(super) epoch: u64,
 }
 
 pub(crate) struct UplinkManagerInner {
@@ -120,33 +129,106 @@ pub(crate) struct UplinkManagerInner {
     /// flags from it — a disabled uplink stays parked across a restart.
     pub(crate) admin_enabled: Box<[AtomicBool]>,
     /// Last server-issued `SessionId` encoding the current home server's
-    /// `ShardId` in a `shared_resume` cluster group.
-    pub(super) pinned_home_id: SyncMutex<Option<outline_transport::SessionId>>,
+    /// `ShardId` in a `shared_resume` cluster group, plus a generation counter.
+    pub(super) pinned_home_id: SyncMutex<PinnedHomeState>,
     /// `true` after an automatic `SwitchIntent::Failover` in a `shared_resume`
-    /// group so brand-new sessions send `x-outline-home-affinity`. Cleared on
-    /// manual (`OperatorHard`) or scheduled (`OperatorSoft`) switches.
+    /// group (or always in `single_exit` mode) so brand-new sessions send
+    /// `x-outline-home-affinity`.
     pub(super) home_affinity_active: AtomicBool,
 }
 
 impl UplinkManager {
     /// Record a server-issued `SessionId` from a freshly established carrier.
     ///
-    /// - When `home_affinity_active` is `false` (normal direct routing), keeps
-    ///   `pinned_home_id` updated with the current direct server's shard so a
-    ///   future automatic failover knows which home shard to preserve.
-    /// - When `home_affinity_active` is `true`, updates `pinned_home_id` with
-    ///   the echoed `SessionId`: if the home shard was alive over mesh, the
-    ///   edge echoed a `SessionId` with that same home shard; if the home shard
-    ///   was dead over mesh, the edge fell back to local exit and echoed a
-    ///   `SessionId` with the edge's own shard, automatically re-pinning future
-    ///   sessions to the new live exit server.
+    /// Legacy entrypoint for external/direct callers without uplink/epoch
+    /// context; delegates to [`Self::record_issued_session_id_for_uplink`].
     pub fn record_issued_session_id(&self, id: Option<outline_transport::SessionId>) {
         if !self.inner.load_balancing.shared_resume {
             return;
         }
         if let Some(sid) = id {
-            *self.inner.pinned_home_id.lock() = Some(sid);
+            let mut guard = self.inner.pinned_home_id.lock();
+            guard.id = Some(sid);
         }
+    }
+
+    /// Record a server-issued `SessionId` from a dial to `uplink_index` that
+    /// sent `sent_home_affinity` during `sent_epoch`.
+    ///
+    /// - In `single_exit` mode:
+    ///   - Stale dials whose `sent_epoch` predates the latest `clear_home_affinity`
+    ///     are ignored so they cannot reinstate an old exit host.
+    ///   - When `pinned_home_id` is still empty (`None`) and the dial sent no
+    ///     `x-outline-home-affinity` (`None`), only uplinks eligible to seed the
+    ///     exit shard (`uplink_can_seed_exit_affinity`) may populate it; once
+    ///     seeded, warm-standby pools of other exit hosts are cleared so no
+    ///     un-affined standby carriers remain.
+    ///   - Dials that sent `Some(affinity)` always refresh `pinned_home_id`: if
+    ///     the pinned home stayed alive over mesh the server echoed its shard,
+    ///     and if the pinned home died the edge fell back locally and echoed its
+    ///     own shard, re-pinning future sessions to the new live exit node.
+    pub fn record_issued_session_id_for_uplink(
+        &self,
+        uplink_index: usize,
+        sent_home_affinity: Option<outline_transport::SessionId>,
+        sent_epoch: u64,
+        id: Option<outline_transport::SessionId>,
+    ) {
+        if !self.inner.load_balancing.shared_resume {
+            return;
+        }
+        let Some(sid) = id else {
+            return;
+        };
+        if !self.single_exit_uplink() {
+            let mut guard = self.inner.pinned_home_id.lock();
+            if guard.epoch == sent_epoch {
+                guard.id = Some(sid);
+            }
+            return;
+        }
+
+        let newly_seeded = {
+            let mut guard = self.inner.pinned_home_id.lock();
+            if guard.epoch != sent_epoch {
+                return;
+            }
+            match (guard.id, sent_home_affinity) {
+                (None, None) => {
+                    if !self.uplink_can_seed_exit_affinity(uplink_index) {
+                        return;
+                    }
+                    guard.id = Some(sid);
+                    true
+                },
+                (Some(_), None) => false,
+                (Some(_), Some(_)) => {
+                    guard.id = Some(sid);
+                    false
+                },
+                // A dial that started with an older home_affinity and finished
+                // after `clear_home_affinity` wiped `guard.id` must not resurrect it.
+                (None, Some(_)) => false,
+            }
+        };
+
+        if newly_seeded {
+            self.spawn_clear_foreign_standby_for(uplink_index);
+        }
+    }
+
+    /// Return the current exit affinity generation counter.
+    pub fn current_home_affinity_epoch(&self) -> u64 {
+        self.inner.pinned_home_id.lock().epoch
+    }
+
+    /// Return both the template `SessionId` (if exit affinity is active) and
+    /// the current exit generation counter atomically under one lock.
+    pub fn current_home_affinity_with_epoch(&self) -> (Option<outline_transport::SessionId>, u64) {
+        let guard = self.inner.pinned_home_id.lock();
+        let active = self.inner.load_balancing.shared_resume
+            && self.inner.home_affinity_active.load(Ordering::Acquire);
+        (if active { guard.id } else { None }, guard.epoch)
     }
 
     /// Return the template `SessionId` to send in `x-outline-home-affinity` on
@@ -157,13 +239,126 @@ impl UplinkManager {
         {
             return None;
         }
-        *self.inner.pinned_home_id.lock()
+        self.inner.pinned_home_id.lock().id
     }
 
     /// Clear pinned home exit affinity (invoked on manual or scheduled switch).
+    /// In `single_exit` mode `home_affinity_active` stays `true` so the next
+    /// dial to the newly selected exit host re-seeds `pinned_home_id`.
     pub fn clear_home_affinity(&self) {
-        self.inner.home_affinity_active.store(false, Ordering::Release);
-        *self.inner.pinned_home_id.lock() = None;
+        self.inner
+            .home_affinity_active
+            .store(self.single_exit_uplink(), Ordering::Release);
+        let mut guard = self.inner.pinned_home_id.lock();
+        guard.id = None;
+        guard.epoch = guard.epoch.wrapping_add(1);
+    }
+
+    /// Returns `true` when `uplink_index` shares the primary host of the
+    /// currently selected `global` exit uplink.
+    pub(crate) fn uplink_shares_exit_host(&self, uplink_index: usize) -> bool {
+        let Some(active_idx) = self.inner.active_uplinks_tx.borrow().global else {
+            return false;
+        };
+        if active_idx == uplink_index {
+            return true;
+        }
+        let active_host = self
+            .inner
+            .uplinks
+            .get(active_idx)
+            .and_then(|u| Self::uplink_primary_host(u, crate::types::TransportKind::Tcp));
+        let cand_host = self
+            .inner
+            .uplinks
+            .get(uplink_index)
+            .and_then(|u| Self::uplink_primary_host(u, crate::types::TransportKind::Tcp));
+        match (active_host, cand_host) {
+            (Some(ah), Some(ch)) => ah.eq_ignore_ascii_case(ch),
+            _ => false,
+        }
+    }
+
+    /// Returns `true` when `uplink_index` is allowed to seed an empty
+    /// `pinned_home_id` on a dial that carried no `x-outline-home-affinity`.
+    ///
+    /// Prefers uplinks targeting the selected exit host; falls back to any
+    /// uplink only when every `admin_enabled` uplink on the selected exit host
+    /// has already been marked unhealthy or put in cooldown.
+    pub(crate) fn uplink_can_seed_exit_affinity(&self, uplink_index: usize) -> bool {
+        let Some(active_idx) = self.inner.active_uplinks_tx.borrow().global else {
+            return true;
+        };
+        if self.uplink_shares_exit_host(uplink_index) {
+            return true;
+        }
+        let active_host = self
+            .inner
+            .uplinks
+            .get(active_idx)
+            .and_then(|u| Self::uplink_primary_host(u, crate::types::TransportKind::Tcp));
+        let now = Instant::now();
+        let any_exit_alive = self.inner.uplinks.iter().enumerate().any(|(idx, u)| {
+            if !self.inner.admin_enabled(idx) {
+                return false;
+            }
+            let same_host = if idx == active_idx {
+                true
+            } else {
+                let h = Self::uplink_primary_host(u, crate::types::TransportKind::Tcp);
+                active_host.is_some_and(|ah| h.is_some_and(|ch| ah.eq_ignore_ascii_case(ch)))
+            };
+            if !same_host {
+                return false;
+            }
+            self.inner.with_status(idx, |status| {
+                let tcp_healthy = status.tcp.healthy != Some(false);
+                let tcp_cooled = status.tcp.cooldown_until.is_some_and(|until| until > now);
+                tcp_healthy && !tcp_cooled
+            })
+        });
+        !any_exit_alive
+    }
+
+    fn spawn_clear_foreign_standby_for(&self, seed_index: usize) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let seed_host = self
+            .inner
+            .uplinks
+            .get(seed_index)
+            .and_then(|u| Self::uplink_primary_host(u, crate::types::TransportKind::Tcp))
+            .map(str::to_owned);
+        let manager = self.clone();
+        handle.spawn(async move {
+            for idx in 0..manager.inner.standby_pools.len() {
+                if idx == seed_index {
+                    continue;
+                }
+                let same_host = seed_host.as_deref().is_some_and(|sh| {
+                    manager
+                        .inner
+                        .uplinks
+                        .get(idx)
+                        .and_then(|u| {
+                            Self::uplink_primary_host(u, crate::types::TransportKind::Tcp)
+                        })
+                        .is_some_and(|ch| ch.eq_ignore_ascii_case(sh))
+                });
+                if !same_host {
+                    manager.clear_standby(idx, crate::types::TransportKind::Tcp).await;
+                    manager.clear_standby(idx, crate::types::TransportKind::Udp).await;
+                }
+            }
+        });
+    }
+
+    pub(crate) async fn clear_all_standby_pools(&self) {
+        for idx in 0..self.inner.standby_pools.len() {
+            self.clear_standby(idx, crate::types::TransportKind::Tcp).await;
+            self.clear_standby(idx, crate::types::TransportKind::Udp).await;
+        }
     }
 }
 

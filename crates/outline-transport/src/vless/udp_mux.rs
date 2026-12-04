@@ -146,8 +146,8 @@ struct WsVlessUdpDialer {
     throttle: Option<crate::ThrottleSignalHandle>,
     /// Optional provider for `x-outline-home-affinity` on brand-new dials.
     home_affinity_fn: Option<Arc<dyn Fn() -> Option<SessionId> + Send + Sync>>,
-    /// Optional sink for recording server-issued `X-Outline-Session` IDs.
-    on_session_id_fn: Option<Arc<dyn Fn(Option<SessionId>) + Send + Sync>>,
+    /// Optional sink invoked with `(sent_home_affinity, issued_session_id)`.
+    on_session_id_fn: Option<Arc<dyn Fn(Option<SessionId>, Option<SessionId>) + Send + Sync>>,
 }
 
 impl VlessUdpMuxDial for WsVlessUdpDialer {
@@ -198,7 +198,7 @@ impl VlessUdpMuxDial for WsVlessUdpDialer {
                 target: format!("vless udp session to {target}"),
             })?;
         if let Some(ref on_session) = self.on_session_id_fn {
-            on_session(issued);
+            on_session(home_affinity, issued);
         }
         if let Some(key) = resume_key {
             self.resume_store.vless().store_if_issued(key, issued);
@@ -327,7 +327,7 @@ impl VlessUdpSessionMux {
 
     pub fn with_on_session_id_fn(
         mut self,
-        f: Arc<dyn Fn(Option<SessionId>) + Send + Sync>,
+        f: Arc<dyn Fn(Option<SessionId>, Option<SessionId>) + Send + Sync>,
     ) -> Self {
         self.core.dial.on_session_id_fn = Some(f);
         self

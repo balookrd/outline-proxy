@@ -45,9 +45,17 @@ impl UplinkManager {
         transport: TransportKind,
         candidates: &[CandidateState],
     ) -> Option<usize> {
+        let pinned = self.strict_pinned_route_key(routing_key);
+        if !pinned && self.inner.load_balancing.sticky_ttl.is_zero() {
+            return None;
+        }
+        let now = Instant::now();
         let sticky_index = {
             let sticky = self.inner.sticky_routes.read().await;
-            sticky.get(routing_key).map(|route| route.uplink_index)
+            sticky
+                .get(routing_key)
+                .filter(|route| pinned || route.expires_at > now)
+                .map(|route| route.uplink_index)
         }?;
 
         let sticky = candidates.iter().find(|candidate| candidate.index == sticky_index)?;
@@ -56,7 +64,9 @@ impl UplinkManager {
             return Some(candidates[0].index);
         }
 
-        if self.inner.load_balancing.mode == LoadBalancingMode::ActivePassive {
+        if self.inner.load_balancing.mode == LoadBalancingMode::ActivePassive
+            || self.single_exit_uplink()
+        {
             self.refresh_sticky_route(routing_key, sticky.index).await;
             return Some(sticky.index);
         }
@@ -130,6 +140,9 @@ impl UplinkManager {
 
     pub(crate) async fn store_sticky_route(&self, routing_key: &RoutingKey, uplink_index: usize) {
         let pinned = self.strict_pinned_route_key(routing_key);
+        if !pinned && self.inner.load_balancing.sticky_ttl.is_zero() {
+            return;
+        }
         let mut sticky = self.inner.sticky_routes.write().await;
         // Enforce the per-flow cap: drop new non-pinned entries when full.
         // Already-present keys are always updated (they don't add to the count).

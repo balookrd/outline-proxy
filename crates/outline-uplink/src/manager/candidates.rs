@@ -169,6 +169,16 @@ impl UplinkManager {
             && self.inner.load_balancing.routing_scope == RoutingScope::Global
     }
 
+    pub fn single_exit_uplink(&self) -> bool {
+        self.inner.load_balancing.single_exit_enabled()
+    }
+
+    /// Returns `true` when `active_uplinks.global` holds a process-wide target
+    /// uplink (`active_passive + global` OR `active_active + single_exit`).
+    pub(crate) fn has_global_active_slot(&self) -> bool {
+        self.strict_global_active_uplink() || self.single_exit_uplink()
+    }
+
     pub fn strict_per_uplink_active_uplink(&self) -> bool {
         self.inner.load_balancing.mode == LoadBalancingMode::ActivePassive
             && self.inner.load_balancing.routing_scope == RoutingScope::PerUplink
@@ -209,7 +219,11 @@ impl UplinkManager {
         // old active, succeeds (handshake passes even when the data path is
         // broken), and overwrites the operator's choice. Same rationale as
         // [`confirm_runtime_failover_uplink`] — only update sticky routes.
-        let owns_active = !(self.strict_global_active_uplink() && self.inner.probe.enabled());
+        let owns_active = if self.single_exit_uplink() {
+            self.global_active_uplink_index().await.is_none()
+        } else {
+            !(self.strict_global_active_uplink() && self.inner.probe.enabled())
+        };
         if owns_active {
             self.set_active_uplink_index_for_transport(
                 transport,
@@ -268,7 +282,9 @@ impl UplinkManager {
         // sessions. Otherwise transient chunk-0 stalls or mid-session transport
         // resets under load still cause visible global flapping even though the
         // probe continues to report the original uplink as healthy.
-        if self.strict_global_active_uplink() && self.inner.probe.enabled() {
+        if self.single_exit_uplink()
+            || (self.strict_global_active_uplink() && self.inner.probe.enabled())
+        {
             return;
         }
 
@@ -277,7 +293,7 @@ impl UplinkManager {
     }
 
     pub async fn global_active_uplink_index(&self) -> Option<usize> {
-        if !self.strict_global_active_uplink() {
+        if !self.has_global_active_slot() {
             return None;
         }
         self.inner.active_uplinks.read().await.global
@@ -444,7 +460,7 @@ impl UplinkManager {
         &self,
         transport: TransportKind,
     ) -> Option<usize> {
-        if self.strict_global_active_uplink() {
+        if self.has_global_active_slot() {
             return self.inner.active_uplinks.read().await.global;
         }
         if self.strict_per_uplink_active_uplink() {
@@ -924,6 +940,98 @@ impl UplinkManager {
             .collect()
     }
 
+    /// Weighted-random permutation of healthy candidates by
+    /// `weight * penalty_weight * loss_factor` (ignoring small RTT differences)
+    /// while pushing unhealthy candidates to the tail ordered by `primary_order`.
+    fn shuffle_healthy_candidates_weighted(
+        &self,
+        candidates: &mut [CandidateState],
+        transport: TransportKind,
+        now: Instant,
+    ) {
+        candidates.sort_by(|left, right| {
+            healthy_first(left.healthy)
+                .cmp(&healthy_first(right.healthy))
+                .reverse()
+        });
+        let healthy_len = candidates.partition_point(|c| c.healthy);
+        if healthy_len > 1 {
+            let lb = &self.inner.load_balancing;
+            let floor = lb.health_weight_floor;
+            let weights: Vec<f64> = candidates[..healthy_len]
+                .iter()
+                .map(|c| {
+                    let base_w = self.inner.uplinks[c.index].weight.max(0.0);
+                    let ts = c.status.of(transport);
+                    let penalty_w = crate::penalty::penalty_weight(&ts.penalty, now, lb, floor);
+                    let loss_w = if ts.loss_ratio_fresh {
+                        ts.loss_ratio
+                            .map(|r| (1.0 - r.clamp(0.0, 1.0)).max(floor))
+                            .unwrap_or(1.0)
+                    } else {
+                        1.0
+                    };
+                    base_w * penalty_w * loss_w
+                })
+                .collect();
+            let mut rng = rand::rng();
+            let order = crate::penalty::weighted_permutation_with_rng(&weights, &mut rng);
+            let snapshot: Vec<CandidateState> = candidates[..healthy_len].to_vec();
+            for (dst, src_idx) in candidates[..healthy_len].iter_mut().zip(order) {
+                *dst = snapshot[src_idx].clone();
+            }
+        }
+        if healthy_len < candidates.len() {
+            candidates[healthy_len..].sort_by(|left, right| self.primary_order(left, right));
+        }
+    }
+
+    /// Exit-slot failover for `single_exit` groups: keeps the current exit
+    /// uplink as long as it remains healthy (no automatic failback), and if it
+    /// fails, moves `active.global` first to another healthy uplink on the same
+    /// `primary_host`, else to the best healthy sibling by `failover_order`.
+    pub(crate) async fn reselect_single_exit_after_probe(&self) {
+        if !self.single_exit_uplink() {
+            return;
+        }
+        let now = Instant::now();
+        let current = self.global_active_uplink_index().await;
+        let mut candidates = self.build_candidate_states(TransportKind::Tcp, now);
+        if candidates.is_empty() {
+            return;
+        }
+        if let Some(active_idx) = current
+            && candidates.iter().any(|c| c.index == active_idx && c.healthy)
+        {
+            return;
+        }
+        if !candidates.iter().any(|c| c.healthy) {
+            return;
+        }
+        let failed_host = current
+            .and_then(|idx| self.inner.uplinks.get(idx))
+            .and_then(|u| Self::uplink_primary_host(u, TransportKind::Tcp));
+        candidates.sort_by(|left, right| {
+            self.failover_order(left, right, TransportKind::Tcp, failed_host, now)
+        });
+        let selected = candidates[0].index;
+        if current == Some(selected) {
+            return;
+        }
+        let reason = if current.is_some() {
+            "failover: active exit uplink unhealthy"
+        } else {
+            "initial single_exit selection"
+        };
+        self.set_active_uplink_index_for_transport(
+            TransportKind::Tcp,
+            selected,
+            reason,
+            crate::types::SwitchIntent::Failover,
+        )
+        .await;
+    }
+
     async fn ordered_candidates(
         &self,
         transport: TransportKind,
@@ -940,7 +1048,11 @@ impl UplinkManager {
             return Vec::new();
         }
 
-        candidates.sort_by(|left, right| self.primary_order(left, right));
+        if self.single_exit_uplink() {
+            self.shuffle_healthy_candidates_weighted(&mut candidates, transport, now);
+        } else {
+            candidates.sort_by(|left, right| self.primary_order(left, right));
+        }
 
         let preferred_index = self
             .preferred_sticky_index(&routing_key, transport, &candidates)
@@ -1444,6 +1556,8 @@ impl UplinkManager {
                 let _ = self
                     .strict_transport_candidates(TransportKind::Udp, None, None, true)
                     .await;
+            } else if self.single_exit_uplink() {
+                self.reselect_single_exit_after_probe().await;
             }
             // Stored permit for the same reason as the enable edge above.
             self.inner.probe_wakeup.notify_one();
@@ -1475,9 +1589,11 @@ impl UplinkManager {
         transport: Option<TransportKind>,
         soft: bool,
     ) -> Result<(usize, bool)> {
-        if self.inner.load_balancing.mode != LoadBalancingMode::ActivePassive {
+        if self.inner.load_balancing.mode != LoadBalancingMode::ActivePassive
+            && !self.single_exit_uplink()
+        {
             bail!(
-                "manual switch is only supported in active_passive mode (group \"{}\" is {:?})",
+                "manual switch is only supported in active_passive or single_exit mode (group \"{}\" is {:?})",
                 self.inner.group_name,
                 self.inner.load_balancing.mode
             );
@@ -1498,6 +1614,24 @@ impl UplinkManager {
                     self.inner.group_name
                 )
             })?;
+
+        if self.single_exit_uplink() {
+            // In single_exit mode switching the active uplink moves the exit
+            // host without resetting ingress uplink metrics or ingress sticky
+            // routes; clear exit affinity and drop pooled standby carriers so
+            // subsequent sessions immediately seed from the new exit host.
+            self.clear_home_affinity();
+            self.clear_all_standby_pools().await;
+            self.set_active_uplink_index_for_transport(
+                TransportKind::Tcp,
+                index,
+                "manual switch",
+                crate::types::SwitchIntent::from_operator_soft(applied_soft),
+            )
+            .await;
+            self.inner.probe_wakeup.notify_one();
+            return Ok((index, applied_soft));
+        }
 
         // Manual switch is a clean-slate signal from the operator: clear all
         // accumulated probe/runtime metrics so the auto-selection loop cannot
@@ -1603,7 +1737,7 @@ impl UplinkManager {
         let changed = {
             let mut active = self.inner.active_uplinks.write().await;
             let mut slot_changed = false;
-            if self.strict_global_active_uplink() {
+            if self.has_global_active_slot() {
                 let changed = active.global != Some(uplink_index);
                 slot_changed = changed;
                 active.global = Some(uplink_index);
@@ -1668,31 +1802,46 @@ impl UplinkManager {
         };
 
         if changed {
-            match intent {
-                crate::types::SwitchIntent::Failover => {
-                    if self.inner.load_balancing.shared_resume
-                        && self.inner.pinned_home_id.lock().is_some()
-                    {
+            if self.single_exit_uplink() {
+                match intent {
+                    crate::types::SwitchIntent::Failover => {
                         self.inner
                             .home_affinity_active
                             .store(true, std::sync::atomic::Ordering::Release);
-                        // Clear warm-standby on the newly promoted uplink so
-                        // pre-dialed carriers without `x-outline-home-affinity`
-                        // are not handed to brand-new sessions.
-                        self.clear_standby(uplink_index, TransportKind::Tcp).await;
-                        self.clear_standby(uplink_index, TransportKind::Udp).await;
-                    }
-                },
-                crate::types::SwitchIntent::OperatorHard
-                | crate::types::SwitchIntent::OperatorSoft => {
-                    self.clear_home_affinity();
-                },
+                    },
+                    crate::types::SwitchIntent::OperatorHard
+                    | crate::types::SwitchIntent::OperatorSoft => {
+                        self.clear_home_affinity();
+                        self.clear_all_standby_pools().await;
+                    },
+                }
+            } else {
+                match intent {
+                    crate::types::SwitchIntent::Failover => {
+                        if self.inner.load_balancing.shared_resume
+                            && self.inner.pinned_home_id.lock().id.is_some()
+                        {
+                            self.inner
+                                .home_affinity_active
+                                .store(true, std::sync::atomic::Ordering::Release);
+                            // Clear warm-standby on the newly promoted uplink so
+                            // pre-dialed carriers without `x-outline-home-affinity`
+                            // are not handed to brand-new sessions.
+                            self.clear_standby(uplink_index, TransportKind::Tcp).await;
+                            self.clear_standby(uplink_index, TransportKind::Udp).await;
+                        }
+                    },
+                    crate::types::SwitchIntent::OperatorHard
+                    | crate::types::SwitchIntent::OperatorSoft => {
+                        self.clear_home_affinity();
+                    },
+                }
             }
         }
 
         if let Some(store) = &self.inner.state_store {
             let uplink_name_owned = uplink_name.to_string();
-            if self.strict_global_active_uplink() {
+            if self.has_global_active_slot() {
                 store
                     .update_active(group_name, Some(Some(uplink_name_owned)), None, None)
                     .await;

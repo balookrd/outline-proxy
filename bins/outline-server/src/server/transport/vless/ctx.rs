@@ -57,7 +57,7 @@ pub(in crate::server::transport) enum VlessFrameError {
 }
 
 impl VlessFrameError {
-    pub(super) fn into_inner(self) -> anyhow::Error {
+    pub(in crate::server::transport) fn into_inner(self) -> anyhow::Error {
         match self {
             Self::UpstreamConnectFailed(e) | Self::Fatal(e) => e,
         }

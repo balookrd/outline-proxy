@@ -370,6 +370,7 @@ fn test_lb() -> crate::config::LoadBalancingConfig {
         mode: crate::config::LoadBalancingMode::ActiveActive,
         routing_scope: crate::config::RoutingScope::PerFlow,
         shared_resume: false,
+        single_exit: false,
         sticky_ttl: std::time::Duration::from_secs(300),
         hysteresis: std::time::Duration::from_millis(50),
         failure_cooldown: std::time::Duration::from_secs(10),

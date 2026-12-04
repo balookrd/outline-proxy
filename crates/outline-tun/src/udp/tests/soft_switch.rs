@@ -498,6 +498,7 @@ async fn build_test_cluster_udp_manager_with_standby(
         mode: LoadBalancingMode::ActivePassive,
         routing_scope: RoutingScope::Global,
         shared_resume: true,
+        single_exit: false,
         sticky_ttl: Duration::from_secs(300),
         hysteresis: Duration::from_millis(50),
         failure_cooldown: Duration::from_secs(10),

@@ -574,6 +574,8 @@ fields are optional; omitted fields fall back to the defaults below.
 |--------------------------------------|--------------------|-------|---------------------------------------------------------------------------------------------------|
 | `mode`                               | `"active_active"`  | enum  | `active_active` spreads per-flow / per-uplink load; `active_passive` keeps one active, others as failover |
 | `routing_scope`                      | `"per_flow"`       | enum  | `per_flow` (per-session selection) / `per_uplink` (sticky by host:port) / `per_client` (sticky per ingress source IP, `active_active` only) / `global` (single active for the whole instance) |
+| `shared_resume`                      | `false`            | bool  | mark the group's uplinks as edges of one server-side `[cluster]` mesh; shares session-resume state across uplinks, enables Level 2 Exit Affinity (`X-Outline-Home-Affinity`), and defaults `single_exit` to `true` under `active_active` |
+| `single_exit`                        | `true` under `active_active` + `shared_resume`; else `false` | bool | pin a single exit host across all uplinks in `active_active` + `shared_resume` while distributing ingress weighted-randomly across all healthy uplinks; only valid with `mode = "active_active"` and `shared_resume = true`. Set `single_exit = false` to opt out. See "Two-Level Exit Affinity" below |
 | `sticky_ttl_secs`                    | `300`              | s     | how long a `(host, port)` keeps its assigned uplink                                               |
 | `hysteresis_ms`                      | `50`               | ms    | minimum gap between two `active` switches; suppresses flapping                                    |
 | `failure_cooldown_secs`              | `10`               | s     | how long after a failure the uplink is excluded from selection                                    |
@@ -617,7 +619,7 @@ fields are optional; omitted fields fall back to the defaults below.
 | `vless_udp_max_sessions`             | `256`              | int   | hard cap on concurrent VLESS UDP sessions (LRU-evicted on overflow)                               |
 | `vless_udp_session_idle_secs`        | `60`               | s     | evict VLESS UDP sessions idle longer than this (`0` disables eviction)                            |
 | `vless_udp_janitor_interval_secs`    | `15`               | s     | how often the VLESS UDP janitor scans for idle sessions                                           |
-| `reselect_at`                        | unset (disabled)   | list  | wall-clock `"HH:MM"` local-time slots for scheduled weighted re-selection of the strict active uplink (`active_passive` only); mutually exclusive with `reselect_interval`. See "Scheduled re-selection" below |
+| `reselect_at`                        | unset (disabled)   | list  | wall-clock `"HH:MM"` local-time slots for scheduled weighted re-selection of the strict active uplink (`active_passive` with `global`/`per_uplink`) or the pinned exit host (`active_active` with `single_exit`); mutually exclusive with `reselect_interval`. See "Scheduled re-selection" below |
 | `reselect_interval`                  | unset (disabled)   | duration | fixed-period equivalent of `reselect_at` (`"90m"`, `"1h30m"`; a bare integer is read as seconds, so write the unit suffix); minimum `60s`; mutually exclusive with `reselect_at`         |
 | `reselect_sync`                      | `false`            | bool  | derive the scheduled re-selection order deterministically from group name, uplink names, local day and slot index, so that independent nodes sharing this group config pick the same uplink without coordinating. Requires `reselect_at`. See "Synchronized re-selection" below |
 
@@ -807,10 +809,14 @@ a schedule, not only when something fails:
   mistake the 60 s floor below exists to catch, and it only catches values
   below that floor, not a bare integer that lands above it by accident
   (e.g. `"600"` meant as `"600m"`).
-- Mutually exclusive, and both require `mode = "active_passive"` and
-  `routing_scope = "global"` or `"per_uplink"` (the config loader rejects
-  any other combination) — re-selection moves the
-  strict active slot, which exists only there.
+- Mutually exclusive, and both require either `mode = "active_passive"` with
+  `routing_scope = "global"` / `"per_uplink"`, or `mode = "active_active"`
+  with `shared_resume = true` and `single_exit = true` (the config loader
+  rejects any other combination). Under `active_passive`, re-selection moves the
+  strict active slot; under `active_active` + `single_exit`, it rotates the
+  pinned exit host (excluding all uplinks that share the current exit
+  `primary_host` when another healthy host is available) without resetting live
+  sessions.
 - The draw is a forced rotation. The current active is always
   excluded, so every tick actually moves the slot (barring
   `no_candidate`, below) rather than only "maybe" switching. Among the
@@ -2888,3 +2894,30 @@ uplink, Exit Affinity preserves the exit server where possible:
    (`reselect_at`, `reselect_interval`, `/control/reselect`) clear
    `home_affinity_active` and `pinned_home_id`, routing new sessions directly
    from the newly selected server.
+
+### Single-exit mode in `active_active` (`single_exit`)
+
+When a cluster group uses `mode = "active_active"` and `shared_resume = true`,
+`single_exit` defaults to `true` (set `single_exit = false` explicitly to
+disable it; enabling `single_exit = true` without `active_active` +
+`shared_resume` is rejected at config load):
+
+- **Multi-uplink ingress, single exit**: new flows are distributed weighted-randomly
+  across all healthy uplinks (`weight × penalty_weight × loss_factor`), ignoring
+  small RTT differences and disabling RTT-`hysteresis` switching on live sticky
+  routes (`per_flow`, `per_client`, `per_uplink`) so all healthy paths carry
+  ingress concurrently. Meanwhile, `active_uplinks.global` tracks the pinned exit
+  uplink/host and every uplink sends `X-Outline-Home-Affinity: <pinned_home_id>`
+  so all flows egress through that one cluster node.
+- **Cold-start seeding**: while `pinned_home_id` is empty, only uplinks pointing
+  to the selected exit host may seed it (unless every uplink on that exit host
+  is currently unhealthy).
+- **Exit failure & manual / scheduled switches**: if the exit node dies, a
+  neighbor `Edge` falls back locally and seeds the new exit shard (no
+  `auto_failback` moves traffic back automatically when the old exit recovers).
+  Operator switches (`/control/activate`, `/switch`) and reselects
+  (`reselect_at`, `reselect_interval`, `reselect_sync`, `/control/reselect`) move
+  the pinned exit to another host and clear `pinned_home_id` without resetting
+  active flows. Pre-opened `warm_standby` pools are purged across epochs, and
+  `outline-server` transparently re-opens aged (`>= 3 s`) `home_affinity` mesh
+  streams on `attach_fresh`.

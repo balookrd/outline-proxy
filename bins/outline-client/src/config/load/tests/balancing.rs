@@ -372,3 +372,83 @@ fn reselect_sync_defaults_off() {
     let config = load_balancing_config(None).unwrap();
     assert!(!config.reselect_sync, "the flag must be opt-in");
 }
+
+#[test]
+fn single_exit_defaults_on_for_active_active_with_shared_resume_and_allows_opt_out() {
+    let cfg_default = load_balancing_config(None).unwrap();
+    assert!(!cfg_default.single_exit);
+    assert!(!cfg_default.single_exit_enabled());
+
+    let lb_auto = section(
+        r#"
+        mode = "active_active"
+        routing_scope = "per_flow"
+        shared_resume = true
+    "#,
+    );
+    let cfg_auto = load_balancing_config(Some(&lb_auto)).unwrap();
+    assert!(cfg_auto.single_exit);
+    assert!(cfg_auto.single_exit_enabled());
+
+    let lb_opt_out = section(
+        r#"
+        mode = "active_active"
+        routing_scope = "per_flow"
+        shared_resume = true
+        single_exit = false
+    "#,
+    );
+    let cfg_opt_out = load_balancing_config(Some(&lb_opt_out)).unwrap();
+    assert!(!cfg_opt_out.single_exit);
+    assert!(!cfg_opt_out.single_exit_enabled());
+}
+
+#[test]
+fn single_exit_rejects_configurations_without_active_active_and_shared_resume() {
+    let lb_without_shared_resume = section(
+        r#"
+        mode = "active_active"
+        shared_resume = false
+        single_exit = true
+    "#,
+    );
+    let err = load_balancing_config(Some(&lb_without_shared_resume))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("single_exit"), "{err}");
+
+    let lb_active_passive = section(
+        r#"
+        mode = "active_passive"
+        routing_scope = "global"
+        shared_resume = true
+        single_exit = true
+    "#,
+    );
+    let err = load_balancing_config(Some(&lb_active_passive))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("single_exit"), "{err}");
+}
+
+#[test]
+fn reselect_options_are_accepted_in_single_exit_and_rejected_when_opted_out() {
+    for reselect_toml in [
+        r#"reselect_at = ["03:20"]"#,
+        r#"reselect_interval = "10h""#,
+        r#"reselect_at = ["03:20"]
+           reselect_sync = true"#,
+    ] {
+        let lb_ok = section(&format!(
+            "mode = \"active_active\"\nrouting_scope = \"per_flow\"\nshared_resume = true\n{reselect_toml}"
+        ));
+        let cfg = load_balancing_config(Some(&lb_ok)).expect("single_exit must allow reselect");
+        assert!(cfg.single_exit_enabled());
+
+        let lb_err = section(&format!(
+            "mode = \"active_active\"\nrouting_scope = \"per_flow\"\nshared_resume = true\nsingle_exit = false\n{reselect_toml}"
+        ));
+        let err = load_balancing_config(Some(&lb_err)).unwrap_err().to_string();
+        assert!(err.contains("single_exit"), "input {reselect_toml}: got {err}");
+    }
+}

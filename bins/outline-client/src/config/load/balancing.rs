@@ -63,6 +63,20 @@ pub(crate) fn load_balancing_config(
     }
     let mode = lb.and_then(|l| l.mode).unwrap_or(LoadBalancingMode::ActiveActive);
     let routing_scope = lb.and_then(|l| l.routing_scope).unwrap_or(RoutingScope::PerFlow);
+    let shared_resume = lb.and_then(|l| l.shared_resume).unwrap_or(false);
+    let single_exit = match lb.and_then(|l| l.single_exit) {
+        Some(true) => {
+            if mode != LoadBalancingMode::ActiveActive || !shared_resume {
+                bail!(
+                    "load_balancing.single_exit = true requires mode = \"active_active\" and \
+                     shared_resume = true"
+                );
+            }
+            true
+        },
+        Some(false) => false,
+        None => mode == LoadBalancingMode::ActiveActive && shared_resume,
+    };
     let has_reselect_at = lb.and_then(|l| l.reselect_at.as_ref()).is_some_and(|v| !v.is_empty());
     let has_reselect_interval = lb.and_then(|l| l.reselect_interval.as_ref()).is_some();
     if has_reselect_at && has_reselect_interval {
@@ -71,14 +85,14 @@ pub(crate) fn load_balancing_config(
              exclusive"
         );
     }
-    if (has_reselect_at || has_reselect_interval)
-        && (mode != LoadBalancingMode::ActivePassive
-            || !matches!(routing_scope, RoutingScope::Global | RoutingScope::PerUplink))
-    {
+    let allows_reselect = (mode == LoadBalancingMode::ActivePassive
+        && matches!(routing_scope, RoutingScope::Global | RoutingScope::PerUplink))
+        || single_exit;
+    if (has_reselect_at || has_reselect_interval) && !allows_reselect {
         bail!(
-            "load_balancing.reselect_at / reselect_interval require mode = \"active_passive\" \
-             and routing_scope = \"global\" or \"per_uplink\" (scheduled re-selection moves \
-             the strict active slot, which only exists there)"
+            "load_balancing.reselect_at / reselect_interval require either mode = \
+             \"active_passive\" with routing_scope = \"global\" / \"per_uplink\", or \
+             mode = \"active_active\" with single_exit enabled"
         );
     }
     let reselect_sync = lb.and_then(|l| l.reselect_sync).unwrap_or(false);
@@ -92,7 +106,8 @@ pub(crate) fn load_balancing_config(
     Ok(LoadBalancingConfig {
         mode,
         routing_scope,
-        shared_resume: lb.and_then(|l| l.shared_resume).unwrap_or(false),
+        shared_resume,
+        single_exit,
         sticky_ttl: Duration::from_secs(lb.and_then(|l| l.sticky_ttl_secs).unwrap_or(300)),
         hysteresis: Duration::from_millis(lb.and_then(|l| l.hysteresis_ms).unwrap_or(50)),
         failure_cooldown: Duration::from_secs(

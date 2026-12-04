@@ -164,11 +164,15 @@ pub(in crate::server) fn edge_upstream(
     // Same gate `ResumeContext::from_request_headers` applies: with resumption
     // off this node emits no control frames, so it must not claim otherwise.
     let ack_prefix = advert.ack_prefix && registry.enabled();
+    let reconnect = advert
+        .home_affinity
+        .then(|| (Arc::clone(&cluster.pool), cluster.relay_budget.min(HOME_AFFINITY_ACK_WAIT)));
     EdgeUpstream {
         source: UpstreamSource::Mesh(MeshUpstreamSetup::new(
             pooled,
             if advert.home_affinity { false } else { advert.ack_prefix },
             advert.home_affinity,
+            reconnect,
             cluster.relay_budget,
             shape,
             metrics,
