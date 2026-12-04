@@ -23,6 +23,8 @@
 //! For uplinks **without** any fallbacks, every method here is a no-op or
 //! returns the trivial answer (`active_wire = 0`, dial order = `[0]`).
 
+use std::time::Duration;
+
 use rand::RngExt;
 use tokio::time::{Instant, sleep};
 use tracing::{debug, info, warn};
@@ -769,11 +771,13 @@ impl UplinkManager {
     }
 
     /// Spawn one background tokio task per uplink that has
-    /// `shuffle_timer = Some(_)` configured. Each task wakes up every
-    /// `shuffle_timer` interval and calls [`Self::rotate_active_wire`].
-    /// Uplinks without a configured interval, or with no fallbacks
-    /// (where rotation is a no-op anyway), are skipped — no idle
-    /// task is created for them.
+    /// `shuffle_timer = Some(_)` configured. Each task wakes up independently
+    /// with a randomised initial phase (`[0.25 * interval, interval]`) and a
+    /// `±20%` per-tick jitter (`[0.8 * interval, 1.2 * interval]`) so uplinks
+    /// sharing the same configured `shuffle_timer` do not reroll in lockstep,
+    /// calling [`Self::rotate_active_wire`] on every tick. Uplinks without a
+    /// configured interval, or with no fallbacks (where rotation is a no-op
+    /// anyway), are skipped — no idle task is created for them.
     ///
     /// The tasks honour the manager's shutdown channel and exit
     /// promptly on graceful shutdown.
@@ -791,24 +795,46 @@ impl UplinkManager {
             let mut shutdown = self.shutdown_rx();
             let uplink_name = uplink.name.clone();
             let group_name = self.inner.group_name.clone();
+            let initial_delay = shuffle_initial_delay(interval, rand::random());
             info!(
                 group = %group_name,
                 uplink = %uplink_name,
                 interval_secs = interval.as_secs(),
+                initial_delay_secs = initial_delay.as_secs(),
                 "shuffle_timer rotation loop spawned",
             );
             tokio::spawn(async move {
+                let mut delay = initial_delay;
                 loop {
                     tokio::select! {
                         biased;
                         _ = shutdown.changed() => break,
-                        _ = sleep(interval) => {}
+                        _ = sleep(delay) => {}
                     }
                     manager.rotate_active_wire(index);
+                    delay = shuffle_next_delay(interval, rand::random());
                 }
             });
         }
     }
+}
+
+/// Randomised initial phase for an uplink's `shuffle_timer` loop: uniformly
+/// distributed in `[0.25 * interval, 1.0 * interval]`. Prevents all uplinks
+/// with the same configured `shuffle_timer` from firing in lockstep at
+/// `T + interval` after startup while keeping the first rotation bounded by
+/// `interval` and avoiding an immediate reroll right at boot.
+fn shuffle_initial_delay(interval: Duration, unit: f64) -> Duration {
+    let scale = 0.25 + 0.75 * unit.clamp(0.0, 1.0);
+    interval.mul_f64(scale)
+}
+
+/// Per-tick jittered delay for subsequent `shuffle_timer` ticks: uniformly
+/// distributed in `[0.8 * interval, 1.2 * interval]` (`±20%`, mean =
+/// `interval`), so independent uplinks stay desynchronised over long uptimes.
+fn shuffle_next_delay(interval: Duration, unit: f64) -> Duration {
+    let scale = 0.8 + 0.4 * unit.clamp(0.0, 1.0);
+    interval.mul_f64(scale)
 }
 
 /// Draw one wire index for [`UplinkManager::rotate_active_wire`]'s anti-DPI
