@@ -587,3 +587,27 @@ async fn a_penalised_active_wire_does_not_always_lead() {
         "a penalised active wire must not be pinned to the head: {active_leads}/{trials}"
     );
 }
+
+#[test]
+fn shuffle_initial_delay_spreads_across_quarter_to_full_interval() {
+    let interval = std::time::Duration::from_secs(600);
+    assert_eq!(super::shuffle_initial_delay(interval, 0.0), std::time::Duration::from_secs(150));
+    assert_eq!(super::shuffle_initial_delay(interval, 0.5), std::time::Duration::from_secs(375));
+    assert_eq!(super::shuffle_initial_delay(interval, 1.0), std::time::Duration::from_secs(600));
+    // Out-of-range inputs are clamped cleanly.
+    assert_eq!(
+        super::shuffle_initial_delay(interval, -1.0),
+        std::time::Duration::from_secs(150)
+    );
+    assert_eq!(super::shuffle_initial_delay(interval, 2.0), std::time::Duration::from_secs(600));
+}
+
+#[test]
+fn shuffle_next_delay_jitters_plus_minus_twenty_percent() {
+    let interval = std::time::Duration::from_secs(600);
+    assert_eq!(super::shuffle_next_delay(interval, 0.0), std::time::Duration::from_secs(480));
+    assert_eq!(super::shuffle_next_delay(interval, 0.5), std::time::Duration::from_secs(600));
+    assert_eq!(super::shuffle_next_delay(interval, 1.0), std::time::Duration::from_secs(720));
+    assert_eq!(super::shuffle_next_delay(interval, -0.5), std::time::Duration::from_secs(480));
+    assert_eq!(super::shuffle_next_delay(interval, 1.5), std::time::Duration::from_secs(720));
+}
