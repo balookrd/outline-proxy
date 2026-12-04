@@ -767,6 +767,26 @@ impl UplinkManager {
                 &uplink_name,
             );
         }
+        // Drain stale standby sockets from the previous wire and immediately
+        // pre-warm the freshly-rolled wire in the background so the first live
+        // session after a shuffle_timer tick does not pay a cold dial.
+        if (tcp_pick.is_some() || udp_pick.is_some())
+            && tokio::runtime::Handle::try_current().is_ok()
+        {
+            let manager = self.clone();
+            let tcp_changed = tcp_pick.is_some();
+            let udp_changed = udp_pick.is_some();
+            tokio::spawn(async move {
+                if tcp_changed {
+                    manager.drain_standby_pool(uplink_index, TransportKind::Tcp).await;
+                    manager.spawn_refill(uplink_index, TransportKind::Tcp);
+                }
+                if udp_changed {
+                    manager.drain_standby_pool(uplink_index, TransportKind::Udp).await;
+                    manager.spawn_refill(uplink_index, TransportKind::Udp);
+                }
+            });
+        }
         Some((tcp_wire, udp_wire))
     }
 
