@@ -39,6 +39,18 @@ export function isUplinkActive(u: Uplink): boolean {
   return Boolean(u.active_global || u.active_tcp || u.active_udp);
 }
 
+// Active / Active cluster group with a pinned single exit node: all healthy
+// uplinks carry ingress traffic concurrently while `active_global` marks the
+// pinned exit host (`X-Outline-Home-Affinity`).
+export function isSingleExitGroup(group?: Group): boolean {
+  if (!group) return false;
+  return (
+    group.load_balancing_mode === 'active_active' &&
+    Boolean(group.cluster_resume_enabled) &&
+    (group.global_active_uplink != null || (group.uplinks ?? []).some((u) => u.active_global))
+  );
+}
+
 // Carrier packet-loss ratio (0.0-1.0) on the wire currently carrying `leg`, or
 // null when the backend has no verdict yet. Null is "not measured", never "0%
 // loss". Mirrors dashboard.html legLossRatio() (:1104-1107).
@@ -95,8 +107,11 @@ export function instanceStatusLabel(tone: Tone): 'Healthy' | 'Degraded' | 'Offli
 export type RowTone = 'good' | 'warn' | 'bad' | 'off';
 export type RowLabel = 'Active' | 'Ready' | 'Down' | 'Disabled';
 
-export function uplinkRowTone(u: Uplink): RowTone {
+export function uplinkRowTone(u: Uplink, group?: Group): RowTone {
   if (u.admin_disabled) return 'off';
+  if (isSingleExitGroup(group)) {
+    return isHealthy(u) ? 'good' : 'bad';
+  }
   if (isUplinkActive(u)) return 'good';
   if (isHealthy(u)) return 'warn';
   return 'bad';
@@ -107,7 +122,11 @@ export function uplinkRowLabel(tone: RowTone): RowLabel {
 }
 
 // dashboard.html uplinkRole() (:1020-1026).
-export function uplinkRole(u: Uplink): string {
+export function uplinkRole(u: Uplink, group?: Group): string {
+  if (isSingleExitGroup(group)) {
+    if (u.active_global) return 'exit';
+    return !u.admin_disabled && isHealthy(u) ? 'ingress' : 'standby';
+  }
   const parts: string[] = [];
   if (u.active_global) parts.push('global');
   if (u.active_tcp) parts.push('tcp');
@@ -357,24 +376,34 @@ export function lossTone(ratio: number | null): MetricTone {
 // renders only the power toggle — so 'hidden' here is defensive, not the
 // primary path.
 export type ActivateButtonState = 'live' | 'active' | 'down' | 'hidden';
-export function activateButtonState(tone: RowTone): ActivateButtonState {
+export function activateButtonState(tone: RowTone, isSlotActive?: boolean): ActivateButtonState {
   if (tone === 'off') return 'hidden';
-  if (tone === 'good') return 'active'; // already active — shown, disabled
   if (tone === 'bad') return 'down'; // every wire unreachable — shown, disabled
+  if (isSlotActive !== undefined) {
+    return isSlotActive ? 'active' : 'live';
+  }
+  if (tone === 'good') return 'active'; // already active — shown, disabled
   return 'live'; // warn: healthy but passive
 }
 
 // Soft switch (cluster resume) button state. Live only on a cluster group's
-// healthy-but-passive row; shown-but-disabled on the already-active row (so
-// the action column doesn't reflow the instant a row becomes active); hidden
-// off-cluster or on a down row. Mirrors dashboard.html's softBtn construction
-// (:1351-1357).
+// healthy-but-passive row (or non-exit ingress row in single_exit);
+// shown-but-disabled on the already-active/exit row (so the action column
+// doesn't reflow the instant a row becomes active); hidden off-cluster or on a
+// down row. Mirrors dashboard.html's softBtn construction (:1351-1357).
 export type SoftButtonState = 'live' | 'active' | 'hidden';
-export function softButtonState(tone: RowTone, clusterResumeEnabled: boolean): SoftButtonState {
-  if (tone === 'off' || !clusterResumeEnabled) return 'hidden';
+export function softButtonState(
+  tone: RowTone,
+  clusterResumeEnabled: boolean,
+  isSlotActive?: boolean,
+): SoftButtonState {
+  if (tone === 'off' || tone === 'bad' || !clusterResumeEnabled) return 'hidden';
+  if (isSlotActive !== undefined) {
+    return isSlotActive ? 'active' : 'live';
+  }
   if (tone === 'good') return 'active';
   if (tone === 'warn') return 'live';
-  return 'hidden'; // bad (down)
+  return 'hidden';
 }
 
 // ── Fingerprint chip (group header / per-uplink) ────────────────────────────

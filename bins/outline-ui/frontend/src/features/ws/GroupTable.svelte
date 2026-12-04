@@ -20,6 +20,8 @@
   import type { Group, Uplink } from '../../lib/types';
   import { formatRtt, formatLossPct } from '../../lib/format';
   import {
+    isHealthy,
+    isSingleExitGroup,
     isUplinkActive,
     uplinkRowTone,
     uplinkRowLabel,
@@ -67,7 +69,12 @@
   } = $props();
 
   const uplinks = $derived(group.uplinks ?? []);
-  const activeCount = $derived(uplinks.filter(isUplinkActive).length);
+  const singleExit = $derived(isSingleExitGroup(group));
+  const activeCount = $derived(
+    singleExit
+      ? uplinks.filter((u) => !u.admin_disabled && isHealthy(u)).length
+      : uplinks.filter(isUplinkActive).length,
+  );
   // `process_stable`/`random` fingerprint strategies give every uplink in
   // the group the same identity — one chip in the header (cfgChips below)
   // instead of repeating it on every row. `per_host_stable` (heterogeneous)
@@ -123,6 +130,7 @@
       { text: `auto-failback: ${group.auto_failback ? 'on' : 'off'}`, tone: group.auto_failback ? 'pos' : 'off' },
     ];
     if (group.cluster_resume_enabled) chips.push({ text: 'cluster' });
+    if (singleExit) chips.push({ text: 'single-exit' });
     if (group.bypass_when_down) {
       const active = group.bypass_active_tcp || group.bypass_active_udp;
       chips.push({ text: active ? 'bypass: direct' : 'bypass armed', tone: active ? 'warn' : undefined });
@@ -149,13 +157,25 @@
   // per-uplink form the rest of this app's icon buttons use (e.g.
   // features/ss/UsersTable.svelte's `Delete ${user.id}`).
   function activateCopy(uplink: Uplink, state: ActivateButtonState): { title: string; label: string } {
-    if (state === 'active') return { title: 'Already active', label: `${uplink.name} is already active` };
+    if (state === 'active') {
+      return singleExit
+        ? { title: 'Current exit node', label: `${uplink.name} is already the exit node` }
+        : { title: 'Already active', label: `${uplink.name} is already active` };
+    }
     if (state === 'down') return { title: 'Down — every wire unreachable', label: `${uplink.name} is down` };
-    return { title: 'Activate (hard switch)', label: `Activate ${uplink.name}` };
+    return singleExit
+      ? { title: 'Switch exit to this host (hard)', label: `Activate ${uplink.name}` }
+      : { title: 'Activate (hard switch)', label: `Activate ${uplink.name}` };
   }
   function softCopy(uplink: Uplink, state: SoftButtonState): { title: string; label: string } {
-    if (state === 'active') return { title: 'Already active', label: `${uplink.name} is already active` };
-    return { title: 'Soft switch (cluster resume)', label: `Soft switch to ${uplink.name}` };
+    if (state === 'active') {
+      return singleExit
+        ? { title: 'Current exit node', label: `${uplink.name} is already the exit node` }
+        : { title: 'Already active', label: `${uplink.name} is already active` };
+    }
+    return singleExit
+      ? { title: 'Switch exit to this host (soft)', label: `Soft switch to ${uplink.name}` }
+      : { title: 'Soft switch (cluster resume)', label: `Soft switch to ${uplink.name}` };
   }
 </script>
 
@@ -176,7 +196,7 @@
       <button
         class="btn ghost sm"
         disabled={mutating}
-        title="Reselect active uplink (weighted)"
+        title={singleExit ? 'Reselect exit host (weighted)' : 'Reselect active uplink (weighted)'}
         aria-label={`Reselect the active uplink for ${group.name}`}
         onclick={onReselect}
       >
@@ -198,7 +218,9 @@
       <div>Action</div>
     </div>
     {#each uplinks as uplink (uplink.name)}
-      {@const tone = uplinkRowTone(uplink)}
+      {@const tone = uplinkRowTone(uplink, group)}
+      {@const role = uplinkRole(uplink, group)}
+      {@const roleHighlighted = singleExit ? Boolean(uplink.active_global) : isUplinkActive(uplink)}
       {@const tcp = legWireChain(uplink, 'tcp')}
       {@const udp = legWireChain(uplink, 'udp')}
       {@const ratio = primaryLossRatio(uplink)}
@@ -214,7 +236,7 @@
              (Topology.svelte) so the dot never drifts out of sync with the
              Status chip text just to the right. -->
         <div class="col-label"><span class="up-name"><StatusDot {tone} />{uplink.name}</span></div>
-        <div><span class="chip {isUplinkActive(uplink) ? 'info' : ''}">{uplinkRole(uplink)}</span></div>
+        <div><span class="chip {roleHighlighted ? 'info' : ''}">{role}</span></div>
         <div>
           <span class="chip {chipTone(tone)}"><span class="d"></span>{uplinkRowLabel(tone)}</span>
           {#if uplink.last_error}
@@ -238,7 +260,8 @@
         </div>
         <div class="actioncell">
           {#if !uplink.admin_disabled}
-            {@const activateState = activateButtonState(tone)}
+            {@const slotActive = singleExit ? Boolean(uplink.active_global) : undefined}
+            {@const activateState = activateButtonState(tone, slotActive)}
             {@const activate = activateCopy(uplink, activateState)}
             <button
               class="iconbtn act-activate"
@@ -249,7 +272,7 @@
             >
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 4 14 8-14 8Z"/></svg>
             </button>
-            {@const softState = softButtonState(tone, Boolean(group.cluster_resume_enabled))}
+            {@const softState = softButtonState(tone, Boolean(group.cluster_resume_enabled), slotActive)}
             {#if softState !== 'hidden'}
               {@const soft = softCopy(uplink, softState)}
               <button
