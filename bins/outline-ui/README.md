@@ -70,8 +70,10 @@ between configured/discovered clusters (`cluster:<name>`) and individual servers
 
 ## Client dashboard (`/ws`)
 
-- Topology (`/ws`): active wires, RTT, carrier packet-loss ratio per leg, manual
-  selection of the active uplink.
+- Topology (`/ws`): active wires, RTT, carrier packet-loss ratio per leg with a
+  rising/falling trend arrow (tracked server-side in `outline-ui` across polls
+  so the trend is visible immediately on page load), manual selection of the
+  active uplink.
 - Uplinks (`/ws/uplinks`): editor of `[[outline.uplinks]]` entries and their
   fallback wire chains: order, per-wire `ipv4_only` / `ipv6_first` (unset /
   true / false), `shuffle_wires`, `shuffle_timer`, per-uplink `padding`

@@ -1,6 +1,7 @@
 //! Client dashboard: uplinks, topology, carrier loss.
 
 mod api;
+pub mod loss_trend;
 
 use std::sync::Arc;
 
@@ -9,12 +10,14 @@ use axum::routing::{get, post};
 
 use crate::backend::Backend;
 use crate::config::InstanceConfig;
+use loss_trend::LossTrendTracker;
 
 #[derive(Clone)]
 pub struct WsState {
     pub backend: Arc<Backend>,
     pub instances: Arc<[InstanceConfig]>,
     pub refresh_ms: u64,
+    pub loss_trends: Arc<LossTrendTracker>,
 }
 
 pub fn router(state: WsState) -> Router {

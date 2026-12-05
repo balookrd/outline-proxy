@@ -30,6 +30,7 @@
     primaryRttMs,
     primaryLossRatio,
     lossTone,
+    lossTrend,
     activateButtonState,
     softButtonState,
     groupFingerprintIsHomogeneous,
@@ -224,6 +225,7 @@
       {@const tcp = legWireChain(uplink, 'tcp')}
       {@const udp = legWireChain(uplink, 'udp')}
       {@const ratio = primaryLossRatio(uplink)}
+      {@const trend = lossTrend(uplink)}
       {@const lossTip = lossTooltip(uplink)}
       {@const rtt = primaryRttMs(uplink)}
       {@const rttTip = rttTooltip(uplink)}
@@ -250,11 +252,14 @@
         <div title={uplink.active_udp_reason ?? undefined}><WireChain links={udp.links} activeIdx={udp.activeIdx} /></div>
         <div class="metric" title={rttTip || undefined}>{formatRtt(rtt)}</div>
         <div class="metric" title={switchLatTip || undefined}>{formatRtt(switchLat)}</div>
-        <div title={lossTip || undefined}>
+        <div class="loss-cell" title={lossTip || undefined}>
           {#if ratio == null}
             <span class="muted mono">—</span>
           {:else}
-            <span class="metric {lossTone(ratio)}">{formatLossPct(ratio * 100)}</span>
+            <span class="metric {lossTone(ratio)}">{formatLossPct(ratio * 100)}</span>{#if trend}<span
+                class="loss-trend {trend.dir}"
+                aria-label={trend.dir === 'up' ? 'Loss increasing' : 'Loss decreasing'}
+              ><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{#if trend.dir === 'up'}<path d="M6 10V2.5M3 5.5 6 2.5l3 3"/>{:else}<path d="M6 2v7.5M3 6.5 6 9.5l3-3"/>{/if}</svg></span>{/if}
           {/if}
           <span class="muted mono">· {typeof uplink.weight === 'number' ? uplink.weight : '—'}</span>
         </div>

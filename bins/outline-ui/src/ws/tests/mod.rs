@@ -1,3 +1,5 @@
+mod loss_trend;
+
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
@@ -15,6 +17,7 @@ fn state() -> WsState {
         backend: std::sync::Arc::new(crate::backend::Backend::new(5)),
         instances: std::sync::Arc::from(Vec::new()),
         refresh_ms: 5000,
+        loss_trends: Arc::new(crate::ws::loss_trend::LossTrendTracker::new()),
     }
 }
 
@@ -137,6 +140,7 @@ fn state_with(instance: InstanceConfig) -> WsState {
         backend: std::sync::Arc::new(crate::backend::Backend::new(5)),
         instances: std::sync::Arc::from(vec![instance]),
         refresh_ms: 5000,
+        loss_trends: Arc::new(crate::ws::loss_trend::LossTrendTracker::new()),
     }
 }
 
@@ -265,4 +269,77 @@ async fn activate_rejects_more_than_64_targets() {
     let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let text = String::from_utf8(body.to_vec()).unwrap();
     assert!(text.contains("too many targets"), "expected error on >64 targets, got: {text}");
+}
+
+#[tokio::test]
+async fn topology_annotates_loss_trend_across_requests() {
+    let ratios = Arc::new(Mutex::new(vec![0.01_f64, 0.035_f64].into_iter()));
+    let app = Router::new().route(
+        "/control/topology",
+        get({
+            let ratios = Arc::clone(&ratios);
+            move || {
+                let ratios = Arc::clone(&ratios);
+                async move {
+                    let ratio = ratios.lock().unwrap().next().unwrap_or(0.035);
+                    axum::Json(serde_json::json!({
+                        "instance": {
+                            "groups": [{
+                                "name": "main",
+                                "uplinks": [{
+                                    "name": "primary",
+                                    "tcp_carrier_loss_ratio": ratio,
+                                    "udp_carrier_loss_ratio": 0.0,
+                                }]
+                            }]
+                        }
+                    }))
+                }
+            }
+        }),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let ws_state = state_with(instance(addr));
+
+    // First call seeds the baseline: no trend yet.
+    let r1 = router(ws_state.clone())
+        .oneshot(
+            Request::get("/dashboard/api/topology?instance=probe")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r1.status(), StatusCode::OK);
+    let b1: serde_json::Value =
+        serde_json::from_slice(&axum::body::to_bytes(r1.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert!(
+        b1["topology"]["instance"]["groups"][0]["uplinks"][0]
+            .get("loss_trend")
+            .is_none()
+    );
+
+    // Second call observes +2.5 pp jump -> annotated with `up`.
+    let r2 = router(ws_state)
+        .oneshot(
+            Request::get("/dashboard/api/topology?instance=probe")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r2.status(), StatusCode::OK);
+    let b2: serde_json::Value =
+        serde_json::from_slice(&axum::body::to_bytes(r2.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    let u2 = &b2["topology"]["instance"]["groups"][0]["uplinks"][0];
+    assert_eq!(u2["loss_trend"], "up");
+    assert!((u2["loss_trend_delta"].as_f64().unwrap() - 0.025).abs() < 1e-9);
 }

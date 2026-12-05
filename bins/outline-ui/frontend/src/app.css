@@ -70,7 +70,7 @@
   --font-mono: 'Fira Code', ui-monospace, 'SF Mono', Menlo, monospace;
   --shadow: 0 1px 0 rgba(255,255,255,.03) inset, 0 8px 24px -12px rgba(0,0,0,.6);
   /* single source of truth for the topology grid so header and rows stay locked */
-  --topo-cols: minmax(104px,.72fr) 88px 104px minmax(195px,2fr) minmax(195px,2fr) 66px 66px 104px 120px;
+  --topo-cols: minmax(104px,.72fr) 88px 104px minmax(195px,2fr) minmax(195px,2fr) 66px 66px 116px 120px;
 }
 
 /* No explicit data-theme yet (first paint / never toggled) — follow the OS. */
@@ -478,6 +478,10 @@ tbody tr:hover { background: color-mix(in srgb, var(--surface-3) 30%, transparen
 :root:not([data-theme="dark"]) .metric.warn { color: var(--chip-warn-text); }
 :root[data-theme="light"] .metric.bad,
 :root:not([data-theme="dark"]) .metric.bad { color: var(--chip-bad-text); }
+:root[data-theme="light"] .loss-trend.up,
+:root:not([data-theme="dark"]) .loss-trend.up { color: var(--chip-bad-text, var(--danger)); }
+:root[data-theme="light"] .loss-trend.down,
+:root:not([data-theme="dark"]) .loss-trend.down { color: var(--chip-ok-text, var(--accent)); }
 
 :root[data-theme="light"] .avatar,
 :root:not([data-theme="dark"]) .avatar { color: var(--chip-info-text); background: var(--chip-info-bg); }
@@ -577,6 +581,11 @@ tbody tr:hover { background: color-mix(in srgb, var(--surface-3) 30%, transparen
 .up-endpoint { color: var(--fg-dim); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .metric { font-family: var(--font-mono); font-size: 12px; }
 .metric.good { color: var(--accent); } .metric.warn { color: var(--warn); } .metric.bad { color: var(--danger); }
+.loss-cell { white-space: nowrap; }
+.loss-trend { display: inline-flex; align-items: center; vertical-align: -1.5px; margin-left: 2px; }
+.loss-trend svg { width: 11px; height: 11px; }
+.loss-trend.up { color: var(--danger); }
+.loss-trend.down { color: var(--accent); }
 /* One shared pill height across the row so the Status/Role chips and the
    active wire chip sit on a single baseline instead of stair-stepping — the
    wire chip's mono font + 3px vertical padding made it read taller than the

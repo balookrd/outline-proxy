@@ -62,4 +62,26 @@ describe('Topology view (WS)', () => {
       enabled: false,
     });
   });
+
+  it('renders up/down loss trend arrows when backend annotates loss_trend', async () => {
+    const resp = makeTopologyResponse('beelink102', true);
+    const uplinks = resp.topology!.instance!.groups![0].uplinks!;
+    uplinks[0].loss_trend = 'up';
+    uplinks[0].loss_trend_delta = 0.014;
+    uplinks[1].tcp_carrier_loss_ratio = 0.01;
+    uplinks[1].loss_trend = 'down';
+    uplinks[1].loss_trend_delta = -0.006;
+
+    installFetchMock([
+      {
+        method: 'GET',
+        match: (c) => c.pathname === '/ws/dashboard/api/topology' && c.searchParams.get('instance') === 'beelink102',
+        handler: () => resp,
+      },
+    ]);
+    render(Topology);
+
+    expect(await screen.findByLabelText('Loss increasing')).toBeInTheDocument();
+    expect(screen.getByLabelText('Loss decreasing')).toBeInTheDocument();
+  });
 });

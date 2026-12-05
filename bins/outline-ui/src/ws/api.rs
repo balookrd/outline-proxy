@@ -74,11 +74,18 @@ pub async fn topology(State(state): State<WsState>, RawQuery(query): RawQuery) -
     // A failing instance becomes a field in the answer, not an error response:
     // one unreachable node must not blank the whole page.
     let view = match fetch_topology(&state, instance).await {
-        Ok(topology) => InstanceView {
-            name: instance.name.clone(),
-            ok: true,
-            topology: Some(topology),
-            error: None,
+        Ok(mut topology) => {
+            state.loss_trends.observe_and_annotate(
+                &instance.name,
+                &mut topology,
+                std::time::Instant::now(),
+            );
+            InstanceView {
+                name: instance.name.clone(),
+                ok: true,
+                topology: Some(topology),
+                error: None,
+            }
         },
         Err(error) => InstanceView {
             name: instance.name.clone(),
@@ -90,7 +97,7 @@ pub async fn topology(State(state): State<WsState>, RawQuery(query): RawQuery) -
     json_response(StatusCode::OK, &serde_json::to_value(view).unwrap_or_default())
 }
 
-async fn fetch_topology(state: &WsState, instance: &InstanceConfig) -> Result<Value> {
+pub(super) async fn fetch_topology(state: &WsState, instance: &InstanceConfig) -> Result<Value> {
     let response = state
         .backend
         .request(instance, Method::GET, "/control/topology", None)
