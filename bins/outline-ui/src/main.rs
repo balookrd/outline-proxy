@@ -78,7 +78,7 @@ struct Args {
     config: PathBuf,
 }
 
-fn build_app(config: &UiConfig) -> Router {
+fn build_app_with_ws_state(config: &UiConfig) -> (Router, ws::WsState) {
     let backend = Arc::new(Backend::new(config.request_timeout_secs));
     let refresh_ms = config.refresh_interval_secs.saturating_mul(1000);
     let vm_enabled = config.victoria_metrics.is_some();
@@ -87,6 +87,7 @@ fn build_app(config: &UiConfig) -> Router {
         backend: Arc::clone(&backend),
         instances: Arc::from(config.ws.clone()),
         refresh_ms,
+        loss_trends: Arc::new(ws::loss_trend::LossTrendTracker::new()),
     };
     let ss_state = ss::SsState {
         backend,
@@ -106,7 +107,7 @@ fn build_app(config: &UiConfig) -> Router {
                 }),
             )
             .route("/", get(|| async { assets::spa_index() }))
-            .nest("/ws", ws::router(ws_state))
+            .nest("/ws", ws::router(ws_state.clone()))
             .nest("/ss", ss::router(ss_state))
             // Client-side routes deep-linked at the top level (and any other
             // unmatched path) still get the SPA shell, which then routes itself.
@@ -119,7 +120,12 @@ fn build_app(config: &UiConfig) -> Router {
     let router = router.layer(middleware::from_fn_with_state(policy, origin::enforce_origin));
     let auth_state = auth::AuthState::new(&config.token);
     let router = router.layer(middleware::from_fn_with_state(auth_state, auth::require_auth));
-    router.layer(middleware::from_fn(security_headers))
+    (router.layer(middleware::from_fn(security_headers)), ws_state)
+}
+
+#[cfg(test)]
+fn build_app(config: &UiConfig) -> Router {
+    build_app_with_ws_state(config).0
 }
 
 async fn api_meta(victoria_metrics: bool) -> Response {
@@ -207,12 +213,19 @@ async fn main() -> Result<()> {
         "outline-ui started"
     );
 
-    axum::serve(listener, build_app(&config))
-        .with_graceful_shutdown(async {
+    let (app, ws_state) = build_app_with_ws_state(&config);
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let poller = ws::loss_trend::spawn_loss_poller(ws_state, shutdown_rx);
+
+    let result = axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
             let _ = tokio::signal::ctrl_c().await;
+            let _ = shutdown_tx.send(true);
         })
         .await
-        .context("server stopped")
+        .context("server stopped");
+    poller.abort();
+    result
 }
 
 #[cfg(test)]

@@ -514,6 +514,10 @@ export interface Uplink {
   // Option::is_none (and absent on older backends). Drives lossTooltip() in wsTopology.ts.
   tcp_carrier_loss_packets?: number | null;
   udp_carrier_loss_packets?: number | null;
+  // Server-tracked loss ratio trend injected by outline-ui's /ws/dashboard/api/topology
+  // handler (bins/outline-ui/src/ws/loss_trend.rs). Absent when flat or unmeasured.
+  loss_trend?: 'up' | 'down' | null;
+  loss_trend_delta?: number | null;
   last_error: string | null;
   active_global: boolean;
   active_global_reason: string | null;

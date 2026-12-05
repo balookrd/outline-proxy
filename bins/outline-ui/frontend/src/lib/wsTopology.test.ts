@@ -22,6 +22,7 @@ import {
   primaryRttMs,
   primaryLossRatio,
   lossTone,
+  lossTrend,
   activateButtonState,
   softButtonState,
   prettyProfileName,
@@ -601,6 +602,40 @@ describe('lossTooltip — per-leg carrier loss breakdown with optional packet co
   });
   it('empty string when neither leg has a reading', () => {
     expect(lossTooltip(baseUplink({ tcp_carrier_loss_ratio: null, udp_carrier_loss_ratio: null }))).toBe('');
+  });
+  it('appends loss trend arrow and signed delta when present', () => {
+    expect(
+      lossTooltip(
+        baseUplink({
+          tcp_carrier_loss_ratio: 0.032,
+          loss_trend: 'up',
+          loss_trend_delta: 0.012,
+        }),
+      ),
+    ).toBe('tcp: 3.2% · ↑ +1.2%');
+    expect(
+      lossTooltip(
+        baseUplink({
+          tcp_carrier_loss_ratio: 0.015,
+          loss_trend: 'down',
+          loss_trend_delta: -0.005,
+        }),
+      ),
+    ).toBe('tcp: 1.5% · ↓ −0.5%');
+  });
+});
+
+describe('lossTrend — server-tracked carrier loss direction', () => {
+  it('extracts up/down trends and ignores absent or unknown values', () => {
+    expect(lossTrend(baseUplink())).toBeNull();
+    expect(lossTrend(baseUplink({ loss_trend: 'up', loss_trend_delta: 0.004 }))).toEqual({
+      dir: 'up',
+      delta: 0.004,
+    });
+    expect(lossTrend(baseUplink({ loss_trend: 'down' }))).toEqual({
+      dir: 'down',
+      delta: null,
+    });
   });
 });
 

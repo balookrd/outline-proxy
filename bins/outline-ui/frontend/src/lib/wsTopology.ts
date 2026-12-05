@@ -363,6 +363,20 @@ export function lossTone(ratio: number | null): MetricTone {
   return ratio < LOSS_BAD ? 'warn' : 'bad';
 }
 
+export interface LossTrend {
+  dir: 'up' | 'down';
+  delta: number | null;
+}
+
+// Extracts the server-computed loss trend annotation from an uplink payload.
+export function lossTrend(u: Uplink): LossTrend | null {
+  if (u.loss_trend !== 'up' && u.loss_trend !== 'down') return null;
+  const delta = typeof u.loss_trend_delta === 'number' && Number.isFinite(u.loss_trend_delta)
+    ? u.loss_trend_delta
+    : null;
+  return { dir: u.loss_trend, delta };
+}
+
 // ── Row action-button gating (Task 10) ──────────────────────────────────────
 // Mirrors dashboard.html renderInstanceBody's activateBtn/softBtn construction
 // (:1338-1357) as pure predicates over the row's already-computed `RowTone`,
@@ -515,13 +529,25 @@ function formatPacketCount(packets: number | null | undefined): string {
 
 // Per-leg carrier-loss breakdown tooltip for the collapsed "Loss · Wt" column:
 // mirrors rttTooltip() by rendering `<leg>: <pct>[ (<pkts>)]` for each measured
-// leg joined with " · ". Empty string when neither leg has a reading.
+// leg joined with " · ", plus the recent trend delta when present. Empty string
+// when neither leg has a reading.
 export function lossTooltip(u: Uplink): string {
   const tcpLoss = legLossRatio(u, 'tcp');
   const udpLoss = legLossRatio(u, 'udp');
   const parts: string[] = [];
   if (tcpLoss != null) parts.push(`tcp: ${formatLossPct(tcpLoss * 100)}${formatPacketCount(u.tcp_carrier_loss_packets)}`);
   if (udpLoss != null) parts.push(`udp: ${formatLossPct(udpLoss * 100)}${formatPacketCount(u.udp_carrier_loss_packets)}`);
+  const trend = lossTrend(u);
+  if (parts.length && trend) {
+    const arrow = trend.dir === 'up' ? '↑' : '↓';
+    if (trend.delta != null) {
+      const pct = Math.abs(trend.delta * 100).toFixed(1);
+      const sign = trend.dir === 'up' ? '+' : '−';
+      parts.push(`${arrow} ${sign}${pct}%`);
+    } else {
+      parts.push(arrow);
+    }
+  }
   return parts.join(' · ');
 }
 
