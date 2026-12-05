@@ -144,13 +144,19 @@ fn debug_output_hides_every_token() {
             token: "s3cr3t-instance-token".to_owned(),
             public_host: None,
             mesh_addr: None,
+            metrics_instance: None,
         }],
         ss: Vec::new(),
         ss_clusters: Vec::new(),
+        victoria_metrics: Some(VictoriaMetricsConfig {
+            url: "http://victoria-metrics.monitoring:8428".to_owned(),
+            token: Some("s3cr3t-vm-token".to_owned()),
+        }),
     };
     let rendered = format!("{config:?}");
     assert!(!rendered.contains("s3cr3t-ui-token"), "listener token leaked: {rendered}");
     assert!(!rendered.contains("s3cr3t-instance-token"), "instance token leaked: {rendered}");
+    assert!(!rendered.contains("s3cr3t-vm-token"), "vm token leaked: {rendered}");
     assert!(rendered.contains("node-a"), "instance name missing: {rendered}");
 }
 
@@ -254,4 +260,71 @@ members = ["relay-a"]
 "#,
     );
     assert!(UiConfig::load(&slash_name).is_err());
+}
+
+#[test]
+fn loads_victoria_metrics_and_metrics_instance_and_validates_url() {
+    let (_dir, path) = write_config(
+        r#"
+[server]
+listen = "0.0.0.0:9000"
+token_file = "__UI_TOKEN_FILE__"
+
+[victoria_metrics]
+url = "  http://victoria-metrics.monitoring:8428  "
+token_file = "__INST_TOKEN_FILE__"
+
+[[ss.instances]]
+name = "relay-a"
+control_url = "https://relay-a.fleet.example/rust-ss-exporter"
+token_file = "__INST_TOKEN_FILE__"
+metrics_instance = "ubuntu"
+"#,
+    );
+
+    let cfg = UiConfig::load(&path).expect("vm config loads");
+    let vm = cfg.victoria_metrics.as_ref().expect("victoria_metrics present");
+    assert_eq!(vm.url, "http://victoria-metrics.monitoring:8428");
+    assert_eq!(vm.token.as_deref(), Some("inst-tok"));
+    assert_eq!(cfg.ss[0].metrics_instance.as_deref(), Some("ubuntu"));
+    assert_eq!(cfg.ss[0].metrics_instance_label(), "ubuntu");
+
+    // Without token: also valid
+    let (_dir2, no_tok) = write_config(
+        r#"
+[server]
+listen = "0.0.0.0:9000"
+token_file = "__UI_TOKEN_FILE__"
+
+[victoria_metrics]
+url = "http://127.0.0.1:8428"
+"#,
+    );
+    let cfg_no_tok = UiConfig::load(&no_tok).expect("vm without token loads");
+    assert!(cfg_no_tok.victoria_metrics.unwrap().token.is_none());
+
+    // Empty or bad scheme URL is rejected
+    let (_dir3, bad_url) = write_config(
+        r#"
+[server]
+listen = "0.0.0.0:9000"
+token_file = "__UI_TOKEN_FILE__"
+
+[victoria_metrics]
+url = "ftp://vm.example:8428"
+"#,
+    );
+    assert!(UiConfig::load(&bad_url).is_err());
+
+    let (_dir4, empty_url) = write_config(
+        r#"
+[server]
+listen = "0.0.0.0:9000"
+token_file = "__UI_TOKEN_FILE__"
+
+[victoria_metrics]
+url = "   "
+"#,
+    );
+    assert!(UiConfig::load(&empty_url).is_err());
 }

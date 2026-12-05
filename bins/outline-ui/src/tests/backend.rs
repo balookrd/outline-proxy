@@ -37,6 +37,7 @@ fn instance(addr: SocketAddr) -> InstanceConfig {
         token: "inst-tok".to_string(),
         public_host: None,
         mesh_addr: None,
+        metrics_instance: None,
     }
 }
 
@@ -75,6 +76,7 @@ async fn unreachable_instance_errors_and_names_itself() {
         token: "x".to_string(),
         public_host: None,
         mesh_addr: None,
+        metrics_instance: None,
     };
 
     let error = backend
@@ -130,6 +132,7 @@ async fn response_body_exceeding_limit_is_rejected() {
         token: "tok".to_string(),
         public_host: None,
         mesh_addr: None,
+        metrics_instance: None,
     };
     let error = backend
         .request(&inst, Method::GET, "/control/huge", None)

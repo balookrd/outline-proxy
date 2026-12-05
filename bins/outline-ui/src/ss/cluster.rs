@@ -272,14 +272,31 @@ async fn resolve_cluster(state: &SsState, name: &str) -> Option<ResolvedCluster>
         .find(|c| c.name == name)
 }
 
-pub async fn list_clusters(State(state): State<SsState>) -> Response {
-    let explicit = explicit_clusters(&state);
+pub(super) async fn resolve_clusters_and_standalone(
+    state: &SsState,
+) -> (Vec<ResolvedCluster>, Vec<InstanceConfig>) {
+    let explicit = explicit_clusters(state);
     let reserved: HashSet<String> = explicit.iter().map(|c| c.name.clone()).collect();
-    let discovered = discover_clusters(&state, &reserved).await;
+    let discovered = discover_clusters(state, &reserved).await;
+    let clusters: Vec<ResolvedCluster> = explicit.into_iter().chain(discovered).collect();
+    let in_cluster: HashSet<&str> = clusters
+        .iter()
+        .flat_map(|c| c.members.iter().map(|m| m.name.as_str()))
+        .collect();
+    let standalone: Vec<InstanceConfig> = state
+        .instances
+        .iter()
+        .filter(|i| !in_cluster.contains(i.name.as_str()))
+        .cloned()
+        .collect();
+    (clusters, standalone)
+}
 
-    let clusters: Vec<ClusterSummaryView> = explicit
+pub async fn list_clusters(State(state): State<SsState>) -> Response {
+    let (resolved, _) = resolve_clusters_and_standalone(&state).await;
+
+    let clusters: Vec<ClusterSummaryView> = resolved
         .into_iter()
-        .chain(discovered)
         .map(|c| ClusterSummaryView {
             name: c.name,
             source: c.source,

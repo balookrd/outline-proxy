@@ -34,6 +34,7 @@ async fn list_instances_includes_clusters_and_instance_metadata() {
             token: "tok".to_string(),
             public_host: Some("relay-a.fleet.example".to_string()),
             mesh_addr: Some("198.51.100.10:9443".to_string()),
+            metrics_instance: None,
         }]),
         clusters: std::sync::Arc::from(vec![crate::config::ClusterConfig {
             name: "cloud".to_string(),
@@ -41,6 +42,7 @@ async fn list_instances_includes_clusters_and_instance_metadata() {
             subscription_nodes: vec!["relay-a.fleet.example".to_string()],
         }]),
         refresh_ms: 5000,
+        victoria_metrics: None,
     };
 
     let resp = list_instances(axum::extract::State(state)).await;

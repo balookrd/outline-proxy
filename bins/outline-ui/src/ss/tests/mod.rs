@@ -12,6 +12,7 @@ fn state() -> SsState {
         instances: std::sync::Arc::from(Vec::new()),
         clusters: std::sync::Arc::from(Vec::new()),
         refresh_ms: 5000,
+        victoria_metrics: None,
     }
 }
 

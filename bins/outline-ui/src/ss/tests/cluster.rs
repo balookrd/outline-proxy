@@ -242,6 +242,7 @@ async fn cluster_config_drift_mesh_health_and_deep_patch() {
                 token: "t1".into(),
                 public_host: Some("relay-a.fleet.example".into()),
                 mesh_addr: Some("198.51.100.10:9443".into()),
+                metrics_instance: None,
             },
             InstanceConfig {
                 name: "relay-b".into(),
@@ -249,6 +250,7 @@ async fn cluster_config_drift_mesh_health_and_deep_patch() {
                 token: "t2".into(),
                 public_host: Some("relay-b.fleet.example".into()),
                 mesh_addr: Some("198.51.100.11:9443".into()),
+                metrics_instance: None,
             },
         ]),
         clusters: Arc::from(vec![ClusterConfig {
@@ -260,6 +262,7 @@ async fn cluster_config_drift_mesh_health_and_deep_patch() {
             ],
         }]),
         refresh_ms: 5000,
+        victoria_metrics: None,
     };
 
     let app = router(state);
@@ -345,6 +348,7 @@ async fn cluster_user_crud_preflight_rollback_idempotent_delete_and_subscription
                 token: "t1".into(),
                 public_host: None,
                 mesh_addr: None,
+                metrics_instance: None,
             },
             InstanceConfig {
                 name: "relay-b".into(),
@@ -352,6 +356,7 @@ async fn cluster_user_crud_preflight_rollback_idempotent_delete_and_subscription
                 token: "t2".into(),
                 public_host: None,
                 mesh_addr: None,
+                metrics_instance: None,
             },
         ]),
         clusters: Arc::from(vec![ClusterConfig {
@@ -363,6 +368,7 @@ async fn cluster_user_crud_preflight_rollback_idempotent_delete_and_subscription
             ],
         }]),
         refresh_ms: 5000,
+        victoria_metrics: None,
     };
     let app = router(state);
 
@@ -517,6 +523,7 @@ async fn auto_discovers_clusters_by_matching_psk_fingerprint() {
                 token: "t1".into(),
                 public_host: None,
                 mesh_addr: None,
+                metrics_instance: None,
             },
             InstanceConfig {
                 name: "exit-b".into(),
@@ -524,10 +531,12 @@ async fn auto_discovers_clusters_by_matching_psk_fingerprint() {
                 token: "t2".into(),
                 public_host: None,
                 mesh_addr: None,
+                metrics_instance: None,
             },
         ]),
         clusters: Arc::from(Vec::new()),
         refresh_ms: 5000,
+        victoria_metrics: None,
     };
 
     let app = router(state);
@@ -569,6 +578,7 @@ async fn discovered_cluster_name_formats_hosts_and_resolves_collisions() {
         token: "tok".into(),
         public_host: None,
         mesh_addr: None,
+        metrics_instance: None,
     };
 
     assert_eq!(
@@ -609,6 +619,7 @@ async fn discovered_cluster_name_formats_hosts_and_resolves_collisions() {
                 token: "t1".into(),
                 public_host: None,
                 mesh_addr: None,
+                metrics_instance: None,
             },
             InstanceConfig {
                 name: "exit-b".into(),
@@ -616,6 +627,7 @@ async fn discovered_cluster_name_formats_hosts_and_resolves_collisions() {
                 token: "t2".into(),
                 public_host: None,
                 mesh_addr: None,
+                metrics_instance: None,
             },
             InstanceConfig {
                 name: "relay-a".into(),
@@ -623,6 +635,7 @@ async fn discovered_cluster_name_formats_hosts_and_resolves_collisions() {
                 token: "t3".into(),
                 public_host: None,
                 mesh_addr: None,
+                metrics_instance: None,
             },
             InstanceConfig {
                 name: "relay-b".into(),
@@ -630,6 +643,7 @@ async fn discovered_cluster_name_formats_hosts_and_resolves_collisions() {
                 token: "t4".into(),
                 public_host: None,
                 mesh_addr: None,
+                metrics_instance: None,
             },
         ]),
         clusters: Arc::from(vec![ClusterConfig {
@@ -638,6 +652,7 @@ async fn discovered_cluster_name_formats_hosts_and_resolves_collisions() {
             subscription_nodes: Vec::new(),
         }]),
         refresh_ms: 5000,
+        victoria_metrics: None,
     };
 
     let res = router(state)

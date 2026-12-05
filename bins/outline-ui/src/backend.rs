@@ -90,27 +90,49 @@ impl Backend {
         path: &str,
         body: Option<Bytes>,
     ) -> Result<BackendResponse> {
-        let url = instance_url(&instance.control_url, path)
-            .with_context(|| format!("{}: bad control_url", instance.name))?;
-        timeout(self.timeout, self.send(instance, method, url, body))
-            .await
-            .with_context(|| format!("{}: control request timed out", instance.name))?
-            .with_context(|| format!("{}: control request failed", instance.name))
+        self.request_url(
+            &instance.name,
+            &instance.control_url,
+            Some(&instance.token),
+            method,
+            path,
+            body,
+        )
+        .await
     }
 
-    async fn send(
+    /// Sends one HTTP/1.1 request to an arbitrary configured backend URL (e.g.
+    /// VictoriaMetrics) with an optional bearer token.
+    pub async fn request_url(
         &self,
-        instance: &InstanceConfig,
+        label: &str,
+        base_url: &str,
+        token: Option<&str>,
+        method: Method,
+        path: &str,
+        body: Option<Bytes>,
+    ) -> Result<BackendResponse> {
+        let url = instance_url(base_url, path).with_context(|| format!("{label}: bad base URL"))?;
+        timeout(self.timeout, self.send_to(label, token, method, url, body))
+            .await
+            .with_context(|| format!("{label}: request timed out"))?
+            .with_context(|| format!("{label}: request failed"))
+    }
+
+    async fn send_to(
+        &self,
+        label: &str,
+        token: Option<&str>,
         method: Method,
         url: Url,
         body: Option<Bytes>,
     ) -> Result<BackendResponse> {
         if !matches!(url.scheme(), "http" | "https") {
-            bail!("only http:// and https:// control URLs are supported");
+            bail!("only http:// and https:// URLs are supported");
         }
         let host = url
             .host_str()
-            .ok_or_else(|| anyhow::anyhow!("control_url has no host"))?
+            .ok_or_else(|| anyhow::anyhow!("URL has no host"))?
             .to_string();
         let port =
             url.port_or_known_default()
@@ -128,31 +150,36 @@ impl Backend {
             } else {
                 format!("{host}:{port}")
             };
-        let request = Request::builder()
-            .method(method)
+        let mut builder = Request::builder()
+            .method(method.clone())
             .uri(&path_and_query)
             .header(HOST, host_header)
-            .header(CONNECTION, "close")
-            .header(AUTHORIZATION, format!("Bearer {}", instance.token))
-            .header(CONTENT_TYPE, "application/json")
+            .header(CONNECTION, "close");
+        if let Some(tok) = token {
+            builder = builder.header(AUTHORIZATION, format!("Bearer {tok}"));
+        }
+        if body.is_some() || !matches!(method, Method::GET | Method::HEAD) {
+            builder = builder.header(CONTENT_TYPE, "application/json");
+        }
+        let request = builder
             .body(Full::new(body.unwrap_or_default()))
-            .context("failed to build control request")?;
+            .context("failed to build request")?;
 
         // The browser-facing error (ss/api.rs, ws/api.rs just `format!("{error:#}")`
         // this whole chain into the JSON `error` field) must not name the control
         // host:port: `control_url` is otherwise deliberately never advertised to
-        // the browser (see ss/api.rs's `list_instances` doc comment). The instance
-        // NAME is still fine to surface — `request()` wraps this in one below —
+        // the browser (see ss/api.rs's `list_instances` doc comment). The target
+        // NAME is still fine to surface — `request_url()` wraps this in one above —
         // and the host:port is not lost, just moved to the server-side log.
         let tcp = TcpStream::connect((host.as_str(), port)).await.map_err(|error| {
             warn!(
-                instance = %instance.name,
+                target = %label,
                 host = %host,
                 port,
                 %error,
-                "failed to connect to control API"
+                "failed to connect to backend"
             );
-            anyhow::anyhow!("instance unreachable")
+            anyhow::anyhow!("backend unreachable")
         })?;
 
         if url.scheme() == "https" {

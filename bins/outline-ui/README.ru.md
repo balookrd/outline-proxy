@@ -15,7 +15,7 @@ Web-UI парка. Отдаёт клиентский и серверный да�
 |---|---|---|
 | `/ws` | аплинки, маршрутизация, группы, настройки, топология, потери носителя | control API клиента (`:9191` на парке) |
 | `/ss` | пользователи, mesh-кластер, настройки сервера | control API сервера (`:9190` на парке) |
-| `/` | страница со ссылками на оба | — |
+| `/` | Overview: ссылки на оба дашборда и опциональные графики нагрузки кластеров | `victoria_metrics` (опционально) |
 
 Состояния сервис не держит и на диск ничего не пишет. Из секретов у него только
 собственный токен и токены инстансов, на которые указывает конфиг.
@@ -62,7 +62,11 @@ Web-UI парка. Отдаёт клиентский и серверный да�
   - `tuning_profile` (`small`, `medium`, `large`), все 23 переопределения
     `[tuning]` и read-only сводка `[metrics]` / `[control]`.
 - Версия UI: запрашивается из `GET /api/meta` и отображается в подвале левого
-  сайдбара (и в мобильном topbar на экранах `<= 900px`).
+  сайдбара (и в мобильном topbar на экранах `<= 900px`), вместе с флагом
+  `victoria_metrics`, который включает блок **Cluster load** на `/` (графики
+  трафика, активных сессий и памяти процесса RSS / heap за `1h` / `6h` / `24h`
+  по узлам кластера через `/ss/dashboard/api/overview/metrics`, а также тогл для
+  одиночных узлов).
 
 ## Дашборд клиента (`/ws`)
 
@@ -175,6 +179,7 @@ control_url = "https://relay-a.fleet.example/rust-ss-exporter"
 token_file = "/etc/outline-ui/secrets/ss-relay-a"
 public_host = "relay-a.fleet.example"     # опционально: публичный хост для кластера/подписок
 mesh_addr = "198.51.100.11:9443"          # опционально: peer-адрес для настройки mesh-кластера
+metrics_instance = "relay-a"              # опционально: метка `instance` в VictoriaMetrics (по умолчанию `name`)
 
 [[ss.instances]]
 name = "relay-b"
@@ -187,6 +192,10 @@ mesh_addr = "198.51.100.12:9443"
 name = "cloud"
 members = ["relay-a", "relay-b"]
 subscription_nodes = ["relay-a.fleet.example", "relay-b.fleet.example"]
+
+[victoria_metrics]                        # опционально; включает графики Cluster load на `/`
+url = "http://victoria-metrics.monitoring:8428"
+# token_file = "/etc/outline-ui/secrets/vm-token"
 ```
 
 | Ключ | По умолчанию | Что делает |
@@ -200,8 +209,11 @@ subscription_nodes = ["relay-a.fleet.example", "relay-b.fleet.example"]
 | `[[ws.instances]]` / `[[ss.instances]]` `token` / `token_file` | — (нужен один из них) | Control-токен инстанса |
 | `[[ss.instances]]` `public_host` | нет | Публичный хост для подписок этого SS-сервера |
 | `[[ss.instances]]` `mesh_addr` | нет | Адрес пира `host:port` для mesh-конфигурации кластера |
+| `[[ss.instances]]` `metrics_instance` | `name` | Переопределение метки `instance`, с которой узел скрейпится в VictoriaMetrics |
 | `[[ss.clusters]]` `name`, `members` | `[]` | Явный SS-кластер и список имён инстансов (`>= 2` участника) |
 | `[[ss.clusters]]` `subscription_nodes` | `[]` | Хосты балансера, передаваемые при перегенерации подписок кластера |
+| `[victoria_metrics] url` | нет (секция опциональна) | Базовый URL VictoriaMetrics; включает графики нагрузки кластеров на Overview |
+| `[victoria_metrics] token` / `token_file` | нет | Опциональный bearer-токен для запросов к VictoriaMetrics |
 
 Любой токен задаётся либо строкой `token`, либо файлом `token_file`, но не
 обоими сразу. Хвостовые пробельные символы из файла срезаются: секрет-маунты и

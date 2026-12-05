@@ -1,6 +1,38 @@
 export interface MetaResponse {
   name: string;
   version: string;
+  victoria_metrics?: boolean;
+}
+
+export type OverviewMetricsRange = '1h' | '6h' | '24h';
+export type OverviewMetricKind = 'throughput' | 'sessions' | 'memory';
+
+export interface NodeLoadSeries {
+  name: string;
+  metrics_instance: string;
+  online: boolean;
+  throughput_bps: number[];
+  tcp_bps: number[];
+  udp_bps: number[];
+  sessions: number[];
+  mesh_sessions: number[];
+  udp_nat: number[];
+  rss_bytes: number[];
+  heap_bytes: number[];
+}
+
+export interface ClusterLoadGroup {
+  name: string;
+  source: 'config' | 'discovered';
+  nodes: NodeLoadSeries[];
+}
+
+export interface OverviewMetricsResponse {
+  range: OverviewMetricsRange;
+  step_secs: number;
+  timestamps: number[];
+  clusters: ClusterLoadGroup[];
+  standalone: NodeLoadSeries[];
 }
 
 export interface Instance {

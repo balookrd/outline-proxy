@@ -14,6 +14,7 @@ fn config() -> crate::config::UiConfig {
         ws: Vec::new(),
         ss: Vec::new(),
         ss_clusters: Vec::new(),
+        victoria_metrics: None,
     }
 }
 
@@ -268,4 +269,16 @@ async fn security_headers_present_on_all_responses() {
     let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(json["name"], "outline-ui");
     assert_eq!(json["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(json["victoria_metrics"], false);
+
+    let mut cfg_with_vm = config();
+    cfg_with_vm.victoria_metrics = Some(crate::config::VictoriaMetricsConfig {
+        url: "http://127.0.0.1:8428".to_string(),
+        token: None,
+    });
+    let meta_vm = build_app(&cfg_with_vm).oneshot(authed("/api/meta")).await.unwrap();
+    assert_eq!(meta_vm.status(), StatusCode::OK);
+    let body_vm = axum::body::to_bytes(meta_vm.into_body(), 16 * 1024).await.unwrap();
+    let json_vm: serde_json::Value = serde_json::from_slice(&body_vm).unwrap();
+    assert_eq!(json_vm["victoria_metrics"], true);
 }
