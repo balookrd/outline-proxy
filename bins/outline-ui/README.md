@@ -15,7 +15,7 @@ instance's `control_url` with that instance's token.
 |---|---|---|
 | `/ws` | uplinks, routing, groups, settings, topology, carrier loss | client control API (`:9191` on the fleet) |
 | `/ss` | users, mesh cluster, server settings | server control API (`:9190` on the fleet) |
-| `/` | index linking both | — |
+| `/` | Overview: links to both dashboards and optional cluster load charts | `victoria_metrics` (optional) |
 
 The service keeps no state and writes nothing to disk. The only secrets it
 holds are its own token and the instance tokens its config points at.
@@ -62,7 +62,11 @@ between configured/discovered clusters (`cluster:<name>`) and individual servers
   - `tuning_profile` (`small`, `medium`, `large`) plus all 23 `[tuning]`
     override fields and read-only `[metrics]` / `[control]` status.
 - UI version: fetched from `GET /api/meta` and shown in the sidebar footer (and
-  in the mobile topbar on viewports `<= 900px`).
+  in the mobile topbar on viewports `<= 900px`), alongside the
+  `victoria_metrics` capability flag that enables the **Cluster load** charts on
+  `/` (`1h` / `6h` / `24h` throughput, active sessions, and process RSS / heap
+  memory per cluster node via `/ss/dashboard/api/overview/metrics`, plus an
+  optional toggle for standalone nodes).
 
 ## Client dashboard (`/ws`)
 
@@ -178,6 +182,7 @@ control_url = "https://relay-a.fleet.example/rust-ss-exporter"
 token_file = "/etc/outline-ui/secrets/ss-relay-a"
 public_host = "relay-a.fleet.example"     # optional, used when generating cluster/subscription hosts
 mesh_addr = "198.51.100.11:9443"          # optional, explicit peer mesh address in cluster setup
+metrics_instance = "relay-a"              # optional, VictoriaMetrics `instance` label (defaults to `name`)
 
 [[ss.instances]]
 name = "relay-b"
@@ -190,6 +195,10 @@ mesh_addr = "198.51.100.12:9443"
 name = "cloud"
 members = ["relay-a", "relay-b"]
 subscription_nodes = ["relay-a.fleet.example", "relay-b.fleet.example"]
+
+[victoria_metrics]                        # optional; enables Cluster load charts on `/`
+url = "http://victoria-metrics.monitoring:8428"
+# token_file = "/etc/outline-ui/secrets/vm-token"
 ```
 
 | Key | Default | What it does |
@@ -203,8 +212,11 @@ subscription_nodes = ["relay-a.fleet.example", "relay-b.fleet.example"]
 | `[[ws.instances]]` / `[[ss.instances]]` `token` / `token_file` | — (one of them required) | Instance control token |
 | `[[ss.instances]]` `public_host` | none | Public host advertised for this SS server |
 | `[[ss.instances]]` `mesh_addr` | none | Peer mesh `host:port` used by cluster management |
+| `[[ss.instances]]` `metrics_instance` | `name` | Override the Prometheus `instance` label matched in VictoriaMetrics |
 | `[[ss.clusters]]` `name`, `members` | `[]` | Explicit SS cluster name and member instance names (`>= 2` members) |
 | `[[ss.clusters]]` `subscription_nodes` | `[]` | Balancer hosts passed to access-keys regeneration for this cluster |
+| `[victoria_metrics] url` | none (section optional) | Base URL of VictoriaMetrics; enables Overview cluster load charts when set |
+| `[victoria_metrics] token` / `token_file` | none | Optional bearer token for querying VictoriaMetrics |
 
 Every token is given either inline as `token` or from disk as `token_file`,
 never both. Trailing whitespace in a token file is stripped: secret mounts and

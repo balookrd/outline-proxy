@@ -128,6 +128,7 @@ fn instance(addr: SocketAddr) -> InstanceConfig {
         token: "inst-tok".to_string(),
         public_host: None,
         mesh_addr: None,
+        metrics_instance: None,
     }
 }
 

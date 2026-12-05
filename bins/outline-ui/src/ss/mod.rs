@@ -2,6 +2,7 @@
 
 mod api;
 mod cluster;
+mod overview;
 
 use std::sync::Arc;
 
@@ -9,7 +10,7 @@ use axum::Router;
 use axum::routing::{get, patch, post};
 
 use crate::backend::Backend;
-use crate::config::{ClusterConfig, InstanceConfig};
+use crate::config::{ClusterConfig, InstanceConfig, VictoriaMetricsConfig};
 
 #[derive(Clone)]
 pub struct SsState {
@@ -17,11 +18,13 @@ pub struct SsState {
     pub instances: Arc<[InstanceConfig]>,
     pub clusters: Arc<[ClusterConfig]>,
     pub refresh_ms: u64,
+    pub victoria_metrics: Option<Arc<VictoriaMetricsConfig>>,
 }
 
 pub fn router(state: SsState) -> Router {
     Router::new()
         .route("/dashboard/api/instances", get(api::list_instances))
+        .route("/dashboard/api/overview/metrics", get(overview::metrics))
         .route("/dashboard/api/clusters", get(cluster::list_clusters))
         .route("/dashboard/api/clusters/{cluster}/defaults", get(cluster::defaults))
         .route(

@@ -25,6 +25,8 @@ import type {
   WsConfigResponse,
   WsConfigPatch,
   WsConfigMutationResponse,
+  OverviewMetricsRange,
+  OverviewMetricsResponse,
 } from './types';
 
 export class ApiError extends Error {
@@ -65,6 +67,8 @@ const mutate = (method: 'POST' | 'PATCH' | 'DELETE', body?: unknown): RequestIni
 export const getMeta = () => json<MetaResponse>('/api/meta');
 export const listInstances = (base: '/ss'|'/ws') => json<InstancesResponse>(`${base}/dashboard/api/instances`);
 export const listClusters = () => json<{ clusters: ClusterSummary[] }>('/ss/dashboard/api/clusters');
+export const getOverviewMetrics = (range: OverviewMetricsRange = '1h') =>
+  json<OverviewMetricsResponse>(`/ss/dashboard/api/overview/metrics?range=${encodeURIComponent(range)}`);
 
 // SS — single instance
 export const listUsers   = (i: string) => json<{ users: User[] }>(`/ss/dashboard/api/users?${q(i)}`).then(r => r.users);

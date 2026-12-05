@@ -29,6 +29,13 @@ pub struct UiConfig {
     pub ws: Vec<InstanceConfig>,
     pub ss: Vec<InstanceConfig>,
     pub ss_clusters: Vec<ClusterConfig>,
+    pub victoria_metrics: Option<VictoriaMetricsConfig>,
+}
+
+#[derive(Clone)]
+pub struct VictoriaMetricsConfig {
+    pub url: String,
+    pub token: Option<String>,
 }
 
 #[derive(Clone)]
@@ -38,6 +45,14 @@ pub struct InstanceConfig {
     pub token: String,
     pub public_host: Option<String>,
     pub mesh_addr: Option<String>,
+    pub metrics_instance: Option<String>,
+}
+
+impl InstanceConfig {
+    /// Returns the `instance` label expected in VictoriaMetrics for this node.
+    pub fn metrics_instance_label(&self) -> &str {
+        self.metrics_instance.as_deref().unwrap_or(&self.name)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +75,16 @@ impl std::fmt::Debug for UiConfig {
             .field("ws", &self.ws)
             .field("ss", &self.ss)
             .field("ss_clusters", &self.ss_clusters)
+            .field("victoria_metrics", &self.victoria_metrics)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for VictoriaMetricsConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VictoriaMetricsConfig")
+            .field("url", &self.url)
+            .field("token", &self.token.as_ref().map(|_| "<redacted>"))
             .finish()
     }
 }
@@ -72,6 +97,7 @@ impl std::fmt::Debug for InstanceConfig {
             .field("token", &"<redacted>")
             .field("public_host", &self.public_host)
             .field("mesh_addr", &self.mesh_addr)
+            .field("metrics_instance", &self.metrics_instance)
             .finish()
     }
 }
@@ -83,6 +109,15 @@ struct FileConfig {
     ws: TreeSection,
     #[serde(default)]
     ss: SsTreeSection,
+    #[serde(default)]
+    victoria_metrics: Option<VictoriaMetricsSection>,
+}
+
+#[derive(Deserialize)]
+struct VictoriaMetricsSection {
+    url: String,
+    token: Option<String>,
+    token_file: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -118,6 +153,7 @@ struct InstanceSection {
     token_file: Option<PathBuf>,
     public_host: Option<String>,
     mesh_addr: Option<String>,
+    metrics_instance: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -204,6 +240,7 @@ impl UiConfig {
                         token,
                         public_host: normalize_opt(i.public_host),
                         mesh_addr: normalize_opt(i.mesh_addr),
+                        metrics_instance: normalize_opt(i.metrics_instance),
                     })
                 })
                 .collect()
@@ -213,6 +250,7 @@ impl UiConfig {
         let ss_instance_names: HashSet<&str> =
             ss_instances.iter().map(|i| i.name.as_str()).collect();
         let ss_clusters = parse_ss_clusters(file.ss.clusters, &ss_instance_names)?;
+        let victoria_metrics = parse_victoria_metrics(file.victoria_metrics)?;
 
         Ok(Self {
             listen: file.server.listen,
@@ -229,8 +267,31 @@ impl UiConfig {
             ws: convert(file.ws.instances, "ws")?,
             ss: ss_instances,
             ss_clusters,
+            victoria_metrics,
         })
     }
+}
+
+fn parse_victoria_metrics(
+    section: Option<VictoriaMetricsSection>,
+) -> Result<Option<VictoriaMetricsConfig>> {
+    let Some(vm) = section else {
+        return Ok(None);
+    };
+    let raw_url = vm.url.trim().to_string();
+    if raw_url.is_empty() {
+        bail!("[victoria_metrics]: url must not be empty");
+    }
+    let parsed =
+        url::Url::parse(&raw_url).with_context(|| "[victoria_metrics]: invalid url".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        bail!("[victoria_metrics]: url scheme must be http:// or https://");
+    }
+    if parsed.host_str().is_none() {
+        bail!("[victoria_metrics]: url must have a host");
+    }
+    let token = resolve_secret(vm.token, vm.token_file, "[victoria_metrics]")?;
+    Ok(Some(VictoriaMetricsConfig { url: raw_url, token }))
 }
 
 fn parse_ss_clusters(

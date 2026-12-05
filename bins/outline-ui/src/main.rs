@@ -81,6 +81,7 @@ struct Args {
 fn build_app(config: &UiConfig) -> Router {
     let backend = Arc::new(Backend::new(config.request_timeout_secs));
     let refresh_ms = config.refresh_interval_secs.saturating_mul(1000);
+    let vm_enabled = config.victoria_metrics.is_some();
 
     let ws_state = ws::WsState {
         backend: Arc::clone(&backend),
@@ -92,11 +93,12 @@ fn build_app(config: &UiConfig) -> Router {
         instances: Arc::from(config.ss.clone()),
         clusters: Arc::from(config.ss_clusters.clone()),
         refresh_ms,
+        victoria_metrics: config.victoria_metrics.clone().map(Arc::new),
     };
 
     let router =
         Router::new()
-            .route("/api/meta", get(api_meta))
+            .route("/api/meta", get(move || api_meta(vm_enabled)))
             .route(
                 "/ui-assets/{*path}",
                 get(|axum::extract::Path(p): axum::extract::Path<String>| async move {
@@ -120,12 +122,13 @@ fn build_app(config: &UiConfig) -> Router {
     router.layer(middleware::from_fn(security_headers))
 }
 
-async fn api_meta() -> Response {
+async fn api_meta(victoria_metrics: bool) -> Response {
     assets::json_response(
         axum::http::StatusCode::OK,
         &serde_json::json!({
             "name": "outline-ui",
             "version": env!("CARGO_PKG_VERSION"),
+            "victoria_metrics": victoria_metrics,
         }),
     )
 }
@@ -197,6 +200,7 @@ async fn main() -> Result<()> {
         ws_instances = config.ws.len(),
         ss_instances = config.ss.len(),
         ss_clusters = config.ss_clusters.len(),
+        victoria_metrics = config.victoria_metrics.is_some(),
         request_timeout_secs = config.request_timeout_secs,
         refresh_interval_secs = config.refresh_interval_secs,
         allowed_hosts = config.allowed_hosts.len(),

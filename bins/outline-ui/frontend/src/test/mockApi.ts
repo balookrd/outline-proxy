@@ -9,6 +9,7 @@ import {
   makeDefaults,
   makeGroupsResponse,
   makeMeta,
+  makeOverviewMetricsResponse,
   makeRegenerateReport,
   makeRoutesResponse,
   makeServerConfig,
@@ -110,6 +111,11 @@ function defaultResponse(call: RecordedCall): MockHandlerResult {
   if (method === 'GET') {
     if (pathname === '/api/meta') return makeMeta();
     if (pathname === '/ss/dashboard/api/instances') return makeSsInstances();
+    if (pathname === '/ss/dashboard/api/overview/metrics') {
+      const r = searchParams.get('range');
+      const range = r === '6h' || r === '24h' ? r : '1h';
+      return makeOverviewMetricsResponse(range);
+    }
     if (pathname === '/ss/dashboard/api/clusters') {
       return { clusters: makeSsInstances().clusters ?? [] };
     }

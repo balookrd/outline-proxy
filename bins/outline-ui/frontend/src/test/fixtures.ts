@@ -9,6 +9,8 @@ import type {
   GroupsListResponse,
   InstancesResponse,
   MetaResponse,
+  OverviewMetricsRange,
+  OverviewMetricsResponse,
   RegenerateReport,
   RouteConfig,
   RoutesListResponse,
@@ -27,8 +29,80 @@ function clone<T>(value: T): T {
   return structuredClone(value);
 }
 
-export function makeMeta(version = '26.11.3'): MetaResponse {
-  return { name: 'outline-ui', version };
+export function makeMeta(
+  versionOrOverrides: string | Partial<MetaResponse> = '26.11.3',
+): MetaResponse {
+  if (typeof versionOrOverrides === 'string') {
+    return { name: 'outline-ui', version: versionOrOverrides, victoria_metrics: false };
+  }
+  return {
+    name: 'outline-ui',
+    version: '26.11.3',
+    victoria_metrics: false,
+    ...versionOrOverrides,
+  };
+}
+
+export function makeOverviewMetricsResponse(
+  range: OverviewMetricsRange = '1h',
+): OverviewMetricsResponse {
+  const step = range === '1h' ? 60 : range === '6h' ? 300 : 900;
+  const baseTs = 1733390000;
+  const timestamps = [baseTs, baseTs + step, baseTs + step * 2];
+  return clone({
+    range,
+    step_secs: step,
+    timestamps,
+    clusters: [
+      {
+        name: 'cloud',
+        source: 'config',
+        nodes: [
+          {
+            name: 'cloud1',
+            metrics_instance: 'cloud1',
+            online: true,
+            throughput_bps: [12_000_000, 18_500_000, 15_200_000],
+            tcp_bps: [9_500_000, 14_500_000, 11_800_000],
+            udp_bps: [2_500_000, 4_000_000, 3_400_000],
+            sessions: [120, 148, 136],
+            mesh_sessions: [10, 14, 12],
+            udp_nat: [55, 68, 60],
+            rss_bytes: [50_331_648, 52_428_800, 51_380_224],
+            heap_bytes: [31_457_280, 33_554_432, 32_505_856],
+          },
+          {
+            name: 'cloud2',
+            metrics_instance: 'cloud2',
+            online: true,
+            throughput_bps: [10_000_000, 14_000_000, 12_800_000],
+            tcp_bps: [8_000_000, 11_000_000, 10_000_000],
+            udp_bps: [2_000_000, 3_000_000, 2_800_000],
+            sessions: [98, 115, 109],
+            mesh_sessions: [8, 9, 8],
+            udp_nat: [42, 49, 45],
+            rss_bytes: [46_137_344, 47_185_920, 46_661_632],
+            heap_bytes: [28_311_552, 29_360_128, 28_835_840],
+          },
+        ],
+      },
+    ],
+    standalone: [
+      {
+        name: 'home-a',
+        metrics_instance: 'home-a',
+        online: true,
+        throughput_bps: [4_000_000, 5_200_000, 4_800_000],
+        tcp_bps: [3_000_000, 4_000_000, 3_700_000],
+        udp_bps: [1_000_000, 1_200_000, 1_100_000],
+        sessions: [32, 41, 38],
+        mesh_sessions: [0, 0, 0],
+        udp_nat: [14, 18, 16],
+        rss_bytes: [33_554_432, 34_603_008, 34_078_720],
+        heap_bytes: [19_922_944, 20_971_520, 20_447_232],
+      },
+    ],
+  });
 }
 
 export function makeSsInstances(): InstancesResponse {
