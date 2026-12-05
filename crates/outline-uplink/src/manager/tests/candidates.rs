@@ -1317,3 +1317,108 @@ async fn single_exit_manual_switch_changes_exit_host_and_clears_pinned_id() {
     manager.record_issued_session_id_for_uplink(1, None, epoch1, Some(sid_b));
     assert_eq!(manager.current_home_affinity(), Some(sid_b));
 }
+
+#[tokio::test]
+async fn active_active_weighted_shuffle_penalizes_downgraded_uplink() {
+    let mut lb = lb_global();
+    lb.mode = LoadBalancingMode::ActiveActive;
+    lb.routing_scope = RoutingScope::PerFlow;
+    lb.shared_resume = true;
+    lb.single_exit = true;
+    lb.sticky_ttl = Duration::ZERO;
+
+    let manager = UplinkManager::new_for_test(
+        "cluster",
+        vec![healthy_uplink("clean-bee", 1.0), healthy_uplink("degraded-msk", 1.0)],
+        probe_enabled(),
+        lb,
+    )
+    .unwrap();
+    manager.test_set_udp_health(0, true, 30).await;
+    manager.test_set_udp_health(1, true, 30).await;
+    manager.test_seed_mode_downgrade_for_test(1, TransportKind::Udp, TransportMode::WsH2);
+
+    let mut clean_picks = 0usize;
+    for i in 0..200 {
+        let target = TargetAddr::Domain(format!("yt-{i}.example"), 443);
+        let selected = manager.udp_candidates(Some(&target)).await;
+        if selected[0].uplink.name == "clean-bee" {
+            clean_picks += 1;
+        }
+    }
+    assert!(
+        clean_picks >= 170,
+        "downgraded uplink should lose bulk of active_active traffic, got clean_picks={clean_picks}/200"
+    );
+}
+
+#[tokio::test]
+async fn active_active_weighted_shuffle_penalizes_high_carrier_loss() {
+    let mut lb = lb_global();
+    lb.mode = LoadBalancingMode::ActiveActive;
+    lb.routing_scope = RoutingScope::PerFlow;
+    lb.shared_resume = true;
+    lb.single_exit = true;
+    lb.sticky_ttl = Duration::ZERO;
+
+    let manager = UplinkManager::new_for_test(
+        "cluster",
+        vec![healthy_uplink("clean-bee", 1.0), healthy_uplink("lossy-msk", 1.0)],
+        probe_enabled(),
+        lb,
+    )
+    .unwrap();
+    manager.test_set_udp_health(0, true, 30).await;
+    manager.test_set_udp_health(1, true, 30).await;
+    let now = tokio::time::Instant::now();
+    manager.inner.with_status_mut(1, |s| {
+        s.udp.record_wire_loss_window(0, 1000, 20, 50, 1.0);
+        s.udp.loss_last_qualifying_at = Some((0, now));
+    });
+
+    let mut clean_picks = 0usize;
+    for i in 0..200 {
+        let target = TargetAddr::Domain(format!("yt-loss-{i}.example"), 443);
+        let selected = manager.udp_candidates(Some(&target)).await;
+        if selected[0].uplink.name == "clean-bee" {
+            clean_picks += 1;
+        }
+    }
+    assert!(
+        clean_picks >= 165,
+        "2% carrier loss uplink should be heavily down-weighted, got clean_picks={clean_picks}/200"
+    );
+}
+
+#[tokio::test]
+async fn active_active_weighted_shuffle_penalizes_severe_rtt_inflation() {
+    let mut lb = lb_global();
+    lb.mode = LoadBalancingMode::ActiveActive;
+    lb.routing_scope = RoutingScope::PerFlow;
+    lb.shared_resume = true;
+    lb.single_exit = true;
+    lb.sticky_ttl = Duration::ZERO;
+
+    let manager = UplinkManager::new_for_test(
+        "cluster",
+        vec![healthy_uplink("fast-bee", 1.0), healthy_uplink("shaped-msk", 1.0)],
+        probe_enabled(),
+        lb,
+    )
+    .unwrap();
+    manager.test_set_udp_health(0, true, 30).await;
+    manager.test_set_udp_health(1, true, 800).await;
+
+    let mut fast_picks = 0usize;
+    for i in 0..200 {
+        let target = TargetAddr::Domain(format!("yt-rtt-{i}.example"), 443);
+        let selected = manager.udp_candidates(Some(&target)).await;
+        if selected[0].uplink.name == "fast-bee" {
+            fast_picks += 1;
+        }
+    }
+    assert!(
+        fast_picks >= 165,
+        "800ms shaped uplink vs 30ms clean uplink should be heavily down-weighted, got fast_picks={fast_picks}/200"
+    );
+}

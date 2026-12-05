@@ -941,8 +941,10 @@ impl UplinkManager {
     }
 
     /// Weighted-random permutation of healthy candidates by
-    /// `weight * penalty_weight * loss_factor` (ignoring small RTT differences)
-    /// while pushing unhealthy candidates to the tail ordered by `primary_order`.
+    /// `weight * max(floor, penalty_weight * downgrade_weight * loss_weight * rtt_weight)`
+    /// (ignoring small/moderate RTT differences so equal-weight uplinks share load,
+    /// while heavily down-weighting downgraded, lossy, or severely RTT-inflated
+    /// uplinks) while pushing unhealthy candidates to the tail ordered by `primary_order`.
     fn shuffle_healthy_candidates_weighted(
         &self,
         candidates: &mut [CandidateState],
@@ -958,20 +960,63 @@ impl UplinkManager {
         if healthy_len > 1 {
             let lb = &self.inner.load_balancing;
             let floor = lb.health_weight_floor;
+            // Reference RTT from the fastest non-downgraded healthy candidate.
+            let min_rtt_ms = candidates[..healthy_len]
+                .iter()
+                .filter_map(|c| {
+                    let ts = c.status.of(transport);
+                    if ts.descent_window_until.is_some_and(|u| now < u) {
+                        return None;
+                    }
+                    ts.base_latency.map(|d| d.as_secs_f64() * 1000.0)
+                })
+                .filter(|ms| ms.is_finite() && *ms > 0.0)
+                .reduce(f64::min);
+
             let weights: Vec<f64> = candidates[..healthy_len]
                 .iter()
                 .map(|c| {
                     let base_w = self.inner.uplinks[c.index].weight.max(0.0);
                     let ts = c.status.of(transport);
                     let penalty_w = crate::penalty::penalty_weight(&ts.penalty, now, lb, floor);
+                    // Active H3 -> H2 carrier downgrade (sustained packet loss):
+                    // drop weight to `floor` so clean H3 siblings carry the bulk of
+                    // new flows while the downgrade backoff runs.
+                    let downgrade_w = if ts.descent_window_until.is_some_and(|u| now < u) {
+                        floor
+                    } else {
+                        1.0
+                    };
+                    // Non-linear carrier loss penalty: 0.1% noise barely moves the
+                    // weight (~0.96), 0.5% halves it (0.50), 1% cuts to 0.20,
+                    // >= 2.5% hits `floor`.
                     let loss_w = if ts.loss_ratio_fresh {
                         ts.loss_ratio
-                            .map(|r| (1.0 - r.clamp(0.0, 1.0)).max(floor))
+                            .map(|r| {
+                                let scaled = r.clamp(0.0, 1.0) / 0.005;
+                                (1.0 / (1.0 + scaled * scaled)).max(floor)
+                            })
                             .unwrap_or(1.0)
                     } else {
                         1.0
                     };
-                    base_w * penalty_w * loss_w
+                    // Severe RTT-inflation penalty (e.g. QUIC shaping pushing RTT
+                    // to 400-900 ms against 30 ms healthy siblings). Moderate RTT
+                    // differences (<= 250 ms or within 3x of the fastest sibling)
+                    // remain unpenalized so healthy uplinks keep sharing load.
+                    let rtt_w = match (min_rtt_ms, ts.base_latency) {
+                        (Some(min_ms), Some(lat)) => {
+                            let rtt_ms = lat.as_secs_f64() * 1000.0;
+                            if rtt_ms > 250.0 && rtt_ms > min_ms * 3.0 {
+                                let ratio = 250.0 / rtt_ms;
+                                (ratio * ratio).max(floor)
+                            } else {
+                                1.0
+                            }
+                        },
+                        _ => 1.0,
+                    };
+                    base_w * (penalty_w * downgrade_w * loss_w * rtt_w).max(floor)
                 })
                 .collect();
             let mut rng = rand::rng();
