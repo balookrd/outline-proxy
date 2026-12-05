@@ -422,28 +422,37 @@ pub(in crate::tcp) fn process_server_ack(
             rate_sample,
         }
     } else if acknowledgement_number == state.last_client_ack {
-        state.duplicate_ack_count = state.duplicate_ack_count.saturating_add(1);
-        if state.fast_recovery_end.is_some() {
-            // No Reno inflation of the window on dup-ACKs — the BBR in-flight cap
-            // governs how much may be in flight during recovery.
-            AckEffect {
-                bytes_acked: 0,
-                rtt_sample: None,
-                grow_congestion_window: false,
-                retransmit_now: scoreboard_advanced && fast_retransmit_index(state).is_some(),
-                rate_sample: None,
-            }
-        } else if state.duplicate_ack_count >= TCP_FAST_RETRANSMIT_DUP_ACKS {
-            enter_fast_recovery(state);
-            AckEffect {
-                bytes_acked: 0,
-                rtt_sample: None,
-                grow_congestion_window: false,
-                retransmit_now: fast_retransmit_index(state).is_some(),
-                rate_sample: None,
-            }
-        } else {
+        // RFC 2883 D-SACK: a block below cumulative ACK reports receipt of a
+        // duplicate segment we already sent. When there are no SACK blocks
+        // above `acknowledgement_number`, the client has no out-of-order hole;
+        // counting this as a dup-ACK would turn spurious retransmits into a
+        // self-sustaining fast-retransmit loop.
+        if is_pure_dsack(acknowledgement_number, sack_blocks) {
             AckEffect::none()
+        } else {
+            state.duplicate_ack_count = state.duplicate_ack_count.saturating_add(1);
+            if state.fast_recovery_end.is_some() {
+                // No Reno inflation of the window on dup-ACKs — the BBR in-flight cap
+                // governs how much may be in flight during recovery.
+                AckEffect {
+                    bytes_acked: 0,
+                    rtt_sample: None,
+                    grow_congestion_window: false,
+                    retransmit_now: scoreboard_advanced && fast_retransmit_index(state).is_some(),
+                    rate_sample: None,
+                }
+            } else if state.duplicate_ack_count >= TCP_FAST_RETRANSMIT_DUP_ACKS {
+                enter_fast_recovery(state);
+                AckEffect {
+                    bytes_acked: 0,
+                    rtt_sample: None,
+                    grow_congestion_window: false,
+                    retransmit_now: fast_retransmit_index(state).is_some(),
+                    rate_sample: None,
+                }
+            } else {
+                AckEffect::none()
+            }
         }
     } else {
         AckEffect::none()
@@ -466,10 +475,24 @@ pub(in crate::tcp) fn process_server_ack(
     effect
 }
 
+fn is_pure_dsack(acknowledgement_number: u32, sack_blocks: &[(u32, u32)]) -> bool {
+    if sack_blocks.is_empty() {
+        return false;
+    }
+    let has_dsack = sack_blocks
+        .iter()
+        .any(|&(start, _end)| seq_lt(start, acknowledgement_number));
+    let has_sack_above_ack = sack_blocks
+        .iter()
+        .any(|&(_start, end)| seq_gt(end, acknowledgement_number));
+    has_dsack && !has_sack_above_ack
+}
+
 fn highest_sacked_end(state: &TcpFlowState) -> Option<u32> {
     state
         .sack_scoreboard
         .iter()
+        .filter(|range| seq_gt(range.end, state.last_client_ack))
         .map(|range| range.end)
         .max_by_key(|end| end.wrapping_sub(state.last_client_ack))
 }
@@ -514,7 +537,15 @@ pub(in crate::tcp) fn fast_retransmit_index(state: &TcpFlowState) -> Option<usiz
         });
     }
 
-    // No SACK info (Reno): the oldest still-fresh segment is the presumed loss.
+    if state.client_sack_permitted {
+        // RFC 6675: when SACK was negotiated and no SACK blocks sit above
+        // `last_client_ack`, there is no known hole (e.g. normal partial ACKs
+        // advancing toward `fast_recovery_end` after the hole was filled). Do
+        // not fall back to Reno blind retransmission of the in-flight tail.
+        return None;
+    }
+
+    // No SACK negotiated (Reno): the oldest still-fresh segment is the presumed loss.
     state.unacked_server_segments.iter().position(fresh)
 }
 
