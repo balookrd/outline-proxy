@@ -516,6 +516,7 @@ pub(super) fn build_post_template(
         host,
         content_length: Some(HeaderValue::from(0_usize)),
         websocket_key: None,
+        ..Default::default()
     };
     let mut headers = HeaderMap::new();
     crate::request_headers::browser_headers(

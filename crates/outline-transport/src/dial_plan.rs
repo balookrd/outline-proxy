@@ -640,6 +640,7 @@ async fn connect_websocket_http1(
             websocket_key: Some(
                 http::HeaderValue::try_from(key.as_str()).expect("base64 key is a header value"),
             ),
+            ..Default::default()
         };
         let mut headers = http::HeaderMap::new();
         crate::request_headers::browser_headers(
