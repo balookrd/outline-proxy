@@ -1068,16 +1068,10 @@ async fn h1_stream_one_xhttp_requests_are_answered_like_unknown_paths() -> Resul
     assert_eq!(unknown.2.as_ref(), b"<html>404 Not Found</html>");
 
     let session = "0123456789abcdef0123456789abcdef";
-    for url in [
-        format!("http://{addr}/xh"),
-        format!("http://{addr}/xh/{session}?mode=stream-one"),
-    ] {
+    for url in [format!("http://{addr}/xh"), format!("http://{addr}/xh/{session}?mode=stream-one")]
+    {
         let miss = observable_response(&client, Method::POST, url.clone()).await?;
-        assert_ne!(
-            miss.0,
-            StatusCode::HTTP_VERSION_NOT_SUPPORTED,
-            "POST {url} leaked 505"
-        );
+        assert_ne!(miss.0, StatusCode::HTTP_VERSION_NOT_SUPPORTED, "POST {url} leaked 505");
         assert!(
             !miss.1.iter().any(|(name, _)| name == "x-padding"),
             "POST {url} leaked x-padding"

@@ -25,10 +25,10 @@ mod vendored;
 
 #[cfg(feature = "h3")]
 pub use pmtu_cache::init_pmtu_cache;
-#[cfg(feature = "h3")]
-pub(crate) use tls_config::h3_dial_offers_udp_datagrams;
 #[cfg(any(test, feature = "test-tls"))]
 pub(crate) use tls_config::clear_h3_quic_client_config_cache;
+#[cfg(feature = "h3")]
+pub(crate) use tls_config::h3_dial_offers_udp_datagrams;
 #[cfg(test)]
 pub(crate) use tls_config::h3_quic_client_config;
 pub(crate) use tls_config::{

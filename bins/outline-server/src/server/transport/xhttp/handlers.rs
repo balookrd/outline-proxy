@@ -286,10 +286,7 @@ async fn dispatch_xhttp(
             (submode, has_seq),
             (XhttpSubmode::StreamOne, _) | (XhttpSubmode::PacketUp, false)
         )
-        && matches!(
-            request.version,
-            Version::HTTP_09 | Version::HTTP_10 | Version::HTTP_11
-        )
+        && matches!(request.version, Version::HTTP_09 | Version::HTTP_10 | Version::HTTP_11)
     {
         return unmatched_xhttp_response(&state, request).await;
     }
