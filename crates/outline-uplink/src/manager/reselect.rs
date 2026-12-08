@@ -185,7 +185,7 @@ fn local_day_and_secs() -> Option<(i64, u32)> {
     // tm_gmtoff is seconds east of UTC (POSIX/BSD/glibc).
     // Using local epoch days avoids phantom day jumps over year transitions (e.g. 366 factor).
     #[cfg(unix)]
-    let local_epoch_secs = (t as i64) + (tm.tm_gmtoff as i64);
+    let local_epoch_secs = i64::from(t) + (tm.tm_gmtoff as i64);
     #[cfg(windows)]
     let local_epoch_secs = {
         let mut gm_tm: libc::tm = unsafe { std::mem::zeroed() };
