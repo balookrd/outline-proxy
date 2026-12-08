@@ -1,0 +1,74 @@
+//! Axum HTTP/2 handler for `[[endpoint]] kind = "owf"`.
+
+use std::{convert::Infallible, net::SocketAddr, sync::Arc};
+
+use axum::{
+    body::Body,
+    extract::{ConnectInfo, OriginalUri, Request, State},
+    http::{Method, StatusCode, Version},
+    response::{IntoResponse, Response},
+};
+use bytes::Bytes;
+use futures_util::StreamExt;
+use http_body_util::StreamBody;
+use hyper::body::Frame;
+use tokio::sync::mpsc;
+
+use super::super::unmatched_route_response;
+use super::OWF_DOWNLINK_CHANNEL_CAPACITY;
+use super::auth::{
+    apply_owf_response_headers, build_random_accept_marker, extract_authority,
+    verify_request_cookie,
+};
+use super::relay_tcp::{OwfDownlinkSink, OwfUplinkSource, run_owf_session};
+use crate::server::state::AppState;
+
+pub(in crate::server) async fn owf_h2_handler(
+    State(state): State<AppState>,
+    ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
+    OriginalUri(uri): OriginalUri,
+    request: Request,
+) -> Response {
+    let snap = state.routes.load_full();
+    let Some(route) = snap.owf.get(uri.path()).cloned() else {
+        return unmatched_route_response(&state, peer_addr, uri, request).await;
+    };
+
+    if request.method() != Method::POST || request.version() != Version::HTTP_2 {
+        return unmatched_route_response(&state, peer_addr, uri, request).await;
+    }
+
+    let Some(authority) = extract_authority(request.uri(), request.headers()) else {
+        return unmatched_route_response(&state, peer_addr, uri, request).await;
+    };
+    let Some((user, cookie_nonce)) =
+        verify_request_cookie(request.headers(), &route, authority, uri.path())
+    else {
+        return unmatched_route_response(&state, peer_addr, uri, request).await;
+    };
+    let user = user.clone();
+
+    let marker = build_random_accept_marker(&user.auth_key, &cookie_nonce);
+    let (tx, rx) = mpsc::channel::<Bytes>(OWF_DOWNLINK_CHANNEL_CAPACITY);
+    let rx_stream = futures_util::stream::unfold(rx, |mut rx| async move {
+        rx.recv()
+            .await
+            .map(|chunk| (Ok::<_, Infallible>(Frame::data(chunk)), rx))
+    });
+    let body_stream =
+        futures_util::stream::once(std::future::ready(Ok::<_, Infallible>(Frame::data(marker))))
+            .chain(rx_stream);
+    let body = Body::new(StreamBody::new(Box::pin(body_stream)));
+
+    let mut response = (StatusCode::OK, body).into_response();
+    apply_owf_response_headers(response.headers_mut());
+
+    let uplink = OwfUplinkSource::H2(request.into_body().into_data_stream());
+    let sink = OwfDownlinkSink::H2(tx);
+    let services = Arc::clone(&state.services);
+    tokio::spawn(async move {
+        run_owf_session(uplink, sink, services, user, peer_addr, true).await;
+    });
+
+    response
+}

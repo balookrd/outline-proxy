@@ -5,7 +5,10 @@ use axum::http::header;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 
-use super::endpoint_routes::{build_route_registry, build_ss_user_pool, build_vless_user_pool};
+use super::endpoint_routes::{
+    build_owf_user_pool, build_route_registry, build_route_registry_with_owf, build_ss_user_pool,
+    build_vless_user_pool,
+};
 use super::nat::NatTable;
 use super::state::{RoutesSnapshot, TransportRoute, UserKeySlice, VlessTransportRoute};
 use super::{AuthPolicy, DnsCache, Services, UdpServices};
@@ -26,6 +29,7 @@ mod dns_cache;
 mod fallback;
 mod h3;
 mod nat;
+mod owf;
 mod relay;
 mod resumption;
 mod sni_fallback;
@@ -51,7 +55,9 @@ pub(in crate::server) fn build_test_state(
     let ss_users =
         build_ss_user_pool(&effective, config.method).expect("test config builds an ss pool");
     let vless_users = build_vless_user_pool(&effective).expect("test config builds a vless pool");
-    let registry = build_route_registry(&config.endpoints, &ss_users, &vless_users);
+    let owf_users = build_owf_user_pool(&effective).expect("test config builds an owf pool");
+    let registry =
+        build_route_registry_with_owf(&config.endpoints, &ss_users, &vless_users, &owf_users);
     let users: Arc<[UserKey]> = Arc::from(ss_users.into_boxed_slice());
     let routes: RoutesSnapshot = Arc::new(ArcSwap::from_pointee(registry));
     let services = Arc::new(Services::new(
@@ -96,7 +102,8 @@ fn test_endpoint(path: &str, kind: EndpointKind) -> EndpointConfig {
     EndpointConfig {
         path: path.to_owned(),
         kind,
-        padded: false,
+        padded: kind.is_owf(),
+        cookie_name: outline_wire::owf::DEFAULT_COOKIE_NAME.to_owned(),
     }
 }
 
@@ -134,6 +141,7 @@ pub(in crate::server) fn sample_config(listen: SocketAddr) -> Config {
             fwmark: None,
             method: None,
             vless_id: None,
+            owf_secret: None,
             enabled: None,
             aliases: None,
         }],
@@ -184,11 +192,13 @@ fn sample_config_with_users(listen: SocketAddr, users: Vec<UserEntry>) -> Config
                 path: "/tcp".into(),
                 kind: EndpointKind::WsSsTcp,
                 padded: false,
+                cookie_name: outline_wire::owf::DEFAULT_COOKIE_NAME.to_owned(),
             },
             EndpointConfig {
                 path: "/udp".into(),
                 kind: EndpointKind::WsSsUdp,
                 padded: false,
+                cookie_name: outline_wire::owf::DEFAULT_COOKIE_NAME.to_owned(),
             },
         ],
         config_path: None,

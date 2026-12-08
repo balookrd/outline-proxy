@@ -2882,6 +2882,7 @@ async fn home_affinity_vless_udp_accepts_aliased_user_label() {
         kind: crate::config::EndpointKind::WsVless,
         path: "/pvless".to_owned(),
         padded: false,
+        cookie_name: outline_wire::owf::DEFAULT_COOKIE_NAME.to_owned(),
     }];
     let route_registry =
         crate::server::endpoint_routes::build_route_registry(&endpoints, &[], &[vless_user]);

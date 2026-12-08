@@ -9,7 +9,12 @@ fn ss_user(id: &str) -> UserKey {
 }
 
 fn ep(path: &str, kind: EndpointKind, padded: bool) -> EndpointConfig {
-    EndpointConfig { path: path.to_owned(), kind, padded }
+    EndpointConfig {
+        path: path.to_owned(),
+        kind,
+        padded,
+        cookie_name: outline_wire::owf::DEFAULT_COOKIE_NAME.to_owned(),
+    }
 }
 
 #[test]
@@ -44,6 +49,7 @@ fn ss_user_entry(id: &str, password: &str) -> UserEntry {
         fwmark: None,
         method: None,
         vless_id: None,
+        owf_secret: None,
         enabled: None,
         aliases: None,
     }
@@ -56,6 +62,7 @@ fn ss_user_entry_with_method(id: &str, password: &str, method: CipherKind) -> Us
         fwmark: None,
         method: Some(method),
         vless_id: None,
+        owf_secret: None,
         enabled: None,
         aliases: None,
     }
@@ -68,6 +75,7 @@ fn vless_user_entry(id: &str, vless_id: &str) -> UserEntry {
         fwmark: None,
         method: None,
         vless_id: Some(vless_id.to_owned()),
+        owf_secret: None,
         enabled: None,
         aliases: None,
     }

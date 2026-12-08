@@ -59,6 +59,15 @@ pub(in crate::server) fn scheme_for_path(path: &str) -> PaddingScheme {
         .unwrap_or_else(PaddingScheme::disabled)
 }
 
+/// Active padding byte range for OWF endpoints: uses `[padding]` when
+/// `max_bytes > 0`, otherwise defaults to `0..=256`.
+pub(in crate::server) fn owf_padding_range() -> (u16, u16) {
+    match PADDING.get() {
+        Some(p) if p.max_bytes > 0 => (p.min_bytes, p.max_bytes),
+        _ => (0, 256),
+    }
+}
+
 /// Resolves cover parameters for `path`: `Some` only when cover is enabled,
 /// padding is on, and this path is in the configured set (so cover never fires
 /// on an unpadded third-party path).

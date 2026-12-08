@@ -69,6 +69,7 @@ async fn setup_ss_xhttp_server(
             Arc::clone(&ss_routes)
         },
         xhttp_ss_udp: if udp { ss_routes } else { empty },
+        owf: Arc::new(std::collections::BTreeMap::new()),
     }));
     let services = Arc::new(Services::new(
         metrics,
@@ -333,6 +334,7 @@ async fn setup_ss_combined_xhttp_server(
         // Same route map under both keys → the base path is combined.
         xhttp_ss: Arc::clone(&ss_routes),
         xhttp_ss_udp: ss_routes,
+        owf: Arc::new(std::collections::BTreeMap::new()),
     }));
     let services = Arc::new(Services::new(
         metrics,

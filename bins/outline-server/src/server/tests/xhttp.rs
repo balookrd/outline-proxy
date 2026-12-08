@@ -74,6 +74,7 @@ pub(super) async fn setup_xhttp_server_with_resumption_v2(
         xhttp_vless: xhttp_routes,
         xhttp_ss: Arc::new(std::collections::BTreeMap::new()),
         xhttp_ss_udp: Arc::new(std::collections::BTreeMap::new()),
+        owf: Arc::new(std::collections::BTreeMap::new()),
     }));
     // Build a real `OrphanRegistry` when resumption is requested so
     // `from_request_headers` mints a Session ID. Without this the

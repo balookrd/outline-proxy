@@ -151,6 +151,7 @@ pub(super) fn parse_user_entry(value: &str) -> Result<UserEntry, String> {
         fwmark: None,
         method: None,
         vless_id: None,
+        owf_secret: None,
         enabled: None,
         aliases: None,
     })

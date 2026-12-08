@@ -40,9 +40,10 @@ use super::super::{
     state::{AppState, AuthPolicy, RoutesSnapshot, Services},
     transport::{
         HttpFallbackContext, XhttpAppProtocol, XhttpAxumState, combined_websocket_upgrade,
-        http_fallback_handler, metrics_handler, not_found_handler, root_http_auth_handler,
-        sni_fallback, tcp_websocket_upgrade, udp_websocket_upgrade, vless_websocket_upgrade,
-        xhttp_handler, xhttp_handler_no_session, xhttp_handler_with_path_seq,
+        http_fallback_handler, metrics_handler, not_found_handler, owf_h2_handler,
+        root_http_auth_handler, sni_fallback, tcp_websocket_upgrade, udp_websocket_upgrade,
+        vless_websocket_upgrade, xhttp_handler, xhttp_handler_no_session,
+        xhttp_handler_with_path_seq,
     },
 };
 use super::cert_reload::{spawn_cert_reloader, tcp_cert_paths};
@@ -91,6 +92,9 @@ pub(in crate::server) fn build_app(
 
     for path in snap.vless.keys() {
         router = router.route(path, any(vless_websocket_upgrade));
+    }
+    for path in snap.owf.keys() {
+        router = router.route(path, any(owf_h2_handler));
     }
     // One base path serves exactly one protocol; tag each so the merged loop
     // below can stamp the right `XhttpAppProtocol` into its state. An ss base

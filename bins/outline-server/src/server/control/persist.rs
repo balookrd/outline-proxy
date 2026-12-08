@@ -894,6 +894,7 @@ pub(super) fn endpoint_kind_str(kind: EndpointKind) -> &'static str {
         EndpointKind::XhttpSsTcp => "xhttp_ss_tcp",
         EndpointKind::XhttpSsUdp => "xhttp_ss_udp",
         EndpointKind::XhttpVless => "xhttp_vless",
+        EndpointKind::Owf => "owf",
     }
 }
 

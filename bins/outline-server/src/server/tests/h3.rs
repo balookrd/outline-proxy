@@ -476,6 +476,7 @@ async fn vless_websocket_http3_tcp_relay_smoke() -> Result<()> {
         xhttp_vless: Arc::new(BTreeMap::new()),
         xhttp_ss: Arc::new(std::collections::BTreeMap::new()),
         xhttp_ss_udp: Arc::new(std::collections::BTreeMap::new()),
+        owf: Arc::new(std::collections::BTreeMap::new()),
     }));
     let services = Arc::new(Services::new(
         metrics,
@@ -635,6 +636,7 @@ async fn ws_h3_send_failure_does_not_collapse_the_shared_connection() -> Result<
         xhttp_vless: Arc::new(BTreeMap::new()),
         xhttp_ss: Arc::new(std::collections::BTreeMap::new()),
         xhttp_ss_udp: Arc::new(std::collections::BTreeMap::new()),
+        owf: Arc::new(std::collections::BTreeMap::new()),
     }));
     let services = Arc::new(Services::new(
         metrics,
@@ -948,6 +950,7 @@ async fn vless_websocket_http3_udp_relay_smoke() -> Result<()> {
         xhttp_vless: Arc::new(BTreeMap::new()),
         xhttp_ss: Arc::new(std::collections::BTreeMap::new()),
         xhttp_ss_udp: Arc::new(std::collections::BTreeMap::new()),
+        owf: Arc::new(std::collections::BTreeMap::new()),
     }));
     let services = Arc::new(Services::new(
         metrics,
@@ -1088,6 +1091,7 @@ async fn vless_websocket_http3_accepts_large_initial_frame() -> Result<()> {
         xhttp_vless: Arc::new(BTreeMap::new()),
         xhttp_ss: Arc::new(std::collections::BTreeMap::new()),
         xhttp_ss_udp: Arc::new(std::collections::BTreeMap::new()),
+        owf: Arc::new(std::collections::BTreeMap::new()),
     }));
     let services = Arc::new(Services::new(
         metrics,
@@ -1220,6 +1224,7 @@ async fn vless_websocket_http3_mux_tcp_relay_smoke() -> Result<()> {
         xhttp_vless: Arc::new(BTreeMap::new()),
         xhttp_ss: Arc::new(std::collections::BTreeMap::new()),
         xhttp_ss_udp: Arc::new(std::collections::BTreeMap::new()),
+        owf: Arc::new(std::collections::BTreeMap::new()),
     }));
     let services = Arc::new(Services::new(
         metrics,
@@ -1370,6 +1375,7 @@ async fn xhttp_h3_route_lookup_follows_control_plane_updates() -> Result<()> {
         xhttp_vless: Arc::new(BTreeMap::new()),
         xhttp_ss: Arc::new(BTreeMap::new()),
         xhttp_ss_udp: Arc::new(BTreeMap::new()),
+        owf: Arc::new(BTreeMap::new()),
     };
     let routes = Arc::new(ArcSwap::from_pointee(RouteRegistry {
         xhttp_ss: super::ss_xhttp_route_map(XHTTP_BASE, std::slice::from_ref(&user)),

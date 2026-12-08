@@ -8,6 +8,7 @@ fn entry(id: &str, password: &str) -> UserEntry {
         fwmark: None,
         method: None,
         vless_id: None,
+        owf_secret: None,
         enabled: None,
         aliases: None,
     }
@@ -516,9 +517,9 @@ padding = true
     let endpoints = file.endpoints.expect("endpoints present");
     assert_eq!(endpoints.len(), 2);
     assert_eq!(endpoints[0].path, "/ss-ws");
-    assert!(endpoints[0].padded);
+    assert_eq!(endpoints[0].padded, Some(true));
     assert_eq!(endpoints[1].path, "/ss-xh");
-    assert!(!endpoints[1].padded);
+    assert!(!endpoints[1].padded.unwrap_or(false));
 }
 
 #[test]
@@ -651,7 +652,7 @@ padding = true
     let file: crate::config::FileConfig =
         toml::from_str(toml_str).expect("parse with padding alias");
     let ep = &file.endpoints.unwrap()[0];
-    assert!(ep.padded);
+    assert_eq!(ep.padded, Some(true));
 }
 
 #[test]

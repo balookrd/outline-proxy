@@ -12,7 +12,12 @@ fn aliases(pairs: &[(&str, &str)]) -> std::collections::BTreeMap<String, OneOrMa
 
 /// One endpoint at `path`, unpadded. `kind` picks the carrier/protocol shape.
 fn ep(path: &str, kind: EndpointKind) -> EndpointConfig {
-    EndpointConfig { path: path.into(), kind, padded: false }
+    EndpointConfig {
+        path: path.into(),
+        kind,
+        padded: kind.is_owf(),
+        cookie_name: outline_wire::owf::DEFAULT_COOKIE_NAME.to_owned(),
+    }
 }
 
 fn base_config() -> Config {
@@ -51,6 +56,7 @@ fn base_config() -> Config {
             fwmark: None,
             method: None,
             vless_id: None,
+            owf_secret: None,
             enabled: None,
             aliases: None,
         }],
@@ -291,6 +297,7 @@ fn allows_vless_only_users() {
         fwmark: None,
         method: None,
         vless_id: Some("550e8400-e29b-41d4-a716-446655440000".into()),
+        owf_secret: None,
         enabled: None,
         aliases: None,
     }];
@@ -306,6 +313,7 @@ fn rejects_vless_endpoint_path_conflict_with_tcp_endpoint_path() {
         fwmark: None,
         method: None,
         vless_id: Some("550e8400-e29b-41d4-a716-446655440000".into()),
+        owf_secret: None,
         enabled: None,
         aliases: None,
     });
@@ -329,6 +337,7 @@ fn allows_vless_id_without_any_endpoint() {
         fwmark: None,
         method: None,
         vless_id: Some("550e8400-e29b-41d4-a716-446655440000".into()),
+        owf_secret: None,
         enabled: None,
         aliases: None,
     }];
@@ -518,4 +527,83 @@ fn outbound_allowed_subnets_invalid_cidr_is_rejected() {
     cfg.outbound_allowed_subnets = vec!["not-a-cidr".into()];
     let err = cfg.validate().unwrap_err().to_string();
     assert!(err.contains("allowed_subnets") || err.contains("invalid"));
+}
+
+#[test]
+fn owf_endpoint_rejects_padded_false_and_defaults_to_padded_0_256() {
+    let err = parse(
+        r#"
+[server]
+listen = "127.0.0.1:443"
+
+[[users]]
+id = "alice"
+owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
+[[endpoint]]
+path = "/api/v1/sync"
+kind = "owf"
+padded = false
+"#,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("padded = false is not supported"), "got: {err}");
+
+    let cfg = parse(
+        r#"
+[server]
+listen = "127.0.0.1:443"
+
+[[users]]
+id = "alice"
+owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
+[[endpoint]]
+path = "/api/v1/sync"
+kind = "owf"
+"#,
+    )
+    .expect("owf without padded field should succeed");
+    assert_eq!(cfg.endpoints.len(), 1);
+    assert!(cfg.endpoints[0].padded);
+    assert_eq!(cfg.endpoints[0].cookie_name, "sid");
+    assert_eq!(cfg.padding.min_bytes, 0);
+    assert_eq!(cfg.padding.max_bytes, 256);
+    assert!(cfg.padding.applies_to("/api/v1/sync"));
+}
+
+#[test]
+fn owf_endpoint_rejects_reserved_or_invalid_cookie_name() {
+    let mut cfg = base_config();
+    cfg.users[0].owf_secret = Some("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into());
+    cfg.endpoints = vec![EndpointConfig {
+        path: "/api/v1/sync".into(),
+        kind: EndpointKind::Owf,
+        padded: true,
+        cookie_name: crate::server::auth::ROOT_HTTP_AUTH_COOKIE_NAME.to_owned(),
+    }];
+    let err = cfg.validate().unwrap_err().to_string();
+    assert!(err.contains("auth_attempts") || err.contains("cookie_name"), "got: {err}");
+
+    cfg.endpoints[0].cookie_name = "bad;name".into();
+    assert!(cfg.validate().is_err());
+
+    cfg.endpoints[0].cookie_name = "".into();
+    assert!(cfg.validate().is_err());
+}
+
+#[test]
+fn owf_endpoint_requires_enabled_owf_user() {
+    let mut cfg = base_config();
+    cfg.endpoints = vec![ep("/api/v1/sync", EndpointKind::Owf)];
+    let err = cfg.validate().unwrap_err().to_string();
+    assert!(err.contains("owf_secret"), "got: {err}");
+
+    cfg.users[0].owf_secret = Some("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into());
+    cfg.users[0].enabled = Some(false);
+    assert!(cfg.validate().is_err());
+
+    cfg.users[0].enabled = Some(true);
+    assert!(cfg.validate().is_ok());
 }

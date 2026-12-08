@@ -38,6 +38,7 @@ fn ss_registry(base: &str, users: &[(&str, &str)]) -> RouteRegistry {
             path: base.to_owned(),
             kind: EndpointKind::XhttpSsTcp,
             padded: false,
+            cookie_name: outline_wire::owf::DEFAULT_COOKIE_NAME.to_owned(),
         }],
         &ss_users,
         &[],

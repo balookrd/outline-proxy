@@ -17,7 +17,10 @@ use crate::{
 };
 
 use super::super::{
-    endpoint_routes::{build_route_registry, build_ss_user_pool, build_vless_user_pool},
+    endpoint_routes::{
+        build_owf_user_pool, build_route_registry_with_owf, build_ss_user_pool,
+        build_vless_user_pool,
+    },
     state::{AuthUsersSnapshot, RouteRegistry, RoutesSnapshot, UserKeySlice},
 };
 
@@ -359,7 +362,9 @@ impl UserManager {
         // endpoint of its kind.
         let ss_users = build_ss_user_pool(&enabled, self.default_method)?;
         let vless_users = build_vless_user_pool(&enabled)?;
-        let registry = build_route_registry(&self.endpoints, &ss_users, &vless_users);
+        let owf_users = build_owf_user_pool(&enabled)?;
+        let registry =
+            build_route_registry_with_owf(&self.endpoints, &ss_users, &vless_users, &owf_users);
         let auth_keys: Arc<[UserKey]> = Arc::from(ss_users.into_boxed_slice());
         Ok((registry, auth_keys))
     }

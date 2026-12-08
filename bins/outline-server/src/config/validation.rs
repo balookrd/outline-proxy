@@ -45,6 +45,11 @@ impl Config {
                 bail!("duplicate vless_id for user {}", user.id);
             }
         }
+        for user in self.users.iter().filter(|user| user.owf_secret.is_some()) {
+            let secret = user.owf_secret.as_deref().expect("filtered above");
+            outline_wire::owf::OwfSecret::from_base64url(secret)
+                .map_err(|_| anyhow::anyhow!("invalid owf_secret for user {}", user.id))?;
+        }
         // Per-user source-IP aliases (accounting relabeling): every alias's
         // CIDRs must parse and alias names must be globally unique vs ids.
         super::validate_ip_aliases(&self.users)?;
@@ -72,10 +77,33 @@ impl Config {
         // it catches every such conflict in a single pass.
         let has_password_user = self.users.iter().any(|user| user.password.is_some());
         let has_vless_user = self.users.iter().any(|user| user.vless_id.is_some());
+        let has_enabled_owf_user = self
+            .users
+            .iter()
+            .any(|user| user.is_enabled() && user.owf_secret.is_some());
         let mut claimed_paths: HashMap<String, EndpointKind> = HashMap::new();
         for ep in &self.endpoints {
             if !ep.path.starts_with('/') {
                 bail!("endpoint path {:?} must start with '/'", ep.path);
+            }
+            if ep.kind.is_owf() {
+                if !ep.padded {
+                    bail!(
+                        "endpoint kind = \"owf\" is always padded; padded = false is not supported"
+                    );
+                }
+                if !is_valid_cookie_name(&ep.cookie_name) {
+                    bail!(
+                        "invalid OWF cookie_name {:?}: must be a non-empty RFC 6265 token",
+                        ep.cookie_name
+                    );
+                }
+                if ep.cookie_name == crate::server::auth::ROOT_HTTP_AUTH_COOKIE_NAME {
+                    bail!(
+                        "OWF cookie_name must not equal reserved root auth cookie {:?}",
+                        crate::server::auth::ROOT_HTTP_AUTH_COOKIE_NAME
+                    );
+                }
             }
             if let Some(prev_kind) = claimed_paths.insert(ep.path.clone(), ep.kind) {
                 let path = &ep.path;
@@ -103,6 +131,11 @@ impl Config {
                      accept no one"
                 );
             }
+        }
+        if self.endpoints.iter().any(|ep| ep.kind.is_owf()) && !has_enabled_owf_user {
+            bail!(
+                "endpoint kind = \"owf\" requires at least one enabled [[users]] entry with owf_secret"
+            );
         }
         if self.http_root_auth && claimed_paths.contains_key("/") {
             bail!("http_root_auth requires all websocket paths to differ from '/'");
@@ -253,6 +286,32 @@ impl Config {
         }
         Ok(())
     }
+}
+
+fn is_valid_cookie_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.bytes().all(|b| {
+            b.is_ascii_graphic()
+                && !matches!(
+                    b,
+                    b'(' | b')'
+                        | b'<'
+                        | b'>'
+                        | b'@'
+                        | b','
+                        | b';'
+                        | b':'
+                        | b'\\'
+                        | b'"'
+                        | b'/'
+                        | b'['
+                        | b']'
+                        | b'?'
+                        | b'='
+                        | b'{'
+                        | b'}'
+                )
+        })
 }
 
 #[cfg(test)]

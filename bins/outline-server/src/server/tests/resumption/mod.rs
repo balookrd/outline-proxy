@@ -184,6 +184,7 @@ async fn spawn_test_server(
             path: "/vless".to_owned(),
             kind: EndpointKind::WsVless,
             padded: false,
+            cookie_name: outline_wire::owf::DEFAULT_COOKIE_NAME.to_owned(),
         });
     }
     let routes =

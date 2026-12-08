@@ -20,7 +20,7 @@ use super::replay::ReplayStore;
 use super::resumption::OrphanRegistry;
 use super::salt_replay::SaltReplayStore;
 use super::transport::{
-    HttpFallbackContext, UdpServerCtx, VlessWsServerCtx, WsTcpServerCtx, XhttpRegistry,
+    HttpFallbackContext, OwfRoute, UdpServerCtx, VlessWsServerCtx, WsTcpServerCtx, XhttpRegistry,
     XhttpRegistryLimits,
 };
 
@@ -43,6 +43,8 @@ pub(super) struct RouteRegistry {
     /// XHTTP-Shadowsocks UDP routes, keyed by base path. Separate from
     /// `xhttp_ss` (the TCP path), mirroring `tcp` vs `udp`.
     pub(super) xhttp_ss_udp: Arc<BTreeMap<String, Arc<TransportRoute>>>,
+    /// OWF (`Outline Wire Format`) `stream-one` routes, keyed by path.
+    pub(super) owf: Arc<BTreeMap<String, Arc<OwfRoute>>>,
 }
 
 /// Snapshot of live routing state that control-plane mutations swap atomically.

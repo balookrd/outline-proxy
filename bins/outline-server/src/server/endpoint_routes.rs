@@ -15,9 +15,12 @@ use crate::config::{CipherKind, EndpointConfig, EndpointKind, UserEntry};
 use crate::crypto::{SessionKeyCache, UserKey};
 use crate::protocol::vless::VlessUser;
 
+use outline_wire::owf::OwfAuthKey;
+
 use super::constants::TCP_PEER_USER_CACHE_CAPACITY;
 use super::peer_user_cache::PeerUserCache;
 use super::state::{RouteRegistry, TransportRoute, VlessTransportRoute};
+use super::transport::{OwfRoute, OwfUser};
 
 /// Shared SS pool + candidate labels, cloned into each SS route.
 pub(super) fn ss_user_pool(users: &[UserKey]) -> (Arc<[UserKey]>, Arc<[Arc<str>]>) {
@@ -53,14 +56,33 @@ fn vless_route(pool: &Arc<[VlessUser]>, candidates: &Arc<[Arc<str>]>) -> Arc<Vle
     })
 }
 
-/// Build the six route maps from the endpoint list and the global pools.
+/// Build the route maps from the endpoint list and the global pools.
+#[cfg(test)]
 pub(super) fn build_route_registry(
     endpoints: &[EndpointConfig],
     ss_users: &[UserKey],
     vless_users: &[VlessUser],
 ) -> RouteRegistry {
+    build_route_registry_with_owf(endpoints, ss_users, vless_users, &[])
+}
+
+/// Build the route maps from the endpoint list and the global SS, VLESS, and OWF pools.
+pub(super) fn build_route_registry_with_owf(
+    endpoints: &[EndpointConfig],
+    ss_users: &[UserKey],
+    vless_users: &[VlessUser],
+    owf_users: &[OwfUser],
+) -> RouteRegistry {
     let (ss_pool, ss_candidates) = ss_user_pool(ss_users);
     let (vless_pool, vless_candidates) = vless_user_pool(vless_users);
+    let owf_pool: Arc<[OwfUser]> = Arc::from(owf_users.to_vec().into_boxed_slice());
+    let owf_keys: Arc<[OwfAuthKey]> = Arc::from(
+        owf_users
+            .iter()
+            .map(|u| u.auth_key.clone())
+            .collect::<Vec<_>>()
+            .into_boxed_slice(),
+    );
 
     let mut tcp = BTreeMap::new();
     let mut udp = BTreeMap::new();
@@ -68,6 +90,7 @@ pub(super) fn build_route_registry(
     let mut xhttp_vless = BTreeMap::new();
     let mut xhttp_ss = BTreeMap::new();
     let mut xhttp_ss_udp = BTreeMap::new();
+    let mut owf = BTreeMap::new();
 
     for ep in endpoints {
         let p = ep.path.clone();
@@ -98,6 +121,16 @@ pub(super) fn build_route_registry(
             EndpointKind::XhttpVless => {
                 xhttp_vless.insert(p, vless_route(&vless_pool, &vless_candidates));
             },
+            EndpointKind::Owf => {
+                owf.insert(
+                    p,
+                    Arc::new(OwfRoute {
+                        cookie_name: ep.cookie_name.clone(),
+                        users: Arc::clone(&owf_pool),
+                        auth_keys: Arc::clone(&owf_keys),
+                    }),
+                );
+            },
         }
     }
 
@@ -108,7 +141,17 @@ pub(super) fn build_route_registry(
         xhttp_vless: Arc::new(xhttp_vless),
         xhttp_ss: Arc::new(xhttp_ss),
         xhttp_ss_udp: Arc::new(xhttp_ss_udp),
+        owf: Arc::new(owf),
     }
+}
+
+/// Every `owf_secret`-bearing user as an [`OwfUser`]. Shared by startup and the
+/// control-plane rebuild.
+pub(super) fn build_owf_user_pool(entries: &[UserEntry]) -> anyhow::Result<Vec<OwfUser>> {
+    entries
+        .iter()
+        .filter_map(|e| OwfUser::from_entry(e).transpose())
+        .collect()
 }
 
 /// Every password-bearing user as an SS `UserKey`. Shared by startup and the

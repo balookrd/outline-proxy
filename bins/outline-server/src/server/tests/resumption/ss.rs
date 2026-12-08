@@ -59,6 +59,7 @@ async fn spawn_ss_two_user_server() -> Result<(ResumptionTestServer, UserKey, Us
                 fwmark: None,
                 method: None,
                 vless_id: None,
+                owf_secret: None,
                 enabled: None,
                 aliases: None,
             },
@@ -68,6 +69,7 @@ async fn spawn_ss_two_user_server() -> Result<(ResumptionTestServer, UserKey, Us
                 fwmark: None,
                 method: None,
                 vless_id: None,
+                owf_secret: None,
                 enabled: None,
                 aliases: None,
             },
@@ -111,6 +113,7 @@ async fn spawn_ss_aliased_user_server() -> Result<(ResumptionTestServer, UserKey
             fwmark: None,
             method: None,
             vless_id: None,
+            owf_secret: None,
             enabled: None,
             aliases: Some(BTreeMap::from([(
                 "bob-loopback".to_owned(),

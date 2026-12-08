@@ -49,6 +49,8 @@ pub(super) struct CreateRequest {
     #[serde(default)]
     pub vless_id: Option<String>,
     #[serde(default)]
+    pub owf_secret: Option<String>,
+    #[serde(default)]
     pub method: Option<CipherKind>,
     #[serde(default)]
     pub fwmark: Option<u32>,
@@ -68,6 +70,7 @@ impl From<CreateRequest> for UserEntry {
             fwmark: req.fwmark,
             method: req.method,
             vless_id: req.vless_id,
+            owf_secret: req.owf_secret,
             enabled: req.enabled,
             aliases: req.aliases,
         }
@@ -437,6 +440,8 @@ fn endpoint_to_view(path: String, kind: EndpointKind, padded: bool) -> EndpointC
         kind,
         protocol: if kind.is_vless() {
             "vless".to_string()
+        } else if kind.is_owf() {
+            "owf".to_string()
         } else {
             "shadowsocks".to_string()
         },
@@ -449,6 +454,7 @@ fn endpoint_to_view(path: String, kind: EndpointKind, padded: bool) -> EndpointC
             | EndpointKind::XhttpSsTcp
             | EndpointKind::XhttpSsUdp
             | EndpointKind::XhttpVless => "xhttp".to_string(),
+            EndpointKind::Owf => "owf".to_string(),
         },
         padded,
     }
@@ -833,7 +839,7 @@ pub(super) async fn get_config(State(state): State<ControlState>) -> axum::respo
 
     let endpoints = if let Some(eps) = disk_file.as_ref().and_then(|f| f.endpoints.as_ref()) {
         eps.iter()
-            .map(|e| endpoint_to_view(e.path.clone(), e.kind, e.padded))
+            .map(|e| endpoint_to_view(e.path.clone(), e.kind, e.padded.unwrap_or(e.kind.is_owf())))
             .collect()
     } else {
         state

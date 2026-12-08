@@ -13,7 +13,7 @@ use crate::crypto::UserKey;
 
 /// Carries the failed-attempt count between root-auth requests. The name is
 /// visible to anyone who requests `/`, so it must not name the product.
-pub(super) const ROOT_HTTP_AUTH_COOKIE_NAME: &str = "auth_attempts";
+pub(crate) const ROOT_HTTP_AUTH_COOKIE_NAME: &str = "auth_attempts";
 pub(super) const ROOT_HTTP_AUTH_MAX_FAILURES: u8 = 3;
 pub(super) const ROOT_HTTP_AUTH_COOKIE_TTL_SECS: u32 = 300;
 pub(super) const ROOT_AUTH_RATE_LIMIT_CAPACITY: usize = 1024;

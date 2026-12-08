@@ -28,17 +28,32 @@ pub enum EndpointKind {
     XhttpSsUdp,
     /// VLESS-over-XHTTP.
     XhttpVless,
+    /// OWF (`Outline Wire Format`) over stream-one H2/H3.
+    Owf,
 }
 
 impl EndpointKind {
     /// True for every Shadowsocks kind (pool = SS `UserKey`s).
     pub fn is_ss(self) -> bool {
-        !self.is_vless()
+        matches!(
+            self,
+            EndpointKind::WsSs
+                | EndpointKind::WsSsTcp
+                | EndpointKind::WsSsUdp
+                | EndpointKind::XhttpSs
+                | EndpointKind::XhttpSsTcp
+                | EndpointKind::XhttpSsUdp
+        )
     }
 
     /// True for the two VLESS kinds (pool = `VlessUser`s).
     pub fn is_vless(self) -> bool {
         matches!(self, EndpointKind::WsVless | EndpointKind::XhttpVless)
+    }
+
+    /// True for OWF (`Outline Wire Format`) endpoints.
+    pub fn is_owf(self) -> bool {
+        matches!(self, EndpointKind::Owf)
     }
 
     /// A combined SS kind carries both legs on one path, so it populates two
@@ -54,6 +69,7 @@ pub struct EndpointConfig {
     pub path: String,
     pub kind: EndpointKind,
     pub padded: bool,
+    pub cookie_name: String,
 }
 
 #[cfg(test)]
