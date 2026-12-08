@@ -50,10 +50,11 @@
 внутри — и носитель (carrier) — как он доставляется. Клиент и сервер
 договариваются об одной паре на каждый uplink.
 
-| Payload \ Carrier | WebSocket (h1/h2/h3) | XHTTP (h1/h2/h3) |
-|---|:---:|:---:|
-| Shadowsocks (AEAD / SS2022) | да | да |
-| VLESS | да | да |
+| Payload \ Носитель | WebSocket (h1/h2/h3) | XHTTP (h1/h2/h3) | OWF (h2/h3, Фаза 1a) |
+|---|:---:|:---:|:---:|
+| Shadowsocks (AEAD / SS2022) | да | да | — |
+| VLESS | да | да | — |
+| OWF (TCP; Фазы 1b/2: H1 и UDP) | — | — | да |
 
 XHTTP — протокол `packet-up` / `stream-one`. VLESS ходит по нему для TCP + UDP
 на одном пути; Shadowsocks — на forward-пути (client→server) и для TCP, и для
@@ -73,20 +74,33 @@ UDP. По умолчанию TCP и UDP идут через раздельные
 | `ss` (алиас `shadowsocks`; deprecated `ws` / `websocket`) | split | `ws_h1` · `ws_h2` · `ws_h3` · `xhttp_h1` · `xhttp_h2` · `xhttp_h3` | `tcp_ws_url` / `udp_ws_url` (ws) · `tcp_xhttp_url` / `udp_xhttp_url` (xhttp) |
 | `ss` | combined | `ws_h1` · `ws_h2` · `ws_h3` · `xhttp_h1` · `xhttp_h2` · `xhttp_h3` | `ss_ws_url` или `ss_xhttp_url` + `ss_mode` |
 | `vless` | — | `ws_h1` · `ws_h2` · `ws_h3` · `xhttp_h1` · `xhttp_h2` · `xhttp_h3` | `vless_ws_url` (ws) · `vless_xhttp_url` (xhttp) |
+| `owf` | TCP (Фаза 1a) | `xhttp_h3` · `xhttp_h2` (`owf_mode`) | `owf_url` + `owf_secret` (+ опц. `owf_cookie_name`) |
 
 Алиасы режимов: `h1` / `http1` → `ws_h1`, `h2` → `ws_h2`, `h3` → `ws_h3`.
 
 ### Носители
 
 - WebSocket h1 / h2 / h3: RFC 6455, RFC 8441 (H2 Extended CONNECT), RFC 9220
-  (H3 Extended CONNECT). Несёт оба payload'а.
+  (H3 Extended CONNECT). Несёт оба payload'а. Примечание: серверный H2
+  `SETTINGS` выровнен со штатным Caddy и не объявляет
+  `SETTINGS_ENABLE_CONNECT_PROTOCOL` (без RFC 8441 на встроенном слушателе),
+  поэтому при отказе QUIC `ws_h3` спускается напрямую на `ws_h1`.
 - У XHTTP два sub-режима: `packet-up` (каждый пакет — отдельный запрос, работает
   на h1 / h2 / h3) и `stream-one` (один двунаправленный POST; нужен
-  мультиплекс, поэтому только h2 / h3, на h1 сервер отвечает 505). Несёт VLESS
-  (TCP + UDP) и Shadowsocks (forward-путь TCP + UDP).
+  мультиплекс, поэтому только h2 / h3, на h1 сервер отвечает 505). На H2 и H3
+  по умолчанию используется `stream-one` (если явно не задан `?mode=packet-up`).
+  Несёт VLESS (TCP + UDP) и Shadowsocks (forward-путь TCP + UDP).
+- OWF (Outline Wire Format, Фаза 1a): серверный эндпоинт
+  `[[endpoint]] kind = "owf"` (`cookie_name`, по умолчанию `"sid"`,
+  аутентификация через `owf_secret` пользователя), со всегда активным
+  паддингом `0..=256` Б и `EarlyShaper` поверх `stream-one` на H2/H3.
+  Клиентский `transport = "owf"` в Фазе 1a передаёт TCP поверх `owf_h3 → owf_h2`
+  (`owf_mode = "xhttp_h3"` / `"xhttp_h2"`); шаг `owf_h1` и UDP вынесены в Фазы
+  1b и 2.
 
 Автоматический fallback работает per-uplink, в том числе посреди сессии:
-WebSocket спускается `h3 → h2 → h1`, XHTTP — `xhttp_h3 → xhttp_h2 → xhttp_h1`.
+WebSocket спускается `ws_h3 → ws_h1` (и явный `ws_h2 → ws_h1`), XHTTP —
+`xhttp_h3 → xhttp_h2 → xhttp_h1`, OWF — `owf_h3 → owf_h2`.
 
 ### Совместимость с Outline
 

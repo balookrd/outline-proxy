@@ -184,8 +184,9 @@ cargo client-release-musl-aarch64
 - Держите async paths неблокирующими. Аккуратно работайте с locks,
   backpressure, retry loops, standby pools и горячими TCP/UDP relay paths.
 - Сохраняйте transport fallback semantics:
-  - `h3 -> h2 -> http1`
-  - `xhttp_h3 -> xhttp_h2 -> xhttp_h1`
+  - `ws_h3 -> ws_h1` (и `ws_h2 -> ws_h1`; H2 `SETTINGS` сервера выровнен со штатным Caddy без RFC 8441)
+  - `xhttp_h3 -> xhttp_h2 -> xhttp_h1` (на H2/H3 по умолчанию `stream-one`)
+  - `owf_h3 -> owf_h2` (`transport = "owf"`, Фаза 1a TCP)
   - per-uplink fallback wires через `[[outline.uplinks.fallbacks]]`
 - Сохраняйте cross-transport resume behavior (`X-Outline-Resume-Capable`,
   `X-Outline-Session`, `X-Outline-Resume`), если изменение явно не нацелено на

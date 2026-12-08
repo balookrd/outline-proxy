@@ -18,6 +18,7 @@ It supports:
 - several uplinks with failover and load balancing
 - WebSocket over HTTP/1.1, RFC 8441 (`ws-over-h2`) and RFC 9220 (`ws-over-h3`)
 - XHTTP (`xhttp_h1` / `xhttp_h2` / `xhttp_h3`) for Shadowsocks and VLESS
+- OWF (`transport = "owf"`, Phase 1a): TCP over `owf_h3` / `owf_h2` (`stream-one`) with cookie auth, always-on padding and `EarlyShaper` (`owf_h1` and UDP follow in Phases 1b and 2)
 - VLESS uplinks (UUID auth, per-destination UDP session-mux)
 - one-line uplink config from a `vless://…` or `ss://…` share-link URI (TOML `link = "..."`, CLI `--vless-link`, control-plane `link` payload field)
 - Prometheus metrics and Grafana dashboards; the multi-instance operator UI is the separate `outline-ui` service
@@ -113,12 +114,14 @@ tun2udp + tun2tcp"]
 - HTTP/1.1 Upgrade
 - RFC 8441 WebSocket over HTTP/2
 - RFC 9220 WebSocket over HTTP/3 / QUIC
-- XHTTP (`xhttp_h1` / `xhttp_h2` / `xhttp_h3`) for SS (`tcp_xhttp_url` / `udp_xhttp_url`) and VLESS (`vless_xhttp_url`); pairs with the XHTTP endpoints of `outline-server`. The query string of the dial URL selects the submode: a bare URL or `?mode=packet-up` runs a GET plus sequenced POSTs, `?mode=stream-one` runs one bidirectional POST (h2 / h3 only; the h1 carrier supports packet-up only and fails on stream-one). Use it when WebSocket upgrades are blocked on the path (CDNs, captive-portal middleboxes).
+- XHTTP (`xhttp_h1` / `xhttp_h2` / `xhttp_h3`) for SS (`tcp_xhttp_url` / `udp_xhttp_url`) and VLESS (`vless_xhttp_url`); pairs with the XHTTP endpoints of `outline-server`. H2 and H3 default to `stream-one` (a single bidirectional POST) unless `?mode=packet-up` is set in the query string; the h1 carrier supports `packet-up` only (GET plus sequenced POSTs) and fails on `stream-one`. Use it when WebSocket upgrades are blocked on the path (CDNs, captive-portal middleboxes).
 - VLESS uplinks (`transport = "vless"`, UUID auth, per-destination UDP session-mux bounded by `vless_udp_max_sessions`)
+- OWF uplinks (`transport = "owf"`, Phase 1a TCP): pairs with server `[[endpoint]] kind = "owf"`, configured via `owf_url`, `owf_secret`, `owf_mode` (`xhttp_h3` or `xhttp_h2`, default `xhttp_h3`), and optional `owf_cookie_name` (default `"sid"`). Carries TCP over `owf_h3 → owf_h2` (`stream-one`) with always-on `0..=256` B padding and `EarlyShaper`; `owf_h1` and UDP are planned for Phases 1b and 2.
 - carrier fallback on dial failure:
-  - `ws_h3 -> ws_h2 -> ws_h1`
+  - `ws_h3 -> ws_h1` (direct descent when QUIC fails, because the server's H2 `SETTINGS` matches stock Caddy without RFC 8441)
   - `ws_h2 -> ws_h1`
-  - `xhttp_h3 -> xhttp_h2 -> xhttp_h1` (packet-up only; stream-one stops at h2). The same `X-Outline-Resume` token is carried across each carrier switch, so an `outline-server` instance with session resumption enabled re-attaches the parked upstream instead of opening a new one. The h1 step is for paths that block both QUIC and the h2 ALPN; it opens two keep-alive sockets per session (long-lived GET + serialised POSTs) because h1 cannot multiplex.
+  - `xhttp_h3 -> xhttp_h2 -> xhttp_h1` (`xhttp_h1` is `packet-up` only; explicit `stream-one` stops at `xhttp_h2`). The same `X-Outline-Resume` token is carried across each carrier switch, so an `outline-server` instance with session resumption enabled re-attaches the parked upstream instead of opening a new one. The h1 step is for paths that block both QUIC and the h2 ALPN; it opens two keep-alive sockets per session (long-lived GET + serialised POSTs) because h1 cannot multiplex.
+  - `owf_h3 -> owf_h2` (Phase 1a TCP; `owf_h1` and UDP follow in Phases 1b and 2)
   - per-uplink fallback wires via `[[outline.uplinks.fallbacks]]`: each uplink may declare further wire shapes (another `transport` + URL) that the dial loop tries when the primary fails on this uplink, e.g. `vless → ss` or `ss → vless`. After `probe.min_failures` consecutive dial failures the active wire stays on the fallback for `mode_downgrade_secs` and new sessions start there; when that pin expires, sessions return to the primary. Resume tokens (`X-Outline-Resume`) survive the wire switch through the identity-level resume cache, so a resume-enabled server re-attaches the upstream across `vless ↔ ss`. The chunk-0 failover loop tries every other wire of the same uplink before moving to another uplink. `shuffle_wires = true` shuffles the chain at process start (collision-free permutations within an `[[uplink_group]]`) and hands over to uplink failover after one full pass without a successful wire (any successful wire resets the pass); `shuffle_timer = "1h"` rerolls `active_wire` on a per-uplink interval (`30s` / `5m` / `1h30m` / `2d` / bare seconds) with an independent randomised initial phase (`[0.25×, 1×]`) and `±20%` per-tick jitter so uplinks never reroll in lockstep, and suppresses probe-driven early failback to the primary so the reroll stays in effect. `carrier_downgrade = false` disables the carrier cascade inside a wire, so a failure moves straight to the next wire (for DPI that drops the upstream regardless of HTTP version). See "Per-uplink fallback transports" in [docs/UPLINK-CONFIGURATIONS.md](docs/UPLINK-CONFIGURATIONS.md).
 - client-side session resumption across carriers: WebSocket upgrades carry `X-Outline-Resume-Capable: 1`; the `X-Outline-Session` ID the server returns is cached per uplink (and per (uplink, target) inside the VLESS UDP mux) and sent as `X-Outline-Resume: <hex>` on the next dial, so an `outline-server` instance with resumption enabled re-attaches the parked upstream and skips the connect to the target. Covers TCP over WS, SS-UDP over WS and VLESS over XHTTP (h1 / h2 / h3, packet-up and stream-one; the token comes back on the response that carries the first downlink chunk). A server without resumption ignores the header; the wire is otherwise unchanged.
 
@@ -785,9 +788,10 @@ The four uplink shapes — Shadowsocks over WebSocket, Shadowsocks over XHTTP, V
 Choosing a carrier:
 
 - `ws_h1` works through any reverse proxy that passes WebSocket Upgrade;
-- `ws_h2` needs a reverse proxy and origin that support RFC 8441;
-- `ws_h3` needs QUIC (UDP) reachability to the server;
-- `xhttp_h2` / `xhttp_h3` when WebSocket Upgrade is blocked on the path; the dial falls through to `xhttp_h1` when QUIC and the h2 ALPN are blocked too (h1 has lower throughput but uses the same URL as xray).
+- `ws_h2` needs a reverse proxy and origin that support RFC 8441 (the built-in server H2 `SETTINGS` omits RFC 8441 to match stock Caddy);
+- `ws_h3` needs QUIC (UDP) reachability to the server and falls back directly to `ws_h1` on QUIC failure;
+- `xhttp_h2` / `xhttp_h3` default to `stream-one` when WebSocket Upgrade is blocked on the path; the dial falls through to `xhttp_h1` (`packet-up`) when QUIC and the h2 ALPN are blocked too (h1 has lower throughput but uses the same URL as xray);
+- `owf` (`owf_mode = "xhttp_h3"` / `"xhttp_h2"`, Phase 1a) carries TCP over `owf_h3 → owf_h2` (`stream-one`) with cookie auth, always-on `0..=256` B padding and `EarlyShaper` (`owf_h1` and UDP arrive in Phases 1b and 2).
 
 QUIC endpoints. Every H3 connection (`ws_h3`, `xhttp_h3`) gets its own QUIC endpoint and UDP socket on a fresh local port, alive for exactly as long as the connection. A NAT translation stuck on a dead destination therefore affects one connection, not every later dial. Each endpoint allocates a ~2.9 MiB receive buffer on Linux with GRO; the gauge `outline_ws_h3_endpoints_active{kind}` counts live endpoints. `fwmark` and `dscp` are applied to the socket before the first `sendmsg` (and vendored `quinn-udp` preserves socket DSCP alongside per-packet ECN bits in `IP_TOS` / `IPV6_TCLASS` cmsgs).
 
