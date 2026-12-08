@@ -212,6 +212,28 @@ pub fn submode_from_url(url: &Url) -> XhttpSubmode {
     XhttpSubmode::parse_query(url.query())
 }
 
+/// Extracts the default submode from a dial URL for a specific [`TransportMode`].
+/// `XhttpH1` always clamps to `PacketUp` (HTTP/1.1 cannot full-duplex), while
+/// `XhttpH2` and `XhttpH3` default to `StreamOne` unless `?mode=packet-up`
+/// (or `packet_up`) is explicitly requested.
+pub fn submode_from_url_for_mode(url: &Url, mode: TransportMode) -> XhttpSubmode {
+    if matches!(mode, TransportMode::XhttpH1) {
+        return XhttpSubmode::PacketUp;
+    }
+    if let Some(q) = url.query() {
+        for pair in q.split('&') {
+            if let Some(val) = pair.strip_prefix("mode=") {
+                return match val {
+                    "packet-up" | "packet_up" => XhttpSubmode::PacketUp,
+                    "stream-one" | "stream_one" => XhttpSubmode::StreamOne,
+                    _ => XhttpSubmode::StreamOne,
+                };
+            }
+        }
+    }
+    XhttpSubmode::StreamOne
+}
+
 /// Appends the `mode=` selector for the non-default carrier to a
 /// request URI. Packet-up stays bare (the server defaults to it when
 /// the query is absent or unrecognised).
@@ -243,10 +265,7 @@ fn append_submode_to_query(submode: XhttpSubmode, base: &str) -> String {
 ///      path between the client and server cannot carry stream-one
 ///      (CDN buffering, middlebox idle-timeout, etc.).
 pub(super) async fn resolve_effective_submode(url: &Url, mode: TransportMode) -> XhttpSubmode {
-    let mut submode = submode_from_url(url);
-    if matches!(mode, TransportMode::XhttpH1) {
-        submode = XhttpSubmode::PacketUp;
-    }
+    let submode = submode_from_url_for_mode(url, mode);
     crate::xhttp_submode_cache::effective_submode(url, submode).await
 }
 

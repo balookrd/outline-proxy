@@ -83,7 +83,7 @@ async fn xhttp_client_round_trip_through_mock_server() -> Result<()> {
     // Build a `http://...` URL pointing at the mock; the client's
     // dial picks plain TCP h2 because the scheme is `http`, not
     // `https`.
-    let base_url: Url = format!("http://{listen_addr}/xh").parse()?;
+    let base_url: Url = format!("http://{listen_addr}/xh?mode=packet-up").parse()?;
     let cache = DnsCache::new(Duration::from_secs(30));
 
     let super::ConnectedXhttp { mut stream, issued, .. } = super::connect_xhttp(
@@ -159,7 +159,7 @@ async fn packet_up_h2_cuts_a_large_first_post_into_data_frames() -> Result<()> {
             .serve_connection(TokioIo::new(stream), svc)
             .await;
     });
-    let base_url: Url = format!("http://{listen_addr}/xh").parse()?;
+    let base_url: Url = format!("http://{listen_addr}/xh?mode=packet-up").parse()?;
     let cache = DnsCache::new(Duration::from_secs(30));
     let super::ConnectedXhttp { mut stream, .. } = super::connect_xhttp(
         &cache,
@@ -537,7 +537,7 @@ async fn packet_up_h2_stays_within_the_reorder_window_behind_a_stalled_post() ->
             .serve_connection(TokioIo::new(stream), svc)
             .await;
     });
-    let base_url: Url = format!("http://{listen_addr}/xh").parse()?;
+    let base_url: Url = format!("http://{listen_addr}/xh?mode=packet-up").parse()?;
     let cache = DnsCache::new(Duration::from_secs(30));
     let super::ConnectedXhttp { mut stream, .. } = super::connect_xhttp(
         &cache,
@@ -630,7 +630,7 @@ async fn packet_up_h2_resends_a_post_the_server_refused_as_busy() -> Result<()> 
             .serve_connection(TokioIo::new(stream), svc)
             .await;
     });
-    let base_url: Url = format!("http://{listen_addr}/xh").parse()?;
+    let base_url: Url = format!("http://{listen_addr}/xh?mode=packet-up").parse()?;
     let cache = DnsCache::new(Duration::from_secs(30));
     let super::ConnectedXhttp { mut stream, .. } = super::connect_xhttp(
         &cache,
@@ -663,11 +663,34 @@ async fn packet_up_h2_resends_a_post_the_server_refused_as_busy() -> Result<()> 
     );
     assert_eq!(refusals.load(std::sync::atomic::Ordering::SeqCst), 3, "two 503s, then accepted");
     // The session survived the 503s: the uplink still carries.
-    stream.send(Message::Binary(Bytes::from_static(b"three"))).await?;
+    stream.send(Message::Binary(Bytes::copy_from_slice(b"three"))).await?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     while accepted.lock().len() < 4 {
         assert!(tokio::time::Instant::now() < deadline, "the session died after the 503s");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     Ok(())
+}
+
+#[tokio::test]
+async fn bare_xhttp_url_defaults_to_stream_one_on_h2_and_h3_and_packet_up_on_h1() {
+    let bare = Url::parse("https://example.com/xh").unwrap();
+    assert_eq!(
+        super::resolve_effective_submode(&bare, TransportMode::XhttpH3).await,
+        super::XhttpSubmode::StreamOne
+    );
+    assert_eq!(
+        super::resolve_effective_submode(&bare, TransportMode::XhttpH2).await,
+        super::XhttpSubmode::StreamOne
+    );
+    assert_eq!(
+        super::resolve_effective_submode(&bare, TransportMode::XhttpH1).await,
+        super::XhttpSubmode::PacketUp
+    );
+
+    let explicit_pkt = Url::parse("https://example.com/xh?mode=packet-up").unwrap();
+    assert_eq!(
+        super::resolve_effective_submode(&explicit_pkt, TransportMode::XhttpH3).await,
+        super::XhttpSubmode::PacketUp
+    );
 }
