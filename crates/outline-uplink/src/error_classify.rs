@@ -3,8 +3,9 @@ use std::io::ErrorKind;
 
 use anyhow::Error;
 use outline_transport::{
-    DownstreamThrottle, OversizedUdpDatagram, TransportOperation, TryAgain, WsClosed, contains_any,
-    find_io_error_kind, find_typed, is_transport_level_disconnect, lower_error,
+    DownstreamThrottle, OversizedUdpDatagram, OwfConfigRejected, TargetConnectRejected,
+    TransportOperation, TryAgain, WsClosed, contains_any, find_io_error_kind, find_typed,
+    is_transport_level_disconnect, lower_error,
 };
 use outline_wire::ss2022::Ss2022Error;
 use shadowsocks_crypto::CryptoError;
@@ -59,7 +60,10 @@ pub(crate) fn is_expected_standby_probe_failure(error: &Error) -> bool {
 /// fallback, the vendored sockudo-ws HTTP/3 wording "invalid close code: 1013"
 /// (that stack rejects 1013 as unknown instead of surfacing a typed close).
 pub(crate) fn is_try_again_close(error: &Error) -> bool {
-    if find_typed::<TryAgain>(error).is_some() {
+    if find_typed::<TryAgain>(error).is_some()
+        || find_typed::<TargetConnectRejected>(error).is_some()
+        || find_typed::<OwfConfigRejected>(error).is_some()
+    {
         return true;
     }
     let lower = lower_error(error);
@@ -73,6 +77,12 @@ pub(crate) fn classify_runtime_failure_cause(error: &Error) -> &'static str {
     // Typed: server-initiated downstream-throttle signal.
     if find_typed::<DownstreamThrottle>(error).is_some() {
         return "throttle";
+    }
+    if find_typed::<TargetConnectRejected>(error).is_some() {
+        return "connect";
+    }
+    if find_typed::<OwfConfigRejected>(error).is_some() {
+        return "config";
     }
     // Typed: WebSocket close frame.
     if find_typed::<WsClosed>(error).is_some() {
@@ -150,6 +160,12 @@ pub(crate) fn classify_runtime_failure_signature(error: &Error) -> &'static str 
     // Typed: server-initiated downstream-throttle signal.
     if find_typed::<DownstreamThrottle>(error).is_some() {
         return "downstream_throttle";
+    }
+    if find_typed::<TargetConnectRejected>(error).is_some() {
+        return "target_connect_rejected";
+    }
+    if find_typed::<OwfConfigRejected>(error).is_some() {
+        return "owf_config_rejected";
     }
     // Typed: WebSocket closed cleanly.
     if find_typed::<WsClosed>(error).is_some() {

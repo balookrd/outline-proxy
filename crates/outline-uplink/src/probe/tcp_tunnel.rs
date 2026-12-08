@@ -34,10 +34,10 @@ pub(super) async fn run_tcp_tunnel_probe(
         TargetAddr::Domain(probe.host.clone(), probe.port)
     };
 
-    // VLESS encodes the target in the request header — sending the SOCKS5
-    // wire form as the first application chunk would leak as garbage into
-    // the upstream stream. SS-AEAD requires it.
-    let needs_socks5_target = uplink.transport != UplinkTransport::Vless;
+    // VLESS and OWF encode the target in their request header/frame — sending
+    // the SOCKS5 wire form as the first application chunk would leak as garbage
+    // into the upstream stream. SS-AEAD requires it.
+    let needs_socks5_target = uplink.transport == UplinkTransport::Ss;
     let target_wire = target.to_wire_bytes()?;
     let (mut writer, mut reader, downgraded_from) = connect_probe_tcp(
         cache,

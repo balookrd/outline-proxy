@@ -20,6 +20,10 @@ pub(super) struct PrimaryWireInput<'a> {
     pub(super) ss_ws_url: Option<Url>,
     pub(super) ss_xhttp_url: Option<Url>,
     pub(super) ss_mode: Option<TransportMode>,
+    pub(super) owf_url: Option<Url>,
+    pub(super) owf_mode: Option<TransportMode>,
+    pub(super) owf_secret: Option<String>,
+    pub(super) owf_cookie_name: Option<String>,
     pub(super) vless_id: Option<String>,
     /// SS cipher / password as configured explicitly (CLI / TOML). An
     /// `ss://` share link populates these from its userinfo instead — the
@@ -44,6 +48,10 @@ pub(super) struct PrimaryWireShape {
     pub(super) ss_ws_url: Option<Url>,
     pub(super) ss_xhttp_url: Option<Url>,
     pub(super) ss_mode: Option<TransportMode>,
+    pub(super) owf_url: Option<Url>,
+    pub(super) owf_mode: TransportMode,
+    pub(super) owf_secret: Option<String>,
+    pub(super) owf_cookie_name: String,
     pub(super) vless_id: Option<String>,
     /// SS credentials, resolved from either the explicit fields or an
     /// `ss://` share link. Consumed by `resolve_primary_credentials`.
@@ -209,6 +217,10 @@ pub(super) fn resolve_primary_wire_shape(input: PrimaryWireInput<'_>) -> Result<
         mut ss_ws_url,
         mut ss_xhttp_url,
         mut ss_mode,
+        owf_url,
+        owf_mode,
+        owf_secret,
+        owf_cookie_name,
         mut vless_id,
         mut cipher,
         mut password,
@@ -303,6 +315,17 @@ pub(super) fn resolve_primary_wire_shape(input: PrimaryWireInput<'_>) -> Result<
     } else if ss_mode.is_some() || ss_xhttp_url.is_some() || ss_ws_url.is_some() {
         bail!(
             "uplink {name}: `ss_xhttp_url` / `ss_ws_url` / `ss_mode` are combined-path SS fields — valid only for transport=ss, and `ss_mode` requires one of the ss URLs"
+        );
+    }
+
+    if transport != UplinkTransport::Owf
+        && (owf_url.is_some()
+            || owf_mode.is_some()
+            || owf_secret.is_some()
+            || owf_cookie_name.is_some())
+    {
+        bail!(
+            "uplink {name}: `owf_url`/`owf_mode`/`owf_secret`/`owf_cookie_name` are only valid for transport=owf"
         );
     }
 
@@ -453,7 +476,58 @@ pub(super) fn resolve_primary_wire_shape(input: PrimaryWireInput<'_>) -> Result<
                 mode,
             )
         },
+        UplinkTransport::Owf => {
+            if tcp_ws_url.is_some()
+                || tcp_xhttp_url.is_some()
+                || tcp_mode.is_some()
+                || udp_ws_url.is_some()
+                || udp_xhttp_url.is_some()
+                || udp_mode.is_some()
+                || vless_ws_url.is_some()
+                || vless_xhttp_url.is_some()
+                || vless_mode.is_some()
+            {
+                bail!(
+                    "uplink {name}: `tcp_*`/`udp_*`/`vless_*` fields are not valid for transport=owf; use `owf_url`/`owf_mode`/`owf_secret`"
+                );
+            }
+            if owf_url.is_none() {
+                bail!("uplink {name}: transport=owf requires `owf_url`");
+            }
+            let mode = owf_mode.unwrap_or(TransportMode::XhttpH3);
+            if !matches!(mode, TransportMode::XhttpH3 | TransportMode::XhttpH2) {
+                bail!(
+                    "uplink {name}: transport=owf only supports owf_mode `xhttp_h3` or `xhttp_h2` in Phase 1a, got {mode}"
+                );
+            }
+            #[cfg(not(feature = "h3"))]
+            if mode == TransportMode::XhttpH3 {
+                bail!(
+                    "uplink {name}: owf_mode={mode} requires the `h3` feature; \
+                     rebuild with `--features h3` (the default profile already enables it) \
+                     or pick `xhttp_h2`"
+                );
+            }
+            (
+                None,
+                None,
+                TransportMode::default(),
+                None,
+                None,
+                TransportMode::default(),
+                None,
+                None,
+                TransportMode::default(),
+            )
+        },
     };
+
+    let owf_mode = owf_mode.unwrap_or(TransportMode::XhttpH3);
+    let owf_cookie_name =
+        owf_cookie_name.unwrap_or_else(|| outline_wire::owf::DEFAULT_COOKIE_NAME.to_owned());
+    if transport == UplinkTransport::Owf && owf_cookie_name.trim().is_empty() {
+        bail!("uplink {name}: `owf_cookie_name` must not be empty");
+    }
 
     Ok(PrimaryWireShape {
         transport,
@@ -469,6 +543,10 @@ pub(super) fn resolve_primary_wire_shape(input: PrimaryWireInput<'_>) -> Result<
         ss_ws_url,
         ss_xhttp_url,
         ss_mode,
+        owf_url,
+        owf_mode,
+        owf_secret,
+        owf_cookie_name,
         vless_id,
         cipher,
         password,

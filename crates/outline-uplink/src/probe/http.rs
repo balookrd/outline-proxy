@@ -63,12 +63,11 @@ pub(super) async fn run_http_probe(
         path
     };
 
-    // VLESS encodes the target host:port in its request header, so the SOCKS5
-    // atyp-prefixed wire form must NOT be sent as the first chunk — that would
-    // leak as garbage bytes into the upstream HTTP stream and the origin server
-    // would reply 400. Shadowsocks-AEAD has no header of its own and expects
-    // the SOCKS5 wire form as the first decrypted bytes, so it still gets it.
-    let needs_socks5_target = uplink.transport != UplinkTransport::Vless;
+    // VLESS and OWF encode the target host:port in their own request header/frame,
+    // so the SOCKS5 atyp-prefixed wire form must NOT be sent as the first chunk.
+    // Shadowsocks-AEAD has no header of its own and expects the SOCKS5 wire form
+    // as the first decrypted bytes.
+    let needs_socks5_target = uplink.transport == UplinkTransport::Ss;
     let target_wire = target.to_wire_bytes()?;
 
     // Try to reuse a warm pipe from a previous probe cycle. VLESS and SS-
@@ -132,7 +131,8 @@ pub(super) async fn run_http_probe(
         && status_ok
         && !server_will_close
         && downgraded_from.is_none()
-        && warm_slot.is_some();
+        && warm_slot.is_some()
+        && matches!(uplink.transport, UplinkTransport::Vless | UplinkTransport::Ss);
     if keep_warm {
         if let Some(slot) = warm_slot {
             let warm = match uplink.transport {
@@ -142,6 +142,7 @@ pub(super) async fn run_http_probe(
                 UplinkTransport::Ss => {
                     WarmTcpProbe::Ws { writer, reader, mode: effective_tcp_mode }
                 },
+                UplinkTransport::Owf => unreachable!("gated by keep_warm"),
             };
             warm_tcp::put_back(slot, warm);
         }

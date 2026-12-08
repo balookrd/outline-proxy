@@ -18,7 +18,9 @@ use tracing::debug;
 use outline_transport::{
     DnsCache, TcpReader, TcpShadowsocksReader, TcpShadowsocksWriter, TcpWriter,
     TransportDialOptions, TransportOperation, UpstreamTransportGuard, connect_transport,
+    owf::{OwfDialOptions, connect_owf_tcp, global_cookie_cache},
 };
+use outline_wire::owf::OwfAuthKey;
 
 use crate::config::{SsPathKind, TargetAddr, TransportMode, UplinkConfig, UplinkTransport};
 
@@ -73,12 +75,12 @@ async fn connect_probe_tcp_inner(
     effective_tcp_mode: TransportMode,
     dial_limit: Arc<Semaphore>,
 ) -> Result<(TcpWriter, TcpReader, Option<TransportMode>)> {
-    let master_key = uplink.cipher.derive_master_key(&uplink.password)?;
     let lifetime = UpstreamTransportGuard::new(source, "tcp");
     let _permit = dial_limit.acquire_owned().await.expect("probe dial semaphore closed");
 
     match uplink.transport {
         UplinkTransport::Ss => {
+            let master_key = uplink.cipher.derive_master_key(&uplink.password)?;
             let ws_stream = crate::dial::dial_in_uplink_scope(
                 uplink,
                 connect_transport(
@@ -169,6 +171,38 @@ async fn connect_probe_tcp_inner(
                 ws_stream, uuid, target, lifetime, diag, None,
             )?;
             Ok((TcpWriter::Vless(writer), TcpReader::Vless(reader), downgraded_from))
+        },
+        UplinkTransport::Owf => {
+            let _lifetime = lifetime;
+            let owf_url = uplink
+                .owf_url
+                .as_ref()
+                .ok_or_else(|| anyhow!("uplink {} missing owf_url", uplink.name))?;
+            let secret = uplink
+                .owf_secret
+                .as_ref()
+                .ok_or_else(|| anyhow!("uplink {} missing owf_secret", uplink.name))?;
+            let auth_key = OwfAuthKey::derive(secret);
+            let (writer, reader) = crate::dial::dial_in_uplink_scope(
+                uplink,
+                connect_owf_tcp(OwfDialOptions {
+                    cache,
+                    url: owf_url,
+                    mode: effective_tcp_mode,
+                    network: uplink.dial_network(),
+                    target: target.clone(),
+                    auth_key: &auth_key,
+                    cookie_name: &uplink.owf_cookie_name,
+                    cookie_cache: Some(global_cookie_cache()),
+                    resume_capable: false,
+                    home_affinity: None,
+                }),
+            )
+            .await
+            .with_context(|| TransportOperation::Connect {
+                target: format!("{probe_label} owf transport for uplink {}", uplink.name),
+            })?;
+            Ok((TcpWriter::Owf(writer), TcpReader::Owf(reader), None))
         },
     }
 }

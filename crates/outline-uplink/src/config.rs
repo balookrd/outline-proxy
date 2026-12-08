@@ -8,6 +8,7 @@ use serde::Deserialize;
 use url::Url;
 
 pub use outline_transport::{ServerAddr, SsPathKind, TransportMode, VlessUdpMuxLimits};
+pub use outline_wire::owf::OwfSecret;
 pub use shadowsocks_crypto::CipherKind;
 pub use socks5_proto::TargetAddr;
 
@@ -32,6 +33,8 @@ pub enum UplinkTransport {
     /// VLESS over WebSocket (iteration 1: TCP + UDP, no Mux, no flow/xtls,
     /// TLS supplied by the WS URL scheme `wss://` going through rustls).
     Vless,
+    /// OWF (Obfuscated Wire Framing) over HTTP/3 or HTTP/2.
+    Owf,
 }
 
 impl std::str::FromStr for UplinkTransport {
@@ -42,6 +45,7 @@ impl std::str::FromStr for UplinkTransport {
             // `ws` / `websocket` are deprecated aliases for `ss`.
             "ss" | "shadowsocks" | "ws" | "websocket" => Ok(Self::Ss),
             "vless" => Ok(Self::Vless),
+            "owf" => Ok(Self::Owf),
             _ => anyhow::bail!("unsupported uplink transport: {s}"),
         }
     }
@@ -52,6 +56,7 @@ impl std::fmt::Display for UplinkTransport {
         f.write_str(match self {
             Self::Ss => "ss",
             Self::Vless => "vless",
+            Self::Owf => "owf",
         })
     }
 }
@@ -115,6 +120,10 @@ pub struct FallbackTransport {
     pub ss_xhttp_url: Option<Url>,
     pub ss_mode: Option<TransportMode>,
     pub vless_id: Option<[u8; 16]>,
+    pub owf_secret: Option<OwfSecret>,
+    pub owf_url: Option<Url>,
+    pub owf_mode: TransportMode,
+    pub owf_cookie_name: String,
     pub cipher: CipherKind,
     pub password: String,
     pub fwmark: Option<u32>,
@@ -139,6 +148,7 @@ impl FallbackTransport {
     pub fn tcp_dial_url(&self) -> Option<&Url> {
         match self.transport {
             UplinkTransport::Vless => self.vless_dial_url(),
+            UplinkTransport::Owf => self.owf_url.as_ref(),
             UplinkTransport::Ss if self.is_combined_ss() => self.combined_ss_url(),
             UplinkTransport::Ss if self.tcp_mode.is_xhttp() => self.tcp_xhttp_url.as_ref(),
             UplinkTransport::Ss => self.tcp_ws_url.as_ref(),
@@ -148,6 +158,8 @@ impl FallbackTransport {
     pub fn udp_dial_url(&self) -> Option<&Url> {
         match self.transport {
             UplinkTransport::Vless => self.vless_dial_url(),
+            // Phase 1a: OWF is TCP-only; UDP is scheduled for Phase 2.
+            UplinkTransport::Owf => None,
             UplinkTransport::Ss if self.is_combined_ss() => self.combined_ss_url(),
             UplinkTransport::Ss if self.udp_mode.is_xhttp() => self.udp_xhttp_url.as_ref(),
             UplinkTransport::Ss => self.udp_ws_url.as_ref(),
@@ -190,6 +202,7 @@ impl FallbackTransport {
     pub fn tcp_dial_mode(&self) -> TransportMode {
         match self.transport {
             UplinkTransport::Vless => self.vless_mode,
+            UplinkTransport::Owf => self.owf_mode,
             UplinkTransport::Ss if self.is_combined_ss() => self.ss_mode.unwrap_or(self.tcp_mode),
             _ => self.tcp_mode,
         }
@@ -198,6 +211,7 @@ impl FallbackTransport {
     pub fn udp_dial_mode(&self) -> TransportMode {
         match self.transport {
             UplinkTransport::Vless => self.vless_mode,
+            UplinkTransport::Owf => self.owf_mode,
             UplinkTransport::Ss if self.is_combined_ss() => self.ss_mode.unwrap_or(self.udp_mode),
             _ => self.udp_mode,
         }
@@ -248,6 +262,14 @@ pub struct UplinkConfig {
     pub ss_ws_url: Option<Url>,
     pub ss_xhttp_url: Option<Url>,
     pub ss_mode: Option<TransportMode>,
+    /// Present when `transport = "owf"`. 32-byte OWF shared secret.
+    pub owf_secret: Option<OwfSecret>,
+    /// Present when `transport = "owf"`. Endpoint URL (e.g. `https://host/api/v1/sync`).
+    pub owf_url: Option<Url>,
+    /// `transport = "owf"` only. Phase 1a supports `XhttpH3` (default) and `XhttpH2`.
+    pub owf_mode: TransportMode,
+    /// `transport = "owf"` only. Cookie name carrying the OWF session token (default `"sid"`).
+    pub owf_cookie_name: String,
     pub cipher: CipherKind,
     pub password: String,
     pub weight: f64,
@@ -350,6 +372,7 @@ impl UplinkConfig {
     pub fn tcp_dial_url(&self) -> Option<&Url> {
         match self.transport {
             UplinkTransport::Vless => self.vless_dial_url(),
+            UplinkTransport::Owf => self.owf_url.as_ref(),
             UplinkTransport::Ss if self.is_combined_ss() => self.combined_ss_url(),
             UplinkTransport::Ss if self.tcp_mode.is_xhttp() => self.tcp_xhttp_url.as_ref(),
             UplinkTransport::Ss => self.tcp_ws_url.as_ref(),
@@ -362,6 +385,8 @@ impl UplinkConfig {
     pub fn udp_dial_url(&self) -> Option<&Url> {
         match self.transport {
             UplinkTransport::Vless => self.vless_dial_url(),
+            // Phase 1a: OWF is TCP-only; UDP is scheduled for Phase 2.
+            UplinkTransport::Owf => None,
             UplinkTransport::Ss if self.is_combined_ss() => self.combined_ss_url(),
             UplinkTransport::Ss if self.udp_mode.is_xhttp() => self.udp_xhttp_url.as_ref(),
             UplinkTransport::Ss => self.udp_ws_url.as_ref(),
@@ -409,6 +434,7 @@ impl UplinkConfig {
     pub fn tcp_dial_mode(&self) -> TransportMode {
         match self.transport {
             UplinkTransport::Vless => self.vless_mode,
+            UplinkTransport::Owf => self.owf_mode,
             UplinkTransport::Ss if self.is_combined_ss() => self.ss_mode.unwrap_or(self.tcp_mode),
             _ => self.tcp_mode,
         }
@@ -419,6 +445,7 @@ impl UplinkConfig {
     pub fn udp_dial_mode(&self) -> TransportMode {
         match self.transport {
             UplinkTransport::Vless => self.vless_mode,
+            UplinkTransport::Owf => self.owf_mode,
             UplinkTransport::Ss if self.is_combined_ss() => self.ss_mode.unwrap_or(self.udp_mode),
             _ => self.udp_mode,
         }
@@ -459,6 +486,10 @@ impl UplinkConfig {
             ss_ws_url: fb.ss_ws_url.clone(),
             ss_xhttp_url: fb.ss_xhttp_url.clone(),
             ss_mode: fb.ss_mode,
+            owf_secret: fb.owf_secret.clone(),
+            owf_url: fb.owf_url.clone(),
+            owf_mode: fb.owf_mode,
+            owf_cookie_name: fb.owf_cookie_name.clone(),
             cipher: fb.cipher,
             password: fb.password.clone(),
             weight: self.weight,

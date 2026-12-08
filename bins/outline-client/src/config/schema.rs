@@ -35,6 +35,10 @@ pub(crate) struct ConfigFile {
     pub(super) ss_ws_url: Option<Url>,
     pub(super) ss_xhttp_url: Option<Url>,
     pub(super) ss_mode: Option<TransportMode>,
+    pub(super) owf_url: Option<Url>,
+    pub(super) owf_mode: Option<TransportMode>,
+    pub(super) owf_secret: Option<String>,
+    pub(super) owf_cookie_name: Option<String>,
     /// Share-link URI. A `vless://UUID@HOST:PORT?...#NAME` link expands into
     /// the matching `vless_id` / dial URL / `vless_mode` (`transport = "vless"`);
     /// an `ss://BASE64(method:password)@HOST:PORT?...#NAME` link expands into
@@ -216,6 +220,10 @@ pub(crate) struct OutlineSection {
     pub(super) ss_ws_url: Option<Url>,
     pub(super) ss_xhttp_url: Option<Url>,
     pub(super) ss_mode: Option<TransportMode>,
+    pub(super) owf_url: Option<Url>,
+    pub(super) owf_mode: Option<TransportMode>,
+    pub(super) owf_secret: Option<String>,
+    pub(super) owf_cookie_name: Option<String>,
     /// Share-link URI (`vless://…` or `ss://…`). Same semantics as
     /// `ConfigFile::link`; provided here so the inline-uplink shape can carry
     /// a one-line VLESS or SS config.
@@ -449,6 +457,10 @@ pub(crate) struct UplinkSection {
     pub(crate) ss_ws_url: Option<Url>,
     pub(crate) ss_xhttp_url: Option<Url>,
     pub(crate) ss_mode: Option<TransportMode>,
+    pub(crate) owf_url: Option<Url>,
+    pub(crate) owf_mode: Option<TransportMode>,
+    pub(crate) owf_secret: Option<String>,
+    pub(crate) owf_cookie_name: Option<String>,
     /// Share-link URI. A `vless://UUID@HOST:PORT?...#NAME` link expands into
     /// the matching `vless_id` / dial URL / `vless_mode` (`transport = "vless"`);
     /// an `ss://BASE64(method:password)@HOST:PORT?...#NAME` link expands into
@@ -589,6 +601,10 @@ pub(crate) struct FallbackSection {
     pub(crate) ss_ws_url: Option<Url>,
     pub(crate) ss_xhttp_url: Option<Url>,
     pub(crate) ss_mode: Option<TransportMode>,
+    pub(crate) owf_url: Option<Url>,
+    pub(crate) owf_mode: Option<TransportMode>,
+    pub(crate) owf_secret: Option<String>,
+    pub(crate) owf_cookie_name: Option<String>,
     /// Share-link URI for this wire. A `vless://UUID@HOST:PORT?...` link
     /// expands into `vless_id` / `vless_*_url` / `vless_mode`; an
     /// `ss://BASE64(method:password)@HOST:PORT?...` link expands into the

@@ -631,6 +631,7 @@ impl TunTcpEngine {
                     TcpWriter::Ws(w) => UpstreamWriter::TunneledWs(w),
                     TcpWriter::Socket(w) => UpstreamWriter::TunneledSocket(w),
                     TcpWriter::Vless(w) => UpstreamWriter::TunneledVless(w),
+                    TcpWriter::Owf(w) => UpstreamWriter::TunneledOwf(w),
                 })));
             let (group_name, uplink_name, notify) = {
                 let mut state = flow.lock().await;

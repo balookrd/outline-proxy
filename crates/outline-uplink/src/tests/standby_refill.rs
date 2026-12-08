@@ -69,6 +69,10 @@ fn combined_ss_ws_uplink(ss_ws_url: Url) -> UplinkConfig {
         udp_ws_url: None,
         ss_ws_url: Some(ss_ws_url),
         ss_mode: Some(TransportMode::WsH1),
+        owf_secret: None,
+        owf_url: None,
+        owf_mode: TransportMode::XhttpH3,
+        owf_cookie_name: String::new(),
         ..make_uplink("combined", "ws://unused.example/base")
     }
 }

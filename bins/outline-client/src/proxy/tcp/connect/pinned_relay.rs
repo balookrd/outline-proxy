@@ -40,6 +40,21 @@ async fn await_readable_or_keepalive(
     keepalive_interval: Option<Duration>,
     writer: &mut TcpWriter,
 ) -> Result<UplinkIo> {
+    if writer.has_pending_open() {
+        tokio::select! {
+            ready = client_read.readable() => {
+                ready.map_err(ClientIo::ReadFailed)?;
+                return Ok(UplinkIo::Readable);
+            }
+            _ = tokio::time::sleep(Duration::from_millis(50)) => {
+                writer
+                    .flush_pending_open()
+                    .await
+                    .context("OWF pending OPEN flush failed")?;
+                return Ok(UplinkIo::KeepaliveSent);
+            }
+        }
+    }
     if let Some(interval) = keepalive_interval {
         tokio::select! {
             ready = client_read.readable() => {

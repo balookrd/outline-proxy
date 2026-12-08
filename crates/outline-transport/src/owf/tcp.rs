@@ -295,6 +295,11 @@ impl OwfTcpWriter {
         }
     }
 
+    /// No-op keepalive for OWF (carrier keepalive is handled by H2/QUIC).
+    pub async fn send_keepalive(&mut self) -> Result<()> {
+        Ok(())
+    }
+
     /// Sends `OwfFrame::Fin` and cleanly finishes the uplink stream.
     pub async fn finish(&mut self) -> Result<()> {
         if self.finished {
@@ -343,6 +348,11 @@ pub struct OwfTcpReader {
 }
 
 impl OwfTcpReader {
+    /// Returns `true` if the stream observed a clean `FIN`/EOF.
+    pub fn closed_cleanly(&self) -> bool {
+        self.eof
+    }
+
     fn new_h2(
         body: hyper::body::Incoming,
         read_buf: BytesMut,
@@ -597,7 +607,7 @@ async fn connect_owf_h3_or_fallback(
     options: OwfDialOptions<'_>,
     cookie_name: &str,
 ) -> Result<(OwfTcpWriter, OwfTcpReader)> {
-    match connect_owf_h3(&options, cookie_name).await {
+    match Box::pin(connect_owf_h3(&options, cookie_name)).await {
         Ok(pair) => {
             xhttp_mode_cache::record_success(options.url, TransportMode::XhttpH3).await;
             Ok(pair)
@@ -613,7 +623,7 @@ async fn connect_owf_h3_or_fallback(
                 "OWF h3 dial failed, falling back to h2"
             );
             xhttp_mode_cache::record_failure(options.url, TransportMode::XhttpH3).await;
-            connect_owf_h2(options, cookie_name).await
+            Box::pin(connect_owf_h2(options, cookie_name)).await
         },
     }
 }

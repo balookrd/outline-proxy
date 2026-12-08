@@ -43,10 +43,21 @@ async fn acquire_udp_with_fallbacks(
             // a failure, it never ran a dial. The primary is always allowed
             // to attempt (its UDP shape is governed by the primary
             // supports_udp filter at the candidate level).
-            if wire != 0 {
+            if wire == 0 {
+                if candidate.uplink.transport == UplinkTransport::Owf {
+                    anyhow::bail!(
+                        "OWF UDP transport is not implemented yet (scheduled for Phase 2)"
+                    );
+                }
+            } else {
                 let spec = WireSpec::of(&candidate.uplink, wire).ok_or_else(|| {
                     anyhow!("uplink {} has no wire {wire}", candidate.uplink.name)
                 })?;
+                if spec.transport == UplinkTransport::Owf {
+                    anyhow::bail!(
+                        "OWF UDP transport is not implemented yet (scheduled for Phase 2)"
+                    );
+                }
                 if !spec.supports_udp() {
                     debug!(
                         uplink = %candidate.uplink.name,

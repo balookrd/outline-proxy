@@ -451,6 +451,9 @@ async fn run_dns_probe_once(
             }
             result.map(|ok| (ok, downgraded_from))
         },
+        UplinkTransport::Owf => {
+            anyhow::bail!("OWF UDP probe is not implemented yet (scheduled for Phase 2)")
+        },
     }
 }
 

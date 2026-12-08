@@ -142,7 +142,7 @@ fn wire_tcp_mode(
     use crate::config::UplinkTransport;
     match transport {
         UplinkTransport::Vless => Some(vless_mode.to_string()),
-        UplinkTransport::Ss => Some(ws_mode.to_string()),
+        UplinkTransport::Ss | UplinkTransport::Owf => Some(ws_mode.to_string()),
     }
 }
 
@@ -363,7 +363,7 @@ impl UplinkManager {
                 group: self.inner.group_name.clone(),
                 transport: uplink.transport.to_string(),
                 tcp_mode: match uplink.transport {
-                    UplinkTransport::Ss => {
+                    UplinkTransport::Ss | UplinkTransport::Owf => {
                         uplink.tcp_dial_url().map(|_| uplink.tcp_dial_mode().to_string())
                     },
                     UplinkTransport::Vless => {
@@ -377,6 +377,7 @@ impl UplinkManager {
                     UplinkTransport::Vless => {
                         uplink.udp_dial_url().map(|_| uplink.vless_mode.to_string())
                     },
+                    UplinkTransport::Owf => None,
                 },
                 weight: uplink.weight,
                 tcp_healthy: status.tcp.healthy,

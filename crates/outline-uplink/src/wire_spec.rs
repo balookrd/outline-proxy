@@ -19,7 +19,8 @@
 use url::Url;
 
 use crate::config::{
-    CipherKind, FallbackTransport, SsPathKind, TransportMode, UplinkConfig, UplinkTransport,
+    CipherKind, FallbackTransport, OwfSecret, SsPathKind, TransportMode, UplinkConfig,
+    UplinkTransport,
 };
 
 /// Which plane a dial is for. `WireSpec` holds both planes' URLs and modes
@@ -43,6 +44,10 @@ pub struct WireSpec<'a> {
     pub cipher: CipherKind,
     pub password: &'a str,
     pub vless_id: Option<[u8; 16]>,
+    pub owf_secret: Option<&'a OwfSecret>,
+    pub owf_url: Option<&'a Url>,
+    pub owf_mode: TransportMode,
+    pub owf_cookie_name: &'a str,
     pub fwmark: Option<u32>,
     pub dscp: Option<u8>,
     pub disable_udp_gso: bool,
@@ -78,6 +83,10 @@ impl<'a> WireSpec<'a> {
             cipher: uplink.cipher,
             password: &uplink.password,
             vless_id: uplink.vless_id,
+            owf_secret: uplink.owf_secret.as_ref(),
+            owf_url: uplink.owf_url.as_ref(),
+            owf_mode: uplink.owf_mode,
+            owf_cookie_name: &uplink.owf_cookie_name,
             fwmark: uplink.fwmark,
             dscp: uplink.dscp,
             disable_udp_gso: uplink.disable_udp_gso,
@@ -102,6 +111,10 @@ impl<'a> WireSpec<'a> {
             cipher: fallback.cipher,
             password: &fallback.password,
             vless_id: fallback.vless_id,
+            owf_secret: fallback.owf_secret.as_ref(),
+            owf_url: fallback.owf_url.as_ref(),
+            owf_mode: fallback.owf_mode,
+            owf_cookie_name: &fallback.owf_cookie_name,
             fwmark: fallback.fwmark,
             dscp: fallback.dscp,
             disable_udp_gso: fallback.disable_udp_gso,
