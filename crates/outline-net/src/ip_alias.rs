@@ -150,6 +150,14 @@ impl IpAliasTable {
     pub fn is_empty(&self) -> bool {
         self.v4.is_empty() && self.v6.is_empty()
     }
+
+    /// Whether `name` is one of the configured alias labels in this table.
+    pub fn contains_alias(&self, name: &str) -> bool {
+        self.v4
+            .iter()
+            .chain(self.v6.iter())
+            .any(|g| g.nets.iter().any(|(_, alias)| alias.as_ref() == name))
+    }
 }
 
 /// Bucket entries by prefix length: groups ordered longest-prefix-first (so

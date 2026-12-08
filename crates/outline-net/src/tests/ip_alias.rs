@@ -300,3 +300,15 @@ fn zero_prefix_is_a_catch_all_that_loses_to_longer_matches() {
         assert_eq!(t.resolve(addr).map(|a| a.to_string()), reference_resolve(specs, addr));
     }
 }
+
+#[test]
+fn contains_alias_matches_configured_v4_and_v6_aliases() {
+    let t = table(&[("cloud1", &["176.123.167.42/32"]), ("v6only", &["2001:db8::/32"])]);
+    assert!(t.contains_alias("cloud1"));
+    assert!(t.contains_alias("v6only"));
+    assert!(!t.contains_alias("cloud2"));
+    assert!(!t.contains_alias(""));
+
+    let empty = IpAliasTable::default();
+    assert!(!empty.contains_alias("cloud1"));
+}

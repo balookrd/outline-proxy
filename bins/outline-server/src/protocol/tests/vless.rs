@@ -72,3 +72,25 @@ fn with_effective_label_relabels_by_source_ip() {
     // Absent peer keeps the base label.
     assert_eq!(user.with_effective_label(None).label(), "base");
 }
+
+#[test]
+fn matches_label_accepts_base_and_configured_aliases() {
+    let cidrs = ["176.123.167.42/32".to_string()];
+    let table = outline_net::IpAliasTable::build([("cloud1", cidrs.as_slice())]).unwrap();
+    let user = VlessUser::new(
+        UUID.to_owned(),
+        std::sync::Arc::from("cloud"),
+        Some(42),
+        Some(std::sync::Arc::new(table)),
+    )
+    .unwrap();
+
+    assert!(user.matches_label("cloud"));
+    assert!(user.matches_label("cloud1"));
+    assert!(!user.matches_label("cloud2"));
+
+    let relabeled = user.clone().with_label(std::sync::Arc::from("cloud1"));
+    assert_eq!(relabeled.label(), "cloud1");
+    assert_eq!(relabeled.fwmark(), Some(42));
+    assert_eq!(relabeled.id_bytes(), user.id_bytes());
+}

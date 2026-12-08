@@ -111,6 +111,12 @@ impl UserKey {
             .unwrap_or_else(|| self.id_arc())
     }
 
+    /// Whether `name` matches either this user's base config id or one of its
+    /// configured `[users.aliases]` accounting labels.
+    pub fn matches_label(&self, name: &str) -> bool {
+        self.id.as_ref() == name || self.aliases.as_ref().is_some_and(|t| t.contains_alias(name))
+    }
+
     pub fn log_label(&self) -> Arc<str> {
         Arc::clone(&self.log_label)
     }

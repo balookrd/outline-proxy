@@ -2854,3 +2854,136 @@ async fn stale_home_affinity_setup_reopens_mesh_stream_on_attach_fresh() {
     let _ = target_task.await;
     let _ = home_accept.await;
 }
+
+/// Home-affinity fresh VLESS UDP relay when the edge attested a `[users.aliases]`
+/// effective label (e.g. `cloud1` for base user `cloud`): the home must resolve
+/// the user through its configured alias table instead of rejecting the stream
+/// with `reason="unknown_user"`.
+#[tokio::test]
+async fn home_affinity_vless_udp_accepts_aliased_user_label() {
+    use arc_swap::ArcSwap;
+    use outline_net::IpAliasTable;
+
+    let psk = b"home-affinity-vless-alias-psk";
+    let registry = ringless_registry();
+    let (home_cluster, services) = home_runtime(psk, 8, Arc::clone(&registry));
+
+    // Register a VLESS user `cloud` with alias `cloud1` on the home's route table.
+    let cidrs = ["176.123.167.42/32".to_string()];
+    let alias_table = IpAliasTable::build([("cloud1", cidrs.as_slice())]).unwrap();
+    let vless_user = crate::protocol::vless::VlessUser::new(
+        "550e8400-e29b-41d4-a716-446655440000".to_owned(),
+        Arc::from("cloud"),
+        None,
+        Some(Arc::new(alias_table)),
+    )
+    .unwrap();
+    let endpoints = [crate::config::EndpointConfig {
+        kind: crate::config::EndpointKind::WsVless,
+        path: "/pvless".to_owned(),
+        padded: false,
+    }];
+    let route_registry =
+        crate::server::endpoint_routes::build_route_registry(&endpoints, &[], &[vless_user]);
+    let _ = services.routes.set(Arc::new(ArcSwap::from_pointee(route_registry)));
+
+    let home_addr = home_cluster.endpoint.local_addr().unwrap();
+
+    // Real UDP echo target the Home connects out to on attach.
+    let target_sock = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let target_addr = target_sock.local_addr().unwrap();
+    let target_task = tokio::spawn(async move {
+        let mut buf = [0u8; 64];
+        if let Ok((n, peer)) = target_sock.recv_from(&mut buf).await {
+            let _ = target_sock.send_to(&buf[..n], peer).await;
+        }
+    });
+
+    // Home accept loop.
+    let home_ep = home_cluster.endpoint.clone();
+    let home_cluster_bg = Arc::clone(&home_cluster);
+    let home_services_bg = Arc::clone(&services);
+    let home_accept = tokio::spawn(async move {
+        if let Some(Ok(conn)) = home_ep.accept().await {
+            handle_mesh_connection(conn, home_cluster_bg, home_services_bg).await;
+        }
+    });
+
+    // Edge cluster pool pointing shard 1 -> home_addr.
+    let edge_metrics = test_metrics();
+    let edge_ep = MeshEndpoint::bind(loopback(), &MeshIdentity::derive(psk).unwrap()).unwrap();
+    let shard = outline_wire::cluster::ShardId::new(1).unwrap();
+    let mut peers = HashMap::new();
+    peers.insert(shard, home_addr);
+    let edge_cluster = Arc::new(ClusterCtx {
+        pool: Arc::new(MeshPeerPool::new(edge_ep.clone(), peers, 8)),
+        endpoint: edge_ep,
+        relay_budget: Duration::from_secs(5),
+        relay_permits: Arc::new(Semaphore::new(8)),
+        metrics: Arc::clone(&edge_metrics),
+    });
+
+    let advert = crate::server::transport::resume_headers::EdgeResumeAdvert {
+        session_id: SessionId::from_bytes([88u8; 16]),
+        resume_capable: true,
+        ack_prefix: false,
+        symmetric_replay: false,
+        down_acked: 0,
+        home_affinity: true,
+    };
+    let (pooled, shape) = crate::server::transport::mesh_relay::open_edge_relay(
+        &edge_cluster,
+        shard,
+        &advert,
+        MeshFraming::Udp,
+        MeshProtocol::Vless,
+        SocketAddr::from((Ipv4Addr::LOCALHOST, 50001)),
+    )
+    .await
+    .expect("phase 1 home-affinity OPEN must be acked");
+
+    let edge_upstream = crate::server::transport::mesh_relay::edge_upstream(
+        pooled,
+        shape,
+        &advert,
+        &edge_cluster,
+        &edge_metrics,
+        &registry,
+    );
+    let crate::server::transport::upstream_source::UpstreamSource::Mesh(setup) =
+        edge_upstream.source
+    else {
+        panic!("expected mesh upstream");
+    };
+
+    let kind = crate::server::cluster::mesh::FreshSessionKind::VlessUdp(TargetAddr::IpV4(
+        Ipv4Addr::LOCALHOST,
+        target_addr.port(),
+    ));
+    let mut halves = setup
+        .attach_fresh_datagrams("cloud1", &kind)
+        .await
+        .expect("aliased VLESS user must attach cleanly");
+    crate::server::cluster::mesh::write_datagram(&mut halves.send, b"ping-vless-alias")
+        .await
+        .unwrap();
+    let mut reply = Vec::new();
+    let n = tokio::time::timeout(
+        Duration::from_secs(3),
+        crate::server::cluster::mesh::read_datagram(&mut halves.recv, &mut reply),
+    )
+    .await
+    .expect("UDP echo reply must arrive in time")
+    .expect("UDP echo recv must succeed")
+    .expect("UDP echo stream must not close prematurely");
+    assert_eq!(&reply[..n], b"ping-vless-alias");
+    drop(halves);
+
+    let rendered = home_cluster.metrics.render_prometheus();
+    assert_eq!(rejected(&rendered, "unknown_user"), 0, "{rendered}");
+
+    home_cluster.endpoint.shutdown().await;
+    edge_cluster.endpoint.shutdown().await;
+    let _ = target_task.await;
+    let _ = home_accept.await;
+}

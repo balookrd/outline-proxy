@@ -65,3 +65,21 @@ fn effective_label_without_aliases_is_base_id() {
     let key = UserKey::new("base", "foobar", None, CipherKind::Aes256Gcm, None).unwrap();
     assert_eq!(&*key.effective_label(Some("192.0.2.7".parse().unwrap())), "base");
 }
+
+#[test]
+fn matches_label_accepts_base_and_configured_aliases() {
+    let cidrs = ["176.123.167.42/32".to_string()];
+    let table = outline_net::IpAliasTable::build([("cloud1", cidrs.as_slice())]).unwrap();
+    let key = UserKey::new(
+        "cloud",
+        "foobar",
+        Some(18),
+        CipherKind::Aes256Gcm,
+        Some(std::sync::Arc::new(table)),
+    )
+    .unwrap();
+
+    assert!(key.matches_label("cloud"));
+    assert!(key.matches_label("cloud1"));
+    assert!(!key.matches_label("cloud2"));
+}
