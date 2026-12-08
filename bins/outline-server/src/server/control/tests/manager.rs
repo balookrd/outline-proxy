@@ -432,3 +432,69 @@ fn user_view_exposes_irreversible_secret_fingerprints() {
     assert!(!pw_fp_a.contains("secret"));
     assert!(!vl_fp_a.contains("00000000"));
 }
+
+#[tokio::test]
+async fn create_accepts_owf_only_user_and_populates_owf_route() {
+    let mut config = sample_config("127.0.0.1:0".parse().unwrap());
+    config.endpoints.push(crate::config::EndpointConfig {
+        path: "/api/v1/sync".into(),
+        kind: crate::config::EndpointKind::Owf,
+        padded: true,
+        cookie_name: outline_wire::owf::DEFAULT_COOKIE_NAME.to_owned(),
+    });
+    let mgr = manager_for(config);
+    assert_eq!(mgr.routes.load().owf["/api/v1/sync"].users.len(), 0);
+
+    let view = mgr
+        .create(UserEntry {
+            id: "owf-alice".into(),
+            password: None,
+            fwmark: None,
+            method: None,
+            vless_id: None,
+            owf_secret: Some("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into()),
+            enabled: Some(true),
+            aliases: None,
+        })
+        .await
+        .expect("OWF-only user should be accepted");
+    assert_eq!(view.id, "owf-alice");
+    assert_eq!(mgr.routes.load().owf["/api/v1/sync"].users.len(), 1);
+    assert_eq!(mgr.routes.load().owf["/api/v1/sync"].users[0].id.as_ref(), "owf-alice");
+}
+
+#[tokio::test]
+async fn create_rejects_invalid_owf_secret_and_empty_credentials() {
+    let mgr = test_manager();
+    let err_empty = mgr
+        .create(UserEntry {
+            id: "nobody".into(),
+            password: None,
+            fwmark: None,
+            method: None,
+            vless_id: None,
+            owf_secret: None,
+            enabled: None,
+            aliases: None,
+        })
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err_empty.contains("owf_secret"), "got: {err_empty}");
+
+    let err_bad = mgr
+        .create(UserEntry {
+            id: "bad-owf".into(),
+            password: None,
+            fwmark: None,
+            method: None,
+            vless_id: None,
+            owf_secret: Some("not-valid-base64url".into()),
+            enabled: None,
+            aliases: None,
+        })
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err_bad.contains("invalid owf_secret"), "got: {err_bad}");
+}

@@ -28,6 +28,11 @@
 
 use bytes::Bytes;
 
+pub(in crate::server) type H3RequestStream<S = h3_quinn::BidiStream<Bytes>> =
+    h3::server::RequestStream<S, Bytes>;
+pub(in crate::server) type H3SendStream = h3_quinn::SendStream<Bytes>;
+pub(in crate::server) type H3RecvStream = h3_quinn::RecvStream;
+
 pub(in crate::server) use sockudo_ws::{
     Config as H3WebSocketConfig, Error as H3WsError,
     ExtendedConnectRequest as H3ExtendedConnectRequest, Http3 as H3Transport, Message as H3Message,

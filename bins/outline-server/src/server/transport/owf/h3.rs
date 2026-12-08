@@ -4,7 +4,6 @@ use std::{net::SocketAddr, sync::Arc};
 
 use anyhow::{Context, Result, anyhow};
 use axum::http::{self, Method, StatusCode, Version};
-use bytes::Bytes;
 
 use super::super::h3_fallback_handle;
 use super::OwfRoute;
@@ -13,11 +12,11 @@ use super::auth::{
     verify_request_cookie,
 };
 use super::relay_tcp::{OwfDownlinkSink, OwfUplinkSource, run_owf_session};
-use crate::server::h3::{H3ConnectionCtx, http::h3_http_response};
+use crate::server::h3::{H3ConnectionCtx, http::h3_http_response, vendored::H3RequestStream};
 
 async fn reject_to_h3_fallback(
     request: http::Request<()>,
-    mut stream: h3::server::RequestStream<h3_quinn::BidiStream<Bytes>, Bytes>,
+    mut stream: H3RequestStream,
     ctx: Arc<H3ConnectionCtx>,
     peer_addr: SocketAddr,
 ) -> Result<()> {
@@ -44,7 +43,7 @@ async fn reject_to_h3_fallback(
 
 pub(in crate::server) async fn owf_h3_handle(
     request: http::Request<()>,
-    mut stream: h3::server::RequestStream<h3_quinn::BidiStream<Bytes>, Bytes>,
+    mut stream: H3RequestStream,
     ctx: Arc<H3ConnectionCtx>,
     route: Arc<OwfRoute>,
     peer_addr: SocketAddr,

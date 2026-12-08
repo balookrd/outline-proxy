@@ -239,12 +239,16 @@ impl UserManager {
         if entry.id.is_empty() {
             bail!("id must not be empty");
         }
-        if entry.password.is_none() && entry.vless_id.is_none() {
-            bail!("user must have either password or vless_id");
+        if entry.password.is_none() && entry.vless_id.is_none() && entry.owf_secret.is_none() {
+            bail!("user must have at least one of password, vless_id, or owf_secret");
         }
         if let Some(vless_id) = &entry.vless_id {
             crate::protocol::vless::parse_uuid(vless_id)
                 .map_err(|_| anyhow!("invalid vless_id for user {}", entry.id))?;
+        }
+        if let Some(owf_secret) = &entry.owf_secret {
+            outline_wire::owf::OwfSecret::from_base64url(owf_secret)
+                .map_err(|_| anyhow!("invalid owf_secret for user {}", entry.id))?;
         }
         if self.is_clustered {
             if entry.id.len() > crate::server::MAX_USER_LEN {
