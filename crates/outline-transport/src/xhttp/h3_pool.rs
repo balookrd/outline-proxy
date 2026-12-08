@@ -266,14 +266,14 @@ async fn pick_slot(
 }
 
 /// What one session needs from the carrier it rides.
-pub(super) struct PooledCarrier {
-    pub(super) send_request: SendRequest<h3_quinn::OpenStreams, Bytes>,
-    pub(super) loss_probe: Option<crate::CarrierLossProbe>,
-    pub(super) carrier: Option<Arc<dyn crate::CarrierLossCounters>>,
+pub(crate) struct PooledCarrier {
+    pub(crate) send_request: SendRequest<h3_quinn::OpenStreams, Bytes>,
+    pub(crate) loss_probe: Option<crate::CarrierLossProbe>,
+    pub(crate) carrier: Option<Arc<dyn crate::CarrierLossCounters>>,
     /// The QUIC connection under the session: where its HTTP/3 datagrams go.
-    pub(super) connection: quinn::Connection,
+    pub(crate) connection: quinn::Connection,
     /// The connection's datagram demux; `None` when it cannot carry them.
-    pub(super) datagrams: Option<Arc<DatagramDemux>>,
+    pub(crate) datagrams: Option<Arc<DatagramDemux>>,
 }
 
 /// Hand a session onto `carrier`: a private `SendRequest` clone, a loss probe
@@ -300,33 +300,33 @@ fn session_on(carrier: Arc<SharedXhttpH3Connection>) -> PooledCarrier {
 /// A carrier [`acquire`] took from the pool rather than dialing: the session
 /// opening on it gets [`crate::dial_timeouts::reused_h3_open_budget`], and on
 /// failure goes to [`redial`].
-pub(super) struct ReusedCarrier {
+pub(crate) struct ReusedCarrier {
     key: XhttpH3Key,
     carrier: Arc<SharedXhttpH3Connection>,
 }
 
 impl ReusedCarrier {
-    pub(super) fn id(&self) -> u64 {
+    pub(crate) fn id(&self) -> u64 {
         self.carrier.id
     }
 
     /// The connection's smoothed round-trip estimate.
-    pub(super) fn rtt(&self) -> std::time::Duration {
+    pub(crate) fn rtt(&self) -> std::time::Duration {
         self.carrier.connection.rtt()
     }
 
     /// QUIC still holds the connection open. An error from a session open on
     /// such a carrier came from the server, and redialing would not change it.
-    pub(super) fn connection_alive(&self) -> bool {
+    pub(crate) fn connection_alive(&self) -> bool {
         self.carrier.connection.close_reason().is_none()
     }
 }
 
 /// What [`acquire`] hands a session: its carrier, and whether that carrier came
 /// from the pool.
-pub(super) struct Acquired {
-    pub(super) carrier: PooledCarrier,
-    pub(super) reused: Option<ReusedCarrier>,
+pub(crate) struct Acquired {
+    pub(crate) carrier: PooledCarrier,
+    pub(crate) reused: Option<ReusedCarrier>,
 }
 
 fn reused(key: XhttpH3Key, carrier: Arc<SharedXhttpH3Connection>) -> Acquired {
@@ -338,7 +338,7 @@ fn reused(key: XhttpH3Key, carrier: Arc<SharedXhttpH3Connection>) -> Acquired {
 
 /// Reuse a pooled carrier for this session, dialing a new one when no open
 /// carrier holds the chosen slot.
-pub(super) async fn acquire(
+pub(crate) async fn acquire(
     server_addr: SocketAddr,
     host: &str,
     port: u16,
@@ -376,7 +376,7 @@ pub(super) async fn acquire(
 /// there. Under the slot's dial lock a carrier another session has already
 /// redialed into the slot is taken as is: a burst that hit the same dead carrier
 /// opens one connection between them, not one each.
-pub(super) async fn redial(
+pub(crate) async fn redial(
     stale: ReusedCarrier,
     server_addr: SocketAddr,
     host: &str,

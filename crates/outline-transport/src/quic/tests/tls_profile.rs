@@ -1,4 +1,4 @@
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 
@@ -34,11 +34,7 @@ fn providers_offer_profile_suites_and_groups_in_order() {
 /// (`crate::tls::install_test_tls_root`), so all installs write the same root and
 /// concurrent tests cannot replace each other's.
 fn shared_identity() -> (CertificateDer<'static>, PrivateKeyDer<'static>) {
-    static IDENTITY: OnceLock<(CertificateDer<'static>, Vec<u8>)> = OnceLock::new();
-    let (cert, key) = IDENTITY.get_or_init(|| {
-        let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
-        (CertificateDer::from(cert.cert.der().to_vec()), cert.signing_key.serialize_der())
-    });
+    let (cert, key) = crate::tls::shared_test_localhost_identity();
     crate::tls::install_test_tls_root(cert.clone());
     (cert.clone(), PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.clone())))
 }

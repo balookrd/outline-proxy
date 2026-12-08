@@ -1,0 +1,1052 @@
+//! Client-side OWF TCP transport over HTTP/3 and HTTP/2 stream-one.
+
+use std::collections::VecDeque;
+use std::convert::Infallible;
+#[cfg(feature = "h3")]
+use std::net::SocketAddr;
+#[cfg(feature = "h3")]
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result, anyhow, bail};
+use bytes::{Buf, Bytes, BytesMut};
+use http::{HeaderMap, HeaderValue, Method, Request, StatusCode, Version};
+use http_body_util::{BodyExt, StreamBody};
+use hyper::body::Frame;
+use hyper::client::conn::http2;
+use outline_wire::early_shape::{EarlyShaper, ShapeDirection};
+#[cfg(feature = "h3")]
+use outline_wire::owf::MAX_FRAME_LEN;
+use outline_wire::owf::{
+    AcceptMarkerCheck, OwfAuthKey, OwfFrame, OwfFrameEncoder, OwfOpenMode, OwfOpenStatus,
+    OwfStreamDecoder, compute_accept_tag, encode_frame_into, verify_accept_marker_prefix,
+};
+use rand::RngExt;
+use socks5_proto::TargetAddr;
+use tokio::sync::{mpsc, watch};
+use tokio::time::{Instant, timeout, timeout_at};
+#[cfg(not(feature = "h3"))]
+use tracing::debug;
+use tracing::warn;
+use url::Url;
+
+use crate::carrier_padding::draw_in;
+use crate::carrier_queue::CARRIER_QUEUE_SLOTS;
+use crate::config::TransportMode;
+use crate::dial_plan::DialNetworkOptions;
+use crate::dial_timeouts::fresh_connect_timeout;
+use crate::dns::resolve_host_with_preference;
+use crate::dns_cache::DnsCache;
+#[cfg(feature = "h3")]
+use crate::find_typed;
+use crate::request_headers::{CarrierSlots, HttpVersion, RequestKind, browser_headers};
+use crate::resumption::SessionId;
+use crate::xhttp::RequestBody;
+use crate::xhttp::authority_for;
+use crate::xhttp::h2::h2_handshake;
+use crate::{OwfConfigRejected, TargetConnectRejected, TransportOperation, xhttp_mode_cache};
+
+use super::cookie_cache::{OwfCookieCache, global_cookie_cache};
+
+/// Maximum time to wait for `OPEN_OK` after sending `OPEN` (+ initial `DATA`).
+pub const OPEN_OK_TIMEOUT: Duration = Duration::from_secs(14);
+
+/// Maximum random per-write `PAD` frame body length (always enabled).
+const OWF_PAD_MAX: usize = 256;
+
+/// Dial parameters for [`connect_owf_tcp`].
+#[derive(Clone)]
+pub struct OwfDialOptions<'a> {
+    pub cache: &'a DnsCache,
+    pub url: &'a Url,
+    pub mode: TransportMode,
+    pub network: DialNetworkOptions,
+    pub target: TargetAddr,
+    pub auth_key: &'a OwfAuthKey,
+    pub cookie_name: &'a str,
+    pub cookie_cache: Option<&'a OwfCookieCache>,
+    pub resume_capable: bool,
+    pub home_affinity: Option<SessionId>,
+}
+
+enum WriterSink {
+    H2 {
+        frame_tx: mpsc::Sender<Frame<Bytes>>,
+    },
+    #[cfg(feature = "h3")]
+    H3 {
+        send_half: Box<
+            h3::client::RequestStream<
+                <h3_quinn::BidiStream<Bytes> as h3::quic::BidiStream<Bytes>>::SendStream,
+                Bytes,
+            >,
+        >,
+        _h3_guard: Arc<H3StreamLifetime>,
+    },
+}
+
+#[cfg(feature = "h3")]
+struct H3StreamLifetime {
+    _send_request: h3::client::SendRequest<h3_quinn::OpenStreams, Bytes>,
+    _carrier: Option<Arc<dyn crate::CarrierLossCounters>>,
+}
+
+enum ReaderSource {
+    H2 {
+        body: hyper::body::Incoming,
+        abort_tx: watch::Sender<bool>,
+    },
+    #[cfg(feature = "h3")]
+    H3 {
+        recv_half: h3::client::RequestStream<
+            <h3_quinn::BidiStream<Bytes> as h3::quic::BidiStream<Bytes>>::RecvStream,
+            Bytes,
+        >,
+        _h3_guard: Arc<H3StreamLifetime>,
+    },
+}
+
+/// Client-side OWF TCP uplink writer.
+///
+/// Unconditionally applies `0..=256` B random `PAD` frames and (on H2)
+/// [`EarlyShaper`] with `covers_allowed = true` and `H2_DATA_PAYLOAD_MAX`
+/// record packing.
+pub struct OwfTcpWriter {
+    sink: Option<WriterSink>,
+    pending_open: Option<OwfFrame>,
+    shaper: Option<EarlyShaper>,
+    is_h2: bool,
+    finished: bool,
+}
+
+impl OwfTcpWriter {
+    fn new_h2(
+        frame_tx: mpsc::Sender<Frame<Bytes>>,
+        target: TargetAddr,
+        resume_capable: bool,
+        home_affinity: Option<SessionId>,
+    ) -> Self {
+        let shaper =
+            EarlyShaper::new(ShapeDirection::ClientToServer, true, &mut draw_in(&mut rand::rng()));
+        Self {
+            sink: Some(WriterSink::H2 { frame_tx }),
+            pending_open: Some(OwfFrame::Open(OwfOpenMode::Fresh {
+                is_udp: false,
+                resume_capable,
+                dgram_capable: false,
+                target,
+                home_affinity,
+            })),
+            shaper: Some(shaper),
+            is_h2: true,
+            finished: false,
+        }
+    }
+
+    #[cfg(feature = "h3")]
+    fn new_h3(
+        send_half: h3::client::RequestStream<
+            <h3_quinn::BidiStream<Bytes> as h3::quic::BidiStream<Bytes>>::SendStream,
+            Bytes,
+        >,
+        h3_guard: Arc<H3StreamLifetime>,
+        target: TargetAddr,
+        resume_capable: bool,
+        home_affinity: Option<SessionId>,
+    ) -> Self {
+        Self {
+            sink: Some(WriterSink::H3 {
+                send_half: Box::new(send_half),
+                _h3_guard: h3_guard,
+            }),
+            pending_open: Some(OwfFrame::Open(OwfOpenMode::Fresh {
+                is_udp: false,
+                resume_capable,
+                dgram_capable: false,
+                target,
+                home_affinity,
+            })),
+            shaper: None,
+            is_h2: false,
+            finished: false,
+        }
+    }
+
+    /// Returns `true` if `OPEN` has not yet been flushed to the stream.
+    pub fn has_pending_open(&self) -> bool {
+        self.pending_open.is_some()
+    }
+
+    /// OWF supports half-close via `OwfFrame::Fin`.
+    pub fn supports_half_close(&self) -> bool {
+        true
+    }
+
+    /// Flushes the pending `OPEN` frame (plus random `PAD`) for server-first
+    /// protocols when the 50 ms coalescing timer fires without client payload.
+    pub async fn flush_pending_open(&mut self) -> Result<()> {
+        if self.pending_open.is_none() {
+            return Ok(());
+        }
+        self.send_chunk(&[]).await
+    }
+
+    /// Writes `payload` (coalescing any pending `OPEN` frame on the first call).
+    pub async fn send_chunk(&mut self, payload: &[u8]) -> Result<()> {
+        if self.finished {
+            bail!("OWF writer already closed");
+        }
+        let open_frame = self.pending_open.take();
+        if open_frame.is_none() && payload.is_empty() {
+            return Ok(());
+        }
+
+        if self.is_h2 {
+            self.send_h2_chunk(open_frame.as_ref(), payload).await
+        } else {
+            self.send_h3_chunk(open_frame.as_ref(), payload).await
+        }
+    }
+
+    async fn send_h2_chunk(&mut self, open_frame: Option<&OwfFrame>, payload: &[u8]) -> Result<()> {
+        let records = {
+            let mut rng = rand::rng();
+            let mut out = Vec::new();
+            if let Some(shaper) = self.shaper.as_mut() {
+                let plan = shaper.plan(payload.len(), &mut draw_in(&mut rng));
+                if !shaper.is_active() {
+                    self.shaper = None;
+                }
+                for cover_pad in plan.covers {
+                    out.extend(OwfFrameEncoder::pack_h2_record(None, &[], cover_pad));
+                }
+                if plan.pieces.is_empty() || payload.is_empty() {
+                    let pad_len = rng.random_range(0..=OWF_PAD_MAX);
+                    out.extend(OwfFrameEncoder::pack_h2_record(open_frame, &[], pad_len));
+                } else {
+                    let mut offset = 0usize;
+                    for (idx, piece_len) in plan.pieces.into_iter().enumerate() {
+                        let prefix = if idx == 0 { open_frame } else { None };
+                        let pad_len = rng.random_range(0..=OWF_PAD_MAX);
+                        let slice = &payload[offset..offset + piece_len];
+                        offset += piece_len;
+                        out.extend(OwfFrameEncoder::pack_h2_record(prefix, slice, pad_len));
+                    }
+                }
+            } else {
+                let pad_len = rng.random_range(0..=OWF_PAD_MAX);
+                out.extend(OwfFrameEncoder::pack_h2_record(open_frame, payload, pad_len));
+            }
+            out
+        };
+
+        let Some(WriterSink::H2 { frame_tx }) = self.sink.as_mut() else {
+            bail!("OWF H2 writer sink missing");
+        };
+        for rec in records {
+            frame_tx
+                .send(Frame::data(rec.freeze()))
+                .await
+                .map_err(|_| anyhow!("OWF H2 request body closed"))?;
+        }
+        Ok(())
+    }
+
+    async fn send_h3_chunk(&mut self, open_frame: Option<&OwfFrame>, payload: &[u8]) -> Result<()> {
+        #[cfg(not(feature = "h3"))]
+        {
+            let _ = (open_frame, payload);
+            unreachable!("H3 writer cannot be constructed without feature h3");
+        }
+        #[cfg(feature = "h3")]
+        {
+            let buf = {
+                let mut rng = rand::rng();
+                let mut out = BytesMut::new();
+                if let Some(open) = open_frame {
+                    encode_frame_into(open, &mut out);
+                }
+                let mut offset = 0usize;
+                while offset < payload.len() {
+                    let end = (offset + MAX_FRAME_LEN).min(payload.len());
+                    encode_frame_into(
+                        &OwfFrame::Data(Bytes::copy_from_slice(&payload[offset..end])),
+                        &mut out,
+                    );
+                    offset = end;
+                }
+                let pad_len = rng.random_range(0..=OWF_PAD_MAX);
+                if pad_len > 0 {
+                    encode_frame_into(&OwfFrame::Pad(pad_len), &mut out);
+                }
+                out.freeze()
+            };
+
+            let Some(WriterSink::H3 { send_half, .. }) = self.sink.as_mut() else {
+                bail!("OWF H3 writer sink missing");
+            };
+            if !buf.is_empty()
+                && let Err(err) = send_half.send_data(buf).await
+            {
+                let _ = crate::h3::vendored::finish_send_side_without_grease(send_half).await;
+                return Err(anyhow!(err)).context("OWF H3 send_data failed");
+            }
+            Ok(())
+        }
+    }
+
+    /// Sends `OwfFrame::Fin` and cleanly finishes the uplink stream.
+    pub async fn finish(&mut self) -> Result<()> {
+        if self.finished {
+            return Ok(());
+        }
+        if self.pending_open.is_some() {
+            self.flush_pending_open().await?;
+        }
+        self.finished = true;
+        let mut out = BytesMut::new();
+        encode_frame_into(&OwfFrame::Fin, &mut out);
+        let fin_bytes = out.freeze();
+
+        match self.sink.take() {
+            Some(WriterSink::H2 { frame_tx }) => {
+                let _ = frame_tx.send(Frame::data(fin_bytes)).await;
+                drop(frame_tx);
+                Ok(())
+            },
+            #[cfg(feature = "h3")]
+            Some(WriterSink::H3 { mut send_half, .. }) => {
+                if let Err(err) = send_half.send_data(fin_bytes).await {
+                    let _ =
+                        crate::h3::vendored::finish_send_side_without_grease(&mut send_half).await;
+                    return Err(anyhow!(err)).context("OWF H3 FIN send_data failed");
+                }
+                send_half
+                    .finish()
+                    .await
+                    .map_err(|err| anyhow!(err))
+                    .context("OWF H3 finish failed")
+            },
+            None => Ok(()),
+        }
+    }
+}
+
+/// Client-side OWF TCP downlink reader.
+pub struct OwfTcpReader {
+    source: ReaderSource,
+    decoder: OwfStreamDecoder,
+    read_buf: BytesMut,
+    pending_data: VecDeque<Bytes>,
+    open_ok_received: bool,
+    eof: bool,
+}
+
+impl OwfTcpReader {
+    fn new_h2(
+        body: hyper::body::Incoming,
+        read_buf: BytesMut,
+        abort_tx: watch::Sender<bool>,
+    ) -> Self {
+        Self {
+            source: ReaderSource::H2 { body, abort_tx },
+            decoder: OwfStreamDecoder::new(),
+            read_buf,
+            pending_data: VecDeque::new(),
+            open_ok_received: false,
+            eof: false,
+        }
+    }
+
+    #[cfg(feature = "h3")]
+    fn new_h3(
+        recv_half: h3::client::RequestStream<
+            <h3_quinn::BidiStream<Bytes> as h3::quic::BidiStream<Bytes>>::RecvStream,
+            Bytes,
+        >,
+        h3_guard: Arc<H3StreamLifetime>,
+        read_buf: BytesMut,
+    ) -> Self {
+        Self {
+            source: ReaderSource::H3 { recv_half, _h3_guard: h3_guard },
+            decoder: OwfStreamDecoder::new(),
+            read_buf,
+            pending_data: VecDeque::new(),
+            open_ok_received: false,
+            eof: false,
+        }
+    }
+
+    fn abort_stream(&mut self) {
+        match &mut self.source {
+            ReaderSource::H2 { abort_tx, .. } => {
+                let _ = abort_tx.send(true);
+            },
+            #[cfg(feature = "h3")]
+            ReaderSource::H3 { recv_half, .. } => {
+                recv_half.stop_sending(h3::error::Code::H3_REQUEST_CANCELLED);
+            },
+        }
+    }
+
+    async fn recv_raw_chunk(&mut self) -> Result<Option<Bytes>> {
+        match &mut self.source {
+            ReaderSource::H2 { body, .. } => loop {
+                match body.frame().await {
+                    Some(Ok(frame)) => {
+                        if let Some(data) = frame.data_ref()
+                            && !data.is_empty()
+                        {
+                            return Ok(Some(data.clone()));
+                        }
+                    },
+                    Some(Err(err)) => {
+                        return Err(anyhow!(err)).context("OWF H2 response body failed");
+                    },
+                    None => return Ok(None),
+                }
+            },
+            #[cfg(feature = "h3")]
+            ReaderSource::H3 { recv_half, .. } => loop {
+                match recv_half.recv_data().await {
+                    Ok(Some(mut chunk)) => {
+                        let remaining = chunk.remaining();
+                        if remaining > 0 {
+                            return Ok(Some(chunk.copy_to_bytes(remaining)));
+                        }
+                    },
+                    Ok(None) => return Ok(None),
+                    Err(err) => {
+                        return Err(anyhow!(err)).context("OWF H3 response recv_data failed");
+                    },
+                }
+            },
+        }
+    }
+
+    /// Reads the next decrypted/deframed payload chunk (`Ok(None)` on clean `FIN`/EOF).
+    ///
+    /// On the first call (before `OPEN_OK`), enforces [`OPEN_OK_TIMEOUT`] (14 s).
+    /// On `OPEN_OK(status != Ok)` returns an error tagged with [`TargetConnectRejected`].
+    /// On timeout or transport break before `OPEN_OK`, aborts/resets the stream
+    /// without resending client data.
+    pub async fn read_chunk(&mut self) -> Result<Option<Bytes>> {
+        if let Some(data) = self.pending_data.pop_front() {
+            return Ok(Some(data));
+        }
+        if self.eof {
+            return Ok(None);
+        }
+
+        if !self.open_ok_received {
+            let deadline = Instant::now() + OPEN_OK_TIMEOUT;
+            loop {
+                match self.decoder.decode(&mut self.read_buf) {
+                    Ok(Some(OwfFrame::Pad(_))) => continue,
+                    Ok(Some(OwfFrame::OpenOk(open_ok))) => {
+                        self.open_ok_received = true;
+                        if open_ok.status != OwfOpenStatus::Ok {
+                            self.abort_stream();
+                            return Err(anyhow!("OWF OPEN_OK rejected: {:?}", open_ok.status)
+                                .context(TargetConnectRejected(open_ok.status)));
+                        }
+                        break;
+                    },
+                    Ok(Some(OwfFrame::Reset(code))) => {
+                        self.abort_stream();
+                        bail!("OWF stream reset before OPEN_OK: {code:?}");
+                    },
+                    Ok(Some(OwfFrame::Fin)) => {
+                        self.abort_stream();
+                        bail!("OWF stream received FIN before OPEN_OK");
+                    },
+                    Ok(Some(_other)) => {
+                        self.abort_stream();
+                        bail!("OWF protocol violation: unexpected frame before OPEN_OK");
+                    },
+                    Ok(None) => match timeout_at(deadline, self.recv_raw_chunk()).await {
+                        Ok(Ok(Some(chunk))) => {
+                            self.read_buf.extend_from_slice(&chunk);
+                        },
+                        Ok(Ok(None)) => {
+                            self.abort_stream();
+                            bail!("OWF response ended before OPEN_OK");
+                        },
+                        Ok(Err(err)) => {
+                            self.abort_stream();
+                            return Err(err);
+                        },
+                        Err(_elapsed) => {
+                            self.abort_stream();
+                            bail!("OWF OPEN_OK timed out after {}s", OPEN_OK_TIMEOUT.as_secs());
+                        },
+                    },
+                    Err(err) => {
+                        self.abort_stream();
+                        return Err(anyhow!(err)).context("OWF decode failed before OPEN_OK");
+                    },
+                }
+            }
+        }
+
+        loop {
+            match self.decoder.decode(&mut self.read_buf) {
+                Ok(Some(OwfFrame::Pad(_))) => continue,
+                Ok(Some(OwfFrame::Data(data))) => return Ok(Some(data)),
+                Ok(Some(OwfFrame::Fin)) => {
+                    self.eof = true;
+                    return Ok(None);
+                },
+                Ok(Some(OwfFrame::Reset(code))) => {
+                    bail!("OWF stream reset by peer: {code:?}");
+                },
+                Ok(Some(_other)) => {
+                    bail!("OWF protocol violation: unexpected frame on TCP stream");
+                },
+                Ok(None) => match self.recv_raw_chunk().await? {
+                    Some(chunk) => {
+                        self.read_buf.extend_from_slice(&chunk);
+                    },
+                    None => {
+                        self.eof = true;
+                        if !self.read_buf.is_empty() {
+                            bail!("OWF stream ended with truncated frame");
+                        }
+                        return Ok(None);
+                    },
+                },
+                Err(err) => {
+                    return Err(anyhow!(err)).context("OWF decode failed");
+                },
+            }
+        }
+    }
+}
+
+/// Connects an OWF TCP stream over HTTP/3 (with fallback to HTTP/2 on transport
+/// failure, never on [`OwfConfigRejected`]) or HTTP/2 directly.
+pub async fn connect_owf_tcp(options: OwfDialOptions<'_>) -> Result<(OwfTcpWriter, OwfTcpReader)> {
+    let cookie_name = if options.cookie_name.is_empty() {
+        outline_wire::owf::DEFAULT_COOKIE_NAME
+    } else {
+        options.cookie_name
+    };
+    let effective_mode = xhttp_mode_cache::effective_mode(options.url, options.mode).await;
+    match effective_mode {
+        TransportMode::XhttpH3 => connect_owf_h3_or_fallback(options, cookie_name).await,
+        TransportMode::XhttpH2 => connect_owf_h2(options, cookie_name).await,
+        other => bail!("unsupported transport mode for OWF TCP: {other}"),
+    }
+}
+
+struct ParsedUrl {
+    host: String,
+    port: u16,
+    use_tls: bool,
+    authority: String,
+    base_path: String,
+    full_uri: String,
+    web_origin: String,
+}
+
+fn parse_owf_url(url: &Url) -> Result<ParsedUrl> {
+    let host = url
+        .host_str()
+        .ok_or_else(|| anyhow!("owf url missing host: {url}"))?
+        .to_owned();
+    let port = url
+        .port_or_known_default()
+        .ok_or_else(|| anyhow!("owf url missing port and no scheme default: {url}"))?;
+    let base_path = url.path().trim_end_matches('/').to_owned();
+    if base_path.is_empty() {
+        bail!("owf url path must be a non-empty base (e.g. /xh): {url}");
+    }
+    let use_tls = matches!(url.scheme(), "https" | "wss");
+    let scheme = if use_tls { "https" } else { "http" };
+    let authority = authority_for(use_tls, &host, port);
+    let full_uri = format!("{scheme}://{authority}{base_path}");
+    let web_origin = format!("{scheme}://{authority}");
+    Ok(ParsedUrl {
+        host,
+        port,
+        use_tls,
+        authority,
+        base_path,
+        full_uri,
+        web_origin,
+    })
+}
+
+fn build_owf_post_headers(
+    profile: Option<&'static crate::fingerprint_profile::Profile>,
+    version: HttpVersion,
+    origin: &str,
+    cookie_header: HeaderValue,
+) -> HeaderMap {
+    let slots = CarrierSlots {
+        cookie: Some(cookie_header),
+        ..Default::default()
+    };
+    let mut headers = HeaderMap::new();
+    browser_headers(profile, RequestKind::FetchPost, version, origin, &slots, &mut headers);
+    headers
+}
+
+#[cfg(feature = "h3")]
+async fn connect_owf_h3_or_fallback(
+    options: OwfDialOptions<'_>,
+    cookie_name: &str,
+) -> Result<(OwfTcpWriter, OwfTcpReader)> {
+    match connect_owf_h3(&options, cookie_name).await {
+        Ok(pair) => {
+            xhttp_mode_cache::record_success(options.url, TransportMode::XhttpH3).await;
+            Ok(pair)
+        },
+        Err(err) => {
+            if find_typed::<OwfConfigRejected>(&err).is_some() {
+                return Err(err);
+            }
+            warn!(
+                url = %options.url,
+                error = %format!("{err:#}"),
+                fallback = "xhttp_h2",
+                "OWF h3 dial failed, falling back to h2"
+            );
+            xhttp_mode_cache::record_failure(options.url, TransportMode::XhttpH3).await;
+            connect_owf_h2(options, cookie_name).await
+        },
+    }
+}
+
+#[cfg(not(feature = "h3"))]
+async fn connect_owf_h3_or_fallback(
+    options: OwfDialOptions<'_>,
+    cookie_name: &str,
+) -> Result<(OwfTcpWriter, OwfTcpReader)> {
+    debug!(url = %options.url, "h3 feature disabled, using OWF h2");
+    connect_owf_h2(options, cookie_name).await
+}
+
+#[cfg(feature = "h3")]
+async fn connect_owf_h3(
+    options: &OwfDialOptions<'_>,
+    cookie_name: &str,
+) -> Result<(OwfTcpWriter, OwfTcpReader)> {
+    let parsed = parse_owf_url(options.url)?;
+    let profile = crate::fingerprint_profile::select(options.url);
+    let cookie_cache = match options.cookie_cache {
+        Some(c) => c,
+        None => global_cookie_cache(),
+    };
+    let (cookie_header, cookie_nonce) = cookie_cache.get_or_insert(
+        options.auth_key,
+        &parsed.authority,
+        &parsed.base_path,
+        cookie_name,
+    )?;
+    let expected_tag = compute_accept_tag(options.auth_key, &cookie_nonce);
+
+    let open_on = |carrier: crate::xhttp::h3_pool::PooledCarrier,
+                   target: TargetAddr,
+                   resume_capable: bool,
+                   home_affinity: Option<SessionId>| {
+        let parsed_uri = parsed.full_uri.clone();
+        let web_origin = parsed.web_origin.clone();
+        let cookie_header = cookie_header.clone();
+        let url = options.url.clone();
+        async move {
+            let mut req = Request::builder()
+                .method(Method::POST)
+                .uri(&parsed_uri)
+                .version(Version::HTTP_3)
+                .body(())
+                .context("failed to build OWF h3 POST request")?;
+            *req.headers_mut() =
+                build_owf_post_headers(profile, HttpVersion::H3, &web_origin, cookie_header);
+
+            let mut send = carrier.send_request.clone();
+            let mut stream = send
+                .send_request(req)
+                .await
+                .map_err(|e| anyhow!(e))
+                .context("OWF h3 send_request failed")?;
+
+            // Wait for 200 OK AND AcceptMarkerCheck::Verified BEFORE writing OPEN + DATA.
+            let resp = stream
+                .recv_response()
+                .await
+                .map_err(|e| anyhow!(e))
+                .context("OWF h3 recv_response failed")?;
+            let status = resp.status();
+            if status != StatusCode::OK {
+                warn_config_rejected(
+                    &url,
+                    status,
+                    resp.headers(),
+                    "OWF h3 server returned non-200 status",
+                );
+                return Err(anyhow!("OWF h3 server returned {status}").context(OwfConfigRejected));
+            }
+
+            let mut read_buf = BytesMut::new();
+            loop {
+                match verify_accept_marker_prefix(&read_buf, &expected_tag) {
+                    AcceptMarkerCheck::Verified { consumed } => {
+                        read_buf.advance(consumed);
+                        break;
+                    },
+                    AcceptMarkerCheck::Rejected => {
+                        warn_config_rejected(
+                            &url,
+                            status,
+                            resp.headers(),
+                            "OWF h3 accept_tag verification rejected",
+                        );
+                        return Err(anyhow!("OWF h3 accept_tag verification failed")
+                            .context(OwfConfigRejected));
+                    },
+                    AcceptMarkerCheck::NeedMore => match stream.recv_data().await {
+                        Ok(Some(mut chunk)) => {
+                            let remaining = chunk.remaining();
+                            if remaining > 0 {
+                                read_buf.extend_from_slice(&chunk.copy_to_bytes(remaining));
+                            }
+                        },
+                        Ok(None) => {
+                            warn_config_rejected(
+                                &url,
+                                status,
+                                resp.headers(),
+                                "OWF h3 response ended before accept_tag",
+                            );
+                            return Err(anyhow!("OWF h3 response ended before accept_tag")
+                                .context(OwfConfigRejected));
+                        },
+                        Err(e) => {
+                            return Err(anyhow!(e)).context("OWF h3 recv_data during accept_tag");
+                        },
+                    },
+                }
+            }
+
+            let (send_half, recv_half) = stream.split();
+            let h3_guard = Arc::new(H3StreamLifetime {
+                _send_request: carrier.send_request,
+                _carrier: carrier.carrier,
+            });
+            let writer = OwfTcpWriter::new_h3(
+                send_half,
+                Arc::clone(&h3_guard),
+                target,
+                resume_capable,
+                home_affinity,
+            );
+            let reader = OwfTcpReader::new_h3(recv_half, h3_guard, read_buf);
+            Ok((writer, reader))
+        }
+    };
+
+    enum Step {
+        Opened(Box<(OwfTcpWriter, OwfTcpReader)>),
+        Redial(crate::xhttp::h3_pool::ReusedCarrier, SocketAddr),
+    }
+
+    let first = async {
+        let addrs = resolve_host_with_preference(
+            options.cache,
+            &parsed.host,
+            parsed.port,
+            "failed to resolve OWF h3 host",
+            options.network.ipv6_first,
+            options.network.ipv4_only,
+        )
+        .await?;
+        let server_addr = *addrs.first().ok_or_else(|| {
+            anyhow::Error::new(TransportOperation::DnsResolveNoAddresses {
+                host: parsed.host.clone(),
+            })
+        })?;
+
+        let acquired = crate::xhttp::h3_pool::acquire(
+            server_addr,
+            &parsed.host,
+            parsed.port,
+            options.network.socket_mark(),
+            options.network.disable_udp_gso,
+        )
+        .await?;
+
+        let Some(reused) = acquired.reused else {
+            return open_on(
+                acquired.carrier,
+                options.target.clone(),
+                options.resume_capable,
+                options.home_affinity,
+            )
+            .await
+            .map(|pair| Step::Opened(Box::new(pair)));
+        };
+
+        let budget = crate::dial_timeouts::reused_h3_open_budget(reused.rtt());
+        let reason = match timeout(
+            budget,
+            open_on(
+                acquired.carrier,
+                options.target.clone(),
+                options.resume_capable,
+                options.home_affinity,
+            ),
+        )
+        .await
+        {
+            Ok(Ok(opened)) => return Ok(Step::Opened(Box::new(opened))),
+            Ok(Err(err)) if find_typed::<OwfConfigRejected>(&err).is_some() => return Err(err),
+            Ok(Err(err)) if reused.connection_alive() => return Err(err),
+            Ok(Err(err)) => format!("{err:#}"),
+            Err(_) => format!("no OWF accept_tag within {budget:?}"),
+        };
+        warn!(
+            url = %options.url,
+            carrier = reused.id(),
+            %reason,
+            "pooled OWF h3 carrier did not verify accept_tag; redialing"
+        );
+        Ok(Step::Redial(reused, server_addr))
+    };
+
+    let step = timeout(fresh_connect_timeout(), first)
+        .await
+        .with_context(|| format!("OWF h3 dial to {} timed out", options.url))??;
+
+    let (stale, server_addr) = match step {
+        Step::Opened(pair) => return Ok(*pair),
+        Step::Redial(stale, addr) => (stale, addr),
+    };
+
+    let retry = async {
+        let fresh = crate::xhttp::h3_pool::redial(
+            stale,
+            server_addr,
+            &parsed.host,
+            options.network.socket_mark(),
+            options.network.disable_udp_gso,
+        )
+        .await?;
+        open_on(fresh, options.target.clone(), options.resume_capable, options.home_affinity).await
+    };
+    timeout(fresh_connect_timeout(), retry)
+        .await
+        .with_context(|| format!("OWF h3 redial to {} timed out", options.url))?
+}
+
+async fn connect_owf_h2(
+    options: OwfDialOptions<'_>,
+    cookie_name: &str,
+) -> Result<(OwfTcpWriter, OwfTcpReader)> {
+    let parsed = parse_owf_url(options.url)?;
+    let profile = crate::fingerprint_profile::select(options.url);
+    let cookie_cache = match options.cookie_cache {
+        Some(c) => c,
+        None => global_cookie_cache(),
+    };
+    let (cookie_header, cookie_nonce) = cookie_cache.get_or_insert(
+        options.auth_key,
+        &parsed.authority,
+        &parsed.base_path,
+        cookie_name,
+    )?;
+    let expected_tag = compute_accept_tag(options.auth_key, &cookie_nonce);
+
+    let dial = async {
+        let addrs = resolve_host_with_preference(
+            options.cache,
+            &parsed.host,
+            parsed.port,
+            "failed to resolve OWF h2 host",
+            options.network.ipv6_first,
+            options.network.ipv4_only,
+        )
+        .await?;
+        let server_addr = *addrs.first().ok_or_else(|| {
+            anyhow::Error::new(TransportOperation::DnsResolveNoAddresses {
+                host: parsed.host.clone(),
+            })
+        })?;
+        let (send, _loss_probe) =
+            h2_handshake(server_addr, &parsed.host, parsed.use_tls, options.network.socket_mark())
+                .await?;
+
+        let (frame_tx, frame_rx) = mpsc::channel::<Frame<Bytes>>(CARRIER_QUEUE_SLOTS);
+        let (abort_tx, abort_rx) = watch::channel(false);
+        let body_stream = futures_util::stream::unfold(
+            (frame_rx, abort_rx),
+            |(mut rx, mut abort)| async move {
+                if *abort.borrow() {
+                    return None;
+                }
+                tokio::select! {
+                    biased;
+                    _ = abort.changed() => None,
+                    maybe = rx.recv() => maybe.map(|frame| (Ok::<_, Infallible>(frame), (rx, abort))),
+                }
+            },
+        );
+        let req_body: RequestBody = StreamBody::new(body_stream).boxed();
+
+        let mut req = Request::builder()
+            .method(Method::POST)
+            .uri(&parsed.full_uri)
+            .version(Version::HTTP_2)
+            .body(req_body)
+            .context("failed to build OWF h2 POST request")?;
+        *req.headers_mut() =
+            build_owf_post_headers(profile, HttpVersion::H2, &parsed.web_origin, cookie_header);
+
+        let mut send_req: http2::SendRequest<RequestBody> = send;
+        send_req.ready().await.context("OWF h2 not ready for POST")?;
+        let resp = send_req
+            .send_request(req)
+            .await
+            .context("OWF h2 send_request failed")?;
+        let status = resp.status();
+        if status != StatusCode::OK {
+            warn_config_rejected(
+                options.url,
+                status,
+                resp.headers(),
+                "OWF h2 server returned non-200 status",
+            );
+            return Err(anyhow!("OWF h2 server returned {status}").context(OwfConfigRejected));
+        }
+
+        let resp_headers = resp.headers().clone();
+        let mut body = resp.into_body();
+        let mut read_buf = BytesMut::new();
+        loop {
+            match verify_accept_marker_prefix(&read_buf, &expected_tag) {
+                AcceptMarkerCheck::Verified { consumed } => {
+                    read_buf.advance(consumed);
+                    break;
+                },
+                AcceptMarkerCheck::Rejected => {
+                    warn_config_rejected(
+                        options.url,
+                        status,
+                        &resp_headers,
+                        "OWF h2 accept_tag verification rejected",
+                    );
+                    return Err(
+                        anyhow!("OWF h2 accept_tag verification failed").context(OwfConfigRejected)
+                    );
+                },
+                AcceptMarkerCheck::NeedMore => match body.frame().await {
+                    Some(Ok(frame)) => {
+                        if let Some(data) = frame.data_ref()
+                            && !data.is_empty()
+                        {
+                            read_buf.extend_from_slice(data);
+                        }
+                    },
+                    Some(Err(err)) => {
+                        return Err(anyhow!(err)).context("OWF h2 response body during accept_tag");
+                    },
+                    None => {
+                        warn_config_rejected(
+                            options.url,
+                            status,
+                            &resp_headers,
+                            "OWF h2 response ended before accept_tag",
+                        );
+                        return Err(anyhow!("OWF h2 response ended before accept_tag")
+                            .context(OwfConfigRejected));
+                    },
+                },
+            }
+        }
+
+        let writer = OwfTcpWriter::new_h2(
+            frame_tx,
+            options.target,
+            options.resume_capable,
+            options.home_affinity,
+        );
+        let reader = OwfTcpReader::new_h2(body, read_buf, abort_tx);
+        Ok((writer, reader))
+    };
+
+    timeout(fresh_connect_timeout(), dial)
+        .await
+        .with_context(|| format!("OWF h2 dial to {} timed out", options.url))?
+}
+
+fn warn_config_rejected(url: &Url, status: StatusCode, headers: &HeaderMap, reason: &str) {
+    let client_unix_sec = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let date_raw = headers.get(http::header::DATE).and_then(|v| v.to_str().ok());
+    let server_unix_sec = date_raw.and_then(parse_http_date_unix);
+    let skew_secs = server_unix_sec.map(|s| s as i64 - client_unix_sec as i64);
+
+    warn!(
+        %url,
+        %status,
+        server_date = ?date_raw,
+        ?server_unix_sec,
+        client_unix_sec,
+        ?skew_secs,
+        "{reason}: check system clock and owf_secret"
+    );
+}
+
+/// Parses an IMF-fixdate HTTP `Date` header (e.g. `"Wed, 21 Oct 2015 07:28:00 GMT"`)
+/// into Unix seconds.
+fn parse_http_date_unix(raw: &str) -> Option<u64> {
+    let (_, rest) = raw.trim().split_once(',')?;
+    let parts: Vec<&str> = rest.split_whitespace().collect();
+    if parts.len() != 5 || !parts[4].eq_ignore_ascii_case("GMT") {
+        return None;
+    }
+    let day: i64 = parts[0].parse().ok()?;
+    let month: i64 = match parts[1] {
+        "Jan" => 1,
+        "Feb" => 2,
+        "Mar" => 3,
+        "Apr" => 4,
+        "May" => 5,
+        "Jun" => 6,
+        "Jul" => 7,
+        "Aug" => 8,
+        "Sep" => 9,
+        "Oct" => 10,
+        "Nov" => 11,
+        "Dec" => 12,
+        _ => return None,
+    };
+    let year: i64 = parts[2].parse().ok()?;
+    let mut time_parts = parts[3].split(':');
+    let hour: i64 = time_parts.next()?.parse().ok()?;
+    let min: i64 = time_parts.next()?.parse().ok()?;
+    let sec: i64 = time_parts.next()?.parse().ok()?;
+    if time_parts.next().is_some()
+        || !(1..=31).contains(&day)
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&min)
+        || !(0..=60).contains(&sec)
+    {
+        return None;
+    }
+    let days = days_from_civil(year, month, day);
+    let total_secs = days * 86_400 + hour * 3600 + min * 60 + sec;
+    u64::try_from(total_secs).ok()
+}
+
+/// Howard Hinnant's civil-to-days algorithm (days since 1970-01-01).
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = year - i64::from(month <= 2);
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let doy = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}

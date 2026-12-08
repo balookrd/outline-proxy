@@ -289,6 +289,13 @@ pub(crate) fn h3_quic_client_config() -> quinn::ClientConfig {
     config
 }
 
+#[cfg(any(test, feature = "test-tls"))]
+pub(crate) fn clear_h3_quic_client_config_cache() {
+    if let Some(cache) = H3_QUIC_CLIENT_CONFIGS.get() {
+        cache.lock().clear();
+    }
+}
+
 /// [`h3_quic_client_config`] with path MTU discovery probing `first_probe`
 /// first (capped or as a seed). `None` returns the cached config as is; `Some` clones it (TLS,
 /// session tickets) and swaps in a transport built for this one dial, since

@@ -391,7 +391,7 @@ async fn driver_loop_h2_stream_one(
     debug!("xhttp stream-one driver exiting");
 }
 
-async fn h2_handshake(
+pub(crate) async fn h2_handshake(
     addr: SocketAddr,
     host: &str,
     use_tls: bool,

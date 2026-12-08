@@ -99,6 +99,39 @@ impl fmt::Display for EndpointUnreachable {
 
 impl std::error::Error for EndpointUnreachable {}
 
+/// Typed marker placed in an `anyhow` error chain when an OWF server answers
+/// with a non-`200` status or an invalid `accept_tag` (e.g. a `[http_fallback]`
+/// `200 OK` page due to clock skew or mismatched `owf_secret`).
+///
+/// Never marks a pooled H3 carrier dead, never calls `xhttp_mode_cache::record_failure`,
+/// and never falls back from `XhttpH3` to `XhttpH2`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OwfConfigRejected;
+
+impl fmt::Display for OwfConfigRejected {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("OWF server rejected config/accept_tag (check system clock and owf_secret)")
+    }
+}
+
+impl std::error::Error for OwfConfigRejected {}
+
+/// Typed marker placed in an `anyhow` error chain when an OWF server returns
+/// `OPEN_OK` with `status != OwfOpenStatus::Ok`.
+///
+/// Classified in `outline-uplink` like [`TryAgain`] (per-target failure,
+/// without penalizing uplink health).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TargetConnectRejected(pub outline_wire::owf::OwfOpenStatus);
+
+impl fmt::Display for TargetConnectRejected {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "OWF target connect rejected: {:?}", self.0)
+    }
+}
+
+impl std::error::Error for TargetConnectRejected {}
+
 /// Typed marker for the high-level operation that produced a transport error.
 /// Placed as an `anyhow` context layer at the failure site so classifiers can
 /// identify the operation via `downcast_ref` rather than grepping the
@@ -202,6 +235,7 @@ pub mod uplink_replay;
 pub mod vless;
 // Note: protocol-agnostic socket helpers now live in the `outline-net` crate.
 mod mode_health;
+pub mod owf;
 mod request_headers;
 mod url_utils;
 mod ws_h1;
