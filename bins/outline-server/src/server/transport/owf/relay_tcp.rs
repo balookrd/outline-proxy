@@ -24,13 +24,17 @@ use super::{
     FIRST_RESPONSE_HOLD_WITH_DATA, OPEN_READ_TIMEOUT, OWF_CONNECT_BUDGET, OwfUser,
     SERVER_FIRST_HOLD,
 };
-use crate::server::{connect::connect_tcp_target, state::Services};
+use crate::server::{
+    connect::connect_tcp_target,
+    h3::vendored::{H3RecvStream, H3RequestStream, H3SendStream},
+    state::Services,
+};
 
 const TCP_READ_BUF_SIZE: usize = 16_384;
 
 pub(super) enum OwfUplinkSource {
     H2(BodyDataStream),
-    H3(h3::server::RequestStream<h3_quinn::RecvStream, Bytes>),
+    H3(H3RequestStream<H3RecvStream>),
 }
 
 impl OwfUplinkSource {
@@ -55,7 +59,7 @@ impl OwfUplinkSource {
 
 pub(super) enum OwfDownlinkSink {
     H2(mpsc::Sender<Bytes>),
-    H3(Box<h3::server::RequestStream<h3_quinn::SendStream<Bytes>, Bytes>>),
+    H3(Box<H3RequestStream<H3SendStream>>),
 }
 
 impl OwfDownlinkSink {
@@ -130,13 +134,8 @@ async fn send_reset_and_finish(mut sink: OwfDownlinkSink, code: OwfResetCode) {
 }
 
 async fn send_fin_and_finish(mut sink: OwfDownlinkSink) {
-    let mut out = BytesMut::new();
-    encode_frame_into(&OwfFrame::Fin, &mut out);
-    let pad_len = draw_owf_pad_len();
-    if pad_len > 0 {
-        encode_frame_into(&OwfFrame::Pad(pad_len), &mut out);
-    }
-    let _ = sink.send_bytes(out.freeze()).await;
+    let records = OwfFrameEncoder::pack_h2_record(Some(&OwfFrame::Fin), &[], draw_owf_pad_len());
+    let _ = sink.send_records(records).await;
     sink.finish().await;
 }
 
