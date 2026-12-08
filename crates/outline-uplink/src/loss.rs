@@ -403,7 +403,7 @@ impl CarrierLossRegistry {
 // rather than silencing them after the fact.
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) mod tests_support {
-    use outline_transport::{CarrierLossProbe, CarrierLossSample};
+    use outline_transport::CarrierLossProbe;
 
     /// A probe over an established loopback pair. The returned listener and
     /// streams must be kept alive by the caller — dropping them closes the
