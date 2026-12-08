@@ -312,7 +312,7 @@ lock-файлов вместе с vendored-крейтами, которые об
 - **Bounded resources.** UDP/NAT/session/resumption и любые новые
   долгоживущие socket/task/buffer должны иметь явный лимит/eviction/
   cancellation/shutdown.
-- **Transport fallback / resume.** Сохраняй `h3→h2→http1`, `xhttp_h3→h2→h1`,
+- **Transport fallback / resume.** Сохраняй `ws_h3 → ws_h1` (и `ws_h2 → ws_h1`, так как H2 `SETTINGS` сервера выровнен со штатным Caddy без RFC 8441), `xhttp_h3 → xhttp_h2 → xhttp_h1` (на H2/H3 по умолчанию `stream-one`), `owf_h3 → owf_h2` (`transport = "owf"`, Фаза 1a TCP),
   per-uplink fallback wires и cross-transport resume (`X-Outline-Resume*`),
   если задача явно не нацелена на них.
 
