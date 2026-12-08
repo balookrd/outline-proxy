@@ -185,7 +185,7 @@ async fn connect_probe_tcp_inner(
             let auth_key = OwfAuthKey::derive(secret);
             let (writer, reader) = crate::dial::dial_in_uplink_scope(
                 uplink,
-                connect_owf_tcp(OwfDialOptions {
+                Box::pin(connect_owf_tcp(OwfDialOptions {
                     cache,
                     url: owf_url,
                     mode: effective_tcp_mode,
@@ -196,7 +196,7 @@ async fn connect_probe_tcp_inner(
                     cookie_cache: Some(global_cookie_cache()),
                     resume_capable: false,
                     home_affinity: None,
-                }),
+                })),
             )
             .await
             .with_context(|| TransportOperation::Connect {
