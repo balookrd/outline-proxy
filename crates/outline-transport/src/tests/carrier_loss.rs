@@ -111,6 +111,16 @@ async fn http1_transport_stream_yields_a_tcp_probe() {
     let probe = stream.loss_probe().expect("http1 carrier exposes a probe");
     let sample = probe.sample().expect("probe reads the live socket");
     assert!(sample.alive);
+
+    // Dropping the stream while the peer stays open must immediately make the
+    // probe report `alive: false` so the registry evicts it on the next tick
+    // and releases the duplicated fd (letting the kernel send FIN).
+    drop(stream);
+    let after_drop = probe.sample().expect("dead probe still reports Some");
+    assert!(
+        !after_drop.alive,
+        "dropping TransportStream::Http1 must mark its TCP probe dead"
+    );
 }
 
 /// A probe captured at dial time survives being handed through the carrier
@@ -204,6 +214,7 @@ fn quic_probe_reports_live_counters_unchanged() {
     let sample = CarrierLossSample {
         sent: 42,
         lost: 3,
+        data_progress: 42,
         alive: true,
         rtt: None,
     };
@@ -226,6 +237,7 @@ fn quic_probe_reports_dead_once_the_last_strong_reference_drops() {
     let carrier = Arc::new(StubCarrier(CarrierLossSample {
         sent: 42,
         lost: 3,
+        data_progress: 42,
         alive: true,
         rtt: None,
     }));
@@ -245,8 +257,13 @@ fn quic_probe_reports_dead_once_the_last_strong_reference_drops() {
 #[cfg(feature = "h3")]
 #[test]
 fn quic_probe_identity_survives_the_carrier_dying() {
-    let carrier =
-        Arc::new(StubCarrier(CarrierLossSample { sent: 0, lost: 0, alive: true, rtt: None }));
+    let carrier = Arc::new(StubCarrier(CarrierLossSample {
+        sent: 0,
+        lost: 0,
+        data_progress: 0,
+        alive: true,
+        rtt: None,
+    }));
     let probe = quic_probe_over(&carrier, 99);
 
     drop(carrier);

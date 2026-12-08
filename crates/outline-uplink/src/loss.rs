@@ -5,7 +5,7 @@
 //! [`CarrierLossRegistry`] holds live descriptors (`OwnedFd` is not `Clone`)
 //! and therefore lives beside the statuses, sampled by the loss loop.
 
-use outline_transport::CarrierLossProbe;
+use outline_transport::{CarrierLossProbe, CarrierLossSample};
 
 use crate::types::TransportKind;
 
@@ -156,13 +156,56 @@ struct ProbeEntry {
     /// `loss_sample_min_packets` would be cleared N times too easily.
     identity: u64,
     probe: CarrierLossProbe,
-    /// Previous reading, so the next tick can difference against it. `None`
-    /// until the first successful sample.
-    last: Option<(u64, u64)>,
-    /// Consecutive ticks (after the baseline reading) whose `Δsent` was `0`.
-    /// Reset to `0` the moment a tick sees real traffic; reaching
-    /// [`MAX_IDLE_TICKS`] evicts the entry — see that constant for why.
+    /// Previous reading `(sent, lost, data_progress)`, so the next tick can
+    /// difference against it. `None` until the first successful sample.
+    last: Option<(u64, u64, u64)>,
+    /// Consecutive ticks (after the baseline reading) whose `Δdata_progress`
+    /// was `0`. Reset to `0` the moment a tick sees real application data;
+    /// reaching [`MAX_IDLE_TICKS`] evicts the entry — see that constant for why.
     idle_ticks: u32,
+}
+
+/// Difference `sample` against `last`, updating `idle_ticks` and returning
+/// `Some((sent, lost))` when real application data moved on this tick.
+///
+/// Idleness tracks `data_progress` rather than raw `sent` segments: on TCP,
+/// kernel `SO_KEEPALIVE` probes (30 s) and bare ACKs increment `tcpi_segs_out`
+/// while moving zero application bytes (`tcpi_bytes_acked + tcpi_bytes_received`).
+/// Gating the idle reset on `data_progress` ensures abandoned TCP probes still
+/// reach [`MAX_IDLE_TICKS`] and release their duplicated descriptors.
+pub(crate) fn advance_probe_sample(
+    last: &mut Option<(u64, u64, u64)>,
+    idle_ticks: &mut u32,
+    sample: CarrierLossSample,
+) -> Option<(u64, u64)> {
+    let mut window = None;
+    if let Some((prev_sent, prev_lost, prev_data)) = *last {
+        // Counters are cumulative and monotonic within one connection;
+        // `saturating_sub` is belt-and-braces against `tcpi_segs_out`
+        // wrapping (it is a kernel `u32`, so it wraps at ~4 billion
+        // segments). A wrap costs one dropped window — the delta
+        // reads as 0 and the tick is skipped — which is the correct
+        // behaviour: a negative or huge delta would corrupt the ratio
+        // far worse than losing one window's resolution does.
+        let sent = sample.sent.saturating_sub(prev_sent);
+        let lost = sample.lost.saturating_sub(prev_lost);
+        let data_delta = sample.data_progress.saturating_sub(prev_data);
+        if data_delta > 0 {
+            *idle_ticks = 0;
+            if sent > 0 {
+                window = Some((sent, lost));
+            }
+        } else {
+            // A window below `loss_sample_min_packets` is a different
+            // thing from `Δdata_progress == 0`: the former still means the
+            // carrier is in use, just too lightly to trust a ratio
+            // from; only the latter means no application data moved at all,
+            // which is what staleness eviction tracks.
+            *idle_ticks += 1;
+        }
+    }
+    *last = Some((sample.sent, sample.lost, sample.data_progress));
+    window
 }
 
 /// Result of one sampling pass over a registry.
@@ -262,7 +305,7 @@ impl CarrierLossRegistry {
         // the traffic actually flowing, which is what this fixes. Everything
         // the carrier sent before it was filed belongs to no window and is
         // correctly excluded by anchoring here.
-        let last = probe.sample().map(|s| (s.sent, s.lost));
+        let last = probe.sample().map(|s| (s.sent, s.lost, s.data_progress));
         self.entries.push(ProbeEntry {
             transport,
             wire,
@@ -315,43 +358,25 @@ impl CarrierLossRegistry {
                     }),
                 }
             }
-            if let Some((prev_sent, prev_lost)) = entry.last {
-                // Counters are cumulative and monotonic within one connection;
-                // `saturating_sub` is belt-and-braces against `tcpi_segs_out`
-                // wrapping (it is a kernel `u32`, so it wraps at ~4 billion
-                // segments). A wrap costs one dropped window — the delta
-                // reads as 0 and the tick is skipped — which is the correct
-                // behaviour: a negative or huge delta would corrupt the ratio
-                // far worse than losing one window's resolution does.
-                let sent = sample.sent.saturating_sub(prev_sent);
-                let lost = sample.lost.saturating_sub(prev_lost);
-                if sent > 0 {
-                    entry.idle_ticks = 0;
-                    match windows
-                        .iter_mut()
-                        .find(|w| w.transport == entry.transport && w.wire == entry.wire)
-                    {
-                        Some(window) => {
-                            window.sent += sent;
-                            window.lost += lost;
-                        },
-                        None => windows.push(LossWindow {
-                            transport: entry.transport,
-                            wire: entry.wire,
-                            sent,
-                            lost,
-                        }),
-                    }
-                } else {
-                    // A window below `loss_sample_min_packets` is a different
-                    // thing from `Δsent == 0`: the former still means the
-                    // carrier is in use, just too lightly to trust a ratio
-                    // from; only the latter means nothing is using this
-                    // carrier at all, which is what staleness eviction tracks.
-                    entry.idle_ticks += 1;
+            if let Some((sent, lost)) =
+                advance_probe_sample(&mut entry.last, &mut entry.idle_ticks, sample)
+            {
+                match windows
+                    .iter_mut()
+                    .find(|w| w.transport == entry.transport && w.wire == entry.wire)
+                {
+                    Some(window) => {
+                        window.sent += sent;
+                        window.lost += lost;
+                    },
+                    None => windows.push(LossWindow {
+                        transport: entry.transport,
+                        wire: entry.wire,
+                        sent,
+                        lost,
+                    }),
                 }
             }
-            entry.last = Some((sample.sent, sample.lost));
             sample.alive && entry.idle_ticks < MAX_IDLE_TICKS
         });
 
@@ -378,7 +403,7 @@ impl CarrierLossRegistry {
 // rather than silencing them after the fact.
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) mod tests_support {
-    use outline_transport::CarrierLossProbe;
+    use outline_transport::{CarrierLossProbe, CarrierLossSample};
 
     /// A probe over an established loopback pair. The returned listener and
     /// streams must be kept alive by the caller — dropping them closes the

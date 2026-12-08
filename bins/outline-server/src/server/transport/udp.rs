@@ -33,12 +33,13 @@ use crate::{
 };
 
 use outline_net::task::AbortOnDrop;
+use outline_net::time::JitteredTicker;
 
 use super::super::cluster::mesh::{CloseIntent, read_datagram, write_datagram};
 use super::super::connect::resolve_udp_target;
 use super::super::constants::{
     MAX_UDP_PAYLOAD_SIZE, UDP_CACHED_USER_INDEX_EMPTY, UDP_MAX_CONCURRENT_RELAY_TASKS,
-    WS_CTRL_CHANNEL_CAPACITY,
+    WS_CTRL_CHANNEL_CAPACITY, WS_PONG_DEADLINE_MULTIPLIER, ws_keepalive_interval,
 };
 use super::super::dns_cache::DnsCache;
 use super::super::resumption::{
@@ -1387,6 +1388,16 @@ pub(in crate::server::transport) async fn run_udp_relay<T: WsSocket>(
         response_sender: &response_sender,
     };
 
+    // Mirror `tcp.rs`'s non-H3 keepalive + pong-deadline reaping so a silently
+    // abandoned HTTP/1 or HTTP/2 UDP WebSocket (e.g. a client that dropped its
+    // transport while a duplicated fd kept FIN from going out) cannot pin this
+    // session open indefinitely. Disabled on H3 (`!T::is_h3()`) where QUIC
+    // owns liveness and a server Ping risks H3_INTERNAL_ERROR.
+    let ping_interval = ws_keepalive_interval();
+    let pong_deadline = ping_interval * WS_PONG_DEADLINE_MULTIPLIER;
+    let mut keepalive = JitteredTicker::new(ping_interval);
+    let mut last_inbound = tokio::time::Instant::now();
+
     let mut loop_result = Ok(());
     loop {
         // The read is pinned for the whole wait and only ever *polled* by the
@@ -1417,6 +1428,7 @@ pub(in crate::server::transport) async fn run_udp_relay<T: WsSocket>(
                 tokio::select! {
                     Some(()) = in_flight.next(), if !in_flight.is_empty() => {},
                     data = next_link_datagram(&mut datagram_link), if datagram_link.is_some() => {
+                        last_inbound = tokio::time::Instant::now();
                         // One datagram is one padding frame, so each decodes on
                         // its own: a bad datagram cannot desync the stream's
                         // decoder.
@@ -1434,12 +1446,28 @@ pub(in crate::server::transport) async fn run_udp_relay<T: WsSocket>(
                             break Err(error);
                         }
                     },
+                    _ = keepalive.tick(), if !T::is_h3() => {
+                        if last_inbound.elapsed() > pong_deadline {
+                            debug!(
+                                elapsed_secs = last_inbound.elapsed().as_secs(),
+                                "udp websocket pong deadline exceeded; closing session"
+                            );
+                            server
+                                .metrics
+                                .record_pong_deadline_disconnect(Transport::Udp, AppProtocol::Shadowsocks);
+                            break Ok(None);
+                        }
+                        let _ = outbound_ctrl_tx.send(T::ping_msg()).await;
+                    },
                     result = &mut read => break result,
                 }
             }
         };
         let frame = match msg {
-            Ok(Some(m)) => m,
+            Ok(Some(m)) => {
+                last_inbound = tokio::time::Instant::now();
+                m
+            },
             Ok(None) => break,
             Err(error) => {
                 loop_result = Err(error);

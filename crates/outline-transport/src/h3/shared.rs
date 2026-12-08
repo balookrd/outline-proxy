@@ -533,6 +533,7 @@ impl crate::CarrierLossCounters for SharedH3Connection {
         Some(crate::CarrierLossSample {
             sent: path.sent_packets,
             lost: path.lost_packets,
+            data_progress: path.sent_packets,
             alive: self.connection.close_reason().is_none(),
             // quinn keeps its own smoothed RTT for the path; a connection that
             // has not completed a round trip yet reports zero, which is an
