@@ -1365,7 +1365,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "outline-android"
-version = "26.11.4"
+version = "26.12.0"
 dependencies = [
  "clap",
  "libc",
@@ -1380,7 +1380,7 @@ dependencies = [
 
 [[package]]
 name = "outline-client"
-version = "26.11.4"
+version = "26.12.0"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -1419,7 +1419,7 @@ dependencies = [
 
 [[package]]
 name = "outline-metrics"
-version = "26.11.4"
+version = "26.12.0"
 dependencies = [
  "anyhow",
  "parking_lot 0.13.0",
@@ -1428,7 +1428,7 @@ dependencies = [
 
 [[package]]
 name = "outline-net"
-version = "26.11.4"
+version = "26.12.0"
 dependencies = [
  "anyhow",
  "bytes",
@@ -1444,7 +1444,7 @@ dependencies = [
 
 [[package]]
 name = "outline-routing"
-version = "26.11.4"
+version = "26.12.0"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -1455,7 +1455,7 @@ dependencies = [
 
 [[package]]
 name = "outline-transport"
-version = "26.11.4"
+version = "26.12.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1500,7 +1500,7 @@ dependencies = [
 
 [[package]]
 name = "outline-tun"
-version = "26.11.4"
+version = "26.12.0"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -1531,7 +1531,7 @@ dependencies = [
 
 [[package]]
 name = "outline-uplink"
-version = "26.11.4"
+version = "26.12.0"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -1557,7 +1557,7 @@ dependencies = [
 
 [[package]]
 name = "outline-wire"
-version = "26.11.4"
+version = "26.12.0"
 dependencies = [
  "base64 0.23.1",
  "blake3",
@@ -2042,7 +2042,7 @@ dependencies = [
 
 [[package]]
 name = "shadowsocks-crypto"
-version = "26.11.4"
+version = "26.12.0"
 dependencies = [
  "aes",
  "aws-lc-rs",
@@ -2124,7 +2124,7 @@ dependencies = [
 
 [[package]]
 name = "socks5-proto"
-version = "26.11.4"
+version = "26.12.0"
 dependencies = [
  "blake3",
  "outline-wire",

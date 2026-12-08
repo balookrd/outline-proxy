@@ -6,7 +6,7 @@
 # monorepo crates.
 [package]
 name = "outline-android"
-version = "26.11.4"
+version = "26.12.0"
 edition = "2024"
 publish = false
 
