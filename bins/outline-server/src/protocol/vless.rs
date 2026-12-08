@@ -74,6 +74,18 @@ impl VlessUser {
         let label = self.effective_label(peer);
         Self { label, ..self }
     }
+
+    /// Whether `name` matches either this user's base config label or one of
+    /// its configured `[users.aliases]` accounting labels.
+    pub fn matches_label(&self, name: &str) -> bool {
+        self.label.as_ref() == name || self.aliases.as_ref().is_some_and(|t| t.contains_alias(name))
+    }
+
+    /// Clone with `label` replaced by an already-resolved effective label
+    /// (e.g. attested by a cluster edge over the mesh `USER` frame).
+    pub fn with_label(self, label: Arc<str>) -> Self {
+        Self { label, ..self }
+    }
 }
 
 pub fn find_user<'a>(users: &'a [VlessUser], user_id: &[u8; 16]) -> Option<&'a VlessUser> {

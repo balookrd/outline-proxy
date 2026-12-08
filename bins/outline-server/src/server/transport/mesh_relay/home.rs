@@ -552,26 +552,38 @@ pub(super) async fn serve_relayed(
 
 fn find_ss_user_fwmark(services: &Services, user: &str) -> Option<u32> {
     let routes = services.routes.get()?.load_full();
+    let mut alias_match = None;
     for map in [&routes.tcp, &routes.udp, &routes.xhttp_ss, &routes.xhttp_ss_udp] {
         for route in map.values() {
             if let Some(uk) = route.users.iter().find(|u| u.id_arc().as_ref() == user) {
                 return uk.fwmark();
             }
+            if alias_match.is_none()
+                && let Some(uk) = route.users.iter().find(|u| u.matches_label(user))
+            {
+                alias_match = Some(uk.fwmark());
+            }
         }
     }
-    None
+    alias_match.flatten()
 }
 
 fn find_vless_user(services: &Services, user: &str) -> Option<crate::protocol::vless::VlessUser> {
     let routes = services.routes.get()?.load_full();
+    let mut alias_match = None;
     for map in [&routes.vless, &routes.xhttp_vless] {
         for route in map.values() {
             if let Some(vu) = route.users.iter().find(|u| u.label() == user) {
                 return Some(vu.clone());
             }
+            if alias_match.is_none()
+                && let Some(vu) = route.users.iter().find(|u| u.matches_label(user))
+            {
+                alias_match = Some(vu.clone().with_label(Arc::from(user)));
+            }
         }
     }
-    None
+    alias_match
 }
 
 async fn serve_home_affinity_fresh(
