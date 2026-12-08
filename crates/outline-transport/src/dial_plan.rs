@@ -329,79 +329,10 @@ impl DialPlan {
                 warn!(
                     url = %options.url,
                     error = %format!("{h3_error:#}"),
-                    fallback = "h2",
+                    fallback = "http1",
                     "h3 websocket connect failed, falling back"
                 );
                 ws_mode_cache::record_failure(options.url, TransportMode::WsH3).await;
-                match connect_websocket_h2(
-                    options.cache,
-                    options.url,
-                    options.network,
-                    options.source,
-                    options.resume,
-                )
-                .await
-                {
-                    Ok(stream) => {
-                        debug!(url = %options.url, selected_mode = "h2", requested_mode = "h3", "websocket transport connected");
-                        // Do not call `record_success(H2)` here. The H3 failure above
-                        // set cap=H2, and clearing it would make the next dial retry
-                        // the H3 handshake immediately.
-                        Ok(stream.with_downgraded_from(self.downgrade_marker(TransportMode::WsH2)))
-                    },
-                    Err(h2_error) => {
-                        if crate::find_typed::<crate::L4ConnectError>(&h2_error).is_some() {
-                            return Err(tag_endpoint_unreachable_if_l4(h2_error));
-                        }
-                        warn!(
-                            url = %options.url,
-                            error = %format!("{h2_error:#}"),
-                            fallback = "http1",
-                            "h2 websocket connect failed after h3 fallback, falling back"
-                        );
-                        ws_mode_cache::record_failure(options.url, TransportMode::WsH2).await;
-                        let (ws_stream, issued, ack_prefix_advertised, symmetric_replay_advertised) =
-                            connect_websocket_http1(options)
-                                .await
-                                .map_err(tag_endpoint_unreachable_if_l4)?;
-                        debug!(url = %options.url, selected_mode = "http1", requested_mode = "h3", "websocket transport connected");
-                        Ok(TransportStream::new_http1_with_session(ws_stream, issued)
-                            .with_downgraded_from(self.downgrade_marker(TransportMode::WsH1))
-                            .with_ack_prefix_advertised(ack_prefix_advertised)
-                            .with_symmetric_replay_advertised(symmetric_replay_advertised))
-                    },
-                }
-            },
-        }
-    }
-
-    #[cfg(not(feature = "h3"))]
-    async fn connect_ws_h3_without_feature(
-        self,
-        options: TransportDialOptions<'_>,
-    ) -> Result<TransportStream> {
-        warn!(url = %options.url, "H3 requested but compiled without h3 feature, falling back to h2");
-        ws_mode_cache::record_failure(options.url, TransportMode::WsH3).await;
-        match connect_websocket_h2(
-            options.cache,
-            options.url,
-            options.network,
-            options.source,
-            options.resume,
-        )
-        .await
-        {
-            Ok(stream) => {
-                debug!(url = %options.url, selected_mode = "h2", requested_mode = "h3", "websocket transport connected");
-                // See sibling H3 success branch: do not clear the cap here.
-                Ok(stream.with_downgraded_from(self.downgrade_marker(TransportMode::WsH2)))
-            },
-            Err(h2_error) => {
-                if crate::find_typed::<crate::L4ConnectError>(&h2_error).is_some() {
-                    return Err(tag_endpoint_unreachable_if_l4(h2_error));
-                }
-                warn!(url = %options.url, error = %format!("{h2_error:#}"), fallback = "http1", "h2 websocket connect failed, falling back");
-                ws_mode_cache::record_failure(options.url, TransportMode::WsH2).await;
                 let (ws_stream, issued, ack_prefix_advertised, symmetric_replay_advertised) =
                     connect_websocket_http1(options)
                         .await
@@ -413,6 +344,24 @@ impl DialPlan {
                     .with_symmetric_replay_advertised(symmetric_replay_advertised))
             },
         }
+    }
+
+    #[cfg(not(feature = "h3"))]
+    async fn connect_ws_h3_without_feature(
+        self,
+        options: TransportDialOptions<'_>,
+    ) -> Result<TransportStream> {
+        warn!(url = %options.url, "H3 requested but compiled without h3 feature, falling back to http1");
+        ws_mode_cache::record_failure(options.url, TransportMode::WsH3).await;
+        let (ws_stream, issued, ack_prefix_advertised, symmetric_replay_advertised) =
+            connect_websocket_http1(options)
+                .await
+                .map_err(tag_endpoint_unreachable_if_l4)?;
+        debug!(url = %options.url, selected_mode = "http1", requested_mode = "h3", "websocket transport connected");
+        Ok(TransportStream::new_http1_with_session(ws_stream, issued)
+            .with_downgraded_from(self.downgrade_marker(TransportMode::WsH1))
+            .with_ack_prefix_advertised(ack_prefix_advertised)
+            .with_symmetric_replay_advertised(symmetric_replay_advertised))
     }
 
     async fn connect_xhttp_h3_with_fallback(

@@ -568,3 +568,39 @@ async fn test_tls_per_ip_connection_limit() -> Result<()> {
     let _ = server.await;
     Ok(())
 }
+
+#[tokio::test]
+async fn h2_server_settings_omit_enable_connect_protocol_like_caddy() -> Result<()> {
+    let _serial = test_lock().lock().await;
+    let (addr, _metrics, server) = spawn_tls_caddy_server(None).await?;
+
+    let mut tls = tls_handshake(addr, &[b"h2"]).await?;
+    assert_eq!(tls.get_ref().1.alpn_protocol(), Some(b"h2".as_slice()), "negotiated h2");
+
+    tls.write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n").await?;
+
+    let mut hdr = [0u8; 9];
+    tokio::time::timeout(Duration::from_secs(2), tls.read_exact(&mut hdr)).await??;
+    let length = u32::from_be_bytes([0, hdr[0], hdr[1], hdr[2]]) as usize;
+    let ftype = hdr[3];
+    assert_eq!(ftype, 4, "first server H2 frame must be SETTINGS (type 4)");
+    assert_eq!(length % 6, 0, "SETTINGS payload length must be a multiple of 6");
+
+    let mut body = vec![0u8; length];
+    tokio::time::timeout(Duration::from_secs(2), tls.read_exact(&mut body)).await??;
+    let (slots, remainder) = body.as_chunks::<6>();
+    assert!(remainder.is_empty(), "SETTINGS payload length must be a multiple of 6");
+    let setting_ids: Vec<u16> = slots
+        .iter()
+        .map(|slot| u16::from_be_bytes([slot[0], slot[1]]))
+        .collect();
+
+    assert!(
+        !setting_ids.contains(&0x0008),
+        "server H2 SETTINGS must not advertise ENABLE_CONNECT_PROTOCOL (0x08): {setting_ids:?}"
+    );
+
+    server.abort();
+    let _ = server.await;
+    Ok(())
+}

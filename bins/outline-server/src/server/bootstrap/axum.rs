@@ -212,6 +212,32 @@ pub(in crate::server) async fn serve_tcp_listener(
     metrics: Arc<Metrics>,
     shutdown: ShutdownSignal,
 ) -> Result<()> {
+    serve_tcp_listener_inner(listener, app, config, sni_fallback, metrics, shutdown, false).await
+}
+
+/// Test-only variant of [`serve_tcp_listener`] that advertises HTTP/2
+/// `SETTINGS_ENABLE_CONNECT_PROTOCOL` for isolated RFC 8441 (`ws_h2`) tests.
+#[cfg(test)]
+pub(in crate::server) async fn serve_tcp_listener_with_h2_connect(
+    listener: TcpListener,
+    app: Router,
+    config: Arc<Config>,
+    sni_fallback: Option<Arc<SniFallbackContext>>,
+    metrics: Arc<Metrics>,
+    shutdown: ShutdownSignal,
+) -> Result<()> {
+    serve_tcp_listener_inner(listener, app, config, sni_fallback, metrics, shutdown, true).await
+}
+
+async fn serve_tcp_listener_inner(
+    listener: TcpListener,
+    app: Router,
+    config: Arc<Config>,
+    sni_fallback: Option<Arc<SniFallbackContext>>,
+    metrics: Arc<Metrics>,
+    shutdown: ShutdownSignal,
+    enable_h2_connect: bool,
+) -> Result<()> {
     let app = if config.h3_enabled() {
         let h3_port = config.effective_h3_listen().map(|addr| addr.port()).unwrap_or(443);
         let alt_svc_val =
@@ -243,6 +269,7 @@ pub(in crate::server) async fn serve_tcp_listener(
             config.max_connections_per_ip,
             metrics,
             shutdown,
+            enable_h2_connect,
         )
         .await
     } else {
@@ -251,7 +278,15 @@ pub(in crate::server) async fn serve_tcp_listener(
         // `Some(_)` branch is unreachable here in practice; assert
         // it explicitly to catch future drift.
         debug_assert!(sni_fallback.is_none(), "sni_fallback requires TLS");
-        serve_plain_listener(listener, app, config.tuning, "plain HTTP", shutdown).await
+        serve_plain_listener_inner(
+            listener,
+            app,
+            config.tuning,
+            "plain HTTP",
+            shutdown,
+            enable_h2_connect,
+        )
+        .await
     }
 }
 
@@ -268,6 +303,25 @@ pub(in crate::server) async fn serve_listener(
     shutdown: ShutdownSignal,
 ) -> Result<()> {
     serve_plain_listener(listener, app, TuningProfile::default(), "plain HTTP", shutdown).await
+}
+
+/// Test-only variant of [`serve_listener`] that enables HTTP/2
+/// `SETTINGS_ENABLE_CONNECT_PROTOCOL` for isolated RFC 8441 (`ws_h2`) tests.
+#[cfg(test)]
+pub(in crate::server) async fn serve_listener_with_h2_connect(
+    listener: TcpListener,
+    app: Router,
+    shutdown: ShutdownSignal,
+) -> Result<()> {
+    serve_plain_listener_inner(
+        listener,
+        app,
+        TuningProfile::default(),
+        "plain HTTP",
+        shutdown,
+        true,
+    )
+    .await
 }
 
 /// Accept loop for a plain (non-TLS) HTTP listener — used for both the main
@@ -292,7 +346,18 @@ pub(in crate::server) async fn serve_plain_listener(
     app: Router,
     profile: TuningProfile,
     label: &'static str,
+    shutdown: ShutdownSignal,
+) -> Result<()> {
+    serve_plain_listener_inner(listener, app, profile, label, shutdown, false).await
+}
+
+async fn serve_plain_listener_inner(
+    listener: TcpListener,
+    app: Router,
+    profile: TuningProfile,
+    label: &'static str,
     mut shutdown: ShutdownSignal,
+    enable_h2_connect: bool,
 ) -> Result<()> {
     let connection_limit = Arc::new(Semaphore::new(PLAIN_HTTP_MAX_CONCURRENT_CONNECTIONS));
     let mut tasks: JoinSet<()> = JoinSet::new();
@@ -380,8 +445,11 @@ pub(in crate::server) async fn serve_plain_listener(
             // (and the former `into_make_service_with_connect_info`) did.
             let app_with_addr = app.layer(axum::Extension(axum::extract::ConnectInfo(peer_addr)));
             let service = TowerToHyperService::new(app_with_addr);
-            let builder =
-                build_http_server_builder(&profile, Some(http_header_read_timeout()));
+            let builder = build_http_server_builder(
+                &profile,
+                Some(http_header_read_timeout()),
+                enable_h2_connect,
+            );
             let conn = builder.serve_connection_with_upgrades(io, service);
             tokio::pin!(conn);
 
@@ -707,6 +775,7 @@ async fn serve_tls_listener(
     max_connections_per_ip: Option<usize>,
     metrics: Arc<Metrics>,
     mut shutdown: ShutdownSignal,
+    enable_h2_connect: bool,
 ) -> Result<()> {
     let connection_limit = Arc::new(Semaphore::new(TLS_MAX_CONCURRENT_CONNECTIONS));
     let ip_tracker = IpConnectionTracker::new(max_connections_per_ip);
@@ -990,7 +1059,11 @@ async fn serve_tls_listener(
             // same way the plain (non-TLS) path does.
             let app_with_addr = app.layer(axum::Extension(axum::extract::ConnectInfo(peer_addr)));
             let service = TowerToHyperService::new(app_with_addr);
-            let builder = build_http_server_builder(&profile, Some(first_request_timeout));
+            let builder = build_http_server_builder(
+                &profile,
+                Some(first_request_timeout),
+                enable_h2_connect,
+            );
             let builder = match alpn {
                 PostHandshakeProtocol::Http1 => builder.http1_only(),
                 PostHandshakeProtocol::Http2 => builder.http2_only(),
@@ -1035,6 +1108,7 @@ async fn serve_tls_listener(
 fn build_http_server_builder(
     profile: &TuningProfile,
     header_read_timeout: Option<Duration>,
+    enable_h2_connect: bool,
 ) -> HyperBuilder<TokioExecutor> {
     let mut builder = HyperBuilder::new(TokioExecutor::new());
     if let Some(read_timeout) = header_read_timeout {
@@ -1047,11 +1121,12 @@ fn build_http_server_builder(
             .timer(TokioTimer::new())
             .header_read_timeout(Some(read_timeout));
     }
-    builder
-        .http2()
-        .timer(TokioTimer::new())
-        .enable_connect_protocol()
-        .max_concurrent_streams(H2_CADDY_MAX_CONCURRENT_STREAMS)
+    let mut h2 = builder.http2();
+    h2.timer(TokioTimer::new());
+    if enable_h2_connect {
+        h2.enable_connect_protocol();
+    }
+    h2.max_concurrent_streams(H2_CADDY_MAX_CONCURRENT_STREAMS)
         .max_frame_size(H2_CADDY_MAX_FRAME_SIZE)
         .max_header_list_size(H2_CADDY_MAX_HEADER_LIST_SIZE)
         .initial_stream_window_size(Some(profile.h2_stream_window_bytes))
