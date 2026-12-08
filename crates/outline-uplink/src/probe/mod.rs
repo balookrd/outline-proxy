@@ -97,8 +97,10 @@ pub(crate) async fn probe_uplink(
     // resolves that plane to `*_ok = false`; it never turns into a whole-probe
     // `Err`, so a stalled TCP-TLS handshake can no longer knock the healthy
     // UDP/QUIC carrier down with it.
+    // Box::pin keeps the combined debug-build future off the tokio worker stack
+    // (unoptimized state machines for TCP + UDP probes together exceed 2 MiB).
     let (tcp, udp) = tokio::join!(
-        run_tcp_probe(
+        Box::pin(run_tcp_probe(
             cache,
             group,
             uplink,
@@ -106,8 +108,16 @@ pub(crate) async fn probe_uplink(
             Arc::clone(&dial_limit),
             effective_tcp_mode,
             warm_tcp_slot,
-        ),
-        run_udp_probe(cache, group, uplink, probe, dial_limit, effective_udp_mode, warm_udp_slot),
+        )),
+        Box::pin(run_udp_probe(
+            cache,
+            group,
+            uplink,
+            probe,
+            dial_limit,
+            effective_udp_mode,
+            warm_udp_slot,
+        )),
     );
 
     Ok(ProbeOutcome {
