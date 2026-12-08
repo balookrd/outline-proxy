@@ -53,6 +53,13 @@ pub(super) async fn await_first_upstream_chunk(
 
     loop {
         if *client_half_closed {
+            if active.writer.has_pending_open() {
+                active
+                    .writer
+                    .flush_pending_open()
+                    .await
+                    .context("OWF pending OPEN flush failed")?;
+            }
             // Chunk 0 is read once per connection; the small `to_vec` keeps this
             // orchestrator on `Vec` while the per-frame downlink read stays the
             // zero-copy `Bytes` from `read_chunk`.
@@ -107,6 +114,13 @@ pub(super) async fn await_first_upstream_chunk(
                     }
                     Err(e) => return Err(e.into()),
                 }
+            }
+            _ = tokio::time::sleep(Duration::from_millis(50)), if active.writer.has_pending_open() => {
+                active
+                    .writer
+                    .flush_pending_open()
+                    .await
+                    .context("OWF pending OPEN flush failed")?;
             }
             _ = tokio::time::sleep_until(deadline) => {
                 return Err(anyhow!(

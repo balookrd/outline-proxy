@@ -254,6 +254,57 @@ impl UplinkManager {
             .await
     }
 
+    /// Dial `wire` on `candidate` using OWF (TCP-only in Phase 1a).
+    pub async fn connect_owf_tcp_on_wire(
+        &self,
+        candidate: &UplinkCandidate,
+        wire: u8,
+        target: &socks5_proto::TargetAddr,
+    ) -> Result<(outline_transport::owf::OwfTcpWriter, outline_transport::owf::OwfTcpReader)> {
+        let cache = self.inner.dns_cache.as_ref();
+        let spec = crate::WireSpec::of(&candidate.uplink, wire)
+            .ok_or_else(|| anyhow!("uplink {} has no wire {wire}", candidate.uplink.name))?;
+        if spec.transport != crate::UplinkTransport::Owf {
+            bail!("uplink {} wire {wire} does not use owf transport", spec.name);
+        }
+        let url = spec
+            .owf_url
+            .ok_or_else(|| anyhow!("uplink {} wire {wire} missing owf_url", spec.name))?;
+        let secret = spec
+            .owf_secret
+            .ok_or_else(|| anyhow!("uplink {} wire {wire} missing owf_secret", spec.name))?;
+        let auth_key = outline_wire::owf::OwfAuthKey::derive(secret);
+        let mode = self.tcp_dial_mode_for(candidate, &spec, false).await;
+        let started = Instant::now();
+        let (writer, reader) = Box::pin(crate::dial::dial_in_wire_scope(
+            &candidate.uplink,
+            spec.fingerprint_profile,
+            outline_transport::owf::connect_owf_tcp(outline_transport::owf::OwfDialOptions {
+                cache,
+                url,
+                mode,
+                network: spec.dial_network(),
+                target: target.clone(),
+                auth_key: &auth_key,
+                cookie_name: spec.owf_cookie_name,
+                cookie_cache: Some(outline_transport::owf::global_cookie_cache()),
+                resume_capable: false,
+                home_affinity: None,
+            }),
+        ))
+        .await
+        .with_context(|| TransportOperation::Connect { target: format!("to {}", url) })?;
+        let latency = started.elapsed();
+        self.report_connection_latency_for_wire(
+            candidate.index,
+            TransportKind::Tcp,
+            spec.wire,
+            latency,
+        )
+        .await;
+        Ok((writer, reader))
+    }
+
     /// Dial `wire` on `candidate` as a fresh session, bypassing the warm pool.
     /// `wire = 0` is the primary carrier and is what every pre-existing caller
     /// gets through [`Self::connect_tcp_ws_fresh`].

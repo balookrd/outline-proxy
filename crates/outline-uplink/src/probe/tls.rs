@@ -51,13 +51,11 @@ pub(super) async fn run_tls_probe(
         TargetAddr::Domain(target_spec.host.clone(), target_spec.port)
     };
 
-    // VLESS bakes the target into its own request header at dial time, so the
-    // SOCKS5 atyp wire form must NOT be sent as the first chunk — the server
-    // would forward those bytes verbatim into the upstream TLS stream and
-    // corrupt `ClientHello`. Plain Shadowsocks-AEAD over WebSocket has no
-    // header of its own and expects the SOCKS5 wire form as the first
-    // decrypted bytes, so it still gets it.
-    let needs_socks5_target = uplink.transport != UplinkTransport::Vless;
+    // VLESS and OWF bake the target into their own request header/frame at dial
+    // time, so the SOCKS5 atyp wire form must NOT be sent as the first chunk.
+    // Plain Shadowsocks-AEAD over WebSocket has no header of its own and expects
+    // the SOCKS5 wire form as the first decrypted bytes.
+    let needs_socks5_target = uplink.transport == UplinkTransport::Ss;
     let target_wire = target.to_wire_bytes()?;
 
     // No warm-pool reuse for TLS probes: the warm slot tracks plain-HTTP

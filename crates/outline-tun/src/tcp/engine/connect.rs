@@ -340,6 +340,16 @@ async fn connect_tcp_uplink_inner(
                 return Ok(WireAttempt::NotApplicable);
             }
 
+            if spec.transport == UplinkTransport::Owf {
+                let (writer, reader) =
+                    uplinks.connect_owf_tcp_on_wire(candidate, wire, target).await?;
+                return Ok(WireAttempt::Built((
+                    TcpWriter::Owf(writer),
+                    TcpReader::Owf(reader),
+                    None,
+                )));
+            }
+
             // Variant A: a warm-standby connection. The pool follows the
             // active wire, so `try_take_tcp_standby` answers `None` on its
             // own for any wire it is not currently prewarming — no guard

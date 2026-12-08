@@ -42,6 +42,10 @@ impl TryFrom<ResolvedUplinkInput> for UplinkConfig {
             ss_ws_url,
             ss_xhttp_url,
             ss_mode,
+            owf_url,
+            owf_mode,
+            owf_secret,
+            owf_cookie_name,
             cipher,
             password,
             weight,
@@ -97,6 +101,10 @@ impl TryFrom<ResolvedUplinkInput> for UplinkConfig {
             ss_ws_url,
             ss_xhttp_url,
             ss_mode,
+            owf_url,
+            owf_mode,
+            owf_secret,
+            owf_cookie_name,
             vless_id,
             cipher,
             password,
@@ -108,6 +116,7 @@ impl TryFrom<ResolvedUplinkInput> for UplinkConfig {
             wire.cipher,
             wire.password,
             wire.vless_id,
+            wire.owf_secret,
         )?;
 
         let parent = UplinkConfig {
@@ -125,6 +134,10 @@ impl TryFrom<ResolvedUplinkInput> for UplinkConfig {
             ss_ws_url: wire.ss_ws_url,
             ss_xhttp_url: wire.ss_xhttp_url,
             ss_mode: wire.ss_mode,
+            owf_secret: credentials.owf_secret,
+            owf_url: wire.owf_url,
+            owf_mode: wire.owf_mode,
+            owf_cookie_name: wire.owf_cookie_name,
             cipher: credentials.cipher,
             password: credentials.password,
             weight,
@@ -224,6 +237,10 @@ fn primary_to_fallback_shape(uplink: &UplinkConfig) -> FallbackTransport {
         ss_xhttp_url: uplink.ss_xhttp_url.clone(),
         ss_mode: uplink.ss_mode,
         vless_id: uplink.vless_id,
+        owf_secret: uplink.owf_secret.clone(),
+        owf_url: uplink.owf_url.clone(),
+        owf_mode: uplink.owf_mode,
+        owf_cookie_name: uplink.owf_cookie_name.clone(),
         cipher: uplink.cipher,
         password: uplink.password.clone(),
         fwmark: uplink.fwmark,
@@ -258,6 +275,10 @@ fn apply_fallback_shape_to_primary(uplink: &mut UplinkConfig, wire: FallbackTran
     uplink.ss_xhttp_url = wire.ss_xhttp_url;
     uplink.ss_mode = wire.ss_mode;
     uplink.vless_id = wire.vless_id;
+    uplink.owf_secret = wire.owf_secret;
+    uplink.owf_url = wire.owf_url;
+    uplink.owf_mode = wire.owf_mode;
+    uplink.owf_cookie_name = wire.owf_cookie_name;
     uplink.cipher = wire.cipher;
     uplink.password = wire.password;
     uplink.fwmark = wire.fwmark;

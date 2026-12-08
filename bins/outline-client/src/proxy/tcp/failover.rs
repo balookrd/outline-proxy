@@ -264,6 +264,17 @@ pub(super) async fn connect_tcp_specific_wire_fresh(
         }
         let spec = WireSpec::of(&candidate.uplink, wire_index)
             .ok_or_else(|| anyhow!("uplink {} has no wire {wire_index}", candidate.uplink.name))?;
+        if spec.transport == UplinkTransport::Owf {
+            let (writer, reader) =
+                uplinks.connect_owf_tcp_on_wire(candidate, wire_index, target).await?;
+            return Ok(ConnectedTcpUplink {
+                writer: TcpWriter::Owf(writer),
+                reader: TcpReader::Owf(reader),
+                source: TcpUplinkSource::FreshDial,
+                wire_index,
+                session_id: None,
+            });
+        }
         record_tcp_resume_lookup(uplinks, resume_request);
         let ws = uplinks
             .connect_tcp_ws_redial_on_wire(candidate, wire_index, "socks_tcp_fb", resume_request)
@@ -311,6 +322,16 @@ async fn connect_tcp_uplink_on_wire(
 ) -> Result<ConnectedTcpUplink> {
     let keepalive_interval = uplinks.load_balancing().tcp_ws_keepalive_interval;
     let wire = spec.wire;
+    if spec.transport == UplinkTransport::Owf {
+        let (writer, reader) = uplinks.connect_owf_tcp_on_wire(candidate, wire, target).await?;
+        return Ok(ConnectedTcpUplink {
+            writer: TcpWriter::Owf(writer),
+            reader: TcpReader::Owf(reader),
+            source: TcpUplinkSource::FreshDial,
+            wire_index: wire,
+            session_id: None,
+        });
+    }
     // The dial source labels stay split primary/fallback exactly as they were
     // before the pool was widened, so the metric series do not move.
     let source = if wire == 0 { "socks_tcp" } else { "socks_tcp_fb" };
@@ -379,11 +400,21 @@ pub(super) async fn connect_tcp_uplink_fresh(
     target: &TargetAddr,
     resume_request: Option<SessionId>,
 ) -> Result<ConnectedTcpUplink> {
+    let spec = WireSpec::from_uplink(&candidate.uplink);
+    if spec.transport == UplinkTransport::Owf {
+        let (writer, reader) = uplinks.connect_owf_tcp_on_wire(candidate, 0, target).await?;
+        return Ok(ConnectedTcpUplink {
+            writer: TcpWriter::Owf(writer),
+            reader: TcpReader::Owf(reader),
+            source: TcpUplinkSource::FreshDial,
+            wire_index: 0,
+            session_id: None,
+        });
+    }
     let keepalive_interval = uplinks.load_balancing().tcp_ws_keepalive_interval;
     let ws = uplinks
         .connect_tcp_ws_redial(candidate, "socks_tcp", resume_request)
         .await?;
-    let spec = WireSpec::from_uplink(&candidate.uplink);
     let binding = tcp_binding(uplinks, spec.name);
     // Capture before `do_tcp_ss_setup` takes ownership of the stream.
     let session_id = ws.issued_session_id();

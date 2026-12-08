@@ -464,7 +464,7 @@ impl UplinkManager {
                     // what we want to avoid.  When probe is disabled there is no other
                     // health signal, so fall back to marking the uplink unhealthy
                     // immediately so that cooldown-based gating can still trigger a switch.
-                    if !probe_enabled {
+                    if !probe_enabled && !is_try_again {
                         status.tcp.healthy = Some(false);
                     }
                     // Track consecutive data-plane failures separately from probe
@@ -546,7 +546,7 @@ impl UplinkManager {
                         }
                         status.udp.cooldown_until = Some(now + failure_cooldown);
                     }
-                    if !probe_enabled {
+                    if !probe_enabled && !is_try_again {
                         status.udp.healthy = Some(false);
                     }
                     let stale_streak = !runtime_failure_window.is_zero()

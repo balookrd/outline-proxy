@@ -293,6 +293,10 @@ impl TunTcpEngine {
                 // torn down. A `notify_one` issued between the drain above
                 // and this await is preserved as a permit, so no wakeup is
                 // lost; `close_rx` covers abort / migration / FIN-from-peer.
+                let pending_open = {
+                    let carrier = upstream_carrier.lock().await;
+                    carrier.writer.has_pending_open()
+                };
                 tokio::select! {
                     _ = close_rx.changed() => {
                         if *close_rx.borrow() {
@@ -300,6 +304,22 @@ impl TunTcpEngine {
                         }
                     }
                     _ = notify.notified() => {}
+                    _ = tokio::time::sleep(std::time::Duration::from_millis(50)), if pending_open => {
+                        let mut carrier = upstream_carrier.lock().await;
+                        if let Err(error) = carrier.writer.flush_pending_open().await {
+                            drop(carrier);
+                            engine
+                                .report_tcp_runtime_failure_and_abort(
+                                    &key,
+                                    &manager,
+                                    uplink_index,
+                                    &error,
+                                    "flush_pending_open_error",
+                                )
+                                .await;
+                            return;
+                        }
+                    }
                 }
             }
         });

@@ -14,6 +14,7 @@ use tokio::net::tcp::OwnedWriteHalf;
 use crate::TunRoute;
 use crate::utils::{maybe_shrink_vec, maybe_shrink_vecdeque};
 use crate::vnet::VirtioNetHdr;
+use outline_transport::owf::OwfTcpWriter;
 use outline_transport::{SocketTcpWriter, VlessTcpWriter, WsTcpWriter};
 use outline_uplink::UplinkManager;
 
@@ -32,15 +33,31 @@ pub enum UpstreamWriter {
     TunneledWs(WsTcpWriter),
     TunneledSocket(SocketTcpWriter),
     TunneledVless(VlessTcpWriter),
+    TunneledOwf(OwfTcpWriter),
     Direct(OwnedWriteHalf),
 }
 
 impl UpstreamWriter {
+    pub(in crate::tcp) fn has_pending_open(&self) -> bool {
+        match self {
+            Self::TunneledOwf(w) => w.has_pending_open(),
+            _ => false,
+        }
+    }
+
+    pub(in crate::tcp) async fn flush_pending_open(&mut self) -> Result<()> {
+        match self {
+            Self::TunneledOwf(w) => w.flush_pending_open().await,
+            _ => Ok(()),
+        }
+    }
+
     pub(in crate::tcp) async fn send_chunk(&mut self, data: &[u8]) -> Result<()> {
         match self {
             Self::TunneledWs(w) => w.send_chunk(data).await,
             Self::TunneledSocket(w) => w.send_chunk(data).await,
             Self::TunneledVless(w) => w.send_chunk(data).await,
+            Self::TunneledOwf(w) => w.send_chunk(data).await,
             Self::Direct(w) => w.write_all(data).await.context("direct TCP write failed"),
         }
     }
@@ -54,6 +71,12 @@ impl UpstreamWriter {
             Self::TunneledWs(w) => w.send_chunks(chunks).await,
             Self::TunneledSocket(w) => w.send_chunks(chunks).await,
             Self::TunneledVless(w) => w.send_chunks(chunks).await,
+            Self::TunneledOwf(w) => {
+                for chunk in chunks {
+                    w.send_chunk(chunk).await?;
+                }
+                Ok(())
+            },
             Self::Direct(w) => {
                 for chunk in chunks {
                     w.write_all(chunk).await.context("direct TCP write failed")?;
@@ -68,6 +91,7 @@ impl UpstreamWriter {
             Self::TunneledWs(w) => w.close().await,
             Self::TunneledSocket(w) => w.close().await,
             Self::TunneledVless(w) => w.close().await,
+            Self::TunneledOwf(w) => w.finish().await,
             Self::Direct(w) => w.shutdown().await.context("direct TCP shutdown failed"),
         }
     }

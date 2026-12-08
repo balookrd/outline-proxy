@@ -7,7 +7,7 @@ use outline_uplink::{FallbackTransport, UplinkConfig, UplinkTransport};
 
 use crate::config::schema::FallbackSection;
 
-use super::credentials::{parse_vless_id, validate_shared_secret};
+use super::credentials::{parse_owf_secret, parse_vless_id, validate_shared_secret};
 use super::wire_shape::{LinkConflictFields, expand_share_link};
 
 pub(super) fn resolve_fallbacks(
@@ -136,11 +136,28 @@ fn resolve_fallback(
     let mut vless_ws_url = section.vless_ws_url.clone();
     let mut vless_xhttp_url = section.vless_xhttp_url.clone();
     let mut vless_mode = section.vless_mode;
+    let mut owf_url = section.owf_url.clone();
+    let mut owf_mode = section.owf_mode;
+    let owf_cookie_name = section
+        .owf_cookie_name
+        .clone()
+        .unwrap_or_else(|| outline_wire::owf::DEFAULT_COOKIE_NAME.to_owned());
+
+    if transport != UplinkTransport::Owf
+        && (owf_url.is_some()
+            || owf_mode.is_some()
+            || section.owf_secret.is_some()
+            || section.owf_cookie_name.is_some())
+    {
+        bail!(
+            "uplink {parent_name}: fallbacks[{idx}] `owf_url`/`owf_mode`/`owf_secret`/`owf_cookie_name` are only valid for transport=owf"
+        );
+    }
 
     // Per-transport gating: each wire family owns a disjoint subset of the
     // fields. Cross-population is rejected at parse time so misconfiguration
     // surfaces as a clear error rather than a confusing dial-time failure.
-    let (final_password, final_vless_id) = match transport {
+    let (final_password, final_vless_id, final_owf_secret) = match transport {
         // Combined fallback: ONE URL (`ss_xhttp_url` | `ss_ws_url`) + `ss_mode`
         // carries both legs, mirroring the primary `resolve_primary_wire_shape`.
         // The combined fields are read back by `FallbackTransport`'s
@@ -205,7 +222,7 @@ fn resolve_fallback(
                      for cipher {cipher}"
                 )
             })?;
-            (password_inherited, None)
+            (password_inherited, None, None)
         },
         UplinkTransport::Ss => {
             if vless_ws_url.is_some() || vless_xhttp_url.is_some() || vless_mode.is_some() {
@@ -295,7 +312,7 @@ fn resolve_fallback(
                      for cipher {cipher}"
                 )
             })?;
-            (password_inherited, None)
+            (password_inherited, None, None)
         },
         UplinkTransport::Vless => {
             if section.ss_xhttp_url.is_some()
@@ -359,7 +376,57 @@ fn resolve_fallback(
             tcp_mode = Some(TransportMode::default());
             udp_mode = Some(TransportMode::default());
             // VLESS has no shared secret; password is irrelevant on this wire.
-            (String::new(), Some(parsed_id))
+            (String::new(), Some(parsed_id), None)
+        },
+        UplinkTransport::Owf => {
+            if section.ss_xhttp_url.is_some()
+                || section.ss_ws_url.is_some()
+                || section.ss_mode.is_some()
+                || tcp_ws_url.is_some()
+                || tcp_xhttp_url.is_some()
+                || tcp_mode.is_some()
+                || udp_ws_url.is_some()
+                || udp_xhttp_url.is_some()
+                || udp_mode.is_some()
+                || vless_ws_url.is_some()
+                || vless_xhttp_url.is_some()
+                || vless_mode.is_some()
+                || section.vless_id.is_some()
+            {
+                bail!(
+                    "uplink {parent_name}: fallbacks[{idx}] (transport=owf) must not set ss/vless fields"
+                );
+            }
+            if owf_url.is_none() {
+                bail!("uplink {parent_name}: fallbacks[{idx}] (transport=owf) requires `owf_url`");
+            }
+            let mode = owf_mode.unwrap_or(TransportMode::XhttpH3);
+            if !matches!(mode, TransportMode::XhttpH3 | TransportMode::XhttpH2) {
+                bail!(
+                    "uplink {parent_name}: fallbacks[{idx}] (transport=owf) only supports owf_mode `xhttp_h3` or `xhttp_h2` in Phase 1a, got {mode}"
+                );
+            }
+            #[cfg(not(feature = "h3"))]
+            if mode == TransportMode::XhttpH3 {
+                bail!(
+                    "uplink {parent_name}: fallbacks[{idx}] owf_mode={mode} requires the `h3` feature"
+                );
+            }
+            if owf_cookie_name.trim().is_empty() {
+                bail!("uplink {parent_name}: fallbacks[{idx}] `owf_cookie_name` must not be empty");
+            }
+            let raw_secret = section.owf_secret.as_deref().ok_or_else(|| {
+                anyhow!(
+                    "uplink {parent_name}: fallbacks[{idx}] (transport=owf) requires `owf_secret`"
+                )
+            })?;
+            let secret = parse_owf_secret(raw_secret, || {
+                format!("uplink {parent_name}: fallbacks[{idx}] invalid owf_secret")
+            })?;
+            owf_mode = Some(mode);
+            tcp_mode = Some(TransportMode::default());
+            udp_mode = Some(TransportMode::default());
+            (String::new(), None, Some(secret))
         },
     };
 
@@ -369,12 +436,22 @@ fn resolve_fallback(
         UplinkTransport::Ss => {
             vless_ws_url = None;
             vless_xhttp_url = None;
+            owf_url = None;
         },
         UplinkTransport::Vless => {
             tcp_ws_url = None;
             tcp_xhttp_url = None;
             udp_ws_url = None;
             udp_xhttp_url = None;
+            owf_url = None;
+        },
+        UplinkTransport::Owf => {
+            tcp_ws_url = None;
+            tcp_xhttp_url = None;
+            udp_ws_url = None;
+            udp_xhttp_url = None;
+            vless_ws_url = None;
+            vless_xhttp_url = None;
         },
     }
 
@@ -393,6 +470,10 @@ fn resolve_fallback(
         ss_xhttp_url: section.ss_xhttp_url.clone(),
         ss_mode: section.ss_mode,
         vless_id: final_vless_id,
+        owf_secret: final_owf_secret,
+        owf_url,
+        owf_mode: owf_mode.unwrap_or(TransportMode::XhttpH3),
+        owf_cookie_name,
         cipher,
         password: final_password,
         fwmark,

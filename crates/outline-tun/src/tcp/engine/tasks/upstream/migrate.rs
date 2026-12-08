@@ -691,6 +691,7 @@ fn to_upstream_writer(writer: TcpWriter) -> UpstreamWriter {
         TcpWriter::Ws(w) => UpstreamWriter::TunneledWs(w),
         TcpWriter::Socket(w) => UpstreamWriter::TunneledSocket(w),
         TcpWriter::Vless(w) => UpstreamWriter::TunneledVless(w),
+        TcpWriter::Owf(w) => UpstreamWriter::TunneledOwf(w),
     }
 }
 

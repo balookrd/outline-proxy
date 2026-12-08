@@ -4,6 +4,7 @@ mod writer;
 pub use reader::{SocketTcpReader, TcpShadowsocksReader, WsReadDiag, WsTcpReader};
 pub use writer::{SocketTcpWriter, TcpShadowsocksWriter, WsTcpWriter};
 
+use crate::owf::{OwfTcpReader, OwfTcpWriter};
 use crate::vless::{VlessTcpReader, VlessTcpWriter};
 
 use anyhow::Result;
@@ -13,13 +14,14 @@ use bytes::Bytes;
 // Enum wrappers for mixed-transport storage
 // ---------------------------------------------------------------------------
 
-/// Owns either a WebSocket or a plain-socket Shadowsocks writer.
+/// Owns either a WebSocket, plain-socket Shadowsocks, VLESS, or OWF writer.
 /// Use the concrete aliases (`WsTcpWriter` / `SocketTcpWriter`) when the
 /// transport kind is statically known at the call site.
 pub enum TcpWriter {
     Ws(WsTcpWriter),
     Socket(SocketTcpWriter),
     Vless(VlessTcpWriter),
+    Owf(OwfTcpWriter),
 }
 
 impl TcpWriter {
@@ -27,7 +29,7 @@ impl TcpWriter {
         match self {
             Self::Ws(w) => w.request_salt(),
             Self::Socket(w) => w.request_salt(),
-            Self::Vless(_) => None,
+            Self::Vless(_) | Self::Owf(_) => None,
         }
     }
 
@@ -36,6 +38,21 @@ impl TcpWriter {
             Self::Ws(w) => w.supports_half_close(),
             Self::Socket(w) => w.supports_half_close(),
             Self::Vless(w) => w.supports_half_close(),
+            Self::Owf(w) => w.supports_half_close(),
+        }
+    }
+
+    pub fn has_pending_open(&self) -> bool {
+        match self {
+            Self::Owf(w) => w.has_pending_open(),
+            _ => false,
+        }
+    }
+
+    pub async fn flush_pending_open(&mut self) -> Result<()> {
+        match self {
+            Self::Owf(w) => w.flush_pending_open().await,
+            _ => Ok(()),
         }
     }
 
@@ -44,6 +61,7 @@ impl TcpWriter {
             Self::Ws(w) => w.send_chunk(payload).await,
             Self::Socket(w) => w.send_chunk(payload).await,
             Self::Vless(w) => w.send_chunk(payload).await,
+            Self::Owf(w) => w.send_chunk(payload).await,
         }
     }
 
@@ -52,6 +70,7 @@ impl TcpWriter {
             Self::Ws(w) => w.send_keepalive().await,
             Self::Socket(w) => w.send_keepalive().await,
             Self::Vless(w) => w.send_keepalive().await,
+            Self::Owf(w) => w.send_keepalive().await,
         }
     }
 
@@ -60,11 +79,12 @@ impl TcpWriter {
             Self::Ws(w) => w.close().await,
             Self::Socket(w) => w.close().await,
             Self::Vless(w) => w.close().await,
+            Self::Owf(w) => w.finish().await,
         }
     }
 }
 
-/// Owns either a WebSocket or a plain-socket Shadowsocks reader.
+/// Owns either a WebSocket, plain-socket Shadowsocks, VLESS, or OWF reader.
 pub enum TcpReader {
     // Boxed: `WsTcpReader` is by far the largest variant (WS stream + decode
     // buffer + padding decoder + diag), so inlining it would bloat every
@@ -72,6 +92,7 @@ pub enum TcpReader {
     Ws(Box<WsTcpReader>),
     Socket(SocketTcpReader),
     Vless(VlessTcpReader),
+    Owf(OwfTcpReader),
 }
 
 impl TcpReader {
@@ -80,6 +101,7 @@ impl TcpReader {
             Self::Ws(r) => Self::Ws(Box::new(r.with_request_salt(salt))),
             Self::Socket(r) => Self::Socket(r.with_request_salt(salt)),
             Self::Vless(r) => Self::Vless(r),
+            Self::Owf(r) => Self::Owf(r),
         }
     }
 
@@ -137,7 +159,7 @@ impl TcpReader {
         match self {
             Self::Ws(r) => r.upstream_acked_offset(),
             Self::Vless(r) => r.upstream_acked_offset(),
-            Self::Socket(_) => None,
+            Self::Socket(_) | Self::Owf(_) => None,
         }
     }
 
@@ -157,7 +179,7 @@ impl TcpReader {
         match self {
             Self::Ws(r) => r.consume_ack_prefix_with_timeout(timeout).await,
             Self::Vless(r) => r.consume_ack_prefix_with_timeout(timeout).await,
-            Self::Socket(_) => Ok(None),
+            Self::Socket(_) | Self::Owf(_) => Ok(None),
         }
     }
 
@@ -173,7 +195,7 @@ impl TcpReader {
         match self {
             Self::Ws(r) => r.consume_downlink_replay_with_timeout(timeout, max_bytes).await,
             Self::Vless(r) => r.consume_downlink_replay_with_timeout(timeout, max_bytes).await,
-            Self::Socket(_) => Ok(None),
+            Self::Socket(_) | Self::Owf(_) => Ok(None),
         }
     }
 
@@ -182,6 +204,7 @@ impl TcpReader {
             Self::Ws(r) => r.closed_cleanly,
             Self::Socket(r) => r.closed_cleanly,
             Self::Vless(r) => r.closed_cleanly(),
+            Self::Owf(r) => r.closed_cleanly(),
         }
     }
 
@@ -190,6 +213,10 @@ impl TcpReader {
             Self::Ws(r) => r.read_chunk().await,
             Self::Socket(r) => r.read_chunk().await,
             Self::Vless(r) => r.read_chunk().await,
+            Self::Owf(r) => match r.read_chunk().await? {
+                Some(chunk) => Ok(chunk),
+                None => Ok(Bytes::new()),
+            },
         }
     }
 }
