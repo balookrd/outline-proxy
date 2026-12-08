@@ -1,0 +1,48 @@
+//! Single-layer OWF (`Outline Wire Format`) framing, cookie authentication, and
+//! accept-tag verification shared between `outline-server` and `outline-client`.
+
+pub mod cookie;
+pub mod frames;
+
+pub use cookie::{
+    AcceptMarkerCheck, OwfAuthKey, OwfKeyError, OwfSecret, build_accept_marker_frame,
+    compute_accept_tag, encode_cookie_token, normalize_authority, verify_accept_marker_prefix,
+    verify_cookie_headers,
+};
+pub use frames::{
+    OwfDecodeError, OwfFrame, OwfFrameEncoder, OwfOpenMode, OwfOpenOk, OwfOpenStatus, OwfResetCode,
+    OwfResumeHit, OwfStreamDecoder, encode_frame_into,
+};
+
+/// Current OWF wire protocol version.
+pub const OWF_VERSION: u8 = 0x01;
+
+/// Default HTTP cookie name carrying the authenticated OWF token.
+pub const DEFAULT_COOKIE_NAME: &str = "sid";
+
+/// Client-side cookie token rotation interval in seconds.
+pub const COOKIE_ROTATE_BUCKET_SECS: u64 = 120;
+
+/// Maximum accepted clock skew between client and server cookie timestamps.
+pub const COOKIE_MAX_SKEW_SECS: i64 = 300;
+
+/// Minimum `PAD` body length for the server-to-client accept marker (`accept_tag`).
+pub const ACCEPT_MARKER_MIN_LEN: usize = 16;
+
+/// Maximum `PAD` body length for the server-to-client accept marker (1-byte varint).
+pub const ACCEPT_MARKER_MAX_LEN: usize = 63;
+
+/// Length in bytes of the keyed BLAKE3 `accept_tag` prefix.
+pub const ACCEPT_TAG_LEN: usize = 16;
+
+/// Maximum payload length of a single OWF TLV frame (`2^14 - 1`, 2-byte varint).
+pub const MAX_FRAME_LEN: usize = 16_383;
+
+/// Maximum total `PAD` bytes allowed before `OPEN` / `OPEN_OK`.
+pub const MAX_PRE_OPEN_PAD_BYTES: usize = 16_384;
+
+/// Maximum HTTP/2 `DATA` frame payload so `H2 header (9 B) + payload <= 16_384 B`.
+pub const H2_DATA_PAYLOAD_MAX: usize = 16_375;
+
+#[cfg(test)]
+mod tests;

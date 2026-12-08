@@ -5,41 +5,24 @@
 
 use bytes::{BufMut, Bytes, BytesMut};
 
+use crate::varint::{decode_varint, encode_varint, varint_len};
+
 /// Bytes the quarter-stream-id prefix takes (RFC 9000 §16 varint).
 pub fn datagram_overhead(quarter_stream_id: u64) -> usize {
-    match quarter_stream_id {
-        0..=63 => 1,
-        64..=16_383 => 2,
-        16_384..=1_073_741_823 => 4,
-        _ => 8,
-    }
+    varint_len(quarter_stream_id)
 }
 
 pub fn encode_datagram(quarter_stream_id: u64, payload: &[u8]) -> Bytes {
-    debug_assert!(quarter_stream_id < 1 << 62, "varint range");
     let len = datagram_overhead(quarter_stream_id);
     let mut out = BytesMut::with_capacity(len + payload.len());
-    match len {
-        1 => out.put_u8(quarter_stream_id as u8),
-        2 => out.put_u16(0x4000 | quarter_stream_id as u16),
-        4 => out.put_u32(0x8000_0000 | quarter_stream_id as u32),
-        _ => out.put_u64(0xc000_0000_0000_0000 | quarter_stream_id),
-    }
+    encode_varint(quarter_stream_id, &mut out);
     out.put_slice(payload);
     out.freeze()
 }
 
 /// `None` on an empty or truncated prefix.
 pub fn decode_datagram(mut datagram: Bytes) -> Option<(u64, Bytes)> {
-    let first = *datagram.first()?;
-    let len = 1usize << (first >> 6);
-    if datagram.len() < len {
-        return None;
-    }
-    let mut id = u64::from(first & 0x3f);
-    for b in &datagram[1..len] {
-        id = (id << 8) | u64::from(*b);
-    }
+    let (id, len) = decode_varint(&datagram)?;
     let payload = datagram.split_off(len);
     Some((id, payload))
 }

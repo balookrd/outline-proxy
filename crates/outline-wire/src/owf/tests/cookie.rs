@@ -1,0 +1,167 @@
+use http::{HeaderMap, HeaderValue, header::COOKIE};
+
+use crate::owf::{
+    AcceptMarkerCheck, COOKIE_MAX_SKEW_SECS, DEFAULT_COOKIE_NAME, OwfAuthKey, OwfSecret,
+    build_accept_marker_frame, compute_accept_tag, encode_cookie_token, normalize_authority,
+    verify_accept_marker_prefix, verify_cookie_headers,
+};
+
+#[test]
+fn cookie_roundtrip_and_multi_header_crumbs() {
+    let secret_a = OwfSecret::from_bytes([0x11; 32]);
+    let secret_b = OwfSecret::from_bytes([0x22; 32]);
+    let key_a = OwfAuthKey::derive(&secret_a);
+    let key_b = OwfAuthKey::derive(&secret_b);
+    let users = [key_a.clone(), key_b.clone()];
+
+    // Secret base64url roundtrip
+    let b64 = secret_b.to_base64url();
+    assert_eq!(OwfSecret::from_base64url(&b64).unwrap().as_bytes(), secret_b.as_bytes());
+
+    let nonce = [0xaa, 0xbb, 0xcc, 0xdd, 0x01, 0x02, 0x03, 0x04];
+    let now: u64 = 1_750_000_000;
+    let ts_sec = (now / 120 * 120) as u32;
+
+    assert_eq!(normalize_authority("  Example.COM:443 "), "example.com:443");
+
+    let token = encode_cookie_token(&key_b, nonce, ts_sec, "Example.COM:443", "/owf");
+    assert_eq!(token.len(), 38);
+
+    // H2/H3 multiple `cookie` headers with unrelated crumbs around `sid`.
+    let mut headers = HeaderMap::new();
+    headers.append(COOKIE, HeaderValue::from_static("theme=dark; lang=en"));
+    headers.append(
+        COOKIE,
+        HeaderValue::from_str(&format!("_ga=GA1.2.3; {DEFAULT_COOKIE_NAME}={token}; tz=UTC"))
+            .unwrap(),
+    );
+
+    let verified = verify_cookie_headers(
+        &headers,
+        DEFAULT_COOKIE_NAME,
+        "example.com:443",
+        "/owf",
+        now,
+        &users,
+    );
+    assert_eq!(verified, Some((1, nonce)));
+}
+
+#[test]
+fn cookie_rejects_wrong_authority_wrong_base_path_and_expired_skew() {
+    let key = OwfAuthKey::derive(&OwfSecret::from_bytes([0x42; 32]));
+    let users = [key.clone()];
+    let nonce = [1, 2, 3, 4, 5, 6, 7, 8];
+    let ts_sec: u32 = 1_750_000_000;
+
+    let token = encode_cookie_token(&key, nonce, ts_sec, "cdn.example.net", "/api/v1");
+    let mut headers = HeaderMap::new();
+    headers.insert(COOKIE, HeaderValue::from_str(&format!("sid={token}")).unwrap());
+
+    // Wrong authority
+    assert_eq!(
+        verify_cookie_headers(
+            &headers,
+            "sid",
+            "other.example.net",
+            "/api/v1",
+            u64::from(ts_sec),
+            &users
+        ),
+        None
+    );
+
+    // Wrong base_path
+    assert_eq!(
+        verify_cookie_headers(
+            &headers,
+            "sid",
+            "cdn.example.net",
+            "/api/v2",
+            u64::from(ts_sec),
+            &users
+        ),
+        None
+    );
+
+    // Skew boundary: +-300s accepted, 301s rejected
+    let max_skew = COOKIE_MAX_SKEW_SECS as u64;
+    assert_eq!(
+        verify_cookie_headers(
+            &headers,
+            "sid",
+            "cdn.example.net",
+            "/api/v1",
+            u64::from(ts_sec) + max_skew,
+            &users
+        ),
+        Some((0, nonce))
+    );
+    assert_eq!(
+        verify_cookie_headers(
+            &headers,
+            "sid",
+            "cdn.example.net",
+            "/api/v1",
+            u64::from(ts_sec) - max_skew,
+            &users
+        ),
+        Some((0, nonce))
+    );
+    assert_eq!(
+        verify_cookie_headers(
+            &headers,
+            "sid",
+            "cdn.example.net",
+            "/api/v1",
+            u64::from(ts_sec) + max_skew + 1,
+            &users
+        ),
+        None
+    );
+    assert_eq!(
+        verify_cookie_headers(
+            &headers,
+            "sid",
+            "cdn.example.net",
+            "/api/v1",
+            u64::from(ts_sec) - max_skew - 1,
+            &users
+        ),
+        None
+    );
+}
+
+#[test]
+fn accept_marker_roundtrip_and_rejects_html_empty_and_binary_0x01_blobs_within_65_bytes() {
+    let key = OwfAuthKey::derive(&OwfSecret::from_bytes([0x55; 32]));
+    let nonce = [9, 8, 7, 6, 5, 4, 3, 2];
+    let tag = compute_accept_tag(&key, &nonce);
+
+    let frame = build_accept_marker_frame(&key, &nonce, &[0xde, 0xad, 0xbe, 0xef]);
+    assert_eq!(frame.len(), 2 + 16 + 4);
+    assert_eq!(
+        verify_accept_marker_prefix(&frame, &tag),
+        AcceptMarkerCheck::Verified { consumed: 22 }
+    );
+
+    // Empty input needs more bytes (not verified).
+    assert_eq!(verify_accept_marker_prefix(b"", &tag), AcceptMarkerCheck::NeedMore);
+    // HTML fallback page is rejected immediately on byte 0.
+    assert_eq!(
+        verify_accept_marker_prefix(b"<html><body>404</body></html>", &tag),
+        AcceptMarkerCheck::Rejected
+    );
+    // 0x01 with len = 0 (< 16) is rejected immediately.
+    assert_eq!(verify_accept_marker_prefix(&[0x01, 0x00], &tag), AcceptMarkerCheck::Rejected);
+    // 0x01 with 2-byte varint len (> 63) is rejected immediately.
+    assert_eq!(
+        verify_accept_marker_prefix(&[0x01, 0x80, 0x00, 0x10, 0x00], &tag),
+        AcceptMarkerCheck::Rejected
+    );
+    // 0x01 with valid len=20 but wrong tag is rejected within <= 65 bytes.
+    let mut wrong = [0u8; 22];
+    wrong[0] = 0x01;
+    wrong[1] = 20;
+    assert_eq!(verify_accept_marker_prefix(&wrong, &tag), AcceptMarkerCheck::Rejected);
+}

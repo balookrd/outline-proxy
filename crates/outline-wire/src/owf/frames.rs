@@ -1,0 +1,605 @@
+use bytes::{Buf, BufMut, Bytes, BytesMut};
+use thiserror::Error;
+
+use crate::padding_frames::even_piece_lens;
+use crate::resume::SessionId;
+use crate::target::{TargetAddr, TargetAddrError};
+use crate::varint::{decode_varint, encode_varint, varint_len};
+
+use super::{H2_DATA_PAYLOAD_MAX, MAX_FRAME_LEN, MAX_PRE_OPEN_PAD_BYTES, OWF_VERSION};
+
+const FRAME_DATA: u8 = 0x00;
+const FRAME_PAD: u8 = 0x01;
+const FRAME_OPEN: u8 = 0x02;
+const FRAME_OPEN_OK: u8 = 0x03;
+const FRAME_FIN: u8 = 0x04;
+const FRAME_RESET: u8 = 0x05;
+const FRAME_UDP: u8 = 0x06;
+
+const OPEN_FLAG_IS_UDP: u8 = 0x01;
+const OPEN_FLAG_RESUME_CAPABLE: u8 = 0x02;
+const OPEN_FLAG_HAS_RESUME: u8 = 0x04;
+const OPEN_FLAG_HAS_HOME_AFFINITY: u8 = 0x08;
+const OPEN_FLAG_DGRAM_CAPABLE: u8 = 0x10;
+const OPEN_FLAGS_RESERVED_MASK: u8 = 0xe0;
+
+const OPEN_OK_FLAG_SESSION_ISSUED: u8 = 0x01;
+const OPEN_OK_FLAG_RESUME_HIT: u8 = 0x02;
+const OPEN_OK_FLAG_DGRAM_OK: u8 = 0x04;
+const OPEN_OK_FLAGS_RESERVED_MASK: u8 = 0xf8;
+
+const UDP_ADDR_OMITTED: u8 = 0x00;
+const UDP_ADDR_PRESENT: u8 = 0x01;
+
+/// `OPEN` (`0x02`, client-to-server) mode and parameters.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OwfOpenMode {
+    Fresh {
+        is_udp: bool,
+        resume_capable: bool,
+        dgram_capable: bool,
+        target: TargetAddr,
+        home_affinity: Option<SessionId>,
+    },
+    Resume {
+        is_udp: bool,
+        dgram_capable: bool,
+        session_id: SessionId,
+        down_acked: u64,
+    },
+}
+
+/// `OPEN_OK` (`0x03`, server-to-client) status byte.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OwfOpenStatus {
+    Ok = 0x00,
+    ConnectRefused = 0x01,
+    ConnectTimeout = 0x02,
+    DnsNxdomain = 0x03,
+    TargetDeniedOrUnreachable = 0x04,
+    ResumeMiss = 0x05,
+    UnsupportedVersion = 0x06,
+    ResumeTruncated = 0x07,
+}
+
+impl OwfOpenStatus {
+    fn from_byte(b: u8) -> Option<Self> {
+        match b {
+            0x00 => Some(Self::Ok),
+            0x01 => Some(Self::ConnectRefused),
+            0x02 => Some(Self::ConnectTimeout),
+            0x03 => Some(Self::DnsNxdomain),
+            0x04 => Some(Self::TargetDeniedOrUnreachable),
+            0x05 => Some(Self::ResumeMiss),
+            0x06 => Some(Self::UnsupportedVersion),
+            0x07 => Some(Self::ResumeTruncated),
+            _ => None,
+        }
+    }
+}
+
+/// Optional resume-hit details inside `OPEN_OK`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OwfResumeHit {
+    Tcp { up_acked: u64, replay_len: u64 },
+    Udp,
+}
+
+/// `OPEN_OK` (`0x03`, server-to-client) payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwfOpenOk {
+    pub status: OwfOpenStatus,
+    pub issued_session: Option<SessionId>,
+    pub resume_hit: Option<OwfResumeHit>,
+    pub dgram_ok: bool,
+}
+
+/// `RESET` (`0x05`) reason code.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OwfResetCode {
+    Abort = 0x00,
+    ProtocolError = 0x01,
+    UpstreamReset = 0x02,
+    ResourceLimit = 0x03,
+}
+
+impl OwfResetCode {
+    fn from_byte(b: u8) -> Option<Self> {
+        match b {
+            0x00 => Some(Self::Abort),
+            0x01 => Some(Self::ProtocolError),
+            0x02 => Some(Self::UpstreamReset),
+            0x03 => Some(Self::ResourceLimit),
+            _ => None,
+        }
+    }
+}
+
+/// Single-layer OWF TLV frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OwfFrame {
+    Data(Bytes),
+    Pad(usize),
+    Open(OwfOpenMode),
+    OpenOk(OwfOpenOk),
+    Fin,
+    Reset(OwfResetCode),
+    Udp {
+        target: Option<TargetAddr>,
+        payload: Bytes,
+    },
+}
+
+/// Errors produced by [`OwfStreamDecoder`].
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+pub enum OwfDecodeError {
+    #[error("unsupported OWF version: {0:#x}")]
+    UnsupportedVersion(u8),
+    #[error("OWF protocol violation: {0}")]
+    ProtocolViolation(&'static str),
+    #[error("invalid target address: {0}")]
+    TargetAddr(#[from] TargetAddrError),
+}
+
+fn encode_tlv(frame_type: u8, body: &[u8], out: &mut BytesMut) {
+    debug_assert!(body.len() <= MAX_FRAME_LEN);
+    out.reserve(1 + varint_len(body.len() as u64) + body.len());
+    out.put_u8(frame_type);
+    encode_varint(body.len() as u64, out);
+    out.put_slice(body);
+}
+
+/// Encodes `frame` into `out` in `type || quic_varint(len) || body` format.
+pub fn encode_frame_into(frame: &OwfFrame, out: &mut BytesMut) {
+    match frame {
+        OwfFrame::Data(data) => {
+            assert!(!data.is_empty() && data.len() <= MAX_FRAME_LEN, "invalid DATA length");
+            encode_tlv(FRAME_DATA, data, out);
+        },
+        OwfFrame::Pad(len) => {
+            assert!(*len <= MAX_FRAME_LEN, "invalid PAD length");
+            out.reserve(1 + varint_len(*len as u64) + *len);
+            out.put_u8(FRAME_PAD);
+            encode_varint(*len as u64, out);
+            out.put_bytes(0, *len);
+        },
+        OwfFrame::Open(mode) => {
+            let mut body = BytesMut::with_capacity(64);
+            body.put_u8(OWF_VERSION);
+            match mode {
+                OwfOpenMode::Fresh {
+                    is_udp,
+                    resume_capable,
+                    dgram_capable,
+                    target,
+                    home_affinity,
+                } => {
+                    let mut flags = 0u8;
+                    if *is_udp {
+                        flags |= OPEN_FLAG_IS_UDP;
+                    }
+                    if *resume_capable {
+                        flags |= OPEN_FLAG_RESUME_CAPABLE;
+                    }
+                    if home_affinity.is_some() {
+                        flags |= OPEN_FLAG_HAS_HOME_AFFINITY;
+                    }
+                    if *dgram_capable {
+                        debug_assert!(*is_udp, "DGRAM_CAPABLE requires IS_UDP");
+                        flags |= OPEN_FLAG_DGRAM_CAPABLE;
+                    }
+                    body.put_u8(flags);
+                    let addr_bytes = target.to_wire_bytes().expect("valid TargetAddr");
+                    body.put_slice(&addr_bytes);
+                    if let Some(affinity) = home_affinity {
+                        body.put_slice(affinity.as_bytes());
+                    }
+                },
+                OwfOpenMode::Resume {
+                    is_udp,
+                    dgram_capable,
+                    session_id,
+                    down_acked,
+                } => {
+                    let mut flags = OPEN_FLAG_HAS_RESUME;
+                    if *is_udp {
+                        flags |= OPEN_FLAG_IS_UDP;
+                    }
+                    if *dgram_capable {
+                        debug_assert!(*is_udp, "DGRAM_CAPABLE requires IS_UDP");
+                        flags |= OPEN_FLAG_DGRAM_CAPABLE;
+                    }
+                    body.put_u8(flags);
+                    body.put_slice(session_id.as_bytes());
+                    if !*is_udp {
+                        encode_varint(*down_acked, &mut body);
+                    }
+                },
+            }
+            encode_tlv(FRAME_OPEN, &body, out);
+        },
+        OwfFrame::OpenOk(ok) => {
+            let mut body = BytesMut::with_capacity(36);
+            body.put_u8(ok.status as u8);
+            if ok.status != OwfOpenStatus::Ok {
+                body.put_u8(0);
+            } else {
+                let mut flags = 0u8;
+                if ok.issued_session.is_some() {
+                    flags |= OPEN_OK_FLAG_SESSION_ISSUED;
+                }
+                if ok.resume_hit.is_some() {
+                    flags |= OPEN_OK_FLAG_RESUME_HIT;
+                }
+                if ok.dgram_ok {
+                    flags |= OPEN_OK_FLAG_DGRAM_OK;
+                }
+                body.put_u8(flags);
+                if let Some(sid) = &ok.issued_session {
+                    body.put_slice(sid.as_bytes());
+                }
+                if let Some(hit) = &ok.resume_hit {
+                    match hit {
+                        OwfResumeHit::Tcp { up_acked, replay_len } => {
+                            encode_varint(*up_acked, &mut body);
+                            encode_varint(*replay_len, &mut body);
+                        },
+                        OwfResumeHit::Udp => {},
+                    }
+                }
+            }
+            encode_tlv(FRAME_OPEN_OK, &body, out);
+        },
+        OwfFrame::Fin => {
+            out.reserve(2);
+            out.put_u8(FRAME_FIN);
+            out.put_u8(0x00);
+        },
+        OwfFrame::Reset(code) => {
+            out.reserve(3);
+            out.put_u8(FRAME_RESET);
+            out.put_u8(0x01);
+            out.put_u8(*code as u8);
+        },
+        OwfFrame::Udp { target, payload } => {
+            let mut body = BytesMut::with_capacity(1 + 32 + payload.len());
+            match target {
+                None => body.put_u8(UDP_ADDR_OMITTED),
+                Some(addr) => {
+                    body.put_u8(UDP_ADDR_PRESENT);
+                    let addr_bytes = addr.to_wire_bytes().expect("valid TargetAddr");
+                    body.put_slice(&addr_bytes);
+                },
+            }
+            body.put_slice(payload);
+            assert!(body.len() <= MAX_FRAME_LEN, "UDP frame exceeds MAX_FRAME_LEN");
+            encode_tlv(FRAME_UDP, &body, out);
+        },
+    }
+}
+
+/// Helper for packing OWF frames into HTTP/2 `DATA` records capped at [`H2_DATA_PAYLOAD_MAX`].
+pub struct OwfFrameEncoder;
+
+impl OwfFrameEncoder {
+    /// Packs optional `prefix` (`OPEN` / `OPEN_OK`), `data`, and trailing `PAD`
+    /// into buffers whose lengths each stay at or below [`H2_DATA_PAYLOAD_MAX`].
+    pub fn pack_h2_record(prefix: Option<&OwfFrame>, data: &[u8], pad_len: usize) -> Vec<BytesMut> {
+        let mut records = Vec::new();
+        let mut cur = BytesMut::new();
+        if let Some(p) = prefix {
+            encode_frame_into(p, &mut cur);
+        }
+
+        // 3 bytes is the maximum TLV header size (1 byte type + 2 byte varint).
+        const MAX_DATA_CHUNK: usize = H2_DATA_PAYLOAD_MAX - 3;
+
+        if !data.is_empty() {
+            let mut offset = 0usize;
+            if !cur.is_empty() {
+                let avail = H2_DATA_PAYLOAD_MAX.saturating_sub(cur.len());
+                if avail >= 4 {
+                    let max_first = avail - 3;
+                    if data.len() <= max_first {
+                        encode_tlv(FRAME_DATA, data, &mut cur);
+                        offset = data.len();
+                    } else if avail >= 256 {
+                        encode_tlv(FRAME_DATA, &data[..max_first], &mut cur);
+                        offset = max_first;
+                    }
+                }
+                if offset < data.len() {
+                    records.push(cur);
+                    cur = BytesMut::new();
+                }
+            }
+
+            if offset < data.len() {
+                let remaining = &data[offset..];
+                let mut rem_off = 0usize;
+                for piece_len in even_piece_lens(remaining.len(), MAX_DATA_CHUNK) {
+                    if !cur.is_empty() {
+                        records.push(cur);
+                        cur = BytesMut::new();
+                    }
+                    encode_tlv(FRAME_DATA, &remaining[rem_off..rem_off + piece_len], &mut cur);
+                    rem_off += piece_len;
+                }
+            }
+        }
+
+        if pad_len > 0 {
+            let avail = H2_DATA_PAYLOAD_MAX.saturating_sub(cur.len());
+            if avail >= 2 {
+                let cap_no_hdr = avail - 2;
+                let hdr = if cap_no_hdr <= 63 { 2 } else { 3 };
+                if avail > hdr {
+                    let eff = pad_len.min(avail - hdr).min(MAX_FRAME_LEN);
+                    encode_frame_into(&OwfFrame::Pad(eff), &mut cur);
+                }
+            }
+        }
+
+        if !cur.is_empty() {
+            records.push(cur);
+        }
+        records
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DecoderPhase {
+    BeforeOpen { pre_open_pad_bytes: usize },
+    AfterOpen,
+}
+
+/// Streaming TLV decoder for OWF bodies.
+#[derive(Debug, Clone)]
+pub struct OwfStreamDecoder {
+    phase: DecoderPhase,
+}
+
+impl Default for OwfStreamDecoder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl OwfStreamDecoder {
+    pub const fn new() -> Self {
+        Self {
+            phase: DecoderPhase::BeforeOpen { pre_open_pad_bytes: 0 },
+        }
+    }
+
+    pub fn decode(&mut self, buf: &mut BytesMut) -> Result<Option<OwfFrame>, OwfDecodeError> {
+        if buf.is_empty() {
+            return Ok(None);
+        }
+        let frame_type = buf[0];
+        if frame_type > FRAME_UDP {
+            return Err(OwfDecodeError::ProtocolViolation("unknown frame type"));
+        }
+        let Some((len_u64, varint_bytes)) = decode_varint(&buf[1..]) else {
+            return Ok(None);
+        };
+        if len_u64 > MAX_FRAME_LEN as u64 {
+            return Err(OwfDecodeError::ProtocolViolation("frame length exceeds MAX_FRAME_LEN"));
+        }
+        let body_len = len_u64 as usize;
+        if frame_type == FRAME_DATA && body_len == 0 {
+            return Err(OwfDecodeError::ProtocolViolation("empty DATA frame"));
+        }
+        if let DecoderPhase::BeforeOpen { pre_open_pad_bytes } = self.phase
+            && frame_type == FRAME_PAD
+            && pre_open_pad_bytes + body_len > MAX_PRE_OPEN_PAD_BYTES
+        {
+            return Err(OwfDecodeError::ProtocolViolation("pre-open PAD budget exceeded"));
+        }
+
+        let header_len = 1 + varint_bytes;
+        if buf.len() < header_len + body_len {
+            return Ok(None);
+        }
+        buf.advance(header_len);
+        let body = buf.split_to(body_len).freeze();
+
+        match frame_type {
+            FRAME_PAD => {
+                if let DecoderPhase::BeforeOpen { pre_open_pad_bytes } = &mut self.phase {
+                    *pre_open_pad_bytes += body_len;
+                }
+                Ok(Some(OwfFrame::Pad(body_len)))
+            },
+            FRAME_OPEN => {
+                if matches!(self.phase, DecoderPhase::AfterOpen) {
+                    return Err(OwfDecodeError::ProtocolViolation("duplicate OPEN frame"));
+                }
+                let open = decode_open(&body)?;
+                self.phase = DecoderPhase::AfterOpen;
+                Ok(Some(OwfFrame::Open(open)))
+            },
+            FRAME_OPEN_OK => {
+                if matches!(self.phase, DecoderPhase::AfterOpen) {
+                    return Err(OwfDecodeError::ProtocolViolation("duplicate OPEN_OK frame"));
+                }
+                let open_ok = decode_open_ok(&body)?;
+                self.phase = DecoderPhase::AfterOpen;
+                Ok(Some(OwfFrame::OpenOk(open_ok)))
+            },
+            FRAME_RESET => {
+                if body.len() != 1 {
+                    return Err(OwfDecodeError::ProtocolViolation("invalid RESET length"));
+                }
+                let code = OwfResetCode::from_byte(body[0])
+                    .ok_or(OwfDecodeError::ProtocolViolation("unknown RESET code"))?;
+                Ok(Some(OwfFrame::Reset(code)))
+            },
+            FRAME_DATA => {
+                if matches!(self.phase, DecoderPhase::BeforeOpen { .. }) {
+                    return Err(OwfDecodeError::ProtocolViolation("DATA before OPEN"));
+                }
+                Ok(Some(OwfFrame::Data(body)))
+            },
+            FRAME_FIN => {
+                if matches!(self.phase, DecoderPhase::BeforeOpen { .. }) {
+                    return Err(OwfDecodeError::ProtocolViolation("FIN before OPEN"));
+                }
+                if !body.is_empty() {
+                    return Err(OwfDecodeError::ProtocolViolation("non-empty FIN frame"));
+                }
+                Ok(Some(OwfFrame::Fin))
+            },
+            FRAME_UDP => {
+                if matches!(self.phase, DecoderPhase::BeforeOpen { .. }) {
+                    return Err(OwfDecodeError::ProtocolViolation("UDP before OPEN"));
+                }
+                decode_udp(body).map(Some)
+            },
+            _ => unreachable!("checked frame_type <= FRAME_UDP"),
+        }
+    }
+}
+
+fn read_session_id(slice: &[u8], pos: &mut usize) -> Result<SessionId, OwfDecodeError> {
+    if slice.len().saturating_sub(*pos) < 16 {
+        return Err(OwfDecodeError::ProtocolViolation("truncated session_id"));
+    }
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&slice[*pos..*pos + 16]);
+    *pos += 16;
+    Ok(SessionId::from_bytes(bytes))
+}
+
+fn decode_open(body: &[u8]) -> Result<OwfOpenMode, OwfDecodeError> {
+    if body.len() < 2 {
+        return Err(OwfDecodeError::ProtocolViolation("truncated OPEN header"));
+    }
+    let ver = body[0];
+    if ver != OWF_VERSION {
+        return Err(OwfDecodeError::UnsupportedVersion(ver));
+    }
+    let flags = body[1];
+    if flags & OPEN_FLAGS_RESERVED_MASK != 0 {
+        return Err(OwfDecodeError::ProtocolViolation("reserved OPEN flags set"));
+    }
+    let is_udp = flags & OPEN_FLAG_IS_UDP != 0;
+    let resume_capable = flags & OPEN_FLAG_RESUME_CAPABLE != 0;
+    let has_resume = flags & OPEN_FLAG_HAS_RESUME != 0;
+    let has_home_affinity = flags & OPEN_FLAG_HAS_HOME_AFFINITY != 0;
+    let dgram_capable = flags & OPEN_FLAG_DGRAM_CAPABLE != 0;
+
+    if has_resume && has_home_affinity {
+        return Err(OwfDecodeError::ProtocolViolation(
+            "HAS_RESUME incompatible with HAS_HOME_AFFINITY",
+        ));
+    }
+    if dgram_capable && !is_udp {
+        return Err(OwfDecodeError::ProtocolViolation("DGRAM_CAPABLE requires IS_UDP"));
+    }
+
+    let mut pos = 2usize;
+    let mode = if !has_resume {
+        let (target, consumed) = TargetAddr::from_wire_bytes(&body[pos..])?;
+        pos += consumed;
+        let home_affinity = if has_home_affinity {
+            Some(read_session_id(body, &mut pos)?)
+        } else {
+            None
+        };
+        OwfOpenMode::Fresh {
+            is_udp,
+            resume_capable,
+            dgram_capable,
+            target,
+            home_affinity,
+        }
+    } else {
+        let session_id = read_session_id(body, &mut pos)?;
+        let down_acked = if is_udp {
+            0
+        } else {
+            let (ack, consumed) = decode_varint(&body[pos..])
+                .ok_or(OwfDecodeError::ProtocolViolation("truncated OPEN down_acked"))?;
+            pos += consumed;
+            ack
+        };
+        OwfOpenMode::Resume {
+            is_udp,
+            dgram_capable,
+            session_id,
+            down_acked,
+        }
+    };
+
+    if pos != body.len() {
+        return Err(OwfDecodeError::ProtocolViolation("trailing bytes in OPEN"));
+    }
+    Ok(mode)
+}
+
+fn decode_open_ok(body: &[u8]) -> Result<OwfOpenOk, OwfDecodeError> {
+    if body.len() < 2 {
+        return Err(OwfDecodeError::ProtocolViolation("truncated OPEN_OK header"));
+    }
+    let status = OwfOpenStatus::from_byte(body[0])
+        .ok_or(OwfDecodeError::ProtocolViolation("unknown OPEN_OK status"))?;
+    let flags = body[1];
+    if flags & OPEN_OK_FLAGS_RESERVED_MASK != 0 {
+        return Err(OwfDecodeError::ProtocolViolation("reserved OPEN_OK flags set"));
+    }
+    if status != OwfOpenStatus::Ok && flags != 0 {
+        return Err(OwfDecodeError::ProtocolViolation("non-OK OPEN_OK must have zero flags"));
+    }
+
+    let mut pos = 2usize;
+    let issued_session = if flags & OPEN_OK_FLAG_SESSION_ISSUED != 0 {
+        Some(read_session_id(body, &mut pos)?)
+    } else {
+        None
+    };
+    let resume_hit = if flags & OPEN_OK_FLAG_RESUME_HIT != 0 {
+        if pos == body.len() {
+            Some(OwfResumeHit::Udp)
+        } else {
+            let (up_acked, c1) = decode_varint(&body[pos..])
+                .ok_or(OwfDecodeError::ProtocolViolation("truncated OPEN_OK up_acked"))?;
+            pos += c1;
+            let (replay_len, c2) = decode_varint(&body[pos..])
+                .ok_or(OwfDecodeError::ProtocolViolation("truncated OPEN_OK replay_len"))?;
+            pos += c2;
+            Some(OwfResumeHit::Tcp { up_acked, replay_len })
+        }
+    } else {
+        None
+    };
+
+    if pos != body.len() {
+        return Err(OwfDecodeError::ProtocolViolation("trailing bytes in OPEN_OK"));
+    }
+
+    Ok(OwfOpenOk {
+        status,
+        issued_session,
+        resume_hit,
+        dgram_ok: flags & OPEN_OK_FLAG_DGRAM_OK != 0,
+    })
+}
+
+fn decode_udp(mut body: Bytes) -> Result<OwfFrame, OwfDecodeError> {
+    let Some(&addr_flag) = body.first() else {
+        return Err(OwfDecodeError::ProtocolViolation("empty UDP frame"));
+    };
+    let (target, consumed) = match addr_flag {
+        UDP_ADDR_OMITTED => (None, 1),
+        UDP_ADDR_PRESENT => {
+            let (addr, c) = TargetAddr::from_wire_bytes(&body[1..])?;
+            (Some(addr), 1 + c)
+        },
+        _ => return Err(OwfDecodeError::ProtocolViolation("invalid UDP addr_flag")),
+    };
+    let payload = body.split_off(consumed);
+    Ok(OwfFrame::Udp { target, payload })
+}
