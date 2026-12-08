@@ -48,9 +48,9 @@ use crate::dns_cache::DnsCache;
 use crate::resumption::SessionId;
 
 mod h1;
-mod h2;
+pub(crate) mod h2;
 #[cfg(feature = "h3")]
-mod h3;
+pub(crate) mod h3;
 #[cfg(feature = "h3")]
 pub(crate) mod h3_pool;
 mod post_status;
@@ -273,7 +273,7 @@ pub(super) async fn resolve_effective_submode(url: &Url, mode: TransportMode) ->
 /// Hyper's `SendRequest<B>` is monomorphic in `B`, so we pick a
 /// single `BoxBody` shape that fits the empty-GET / Full-POST /
 /// streaming-POST cases all at once.
-pub(super) type RequestBody = BoxBody<Bytes, Infallible>;
+pub(crate) type RequestBody = BoxBody<Bytes, Infallible>;
 
 pub(super) fn empty_request_body() -> RequestBody {
     Empty::<Bytes>::new().boxed()
@@ -586,7 +586,7 @@ pub(super) fn default_port_for(use_tls: bool) -> u16 {
 /// `host[:port]` of an xhttp session, as a browser writes it in `:authority`,
 /// `Host`, `Origin` and `Referer`: the port only when it is not the scheme's
 /// default. `host` is the URL's (IPv6 already bracketed).
-pub(super) fn authority_for(use_tls: bool, host: &str, port: u16) -> String {
+pub(crate) fn authority_for(use_tls: bool, host: &str, port: u16) -> String {
     if port == default_port_for(use_tls) {
         host.to_owned()
     } else {

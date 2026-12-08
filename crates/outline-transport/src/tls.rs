@@ -215,10 +215,34 @@ pub fn install_test_tls_root(cert_der: CertificateDer<'static>) {
     *TEST_TLS_OVERRIDE_ROOTS
         .write()
         .expect("install_test_tls_root: override lock poisoned") = Some(Arc::new(roots));
+    if let Some(cache) = CLIENT_CONFIG_CACHE.get() {
+        cache.lock().clear();
+    }
+    #[cfg(feature = "quic")]
+    if let Some(cache) = QUIC_CLIENT_CONFIG_CACHE.get() {
+        cache.lock().clear();
+    }
+    #[cfg(feature = "quic")]
+    crate::quic::clear_h3_quic_client_config_cache();
 }
 
 fn test_override_roots() -> Option<Arc<RootCertStore>> {
     TEST_TLS_OVERRIDE_ROOTS.read().ok().and_then(|guard| guard.clone())
+}
+
+/// Shared self-signed `localhost` identity for in-crate unit tests so
+/// parallel tests (`quic::tests::tls_profile`, `owf::tests`) install the exact
+/// same root into [`install_test_tls_root`] and never race on the cached
+/// `ClientConfig`.
+#[cfg(all(test, feature = "h3"))]
+pub(crate) fn shared_test_localhost_identity() -> &'static (CertificateDer<'static>, Vec<u8>) {
+    static IDENTITY: std::sync::OnceLock<(CertificateDer<'static>, Vec<u8>)> =
+        std::sync::OnceLock::new();
+    IDENTITY.get_or_init(|| {
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
+            .expect("generate shared test localhost cert");
+        (CertificateDer::from(cert.cert.der().to_vec()), cert.signing_key.serialize_der())
+    })
 }
 
 #[cfg(test)]

@@ -55,6 +55,7 @@ httparse = "1.10"
 # Windows reads `%COMPUTERNAME%` from env (which Windows actually does
 # set on every process), so the dependency is not needed there.
 libc = { workspace = true }
+lru = { workspace = true }
 once_cell = { version = "1.21", optional = true }
 outline-metrics = { path = "../outline-metrics", default-features = false }
 outline-net = { path = "../outline-net" }
