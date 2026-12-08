@@ -1,0 +1,986 @@
+//! Integration tests for `[[endpoint]] kind = "owf"` on H2 and H3:
+//! 1. Active probing & instant cookie fallback (H2 and H3 with `[http_fallback]`).
+//! 2. Full TCP round-trip (accept marker, `OPEN_OK(Ok)` + `EarlyShaper` coalescing,
+//!    half-close `FIN`, `ConnectRefused` + `PAD` + `END_STREAM`).
+//! 3. Raw TLS record check on H2 (`HEADERS 200 OK` + `PAD` accept marker in one TLS record).
+
+use std::{
+    net::{Ipv4Addr, SocketAddr},
+    pin::Pin,
+    sync::{Arc, Mutex},
+    task::{Context as TaskContext, Poll},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use anyhow::Result;
+use axum::{
+    Router,
+    extract::Request,
+    http::{HeaderMap, Method, StatusCode, header},
+    response::IntoResponse,
+    routing::any,
+};
+use bytes::{Buf, Bytes, BytesMut};
+use http_body_util::{BodyExt, Empty, Full, StreamBody};
+use hyper::body::Frame;
+use hyper_util::{
+    client::legacy::Client,
+    rt::{TokioExecutor, TokioIo},
+};
+use outline_wire::TargetAddr;
+use outline_wire::owf::{
+    ACCEPT_MARKER_MAX_LEN, ACCEPT_MARKER_MIN_LEN, AcceptMarkerCheck, DEFAULT_COOKIE_NAME,
+    OwfAuthKey, OwfFrame, OwfOpenMode, OwfOpenStatus, OwfSecret, OwfStreamDecoder,
+    compute_accept_tag, encode_cookie_token, encode_frame_into, verify_accept_marker_prefix,
+};
+use rustls::pki_types::ServerName;
+use sockudo_ws::{
+    Config as H3WsConfig, Http3 as H3Transport, WebSocketServer as H3WebSocketServer,
+};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf},
+    net::{TcpListener, TcpStream},
+    sync::mpsc,
+};
+
+use super::super::bootstrap::{serve_listener, serve_tcp_listener};
+use super::super::nat::NatTable;
+use super::super::shutdown::ShutdownSignal;
+use super::super::transport::HttpFallbackContext;
+use super::super::{DnsCache, H3ServeCtx, build_app, serve_h3_server};
+use super::sni_fallback::{make_sample_config_with_tls, permissive_client_config};
+use super::{build_test_state, sample_config, test_h3_client_config, test_h3_server_tls};
+use crate::config::{
+    BackendProto, EndpointConfig, EndpointKind, H3Alpn, HttpFallbackConfig, UserEntry,
+};
+use crate::metrics::Metrics;
+
+const OWF_PATH: &str = "/api/v1/sync";
+
+fn test_owf_secret() -> OwfSecret {
+    OwfSecret::from_bytes([0x42; 32])
+}
+
+fn owf_endpoint(path: &str) -> EndpointConfig {
+    EndpointConfig {
+        path: path.to_owned(),
+        kind: EndpointKind::Owf,
+        padded: true,
+        cookie_name: DEFAULT_COOKIE_NAME.to_owned(),
+    }
+}
+
+fn owf_user(id: &str, secret: &OwfSecret) -> UserEntry {
+    UserEntry {
+        id: id.to_owned(),
+        password: None,
+        fwmark: None,
+        method: None,
+        vless_id: None,
+        owf_secret: Some(secret.to_base64url()),
+        enabled: Some(true),
+        aliases: None,
+    }
+}
+
+fn now_unix_sec() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn fallback_ctx(
+    backend_addr: SocketAddr,
+    inbound_addr: SocketAddr,
+    proto: BackendProto,
+) -> Arc<HttpFallbackContext> {
+    Arc::new(HttpFallbackContext {
+        config: Arc::new(HttpFallbackConfig {
+            backend_authority: backend_addr.to_string(),
+            backend_proto: proto,
+            apply_to_h1: true,
+            apply_to_h3: true,
+            proxy_protocol: None,
+            request_timeout_secs: 5,
+            add_x_forwarded_for: false,
+            add_x_forwarded_proto: false,
+            add_x_forwarded_host: false,
+        }),
+        tcp_inbound_listen: Some(inbound_addr),
+        h3_inbound_listen: Some(inbound_addr),
+        inbound_tls: false,
+    })
+}
+
+async fn spawn_cover_site_h1() -> Result<SocketAddr> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let addr = listener.local_addr()?;
+    let app = Router::new().fallback(any(|_req: Request| async {
+        (
+            StatusCode::NOT_FOUND,
+            [("content-type", "text/html"), ("x-cover-marker", "owf-cover")],
+            "<html>404 cover</html>",
+        )
+            .into_response()
+    }));
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    Ok(addr)
+}
+
+async fn spawn_cover_site_h2c() -> Result<SocketAddr> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let addr = listener.local_addr()?;
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let svc = hyper::service::service_fn(
+                    |_req: hyper::Request<hyper::body::Incoming>| async {
+                        let mut resp = hyper::Response::new(Full::new(Bytes::from_static(
+                            b"<html>404 cover h2c</html>",
+                        )));
+                        *resp.status_mut() = StatusCode::NOT_FOUND;
+                        resp.headers_mut().insert(
+                            header::CONTENT_TYPE,
+                            header::HeaderValue::from_static("text/html"),
+                        );
+                        resp.headers_mut().insert(
+                            "x-cover-marker",
+                            header::HeaderValue::from_static("owf-cover"),
+                        );
+                        Ok::<_, std::convert::Infallible>(resp)
+                    },
+                );
+                let _ = hyper::server::conn::http2::Builder::new(TokioExecutor::new())
+                    .serve_connection(TokioIo::new(stream), svc)
+                    .await;
+            });
+        }
+    });
+    Ok(addr)
+}
+
+/// Spawns a TCP echo server that supports half-close (`FIN`):
+/// reads until client EOF, echoes each chunk, then flushes a trailing `"tail"`
+/// (when `send_tail_on_eof` is true) and closes its write half.
+async fn spawn_echo_target(send_tail_on_eof: bool) -> Result<SocketAddr> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let addr = listener.local_addr()?;
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                loop {
+                    match sock.read(&mut buf).await {
+                        Ok(0) => {
+                            if send_tail_on_eof {
+                                let _ = sock.write_all(b"::tail").await;
+                            }
+                            let _ = sock.shutdown().await;
+                            break;
+                        },
+                        Ok(n) => {
+                            if sock.write_all(&buf[..n]).await.is_err() {
+                                break;
+                            }
+                        },
+                        Err(_) => break,
+                    }
+                }
+            });
+        }
+    });
+    Ok(addr)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ObservableHttpResponse {
+    status: StatusCode,
+    headers: Vec<(String, String)>,
+    body: Bytes,
+}
+
+fn normalize_headers(headers: &HeaderMap) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = headers
+        .iter()
+        .filter(|(name, _)| *name != header::DATE)
+        .map(|(name, value)| {
+            (name.as_str().to_owned(), value.to_str().unwrap_or_default().to_owned())
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+async fn h2_send_probe(
+    addr: SocketAddr,
+    method: Method,
+    path: &str,
+    cookie_header: Option<&str>,
+) -> Result<ObservableHttpResponse> {
+    let stream = TcpStream::connect(addr).await?;
+    let (mut sender, conn) =
+        hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(stream)).await?;
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
+    let mut builder = hyper::Request::builder()
+        .method(method)
+        .uri(format!("http://localhost:{}{path}", addr.port()));
+    if let Some(cookie) = cookie_header {
+        builder = builder.header(header::COOKIE, cookie);
+    }
+    let req = builder.body(Empty::<Bytes>::new())?;
+    let resp = sender.send_request(req).await?;
+    let status = resp.status();
+    let headers = normalize_headers(resp.headers());
+    let body = resp.into_body().collect().await?.to_bytes();
+    Ok(ObservableHttpResponse { status, headers, body })
+}
+
+async fn h1_send_probe(
+    addr: SocketAddr,
+    method: Method,
+    path: &str,
+    cookie_header: Option<&str>,
+) -> Result<ObservableHttpResponse> {
+    let client = Client::builder(TokioExecutor::new()).build_http::<Empty<Bytes>>();
+    let mut builder = hyper::Request::builder()
+        .method(method)
+        .uri(format!("http://localhost:{}{path}", addr.port()))
+        .header(header::HOST, format!("localhost:{}", addr.port()));
+    if let Some(cookie) = cookie_header {
+        builder = builder.header(header::COOKIE, cookie);
+    }
+    let req = builder.body(Empty::<Bytes>::new())?;
+    let resp = client.request(req).await?;
+    let status = resp.status();
+    let headers = normalize_headers(resp.headers());
+    let body = resp.into_body().collect().await?.to_bytes();
+    Ok(ObservableHttpResponse { status, headers, body })
+}
+
+async fn h3_send_probe(
+    send_request: &mut h3::client::SendRequest<h3_quinn::OpenStreams, Bytes>,
+    method: Method,
+    uri: &str,
+    cookie_header: Option<&str>,
+) -> Result<ObservableHttpResponse> {
+    let mut builder = hyper::Request::builder().method(method).uri(uri);
+    if let Some(cookie) = cookie_header {
+        builder = builder.header(header::COOKIE, cookie);
+    }
+    let req = builder.body(())?;
+    let mut stream = send_request.send_request(req).await?;
+    stream.finish().await?;
+    let resp = stream.recv_response().await?;
+    let status = resp.status();
+    let headers = normalize_headers(resp.headers());
+    let mut body = BytesMut::new();
+    while let Some(mut chunk) = stream.recv_data().await? {
+        while chunk.has_remaining() {
+            let s = chunk.chunk();
+            body.extend_from_slice(s);
+            let len = s.len();
+            chunk.advance(len);
+        }
+    }
+    Ok(ObservableHttpResponse { status, headers, body: body.freeze() })
+}
+
+#[tokio::test]
+async fn owf_active_probing_h2_and_h1_returns_cover_site() -> Result<()> {
+    let cover_addr = spawn_cover_site_h1().await?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let addr = listener.local_addr()?;
+    let secret = test_owf_secret();
+    let auth_key = OwfAuthKey::derive(&secret);
+
+    let mut config = sample_config(addr);
+    config.endpoints.push(owf_endpoint(OWF_PATH));
+    config.users = vec![owf_user("alice", &secret)];
+    let (routes, services, auth) = build_test_state(
+        &config,
+        Metrics::new(&config),
+        NatTable::new(Duration::from_secs(300)),
+        DnsCache::new(Duration::from_secs(30)),
+        false,
+        config.http_root_realm.clone(),
+    );
+    let fb = fallback_ctx(cover_addr, addr, BackendProto::H1);
+    let app = build_app(routes, services, auth, Some(fb), None);
+    let server =
+        tokio::spawn(async move { serve_listener(listener, app, ShutdownSignal::never()).await });
+
+    let baseline_h2 = h2_send_probe(addr, Method::GET, "/unknown-path", None).await?;
+    assert_eq!(baseline_h2.status, StatusCode::NOT_FOUND);
+    assert_eq!(baseline_h2.body.as_ref(), b"<html>404 cover</html>");
+
+    let authority = format!("localhost:{}", addr.port());
+    let now = now_unix_sec();
+    let bad_cookie = "sid=not-valid-base64url";
+    let wrong_auth_cookie = format!(
+        "sid={}",
+        encode_cookie_token(&auth_key, [1; 8], now as u32, "other.example:443", OWF_PATH)
+    );
+    let wrong_path_cookie = format!(
+        "sid={}",
+        encode_cookie_token(&auth_key, [2; 8], now as u32, &authority, "/other/path")
+    );
+    let expired_cookie = format!(
+        "sid={}",
+        encode_cookie_token(&auth_key, [3; 8], (now - 305) as u32, &authority, OWF_PATH)
+    );
+
+    // H2 probes: no cookie, bad cookie, wrong authority, wrong base_path, expired ts_sec, GET
+    for (method, cookie) in [
+        (Method::POST, None),
+        (Method::POST, Some(bad_cookie)),
+        (Method::POST, Some(wrong_auth_cookie.as_str())),
+        (Method::POST, Some(wrong_path_cookie.as_str())),
+        (Method::POST, Some(expired_cookie.as_str())),
+        (Method::GET, None),
+    ] {
+        let resp = h2_send_probe(addr, method.clone(), OWF_PATH, cookie).await?;
+        assert!(
+            !resp
+                .headers
+                .iter()
+                .any(|(n, _)| n == "x-padding" || n.starts_with("x-outline-")),
+            "H2 probe ({method}, {cookie:?}) leaked header: {:?}",
+            resp.headers
+        );
+        assert_eq!(
+            resp, baseline_h2,
+            "H2 probe ({method}, {cookie:?}) differed from /unknown-path"
+        );
+    }
+
+    // HTTP/1.1 POST even with a valid cookie must fall back to cover-site
+    let valid_cookie = format!(
+        "sid={}",
+        encode_cookie_token(&auth_key, [4; 8], now as u32, &authority, OWF_PATH)
+    );
+    let baseline_h1 = h1_send_probe(addr, Method::GET, "/unknown-path", None).await?;
+    let h1_post = h1_send_probe(addr, Method::POST, OWF_PATH, Some(&valid_cookie)).await?;
+    assert_eq!(
+        h1_post, baseline_h1,
+        "HTTP/1.1 POST on OWF endpoint differed from /unknown-path"
+    );
+
+    server.abort();
+    let _ = server.await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn owf_active_probing_h3_returns_cover_site() -> Result<()> {
+    let cover_addr = spawn_cover_site_h2c().await?;
+    let server_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+    let (tls_config, cert_der) = test_h3_server_tls()?;
+    let h3_server =
+        H3WebSocketServer::<H3Transport>::bind(server_addr, tls_config, H3WsConfig::default())
+            .await?;
+    let addr = h3_server.local_addr()?;
+
+    let secret = test_owf_secret();
+    let auth_key = OwfAuthKey::derive(&secret);
+    let mut config = sample_config(addr);
+    config.endpoints.push(owf_endpoint(OWF_PATH));
+    config.users = vec![owf_user("alice", &secret)];
+    let (routes, services, auth) = build_test_state(
+        &config,
+        Metrics::new(&config),
+        NatTable::new(Duration::from_secs(300)),
+        DnsCache::new(Duration::from_secs(30)),
+        false,
+        config.http_root_realm.clone(),
+    );
+    let fb = fallback_ctx(cover_addr, addr, BackendProto::H2);
+    let server_task = tokio::spawn(async move {
+        serve_h3_server(
+            h3_server,
+            H3ServeCtx {
+                udp_datagrams: true,
+                routes,
+                services,
+                auth,
+                alpn: Arc::from(vec![H3Alpn::H3].into_boxed_slice()),
+                http_fallback: Some(fb),
+                cluster: None,
+                max_connections_per_ip: None,
+            },
+            ShutdownSignal::never(),
+        )
+        .await
+    });
+
+    let mut endpoint = quinn::Endpoint::client(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))?;
+    endpoint.set_default_client_config(test_h3_client_config(cert_der)?);
+    let conn = endpoint.connect(addr, "localhost")?.await?;
+    let (mut driver, mut send_req) = h3::client::new(h3_quinn::Connection::new(conn)).await?;
+    let driver_task =
+        tokio::spawn(async move { std::future::poll_fn(|cx| driver.poll_close(cx)).await });
+
+    let base = format!("https://localhost:{}", addr.port());
+    let baseline =
+        h3_send_probe(&mut send_req, Method::GET, &format!("{base}/unknown-path"), None).await?;
+    assert_eq!(baseline.status, StatusCode::NOT_FOUND);
+    assert_eq!(baseline.body.as_ref(), b"<html>404 cover h2c</html>");
+
+    let authority = format!("localhost:{}", addr.port());
+    let now = now_unix_sec();
+    let wrong_auth_cookie = format!(
+        "sid={}",
+        encode_cookie_token(&auth_key, [1; 8], now as u32, "other.example:443", OWF_PATH)
+    );
+    let wrong_path_cookie = format!(
+        "sid={}",
+        encode_cookie_token(&auth_key, [2; 8], now as u32, &authority, "/other/path")
+    );
+    let expired_cookie = format!(
+        "sid={}",
+        encode_cookie_token(&auth_key, [3; 8], (now - 305) as u32, &authority, OWF_PATH)
+    );
+
+    for (method, cookie) in [
+        (Method::POST, None),
+        (Method::POST, Some("sid=bad")),
+        (Method::POST, Some(wrong_auth_cookie.as_str())),
+        (Method::POST, Some(wrong_path_cookie.as_str())),
+        (Method::POST, Some(expired_cookie.as_str())),
+        (Method::GET, None),
+    ] {
+        let resp =
+            h3_send_probe(&mut send_req, method.clone(), &format!("{base}{OWF_PATH}"), cookie)
+                .await?;
+        assert!(
+            !resp
+                .headers
+                .iter()
+                .any(|(n, _)| n == "x-padding" || n.starts_with("x-outline-")),
+            "H3 probe ({method}, {cookie:?}) leaked header: {:?}",
+            resp.headers
+        );
+        assert_eq!(resp, baseline, "H3 probe ({method}, {cookie:?}) differed from /unknown-path");
+    }
+
+    drop(send_req);
+    driver_task.abort();
+    server_task.abort();
+    let _ = server_task.await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn owf_h2_tcp_round_trip_half_close_and_connect_refused() -> Result<()> {
+    let echo_addr = spawn_echo_target(true).await?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let addr = listener.local_addr()?;
+    let secret = test_owf_secret();
+    let auth_key = OwfAuthKey::derive(&secret);
+
+    let mut config = sample_config(addr);
+    config.endpoints.push(owf_endpoint(OWF_PATH));
+    config.users = vec![owf_user("alice", &secret)];
+    let (routes, services, auth) = build_test_state(
+        &config,
+        Metrics::new(&config),
+        NatTable::new(Duration::from_secs(300)),
+        DnsCache::new(Duration::from_secs(30)),
+        false,
+        config.http_root_realm.clone(),
+    );
+    let app = build_app(routes, services, auth, None, None);
+    let server =
+        tokio::spawn(async move { serve_listener(listener, app, ShutdownSignal::never()).await });
+
+    // 1. Successful echo + half-close FIN
+    let stream = TcpStream::connect(addr).await?;
+    let (mut sender, conn) =
+        hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(stream)).await?;
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
+
+    let authority = format!("localhost:{}", addr.port());
+    let nonce = [0x11u8; 8];
+    let cookie = format!(
+        "sid={}",
+        encode_cookie_token(&auth_key, nonce, now_unix_sec() as u32, &authority, OWF_PATH)
+    );
+    let (tx, rx) = mpsc::channel::<Result<Frame<Bytes>, std::convert::Infallible>>(16);
+    let body = axum::body::Body::new(StreamBody::new(Box::pin(futures_util::stream::unfold(
+        rx,
+        |mut rx| async move { rx.recv().await.map(|item| (item, rx)) },
+    ))));
+    let req = hyper::Request::builder()
+        .method(Method::POST)
+        .uri(format!("http://{authority}{OWF_PATH}"))
+        .header(header::COOKIE, &cookie)
+        .body(body)?;
+
+    let mut initial = BytesMut::new();
+    encode_frame_into(
+        &OwfFrame::Open(OwfOpenMode::Fresh {
+            is_udp: false,
+            resume_capable: false,
+            dgram_capable: false,
+            target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, echo_addr.port()),
+            home_affinity: None,
+        }),
+        &mut initial,
+    );
+    encode_frame_into(&OwfFrame::Data(Bytes::from_static(b"hello-owf")), &mut initial);
+    tx.send(Ok(Frame::data(initial.freeze()))).await.unwrap();
+
+    let mut resp = sender.send_request(req).await?;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.headers().get(header::SERVER).and_then(|v| v.to_str().ok()), Some("Caddy"));
+    assert_eq!(
+        resp.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+        Some("application/octet-stream")
+    );
+    assert!(!resp.headers().contains_key("x-padding"));
+
+    // First frame must be accept-marker PAD (16..=63 B) with valid accept_tag
+    let first_chunk = resp.frame().await.expect("accept marker frame")?.into_data().unwrap();
+    let expected_tag = compute_accept_tag(&auth_key, &nonce);
+    let consumed = match verify_accept_marker_prefix(&first_chunk, &expected_tag) {
+        AcceptMarkerCheck::Verified { consumed } => consumed,
+        other => panic!("expected verified accept marker, got {other:?}"),
+    };
+    let marker_body_len = consumed - 2;
+    assert!((ACCEPT_MARKER_MIN_LEN..=ACCEPT_MARKER_MAX_LEN).contains(&marker_body_len));
+
+    let mut dec_buf = BytesMut::from(&first_chunk[consumed..]);
+    let mut decoder = OwfStreamDecoder::new();
+    let mut got_open_ok = false;
+    let mut echo_payload = Vec::new();
+    let mut got_fin = false;
+
+    // Send client FIN right after reading OPEN_OK + first echo chunk
+    let mut fin_sent = false;
+    while !got_fin {
+        while let Some(frame) = decoder.decode(&mut dec_buf)? {
+            match frame {
+                OwfFrame::OpenOk(ok) => {
+                    assert_eq!(ok.status, OwfOpenStatus::Ok);
+                    got_open_ok = true;
+                },
+                OwfFrame::Data(d) => {
+                    echo_payload.extend_from_slice(&d);
+                    if !fin_sent && echo_payload == b"hello-owf" {
+                        let mut fin_buf = BytesMut::new();
+                        encode_frame_into(&OwfFrame::Fin, &mut fin_buf);
+                        tx.send(Ok(Frame::data(fin_buf.freeze()))).await.unwrap();
+                        drop(tx.clone());
+                        fin_sent = true;
+                    }
+                },
+                OwfFrame::Pad(_) => {},
+                OwfFrame::Fin => {
+                    got_fin = true;
+                    break;
+                },
+                other => panic!("unexpected frame: {other:?}"),
+            }
+        }
+        if got_fin {
+            break;
+        }
+        match resp.frame().await {
+            Some(Ok(frame)) => {
+                if let Ok(data) = frame.into_data() {
+                    // Check that OPEN_OK(Ok) was coalesced with the first echo DATA in one frame
+                    if !got_open_ok && dec_buf.is_empty() {
+                        let mut probe = BytesMut::from(&data[..]);
+                        let mut pdec = OwfStreamDecoder::new();
+                        let mut frames = Vec::new();
+                        while let Some(f) = pdec.decode(&mut probe)? {
+                            frames.push(f);
+                        }
+                        assert!(
+                            frames.iter().any(|f| matches!(f, OwfFrame::OpenOk(_)))
+                                && frames.iter().any(|f| matches!(f, OwfFrame::Data(_))),
+                            "OPEN_OK(Ok) must be coalesced with first echo response, got: {frames:?}"
+                        );
+                    }
+                    dec_buf.extend_from_slice(&data);
+                }
+            },
+            Some(Err(e)) => return Err(e.into()),
+            None => break,
+        }
+    }
+    assert!(got_open_ok);
+    assert!(got_fin);
+    assert_eq!(echo_payload, b"hello-owf::tail");
+    drop(tx);
+
+    // 2. Closed port -> OPEN_OK(ConnectRefused) + PAD + END_STREAM
+    let closed_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let closed_addr = closed_listener.local_addr()?;
+    drop(closed_listener);
+
+    let (tx2, rx2) = mpsc::channel::<Result<Frame<Bytes>, std::convert::Infallible>>(4);
+    let body2 = axum::body::Body::new(StreamBody::new(Box::pin(futures_util::stream::unfold(
+        rx2,
+        |mut rx| async move { rx.recv().await.map(|item| (item, rx)) },
+    ))));
+    let req2 = hyper::Request::builder()
+        .method(Method::POST)
+        .uri(format!("http://{authority}{OWF_PATH}"))
+        .header(header::COOKIE, &cookie)
+        .body(body2)?;
+    let mut open2 = BytesMut::new();
+    encode_frame_into(
+        &OwfFrame::Open(OwfOpenMode::Fresh {
+            is_udp: false,
+            resume_capable: false,
+            dgram_capable: false,
+            target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, closed_addr.port()),
+            home_affinity: None,
+        }),
+        &mut open2,
+    );
+    tx2.send(Ok(Frame::data(open2.freeze()))).await.unwrap();
+
+    let mut resp2 = sender.send_request(req2).await?;
+    assert_eq!(resp2.status(), StatusCode::OK);
+    let mut body2_bytes = BytesMut::new();
+    while let Some(frame) = resp2.frame().await {
+        if let Ok(data) = frame?.into_data() {
+            body2_bytes.extend_from_slice(&data);
+        }
+    }
+    let consumed2 = match verify_accept_marker_prefix(&body2_bytes, &expected_tag) {
+        AcceptMarkerCheck::Verified { consumed } => consumed,
+        other => panic!("expected verified marker, got {other:?}"),
+    };
+    let mut tail2 = BytesMut::from(&body2_bytes[consumed2..]);
+    let mut dec2 = OwfStreamDecoder::new();
+    let f1 = dec2.decode(&mut tail2)?.expect("OPEN_OK(ConnectRefused)");
+    assert!(matches!(
+        f1,
+        OwfFrame::OpenOk(ref ok) if ok.status == OwfOpenStatus::ConnectRefused
+    ));
+    let f2 = dec2.decode(&mut tail2)?.expect("trailing PAD");
+    assert!(matches!(f2, OwfFrame::Pad(len) if (40..=160).contains(&len)));
+    assert!(dec2.decode(&mut tail2)?.is_none());
+
+    drop(tx2);
+    server.abort();
+    let _ = server.await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn owf_h3_tcp_round_trip_half_close_and_connect_refused() -> Result<()> {
+    let echo_addr = spawn_echo_target(true).await?;
+    let server_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+    let (tls_config, cert_der) = test_h3_server_tls()?;
+    let h3_server =
+        H3WebSocketServer::<H3Transport>::bind(server_addr, tls_config, H3WsConfig::default())
+            .await?;
+    let addr = h3_server.local_addr()?;
+
+    let secret = test_owf_secret();
+    let auth_key = OwfAuthKey::derive(&secret);
+    let mut config = sample_config(addr);
+    config.endpoints.push(owf_endpoint(OWF_PATH));
+    config.users = vec![owf_user("alice", &secret)];
+    let (routes, services, auth) = build_test_state(
+        &config,
+        Metrics::new(&config),
+        NatTable::new(Duration::from_secs(300)),
+        DnsCache::new(Duration::from_secs(30)),
+        false,
+        config.http_root_realm.clone(),
+    );
+    let server_task = tokio::spawn(async move {
+        serve_h3_server(
+            h3_server,
+            H3ServeCtx {
+                udp_datagrams: true,
+                routes,
+                services,
+                auth,
+                alpn: Arc::from(vec![H3Alpn::H3].into_boxed_slice()),
+                http_fallback: None,
+                cluster: None,
+                max_connections_per_ip: None,
+            },
+            ShutdownSignal::never(),
+        )
+        .await
+    });
+
+    let mut endpoint = quinn::Endpoint::client(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))?;
+    endpoint.set_default_client_config(test_h3_client_config(cert_der)?);
+    let conn = endpoint.connect(addr, "localhost")?.await?;
+    let (mut driver, mut send_req) = h3::client::new(h3_quinn::Connection::new(conn)).await?;
+    let driver_task =
+        tokio::spawn(async move { std::future::poll_fn(|cx| driver.poll_close(cx)).await });
+
+    let authority = format!("localhost:{}", addr.port());
+    let nonce = [0x22u8; 8];
+    let cookie = format!(
+        "sid={}",
+        encode_cookie_token(&auth_key, nonce, now_unix_sec() as u32, &authority, OWF_PATH)
+    );
+    let req = hyper::Request::builder()
+        .method(Method::POST)
+        .uri(format!("https://{authority}{OWF_PATH}"))
+        .header(header::COOKIE, &cookie)
+        .body(())?;
+    let mut stream = send_req.send_request(req).await?;
+
+    let mut initial = BytesMut::new();
+    encode_frame_into(
+        &OwfFrame::Open(OwfOpenMode::Fresh {
+            is_udp: false,
+            resume_capable: false,
+            dgram_capable: false,
+            target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, echo_addr.port()),
+            home_affinity: None,
+        }),
+        &mut initial,
+    );
+    encode_frame_into(&OwfFrame::Data(Bytes::from_static(b"hello-h3")), &mut initial);
+    stream.send_data(initial.freeze()).await?;
+
+    let resp = stream.recv_response().await?;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.headers().get(header::SERVER).and_then(|v| v.to_str().ok()), Some("Caddy"));
+    assert_eq!(
+        resp.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+        Some("application/octet-stream")
+    );
+
+    let expected_tag = compute_accept_tag(&auth_key, &nonce);
+    let mut dec_buf = BytesMut::new();
+    let mut marker_verified = false;
+    let mut decoder = OwfStreamDecoder::new();
+    let mut got_open_ok = false;
+    let mut echo_payload = Vec::new();
+    let mut got_fin = false;
+    let mut fin_sent = false;
+
+    while !got_fin {
+        let Some(mut chunk) = stream.recv_data().await? else {
+            break;
+        };
+        while chunk.has_remaining() {
+            let s = chunk.chunk();
+            dec_buf.extend_from_slice(s);
+            let len = s.len();
+            chunk.advance(len);
+        }
+        if !marker_verified {
+            match verify_accept_marker_prefix(&dec_buf, &expected_tag) {
+                AcceptMarkerCheck::NeedMore => continue,
+                AcceptMarkerCheck::Verified { consumed } => {
+                    let _ = dec_buf.split_to(consumed);
+                    marker_verified = true;
+                },
+                AcceptMarkerCheck::Rejected => panic!("accept marker rejected"),
+            }
+        }
+        while let Some(frame) = decoder.decode(&mut dec_buf)? {
+            match frame {
+                OwfFrame::OpenOk(ok) => {
+                    assert_eq!(ok.status, OwfOpenStatus::Ok);
+                    got_open_ok = true;
+                },
+                OwfFrame::Data(d) => {
+                    echo_payload.extend_from_slice(&d);
+                    if !fin_sent && echo_payload == b"hello-h3" {
+                        let mut fin_buf = BytesMut::new();
+                        encode_frame_into(&OwfFrame::Fin, &mut fin_buf);
+                        stream.send_data(fin_buf.freeze()).await?;
+                        stream.finish().await?;
+                        fin_sent = true;
+                    }
+                },
+                OwfFrame::Pad(_) => {},
+                OwfFrame::Fin => {
+                    got_fin = true;
+                    break;
+                },
+                other => panic!("unexpected frame: {other:?}"),
+            }
+        }
+    }
+    assert!(marker_verified);
+    assert!(got_open_ok);
+    assert!(got_fin);
+    assert_eq!(echo_payload, b"hello-h3::tail");
+
+    drop(send_req);
+    driver_task.abort();
+    server_task.abort();
+    let _ = server_task.await;
+    Ok(())
+}
+
+/// Wraps a `TcpStream` to count TLS Application Data (`0x17`) records received
+/// from the server after the test marks `recording = true`.
+struct TlsRecordSpy {
+    inner: TcpStream,
+    recording: Arc<Mutex<bool>>,
+    app_record_sizes: Arc<Mutex<Vec<usize>>>,
+    parse_buf: Vec<u8>,
+}
+
+impl AsyncRead for TlsRecordSpy {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        let poll = Pin::new(&mut self.inner).poll_read(cx, buf);
+        if let Poll::Ready(Ok(())) = &poll {
+            let newly_read = &buf.filled()[before..];
+            if *self.recording.lock().unwrap() && !newly_read.is_empty() {
+                self.parse_buf.extend_from_slice(newly_read);
+                let mut offset = 0usize;
+                while offset + 5 <= self.parse_buf.len() {
+                    let rec_type = self.parse_buf[offset];
+                    let rec_len = u16::from_be_bytes([
+                        self.parse_buf[offset + 3],
+                        self.parse_buf[offset + 4],
+                    ]) as usize;
+                    if offset + 5 + rec_len > self.parse_buf.len() {
+                        break;
+                    }
+                    if rec_type == 0x17 {
+                        self.app_record_sizes.lock().unwrap().push(rec_len);
+                    }
+                    offset += 5 + rec_len;
+                }
+                if offset > 0 {
+                    self.parse_buf.drain(..offset);
+                }
+            }
+        }
+        poll
+    }
+}
+
+impl AsyncWrite for TlsRecordSpy {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+#[tokio::test]
+async fn owf_h2_headers_and_accept_marker_share_single_tls_record() -> Result<()> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let addr = listener.local_addr()?;
+    let (mut config, _cert_path, _key_path) = make_sample_config_with_tls(addr)?;
+    let secret = test_owf_secret();
+    let auth_key = OwfAuthKey::derive(&secret);
+    config.endpoints.push(owf_endpoint(OWF_PATH));
+    config.users = vec![owf_user("alice", &secret)];
+
+    let metrics = Metrics::new(&config);
+    let (routes, services, auth) = build_test_state(
+        &config,
+        Arc::clone(&metrics),
+        NatTable::new(Duration::from_secs(300)),
+        DnsCache::new(Duration::from_secs(30)),
+        false,
+        config.http_root_realm.clone(),
+    );
+    let app = build_app(routes, services, auth, None, None);
+    let server = tokio::spawn(async move {
+        serve_tcp_listener(listener, app, Arc::new(config), None, metrics, ShutdownSignal::never())
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(20)).await;
+
+    let mut client_cfg = permissive_client_config();
+    client_cfg.alpn_protocols = vec![b"h2".to_vec()];
+    let connector = tokio_rustls::TlsConnector::from(Arc::new(client_cfg));
+
+    let tcp = TcpStream::connect(addr).await?;
+    let recording = Arc::new(Mutex::new(false));
+    let app_record_sizes = Arc::new(Mutex::new(Vec::new()));
+    let spy = TlsRecordSpy {
+        inner: tcp,
+        recording: Arc::clone(&recording),
+        app_record_sizes: Arc::clone(&app_record_sizes),
+        parse_buf: Vec::new(),
+    };
+    let tls = connector
+        .connect(ServerName::try_from("localhost")?.to_owned(), spy)
+        .await?;
+
+    let (mut sender, conn) =
+        hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(tls)).await?;
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
+    // Let TLS 1.3 NewSessionTicket / initial SETTINGS settle before recording.
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    *recording.lock().unwrap() = true;
+
+    let authority = format!("localhost:{}", addr.port());
+    let nonce = [0x33u8; 8];
+    let cookie = format!(
+        "sid={}",
+        encode_cookie_token(&auth_key, nonce, now_unix_sec() as u32, &authority, OWF_PATH)
+    );
+    let (_tx, rx) = mpsc::channel::<Result<Frame<Bytes>, std::convert::Infallible>>(4);
+    let body = StreamBody::new(Box::pin(futures_util::stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|item| (item, rx))
+    })));
+    let req = hyper::Request::builder()
+        .method(Method::POST)
+        .uri(format!("https://{authority}{OWF_PATH}"))
+        .header(header::COOKIE, &cookie)
+        .body(body)?;
+
+    // Do NOT send OPEN yet: only 200 OK + accept marker should arrive immediately.
+    let mut resp = sender.send_request(req).await?;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let marker = resp.frame().await.expect("accept marker")?.into_data().unwrap();
+    let expected_tag = compute_accept_tag(&auth_key, &nonce);
+    assert!(matches!(
+        verify_accept_marker_prefix(&marker, &expected_tag),
+        AcceptMarkerCheck::Verified { .. }
+    ));
+
+    let sizes = app_record_sizes.lock().unwrap().clone();
+    assert_eq!(
+        sizes.len(),
+        1,
+        "HEADERS (200 OK) and PAD accept marker must arrive in a single TLS record, got {sizes:?}"
+    );
+
+    server.abort();
+    let _ = server.await;
+    Ok(())
+}

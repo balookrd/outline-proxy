@@ -55,6 +55,7 @@ async fn vless_websocket_tcp_relay_smoke() -> Result<()> {
         xhttp_vless: Arc::new(BTreeMap::new()),
         xhttp_ss: Arc::new(std::collections::BTreeMap::new()),
         xhttp_ss_udp: Arc::new(std::collections::BTreeMap::new()),
+        owf: Arc::new(BTreeMap::new()),
     }));
     let services = Arc::new(Services::new(
         metrics,
@@ -140,6 +141,7 @@ async fn vless_websocket_udp_relay_smoke() -> Result<()> {
         xhttp_vless: Arc::new(BTreeMap::new()),
         xhttp_ss: Arc::new(std::collections::BTreeMap::new()),
         xhttp_ss_udp: Arc::new(std::collections::BTreeMap::new()),
+        owf: Arc::new(BTreeMap::new()),
     }));
     let services = Arc::new(Services::new(
         metrics,
@@ -234,6 +236,7 @@ async fn vless_websocket_accepts_large_initial_frame() -> Result<()> {
         xhttp_vless: Arc::new(BTreeMap::new()),
         xhttp_ss: Arc::new(std::collections::BTreeMap::new()),
         xhttp_ss_udp: Arc::new(std::collections::BTreeMap::new()),
+        owf: Arc::new(BTreeMap::new()),
     }));
     let services = Arc::new(Services::new(
         metrics,
@@ -320,6 +323,7 @@ async fn vless_websocket_mux_tcp_relay_smoke() -> Result<()> {
         xhttp_vless: Arc::new(BTreeMap::new()),
         xhttp_ss: Arc::new(std::collections::BTreeMap::new()),
         xhttp_ss_udp: Arc::new(std::collections::BTreeMap::new()),
+        owf: Arc::new(BTreeMap::new()),
     }));
     let services = Arc::new(Services::new(
         metrics,
@@ -437,6 +441,7 @@ async fn vless_websocket_mux_tcp_relay_padded() -> Result<()> {
         xhttp_vless: Arc::new(BTreeMap::new()),
         xhttp_ss: Arc::new(std::collections::BTreeMap::new()),
         xhttp_ss_udp: Arc::new(std::collections::BTreeMap::new()),
+        owf: Arc::new(BTreeMap::new()),
     }));
     let services = Arc::new(Services::new(
         metrics,
@@ -576,6 +581,7 @@ async fn vless_websocket_invalid_version_sinks_then_closes() -> Result<()> {
         xhttp_vless: Arc::new(BTreeMap::new()),
         xhttp_ss: Arc::new(std::collections::BTreeMap::new()),
         xhttp_ss_udp: Arc::new(std::collections::BTreeMap::new()),
+        owf: Arc::new(BTreeMap::new()),
     }));
     let services = Arc::new(Services::new(
         metrics,
@@ -671,6 +677,7 @@ async fn vless_websocket_probe_sink_byte_cap_short_circuits() -> Result<()> {
         xhttp_vless: Arc::new(BTreeMap::new()),
         xhttp_ss: Arc::new(std::collections::BTreeMap::new()),
         xhttp_ss_udp: Arc::new(std::collections::BTreeMap::new()),
+        owf: Arc::new(BTreeMap::new()),
     }));
     let services = Arc::new(Services::new(
         metrics,

@@ -395,10 +395,9 @@ impl PaddingConfig {
 impl Config {
     pub fn effective_users(&self) -> Result<Vec<UserEntry>, ConfigError> {
         let users = self.users.clone();
-        if users
-            .iter()
-            .all(|user| user.password.is_none() && user.vless_id.is_none())
-        {
+        if users.iter().all(|user| {
+            user.password.is_none() && user.vless_id.is_none() && user.owf_secret.is_none()
+        }) {
             return Err(ConfigError::MissingUsers);
         }
 

@@ -27,7 +27,7 @@ use super::super::{
         handle_tcp_h3_connection, handle_udp_h3_connection, handle_vless_h3_connection,
         handle_xhttp_h3_request, is_malformed_xhttp_request, is_normal_h3_shutdown,
         mesh_relay::{edge_echo, edge_udp_echo, edge_upstream, open_edge_relay},
-        offers_udp_datagrams,
+        offers_udp_datagrams, owf_h3_handle,
     },
 };
 use super::H3ConnectionCtx;
@@ -161,6 +161,10 @@ async fn handle_h3_request(
     let path = request.uri().path().to_owned();
 
     if request.method() != Method::CONNECT {
+        if let Some(owf_route) = ctx.routes.load().owf.get(&path).cloned() {
+            return owf_h3_handle(request, stream, ctx, owf_route, peer_addr).await;
+        }
+
         // Try XHTTP first: GET/POST on `<base>/<id>` map to the
         // packet-up handler, where `<base>` is one of the known
         // xhttp paths. We do this before the plain-HTTP fallback
@@ -629,7 +633,7 @@ fn match_xhttp_path(
     None
 }
 
-fn h3_http_response(
+pub(in crate::server) fn h3_http_response(
     auth: &crate::server::state::AuthPolicy,
     peer_ip: std::net::IpAddr,
     method: &Method,

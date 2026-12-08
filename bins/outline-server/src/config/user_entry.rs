@@ -45,6 +45,8 @@ pub struct UserEntry {
     pub method: Option<CipherKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vless_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owf_secret: Option<String>,
     /// `false` blocks the user without removing their config entry. Absent
     /// in the config means enabled; control-plane mutations write the field
     /// explicitly so on-disk state round-trips unambiguously.
@@ -69,6 +71,7 @@ impl std::fmt::Debug for UserEntry {
             .field("fwmark", &self.fwmark)
             .field("method", &self.method)
             .field("vless_id", &redacted(&self.vless_id))
+            .field("owf_secret", &redacted(&self.owf_secret))
             .field("enabled", &self.enabled)
             .field("aliases", &self.aliases)
             .finish()

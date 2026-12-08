@@ -76,9 +76,14 @@ pub(super) fn build(config: &Arc<Config>) -> Result<Built> {
     let ss_users: Vec<UserKey> =
         super::endpoint_routes::build_ss_user_pool(&effective, config.method)?;
     let vless_users: Vec<VlessUser> = super::endpoint_routes::build_vless_user_pool(&effective)?;
+    let owf_users = super::endpoint_routes::build_owf_user_pool(&effective)?;
     let users: Arc<[UserKey]> = Arc::from(ss_users.clone().into_boxed_slice());
-    let registry =
-        super::endpoint_routes::build_route_registry(&config.endpoints, &ss_users, &vless_users);
+    let registry = super::endpoint_routes::build_route_registry_with_owf(
+        &config.endpoints,
+        &ss_users,
+        &vless_users,
+        &owf_users,
+    );
     let tcp_routes = Arc::clone(&registry.tcp);
     let udp_routes = Arc::clone(&registry.udp);
     let vless_routes = Arc::clone(&registry.vless);

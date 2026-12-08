@@ -48,6 +48,7 @@ fn test_config() -> Config {
             fwmark: None,
             method: None,
             vless_id: None,
+            owf_secret: None,
             enabled: None,
             aliases: None,
         }],

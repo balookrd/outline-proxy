@@ -44,6 +44,7 @@ fn dual_protocol_user(id: &str, password: &str, vless_id: &str) -> UserEntry {
         fwmark: None,
         method: None,
         vless_id: Some(vless_id.into()),
+        owf_secret: None,
         enabled: None,
         aliases: None,
     }

@@ -24,7 +24,7 @@ use super::{
     },
 };
 
-mod http;
+pub(in crate::server) mod http;
 pub(in crate::server) mod vendored;
 
 #[cfg(test)]
@@ -280,9 +280,9 @@ fn bind_h3_udp_socket(
     Ok(socket)
 }
 
-struct H3ConnectionCtx {
+pub(in crate::server) struct H3ConnectionCtx {
     routes: RoutesSnapshot,
-    auth: Arc<AuthPolicy>,
+    pub(in crate::server) auth: Arc<AuthPolicy>,
     tcp_paths: Arc<BTreeSet<String>>,
     udp_paths: Arc<BTreeSet<String>>,
     vless_paths: Arc<BTreeSet<String>>,
@@ -296,7 +296,7 @@ struct H3ConnectionCtx {
     xhttp_paths: Arc<BTreeSet<String>>,
     /// Shared service bundle, needed to spawn the (VLESS or SS) relay
     /// through the common `spawn_relay` on the XHTTP path.
-    services: Arc<Services>,
+    pub(in crate::server) services: Arc<Services>,
     xhttp_registry: Arc<XhttpRegistry>,
     ws_config: H3WebSocketConfig,
     tcp_server: Arc<WsTcpServerCtx>,
@@ -311,7 +311,7 @@ struct H3ConnectionCtx {
     /// raw `Option` here rather than pre-filtering so a future
     /// hot-reload of `[http_fallback]` can flip the flag without
     /// having to rebuild the per-connection ctx.
-    http_fallback: Option<Arc<HttpFallbackContext>>,
+    pub(in crate::server) http_fallback: Option<Arc<HttpFallbackContext>>,
     /// Mesh-cluster runtime; `Some` only when clustered. Read by the h3
     /// CONNECT accept path to relay a foreign-shard resume over the mesh.
     cluster: Option<Arc<ClusterCtx>>,

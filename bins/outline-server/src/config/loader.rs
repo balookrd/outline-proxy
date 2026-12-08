@@ -104,7 +104,10 @@ fn resolve(args: ConfigArgs, file: FileConfig, config_path: Option<PathBuf>) -> 
         .map(|e| EndpointConfig {
             path: e.path,
             kind: e.kind,
-            padded: e.padded,
+            padded: e.padded.unwrap_or(e.kind.is_owf()),
+            cookie_name: e
+                .cookie_name
+                .unwrap_or_else(|| outline_wire::owf::DEFAULT_COOKIE_NAME.to_owned()),
         })
         .collect();
 

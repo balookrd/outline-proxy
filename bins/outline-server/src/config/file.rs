@@ -181,7 +181,9 @@ pub(crate) struct EndpointSection {
     pub path: String,
     pub kind: super::endpoint::EndpointKind,
     #[serde(default, alias = "padding")]
-    pub padded: bool,
+    pub padded: Option<bool>,
+    #[serde(default)]
+    pub cookie_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

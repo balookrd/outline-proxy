@@ -20,7 +20,7 @@ use tracing::{info, warn};
 
 use crate::config::Config;
 
-mod auth;
+pub(crate) mod auth;
 mod bootstrap;
 mod cluster;
 mod connect;

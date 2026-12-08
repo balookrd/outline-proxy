@@ -23,7 +23,7 @@ pub(in crate::server::control) fn manager_for(config: Config) -> UserManager {
     let ss_users =
         build_ss_user_pool(&enabled, config.method).expect("test users build an ss pool");
     let vless_users = build_vless_user_pool(&enabled).expect("test users build a vless pool");
-    let registry = build_route_registry(&config.endpoints, &ss_users, &vless_users);
+    let registry = build_route_registry_with_owf(&config.endpoints, &ss_users, &vless_users, &[]);
     let routes: RoutesSnapshot = Arc::new(ArcSwap::from_pointee(registry));
     let auth: AuthUsersSnapshot =
         Arc::new(ArcSwap::from_pointee(UserKeySlice(Arc::from(ss_users.into_boxed_slice()))));
@@ -37,6 +37,7 @@ fn vless_only_entry() -> UserEntry {
         fwmark: None,
         method: None,
         vless_id: Some("00000000-0000-0000-0000-000000000001".into()),
+        owf_secret: None,
         enabled: None,
         aliases: None,
     }
@@ -66,6 +67,7 @@ fn ss_entry_with_aliases(pairs: &[(&str, &str)]) -> UserEntry {
         fwmark: None,
         method: None,
         vless_id: None,
+        owf_secret: None,
         enabled: None,
         aliases: Some(aliases),
     }
@@ -105,11 +107,13 @@ fn user_pool_answers_on_every_endpoint_of_its_kind() {
             path: "/a".into(),
             kind: crate::config::EndpointKind::WsSsTcp,
             padded: false,
+            cookie_name: outline_wire::owf::DEFAULT_COOKIE_NAME.to_owned(),
         },
         crate::config::EndpointConfig {
             path: "/b".into(),
             kind: crate::config::EndpointKind::WsSsTcp,
             padded: false,
+            cookie_name: outline_wire::owf::DEFAULT_COOKIE_NAME.to_owned(),
         },
     ];
     config.users = vec![ss_entry("solo", "p-solo")];
@@ -175,6 +179,7 @@ fn ss_entry(id: &str, password: &str) -> UserEntry {
         fwmark: None,
         method: None,
         vless_id: None,
+        owf_secret: None,
         enabled: None,
         aliases: None,
     }
@@ -337,6 +342,7 @@ vless_id = "00000000-0000-0000-0000-000000000001"
         path: "/vless".into(),
         kind: crate::config::EndpointKind::WsVless,
         padded: false,
+        cookie_name: outline_wire::owf::DEFAULT_COOKIE_NAME.to_owned(),
     }];
     config.users = vec![UserEntry {
         id: "vless-1".into(),
@@ -344,6 +350,7 @@ vless_id = "00000000-0000-0000-0000-000000000001"
         fwmark: None,
         method: None,
         vless_id: Some("00000000-0000-0000-0000-000000000001".into()),
+        owf_secret: None,
         enabled: None,
         aliases: None,
     }];
@@ -355,6 +362,7 @@ vless_id = "00000000-0000-0000-0000-000000000001"
         fwmark: None,
         method: None,
         vless_id: Some("00000000-0000-0000-0000-000000000001".into()),
+        owf_secret: None,
         enabled: None,
         aliases: None,
     };
@@ -384,6 +392,7 @@ async fn clustered_manager_rejects_overlong_user_id() {
         fwmark: None,
         method: None,
         vless_id: None,
+        owf_secret: None,
         enabled: None,
         aliases: None,
     };
@@ -402,6 +411,7 @@ fn user_view_exposes_irreversible_secret_fingerprints() {
         fwmark: None,
         method: None,
         vless_id: Some("00000000-0000-0000-0000-000000000001".into()),
+        owf_secret: None,
         enabled: Some(true),
         aliases: None,
     };
