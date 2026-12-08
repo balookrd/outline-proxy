@@ -37,7 +37,7 @@ use tokio_tungstenite::{
     tungstenite::{Message as WsMessage, client::IntoClientRequest, http::HeaderValue, protocol},
 };
 
-use super::super::bootstrap::serve_listener;
+use super::super::bootstrap::serve_listener_with_h2_connect;
 use super::super::endpoint_routes::{build_route_registry, build_ss_user_pool};
 use super::super::nat::NatTable;
 use super::super::resumption::{OrphanRegistry, ResumptionConfig, SessionId};
@@ -210,8 +210,9 @@ async fn spawn_test_server(
     ));
     let app = build_app(routes, services, auth, None, None);
     let metrics_for_handle = Arc::clone(&metrics);
-    let task =
-        tokio::spawn(async move { serve_listener(listener, app, ShutdownSignal::never()).await });
+    let task = tokio::spawn(async move {
+        serve_listener_with_h2_connect(listener, app, ShutdownSignal::never()).await
+    });
     Ok(ResumptionTestServer {
         listen_addr,
         task,

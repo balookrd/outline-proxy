@@ -259,20 +259,77 @@ async fn h2_probe_sources_do_not_reuse_shared_connections() {
 }
 
 #[cfg(feature = "metrics")]
+struct TestHttp1WsServer {
+    addr: std::net::SocketAddr,
+    _task: tokio::task::JoinHandle<()>,
+}
+
+#[cfg(feature = "metrics")]
+impl TestHttp1WsServer {
+    async fn start() -> Self {
+        use tokio::io::AsyncWriteExt as _;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut head = Vec::new();
+                    let mut byte = [0u8; 1];
+                    while !head.ends_with(b"\r\n\r\n") {
+                        match socket.read(&mut byte).await {
+                            Ok(1) => head.push(byte[0]),
+                            _ => return,
+                        }
+                    }
+                    let head_str = String::from_utf8_lossy(&head);
+                    let Some(key) = head_str.lines().find_map(|l| {
+                        let (n, v) = l.split_once(": ")?;
+                        n.eq_ignore_ascii_case("sec-websocket-key").then_some(v.trim())
+                    }) else {
+                        return;
+                    };
+                    let accept = tokio_tungstenite::tungstenite::handshake::derive_accept_key(
+                        key.as_bytes(),
+                    );
+                    let response = format!(
+                        "HTTP/1.1 101 Switching Protocols\r\nconnection: upgrade\r\nupgrade: websocket\r\nsec-websocket-accept: {accept}\r\n\r\n"
+                    );
+                    if socket.write_all(response.as_bytes()).await.is_err() {
+                        return;
+                    }
+                    let _ws = tokio_tungstenite::WebSocketStream::from_raw_socket(
+                        socket,
+                        tokio_tungstenite::tungstenite::protocol::Role::Server,
+                        None,
+                    )
+                    .await;
+                    std::future::pending::<()>().await;
+                });
+            }
+        });
+        Self { addr, _task: task }
+    }
+
+    fn url(&self) -> Url {
+        Url::parse(&format!("ws://{}/", self.addr)).unwrap()
+    }
+}
+
+#[cfg(feature = "metrics")]
 #[tokio::test]
 async fn ws_mode_cache_clamp_marks_stream_as_downgraded_from_requested() {
     // Pre-populating the per-host `ws_mode_cache` with an H3 failure forces
-    // `effective_mode` to clamp the next H3 dial down to H2 before any
+    // `effective_mode` to clamp the next H3 dial directly down to H1 before any
     // handshake. The returned stream should carry `downgraded_from = Some(H3)`
     // so uplink-manager callsites can mirror the downgrade into their
     // per-uplink window.
-    let server = TestH2Server::start().await;
+    let server = TestHttp1WsServer::start().await;
     let url = server.url();
     super::ws_mode_cache::record_failure(&url, TransportMode::WsH3).await;
 
     let stream = connect_test_transport(&url, TransportMode::WsH3, "test_downgrade_clamp").await;
 
-    assert!(matches!(stream, TransportStream::H2 { .. }));
+    assert!(matches!(stream, TransportStream::Http1 { .. }));
     assert_eq!(stream.downgraded_from(), Some(TransportMode::WsH3));
 }
 
@@ -285,8 +342,8 @@ async fn record_success_clears_cache_when_succeeded_meets_or_exceeds_cap() {
     super::ws_mode_cache::record_failure(&url, TransportMode::WsH3).await;
     assert_eq!(
         super::ws_mode_cache::effective_mode(&url, TransportMode::WsH3).await,
-        TransportMode::WsH2,
-        "failure must clamp"
+        TransportMode::WsH1,
+        "failure must clamp directly to WsH1"
     );
     super::ws_mode_cache::record_success(&url, TransportMode::WsH3).await;
     assert_eq!(
@@ -298,16 +355,31 @@ async fn record_success_clears_cache_when_succeeded_meets_or_exceeds_cap() {
 
 #[cfg(feature = "metrics")]
 #[tokio::test]
-async fn record_success_keeps_cache_when_succeeded_is_below_cap() {
-    let url = Url::parse("wss://record-success-below.test:443/").unwrap();
+async fn record_success_at_ws_h1_clears_ws_h1_cap() {
+    let url = Url::parse("wss://record-success-h1-clears.test:443/").unwrap();
     super::ws_mode_cache::record_failure(&url, TransportMode::WsH3).await;
-    // Cap is now H2. A successful Http1 dial does not prove H2/H3 work
-    // so the clamp must remain in place.
+    assert_eq!(
+        super::ws_mode_cache::effective_mode(&url, TransportMode::WsH3).await,
+        TransportMode::WsH1,
+    );
+    // Cap is now WsH1 (the floor of the WsH3 → WsH1 ladder). A successful
+    // Http1 dial meets the cap and clears it.
     super::ws_mode_cache::record_success(&url, TransportMode::WsH1).await;
     assert_eq!(
         super::ws_mode_cache::effective_mode(&url, TransportMode::WsH3).await,
-        TransportMode::WsH2,
-        "an Http1 success must not clear an H2 cap"
+        TransportMode::WsH3,
+        "an Http1 success meets the WsH1 cap and clears it"
+    );
+}
+
+#[tokio::test]
+async fn ws_h3_failure_downgrades_directly_to_ws_h1() {
+    let url = url::Url::parse("wss://ws-h3-direct-h1.test:443/ws").unwrap();
+    super::ws_mode_cache::record_failure(&url, TransportMode::WsH3).await;
+    assert_eq!(
+        super::ws_mode_cache::effective_mode(&url, TransportMode::WsH3).await,
+        TransportMode::WsH1,
+        "WsH3 failure must downgrade directly to WsH1 without WsH2"
     );
 }
 
@@ -331,10 +403,10 @@ async fn vless_udp_mux_invokes_on_downgrade_hook_after_clamp_and_latches() {
     use std::net::Ipv4Addr;
 
     // Pre-populate the per-host clamp so any H3 dial against this URL is
-    // silently routed to H2 inside `connect_transport`. The mux
+    // silently routed to H1 inside `connect_transport`. The mux
     // should observe `downgraded_from = Some(H3)` on its first per-target
     // dial and fire the hook exactly once.
-    let server = TestH2Server::start().await;
+    let server = TestHttp1WsServer::start().await;
     let url = server.url();
     super::ws_mode_cache::record_failure(&url, TransportMode::WsH3).await;
 
@@ -391,7 +463,7 @@ async fn vless_udp_mux_resets_downgrade_latch_after_recovery_dial() {
     use std::net::Ipv4Addr;
 
     // First downgrade — hook fires, latch flips to true.
-    let server = TestH2Server::start().await;
+    let server = TestHttp1WsServer::start().await;
     let url = server.url();
     super::ws_mode_cache::record_failure(&url, TransportMode::WsH3).await;
 

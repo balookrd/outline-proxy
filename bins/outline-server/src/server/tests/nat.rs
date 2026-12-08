@@ -20,7 +20,7 @@ use tokio_tungstenite::{
     tungstenite::{Message as WsMessage, protocol},
 };
 
-use super::super::bootstrap::serve_listener;
+use super::super::bootstrap::serve_listener_with_h2_connect;
 use super::super::nat::NatTable;
 use super::super::shutdown::ShutdownSignal;
 use super::super::{DnsCache, H3ServeCtx, build_app, serve_h3_server};
@@ -67,8 +67,9 @@ async fn websocket_rfc8441_http2_udp_reuses_nat_entry_after_client_reconnect() -
         "Authorization required",
     );
     let app = build_app(routes, services, auth, None, None);
-    let server =
-        tokio::spawn(async move { serve_listener(listener, app, ShutdownSignal::never()).await });
+    let server = tokio::spawn(async move {
+        serve_listener_with_h2_connect(listener, app, ShutdownSignal::never()).await
+    });
 
     let tcp = tokio::net::TcpStream::connect(addr).await?;
     let (mut send_request, conn) = http2::Builder::new(TokioExecutor::new())

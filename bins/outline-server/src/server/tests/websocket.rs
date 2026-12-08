@@ -18,10 +18,10 @@ use tokio_tungstenite::{
     tungstenite::{Message as WsMessage, protocol},
 };
 
-use super::super::bootstrap::serve_listener;
+use super::super::bootstrap::{serve_listener_with_h2_connect, serve_tcp_listener_with_h2_connect};
 use super::super::nat::NatTable;
 use super::super::shutdown::ShutdownSignal;
-use super::super::{DnsCache, build_app, serve_tcp_listener};
+use super::super::{DnsCache, build_app};
 use super::{build_test_state, config_ss_users, sample_config, write_test_h2_tls_cert};
 use crate::crypto::{decrypt_udp_packet, encrypt_udp_packet};
 use crate::metrics::Metrics;
@@ -44,8 +44,9 @@ async fn websocket_rfc8441_http2_connect_smoke() -> Result<()> {
         "Authorization required",
     );
     let app = build_app(routes, services, auth, None, None);
-    let server =
-        tokio::spawn(async move { serve_listener(listener, app, ShutdownSignal::never()).await });
+    let server = tokio::spawn(async move {
+        serve_listener_with_h2_connect(listener, app, ShutdownSignal::never()).await
+    });
 
     let client = Client::builder(TokioExecutor::new())
         .http2_only(true)
@@ -91,8 +92,9 @@ async fn websocket_http1_connect_still_works_with_root_auth_enabled() -> Result<
         config.http_root_realm.clone(),
     );
     let app = build_app(routes, services, auth, None, None);
-    let server =
-        tokio::spawn(async move { serve_listener(listener, app, ShutdownSignal::never()).await });
+    let server = tokio::spawn(async move {
+        serve_listener_with_h2_connect(listener, app, ShutdownSignal::never()).await
+    });
 
     let (mut socket, _) = connect_async(format!("ws://{addr}/tcp")).await?;
     socket.close(None).await?;
@@ -120,8 +122,9 @@ async fn websocket_http2_connect_still_works_with_root_auth_enabled() -> Result<
         config.http_root_realm.clone(),
     );
     let app = build_app(routes, services, auth, None, None);
-    let server =
-        tokio::spawn(async move { serve_listener(listener, app, ShutdownSignal::never()).await });
+    let server = tokio::spawn(async move {
+        serve_listener_with_h2_connect(listener, app, ShutdownSignal::never()).await
+    });
 
     let client = Client::builder(TokioExecutor::new())
         .http2_only(true)
@@ -175,8 +178,9 @@ async fn websocket_rfc8441_http2_udp_relay_smoke() -> Result<()> {
         "Authorization required",
     );
     let app = build_app(routes, services, auth, None, None);
-    let server =
-        tokio::spawn(async move { serve_listener(listener, app, ShutdownSignal::never()).await });
+    let server = tokio::spawn(async move {
+        serve_listener_with_h2_connect(listener, app, ShutdownSignal::never()).await
+    });
 
     let client = Client::builder(TokioExecutor::new())
         .http2_only(true)
@@ -246,7 +250,7 @@ async fn websocket_rfc8441_http2_tls_connect_smoke() -> Result<()> {
     tls_config.tls_cert_path = Some(cert_path.clone());
     tls_config.tls_key_path = Some(key_path.clone());
     let server = tokio::spawn(async move {
-        serve_tcp_listener(
+        serve_tcp_listener_with_h2_connect(
             listener,
             app,
             Arc::new(tls_config),
@@ -330,8 +334,9 @@ async fn websocket_upgrade_ignores_the_browser_permessage_deflate_offer() -> Res
         "Authorization required",
     );
     let app = build_app(routes, services, auth, None, None);
-    let server =
-        tokio::spawn(async move { serve_listener(listener, app, ShutdownSignal::never()).await });
+    let server = tokio::spawn(async move {
+        serve_listener_with_h2_connect(listener, app, ShutdownSignal::never()).await
+    });
 
     async fn ping_pong<S>(socket: &mut WebSocketStream<S>) -> Result<()>
     where

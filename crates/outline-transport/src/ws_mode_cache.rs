@@ -1,5 +1,5 @@
 //! Per-host downgrade memory for the WebSocket transport-mode fallback chain
-//! (`H3 → H2 → H1`).
+//! (`WsH3 → WsH1`, and `WsH2 → WsH1` when `WsH2` is explicitly configured).
 //!
 //! Two selection strategies share this cache, chosen once at startup by
 //! [`crate::init_health_weighting`]:
@@ -120,6 +120,10 @@ pub(crate) async fn effective_mode(url: &Url, requested: TransportMode) -> Trans
     };
     let mut rng = rand::rng();
     let chosen = mode_health::descend_start_rank(req_rank, &penalties, now, &params, &mut rng);
+    if requested == TransportMode::WsH3 && chosen == 1 {
+        // WsH2 is not part of the WsH3 fallback ladder; jump straight to WsH1.
+        return TransportMode::WsH1;
+    }
     mode_for_rank(chosen)
 }
 
@@ -192,8 +196,7 @@ async fn effective_mode_legacy(url: &Url, requested: TransportMode) -> Transport
 /// `DOWNGRADE_TTL`. No-op for modes outside the H3/H2 fallback chain.
 async fn record_failure_legacy(url: &Url, failed: TransportMode) {
     let new_max = match failed {
-        TransportMode::WsH3 => TransportMode::WsH2,
-        TransportMode::WsH2 => TransportMode::WsH1,
+        TransportMode::WsH3 | TransportMode::WsH2 => TransportMode::WsH1,
         _ => return,
     };
     let Some(key) = host_key(url) else { return };
