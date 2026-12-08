@@ -279,6 +279,20 @@ async fn dispatch_xhttp(
     if request.is_malformed(Some(&session_id), path_seq) {
         return unmatched_xhttp_response(&state, request).await;
     }
+    let submode = XhttpSubmode::parse_query(request.uri.query());
+    let has_seq = path_seq.is_some() || parse_seq(&request.headers).is_some();
+    if request.method == Method::POST
+        && matches!(
+            (submode, has_seq),
+            (XhttpSubmode::StreamOne, _) | (XhttpSubmode::PacketUp, false)
+        )
+        && matches!(
+            request.version,
+            Version::HTTP_09 | Version::HTTP_10 | Version::HTTP_11
+        )
+    {
+        return unmatched_xhttp_response(&state, request).await;
+    }
     let XhttpHttpRequest {
         uri,
         method,
@@ -297,7 +311,7 @@ async fn dispatch_xhttp(
     // when it is absent we fall back to the "seq presence picks the
     // carrier" rule — that is what every xray-family client actually
     // produces.
-    let submode = XhttpSubmode::parse_query(uri.query());
+    let _ = &uri;
     if method == Method::GET {
         return xhttp_get(state, session_id, version, peer_addr, &headers).await;
     }

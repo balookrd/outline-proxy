@@ -140,7 +140,9 @@ fn never_ending_chunks(
 /// Dials the mock through the production XHTTP path and pushes one uplink
 /// frame, returning once the server has the POST in hand.
 async fn session_with_one_pending_post(server: &mut SilentServer) -> XhttpStream {
-    let url: Url = format!("http://{}/xh", server.addr).parse().expect("mock url parses");
+    let url: Url = format!("http://{}/xh?mode=packet-up", server.addr)
+        .parse()
+        .expect("mock url parses");
     let cache = DnsCache::new(Duration::from_secs(30));
     let ConnectedXhttp { mut stream, .. } = connect_xhttp(
         &cache,

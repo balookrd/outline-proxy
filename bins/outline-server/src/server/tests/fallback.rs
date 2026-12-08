@@ -1034,3 +1034,58 @@ async fn h3_fallback_rejects_oversized_request_body() -> Result<()> {
     let _ = server_task.await;
     Ok(())
 }
+
+#[tokio::test]
+async fn h1_stream_one_xhttp_requests_are_answered_like_unknown_paths() -> Result<()> {
+    let (upstream_addr, _rx) = spawn_echo_upstream(
+        StatusCode::NOT_FOUND,
+        vec![("content-type", "text/html"), ("x-upstream-marker", "cover-site")],
+        "<html>404 Not Found</html>",
+    )
+    .await?;
+
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let addr = listener.local_addr()?;
+    let mut config = sample_config(addr);
+    config.endpoints.push(test_endpoint("/xh", EndpointKind::XhttpSsTcp));
+    let (routes, services, auth) = build_test_state(
+        &config,
+        Metrics::new(&config),
+        NatTable::new(std::time::Duration::from_secs(300)),
+        DnsCache::new(std::time::Duration::from_secs(30)),
+        true,
+        config.http_root_realm.clone(),
+    );
+    let fallback = fallback_ctx_for(upstream_addr, addr, None);
+    let app = build_app(routes, services, auth, Some(fallback), None);
+    let server =
+        tokio::spawn(async move { serve_listener(listener, app, ShutdownSignal::never()).await });
+
+    let client = Client::builder(TokioExecutor::new()).build_http::<Empty<Bytes>>();
+    let unknown =
+        observable_response(&client, Method::GET, format!("http://{addr}/no-such-path")).await?;
+    assert_eq!(unknown.0, StatusCode::NOT_FOUND);
+    assert_eq!(unknown.2.as_ref(), b"<html>404 Not Found</html>");
+
+    let session = "0123456789abcdef0123456789abcdef";
+    for url in [
+        format!("http://{addr}/xh"),
+        format!("http://{addr}/xh/{session}?mode=stream-one"),
+    ] {
+        let miss = observable_response(&client, Method::POST, url.clone()).await?;
+        assert_ne!(
+            miss.0,
+            StatusCode::HTTP_VERSION_NOT_SUPPORTED,
+            "POST {url} leaked 505"
+        );
+        assert!(
+            !miss.1.iter().any(|(name, _)| name == "x-padding"),
+            "POST {url} leaked x-padding"
+        );
+        assert_eq!(miss, unknown, "POST {url} differs from an unknown path");
+    }
+
+    server.abort();
+    let _ = server.await;
+    Ok(())
+}
