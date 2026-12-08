@@ -89,6 +89,8 @@ pub(crate) struct CarrierSlots {
     pub(crate) content_length: Option<HeaderValue>,
     /// `Sec-WebSocket-Key` of an HTTP/1.1 upgrade.
     pub(crate) websocket_key: Option<HeaderValue>,
+    /// `Cookie` header (for OWF authentication; omitted when `None`).
+    pub(crate) cookie: Option<HeaderValue>,
 }
 
 /// One header of a request table.
@@ -98,6 +100,7 @@ enum Field {
     Connection,
     Upgrade,
     ContentLength,
+    Cookie,
     SecChUa,
     SecChUaMobile,
     SecChUaPlatform,
@@ -144,6 +147,7 @@ const CHROMIUM_FETCH_H1: &[Field] = &[
     F::Referer,
     F::AcceptEncoding,
     F::AcceptLanguage,
+    F::Cookie,
 ];
 
 const CHROMIUM_FETCH_H2: &[Field] = &[
@@ -160,6 +164,7 @@ const CHROMIUM_FETCH_H2: &[Field] = &[
     F::Referer,
     F::AcceptEncoding,
     F::AcceptLanguage,
+    F::Cookie,
     F::Priority,
 ];
 
@@ -203,6 +208,7 @@ const FIREFOX_FETCH_H1: &[Field] = &[
     F::ContentLength,
     F::Origin,
     F::Connection,
+    F::Cookie,
     F::SecFetchDest,
     F::SecFetchMode,
     F::SecFetchSite,
@@ -217,6 +223,7 @@ const FIREFOX_FETCH_H2: &[Field] = &[
     F::Referer,
     F::ContentLength,
     F::Origin,
+    F::Cookie,
     F::SecFetchDest,
     F::SecFetchMode,
     F::SecFetchSite,
@@ -234,6 +241,7 @@ const FIREFOX_FETCH_H3: &[Field] = &[
     F::Referer,
     F::ContentLength,
     F::Origin,
+    F::Cookie,
     F::AltUsed,
     F::SecFetchDest,
     F::SecFetchMode,
@@ -290,6 +298,7 @@ const SAFARI_FETCH_GET_H1: &[Field] = &[
     F::AcceptLanguage,
     F::Priority,
     F::AcceptEncoding,
+    F::Cookie,
     F::Connection,
 ];
 
@@ -306,6 +315,7 @@ const SAFARI_FETCH_POST_H1: &[Field] = &[
     F::AcceptLanguage,
     F::Priority,
     F::AcceptEncoding,
+    F::Cookie,
     F::Connection,
 ];
 
@@ -319,6 +329,7 @@ const SAFARI_FETCH_GET_H2: &[Field] = &[
     F::AcceptLanguage,
     F::Priority,
     F::AcceptEncoding,
+    F::Cookie,
 ];
 
 const SAFARI_FETCH_POST_H2: &[Field] = &[
@@ -333,6 +344,7 @@ const SAFARI_FETCH_POST_H2: &[Field] = &[
     F::AcceptLanguage,
     F::Priority,
     F::AcceptEncoding,
+    F::Cookie,
 ];
 
 const SAFARI_WS_H1: &[Field] = &[
@@ -373,11 +385,11 @@ const SAFARI_WS_H2: &[Field] = &[
 
 // ── No profile: protocol headers only ─────────────────────────────────────────
 
-const BARE_FETCH_H1: &[Field] = &[F::Host, F::ContentLength];
-const BARE_FETCH_H2: &[Field] = &[];
+const BARE_FETCH_H1: &[Field] = &[F::Host, F::ContentLength, F::Cookie];
+const BARE_FETCH_H2: &[Field] = &[F::Cookie];
 const BARE_WS_H1: &[Field] =
-    &[F::Host, F::Connection, F::Upgrade, F::SecWebSocketVersion, F::SecWebSocketKey];
-const BARE_WS_H2: &[Field] = &[F::SecWebSocketVersion];
+    &[F::Host, F::Connection, F::Upgrade, F::SecWebSocketVersion, F::SecWebSocketKey, F::Cookie];
+const BARE_WS_H2: &[Field] = &[F::SecWebSocketVersion, F::Cookie];
 
 fn table(
     family: Option<TlsFingerprint>,
@@ -483,6 +495,7 @@ fn field_value(
             }
             pair(header::CONTENT_LENGTH, slots.content_length.clone()?)
         },
+        F::Cookie => pair(header::COOKIE, slots.cookie.clone()?),
         F::SecChUa => pair(HeaderName::from_static("sec-ch-ua"), st(profile?.sec_ch_ua?)),
         F::SecChUaMobile => {
             pair(HeaderName::from_static("sec-ch-ua-mobile"), st(profile?.sec_ch_ua_mobile?))
