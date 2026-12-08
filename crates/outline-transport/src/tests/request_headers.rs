@@ -465,17 +465,24 @@ fn cookie_some_is_placed_at_browser_position_and_present_with_no_profile() {
     let safari = PROFILES.iter().find(|p| p.tls == TlsFingerprint::Safari).unwrap();
     let cookie_val = HeaderValue::from_static("sid=abc");
 
-    let render_with_cookie = |profile: Option<&Profile>, kind: RequestKind, version: HttpVersion| {
-        let mut s = slots(kind, version);
-        s.cookie = Some(cookie_val.clone());
-        let mut headers = HeaderMap::new();
-        browser_headers(profile, kind, version, MEASURED_ORIGIN, &s, &mut headers);
-        header_pairs(&headers)
-    };
+    let render_with_cookie =
+        |profile: Option<&Profile>, kind: RequestKind, version: HttpVersion| {
+            let mut s = slots(kind, version);
+            s.cookie = Some(cookie_val.clone());
+            let mut headers = HeaderMap::new();
+            browser_headers(profile, kind, version, MEASURED_ORIGIN, &s, &mut headers);
+            header_pairs(&headers)
+        };
 
-    let assert_cookie_at = |pairs: &[(String, String)], expected_after: &str, expected_before: Option<&str>| {
-        let cookie_positions: Vec<usize> =
-            pairs.iter().enumerate().filter(|(_, (n, _))| n == "cookie").map(|(i, _)| i).collect();
+    let assert_cookie_at = |pairs: &[(String, String)],
+                            expected_after: &str,
+                            expected_before: Option<&str>| {
+        let cookie_positions: Vec<usize> = pairs
+            .iter()
+            .enumerate()
+            .filter(|(_, (n, _))| n == "cookie")
+            .map(|(i, _)| i)
+            .collect();
         assert_eq!(cookie_positions.len(), 1, "expected exactly one cookie header in {pairs:?}");
         let idx = cookie_positions[0];
         assert_eq!(pairs[idx].1, "sid=abc");
@@ -491,7 +498,11 @@ fn cookie_some_is_placed_at_browser_position_and_present_with_no_profile() {
 
     // Chromium: after accept-language (at end on H1, before priority on H2/H3).
     for kind in [RequestKind::FetchGet, RequestKind::FetchPost] {
-        assert_cookie_at(&render_with_cookie(Some(chrome), kind, HttpVersion::H1), "accept-language", None);
+        assert_cookie_at(
+            &render_with_cookie(Some(chrome), kind, HttpVersion::H1),
+            "accept-language",
+            None,
+        );
         for version in [HttpVersion::H2, HttpVersion::H3] {
             assert_cookie_at(
                 &render_with_cookie(Some(chrome), kind, version),
@@ -502,12 +513,36 @@ fn cookie_some_is_placed_at_browser_position_and_present_with_no_profile() {
     }
 
     // Firefox: after connection (H1) / origin (H2 POST) / referer (H2 GET), before sec-fetch-dest (H1/H2) or alt-used (H3).
-    assert_cookie_at(&render_with_cookie(Some(firefox), RequestKind::FetchGet, HttpVersion::H1), "connection", Some("sec-fetch-dest"));
-    assert_cookie_at(&render_with_cookie(Some(firefox), RequestKind::FetchPost, HttpVersion::H1), "connection", Some("sec-fetch-dest"));
-    assert_cookie_at(&render_with_cookie(Some(firefox), RequestKind::FetchGet, HttpVersion::H2), "referer", Some("sec-fetch-dest"));
-    assert_cookie_at(&render_with_cookie(Some(firefox), RequestKind::FetchPost, HttpVersion::H2), "origin", Some("sec-fetch-dest"));
-    assert_cookie_at(&render_with_cookie(Some(firefox), RequestKind::FetchGet, HttpVersion::H3), "referer", Some("alt-used"));
-    assert_cookie_at(&render_with_cookie(Some(firefox), RequestKind::FetchPost, HttpVersion::H3), "origin", Some("alt-used"));
+    assert_cookie_at(
+        &render_with_cookie(Some(firefox), RequestKind::FetchGet, HttpVersion::H1),
+        "connection",
+        Some("sec-fetch-dest"),
+    );
+    assert_cookie_at(
+        &render_with_cookie(Some(firefox), RequestKind::FetchPost, HttpVersion::H1),
+        "connection",
+        Some("sec-fetch-dest"),
+    );
+    assert_cookie_at(
+        &render_with_cookie(Some(firefox), RequestKind::FetchGet, HttpVersion::H2),
+        "referer",
+        Some("sec-fetch-dest"),
+    );
+    assert_cookie_at(
+        &render_with_cookie(Some(firefox), RequestKind::FetchPost, HttpVersion::H2),
+        "origin",
+        Some("sec-fetch-dest"),
+    );
+    assert_cookie_at(
+        &render_with_cookie(Some(firefox), RequestKind::FetchGet, HttpVersion::H3),
+        "referer",
+        Some("alt-used"),
+    );
+    assert_cookie_at(
+        &render_with_cookie(Some(firefox), RequestKind::FetchPost, HttpVersion::H3),
+        "origin",
+        Some("alt-used"),
+    );
 
     // Safari: after accept-encoding (before connection on H1, at end on H2/H3).
     for kind in [RequestKind::FetchGet, RequestKind::FetchPost] {
@@ -517,7 +552,11 @@ fn cookie_some_is_placed_at_browser_position_and_present_with_no_profile() {
             Some("connection"),
         );
         for version in [HttpVersion::H2, HttpVersion::H3] {
-            assert_cookie_at(&render_with_cookie(Some(safari), kind, version), "accept-encoding", None);
+            assert_cookie_at(
+                &render_with_cookie(Some(safari), kind, version),
+                "accept-encoding",
+                None,
+            );
         }
     }
 
