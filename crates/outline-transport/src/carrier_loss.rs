@@ -11,7 +11,6 @@
 
 #[cfg(target_os = "linux")]
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
-#[cfg(feature = "h3")]
 use std::sync::Weak;
 #[cfg(target_os = "linux")]
 use std::time::Duration;
@@ -26,6 +25,15 @@ pub struct CarrierLossSample {
     /// being compared is relative pressure between candidate paths, and for
     /// that they are the right measure.
     pub lost: u64,
+    /// Cumulative application-data progress used for idle-eviction accounting.
+    ///
+    /// On TCP this is `tcpi_bytes_acked + tcpi_bytes_received`, **not**
+    /// `tcpi_segs_out`: outbound sockets carry kernel `SO_KEEPALIVE` probes
+    /// (30 s idle) whose bare segments and ACKs increment `tcpi_segs_out`
+    /// without moving any application data. Counting `tcpi_segs_out` as
+    /// activity would reset `idle_ticks` every 30 s and pin a duplicated TCP
+    /// descriptor in the registry forever. On QUIC this mirrors `sent`.
+    pub data_progress: u64,
     /// Whether the carrier is still established. A `false` here is what evicts
     /// the probe from the registry that holds it.
     pub alive: bool,
@@ -104,12 +112,21 @@ pub enum CarrierLossProbe {
     /// as this duplicate is outstanding, the transport's own close of its fd
     /// does not send a FIN (the duplicate keeps the underlying open file
     /// description referenced), so the connection lingers half-closed until
-    /// eviction drops this handle. Unlike QUIC this self-heals even without
-    /// eviction — TCP carries no client-driven keepalive once the transport
-    /// layer above has abandoned it, so the peer's own read-idle watchdog
-    /// eventually closes its side and the OS reclaims the rest.
+    /// eviction drops this handle. Moreover, outbound TCP sockets enable
+    /// kernel `SO_KEEPALIVE` (30 s), which keeps the connection looking
+    /// `TCP_ESTABLISHED` and increments `tcpi_segs_out` even after the
+    /// transport layer has dropped its copy. `owner` (when attached via
+    /// [`Self::with_owner`]) mirrors QUIC's `Weak` so [`Self::sample`] reports
+    /// `alive: false` on the very next tick after the transport drops;
+    /// `data_progress` (`tcpi_bytes_acked + tcpi_bytes_received`) backs that up
+    /// for probes without an owner so kernel keepalives never reset idle
+    /// eviction.
     #[cfg(target_os = "linux")]
-    Tcp { fd: OwnedFd, identity: u64 },
+    Tcp {
+        fd: OwnedFd,
+        identity: u64,
+        owner: Option<Weak<()>>,
+    },
 }
 
 impl CarrierLossProbe {
@@ -121,7 +138,7 @@ impl CarrierLossProbe {
     pub fn from_tcp_stream(stream: &tokio::net::TcpStream) -> Option<Self> {
         let identity = tcp_identity(stream)?;
         let fd = stream.as_fd().try_clone_to_owned().ok()?;
-        Some(Self::Tcp { fd, identity })
+        Some(Self::Tcp { fd, identity, owner: None })
     }
 
     /// Non-Linux builds (developer machines) have no `TCP_INFO`; the client
@@ -129,6 +146,31 @@ impl CarrierLossProbe {
     #[cfg(not(target_os = "linux"))]
     pub fn from_tcp_stream(_stream: &tokio::net::TcpStream) -> Option<Self> {
         None
+    }
+
+    /// Tie a TCP probe's liveness to the transport that owns the underlying
+    /// socket. Once `owner` drops its last strong reference, [`Self::sample`]
+    /// reports `alive: false` immediately so the registry evicts the probe and
+    /// releases the duplicated fd without waiting for `MAX_IDLE_TICKS`.
+    /// No-op on QUIC probes (which already observe through a `Weak`) and on
+    /// non-Linux builds.
+    pub fn with_owner(
+        #[cfg_attr(not(target_os = "linux"), allow(unused_mut))] mut self,
+        owner: Weak<()>,
+    ) -> Self {
+        match &mut self {
+            #[cfg(target_os = "linux")]
+            Self::Tcp { owner: slot, .. } => *slot = Some(owner),
+            #[cfg(feature = "h3")]
+            Self::Quic { .. } => {
+                let _ = owner;
+            },
+            #[cfg(not(any(feature = "h3", target_os = "linux")))]
+            _ => {
+                let _ = owner;
+            },
+        }
+        self
     }
 
     /// A second handle onto the same carrier. Used where one shared connection
@@ -143,9 +185,11 @@ impl CarrierLossProbe {
                 identity: *identity,
             }),
             #[cfg(target_os = "linux")]
-            Self::Tcp { fd, identity } => {
-                fd.try_clone().ok().map(|fd| Self::Tcp { fd, identity: *identity })
-            },
+            Self::Tcp { fd, identity, owner } => fd.try_clone().ok().map(|fd| Self::Tcp {
+                fd,
+                identity: *identity,
+                owner: owner.clone(),
+            }),
             // See the matching wildcard arm in `sample` above: only reached on
             // a build with neither variant, where `CarrierLossProbe` is empty.
             #[cfg(not(any(feature = "h3", target_os = "linux")))]
@@ -219,12 +263,24 @@ impl CarrierLossProbe {
                 None => Some(CarrierLossSample {
                     sent: 0,
                     lost: 0,
+                    data_progress: 0,
                     alive: false,
                     rtt: None,
                 }),
             },
             #[cfg(target_os = "linux")]
-            Self::Tcp { fd, .. } => sample_tcp_info(fd),
+            Self::Tcp { fd, owner, .. } => {
+                if owner.as_ref().is_some_and(|w| w.upgrade().is_none()) {
+                    return Some(CarrierLossSample {
+                        sent: 0,
+                        lost: 0,
+                        data_progress: 0,
+                        alive: false,
+                        rtt: None,
+                    });
+                }
+                sample_tcp_info(fd)
+            },
             // Neither variant exists on this build (non-Linux without the
             // `h3` feature, e.g. a plain `cargo check -p outline-transport`
             // on a developer macOS machine): `CarrierLossProbe` is an empty
@@ -344,6 +400,7 @@ fn sample_tcp_info(fd: &OwnedFd) -> Option<CarrierLossSample> {
     Some(CarrierLossSample {
         sent: u64::from(info.tcpi_segs_out),
         lost: u64::from(info.tcpi_total_retrans),
+        data_progress: info.tcpi_bytes_acked.saturating_add(info.tcpi_bytes_received),
         alive: info.tcpi_state == TCP_STATE_ESTABLISHED,
         // `tcpi_rtt` is the kernel's own smoothed RTT, in microseconds, and it
         // sits well before `tcpi_segs_out` in the struct — the length check

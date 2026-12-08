@@ -144,7 +144,9 @@ fn local_day_and_secs() -> Option<(i64, u32)> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()?;
-    let t = now.as_secs() as libc::time_t;
+    // Let rustc infer the platform's `time_t` directly from `localtime_r` /
+    // `localtime_s` to avoid referencing `libc::time_t` (deprecated on musl).
+    let t = now.as_secs() as _;
     // SAFETY: `libc::tm` is a `repr(C)` struct; every integer field's
     // all-zero bit pattern is a valid value, and its one non-integer field
     // (`tm_zone: *const c_char` on glibc/musl) is likewise valid when null —
@@ -176,7 +178,7 @@ fn local_day_and_secs() -> Option<(i64, u32)> {
     }
     #[cfg(not(any(unix, windows)))]
     {
-        let _ = t;
+        let _: i64 = t;
         return None;
     }
     let secs = tm.tm_hour as u32 * 3600 + tm.tm_min as u32 * 60 + tm.tm_sec as u32;

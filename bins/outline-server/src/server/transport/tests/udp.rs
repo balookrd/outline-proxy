@@ -1590,3 +1590,54 @@ async fn anchor_replaced_without_a_stream_packet_moves_the_relay_to_the_new_rout
     relay.abort();
     Ok(())
 }
+
+/// Regression test: a silent non-H3 SS-UDP WebSocket (e.g. an HTTP/1 socket
+/// abandoned by a client whose duplicated fd kept FIN from going out) must be
+/// reaped once `pong_deadline` elapses instead of lingering forever.
+#[tokio::test(start_paused = true)]
+async fn silent_non_h3_udp_ws_is_closed_after_pong_deadline() -> Result<()> {
+    const SLOT: usize = 8;
+    let user = UserKey::new("alice", "secret", None, CipherKind::Aes256Gcm, None)?;
+    let server = test_server_ctx();
+    let (_inbound_tx, inbound_rx) = mpsc::channel::<Bytes>(4);
+    let (downlink_tx, _downlink_rx) = mpsc::unbounded_channel::<Bytes>();
+
+    let mut relay = tokio::spawn(run_udp_relay::<CountingCarrier<SLOT>>(
+        CountingCarrier {
+            inbound: inbound_rx,
+            downlink: downlink_tx,
+        },
+        Arc::clone(&server),
+        test_route_ctx(&user),
+        ResumeContext::default(),
+        UpstreamSource::Direct,
+        None,
+    ));
+
+    // Advance virtual time in steps past `WS_TCP_KEEPALIVE_PING_INTERVAL_SECS *
+    // (WS_PONG_DEADLINE_MULTIPLIER + 2)` (300 s + jitter headroom) so the
+    // keepalive ticker fires after the pong deadline has elapsed.
+    for _ in 0..40 {
+        tokio::time::advance(Duration::from_secs(10)).await;
+        tokio::task::yield_now().await;
+        if relay.is_finished() {
+            break;
+        }
+    }
+
+    assert!(
+        relay.is_finished(),
+        "silent non-H3 UDP WS session must terminate after pong deadline"
+    );
+    let result = (&mut relay).await?;
+    assert!(result.is_ok(), "pong-deadline close must be a clean exit: {result:?}");
+
+    let rendered = server.metrics.render_prometheus();
+    assert!(
+        rendered.contains(
+            "outline_ss_websocket_pong_deadline_total{transport=\"udp\",app_protocol=\"shadowsocks\"} 1"
+        ),
+        "expected udp pong_deadline metric increment, got:\n{rendered}"
+    );
+    Ok(())
+}

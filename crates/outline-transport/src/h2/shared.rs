@@ -261,6 +261,10 @@ struct SharedH2Connection {
     /// raw socket is reachable). `None` on a non-Linux build or when the fd
     /// could not be duplicated — best-effort, never fails the dial.
     loss_probe: Option<crate::CarrierLossProbe>,
+    /// Lifetime token weakly referenced by cloned TCP `CarrierLossProbe`s so
+    /// probes evicted/abandoned after this shared H2 connection closes report
+    /// `alive: false` on the next tick instead of holding a duplicated fd.
+    loss_owner: Arc<()>,
     _driver_task: AbortOnDrop,
     // Declared last so it drops *after* `_driver_task`: the driver is aborted
     // first, then this guard writes the `conn_life` close line the aborted task
@@ -441,7 +445,10 @@ impl SharedConnectionHealth for SharedH2Connection {
         // is what keeps that from double-counting the wire: two clones of
         // this connection's probe report the same identity, so the registry
         // that aggregates probes per wire can recognise and de-duplicate them.
-        self.loss_probe.as_ref().and_then(|probe| probe.try_clone())
+        self.loss_probe
+            .as_ref()
+            .and_then(|probe| probe.try_clone())
+            .map(|probe| probe.with_owner(Arc::downgrade(&self.loss_owner)))
     }
 }
 
@@ -694,6 +701,7 @@ async fn connect_h2_connection(
             + crate::shared_cache::sample_pooled_carrier_max_age(),
         streams_opened,
         loss_probe,
+        loss_owner: Arc::new(()),
         _driver_task: driver_task,
         _conn_life: ConnLifeGuard::new(conn_life),
     })

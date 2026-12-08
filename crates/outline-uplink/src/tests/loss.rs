@@ -289,3 +289,44 @@ async fn a_carrier_contributes_a_window_on_the_first_tick_after_registration() {
         "the first tick after registration must already carry a delta, not just a baseline"
     );
 }
+
+/// Regression test: outbound TCP sockets enable kernel `SO_KEEPALIVE` (30 s),
+/// whose bare probes and ACKs increment `tcpi_segs_out` (`sent`) without
+/// advancing `tcpi_bytes_acked + tcpi_bytes_received` (`data_progress`).
+/// Counting `Δsent > 0` as activity kept resetting `idle_ticks = 0` every tick
+/// and pinned duplicated TCP fds in the registry forever.
+#[test]
+fn keepalive_segments_without_data_progress_do_not_reset_idle_eviction() {
+    use super::{MAX_IDLE_TICKS, advance_probe_sample};
+    use outline_transport::CarrierLossSample;
+
+    let mut last = Some((10, 0, 1024));
+    let mut idle_ticks = 0;
+
+    for tick in 1..=MAX_IDLE_TICKS {
+        let sample = CarrierLossSample {
+            // Kernel keepalive increments `sent` every tick while zero
+            // application bytes move (`data_progress` stays pinned at 1024).
+            sent: 10 + u64::from(tick),
+            lost: 0,
+            data_progress: 1024,
+            alive: true,
+            rtt: None,
+        };
+        let window = advance_probe_sample(&mut last, &mut idle_ticks, sample);
+        assert!(window.is_none(), "keepalive-only tick must not emit a traffic window");
+        assert_eq!(idle_ticks, tick, "keepalive segments must not reset idle_ticks");
+    }
+
+    // Real application data resets `idle_ticks` and emits a window.
+    let active = CarrierLossSample {
+        sent: 20,
+        lost: 1,
+        data_progress: 2048,
+        alive: true,
+        rtt: None,
+    };
+    let window = advance_probe_sample(&mut last, &mut idle_ticks, active);
+    assert_eq!(idle_ticks, 0);
+    assert_eq!(window, Some((20 - (10 + u64::from(MAX_IDLE_TICKS)), 1)));
+}

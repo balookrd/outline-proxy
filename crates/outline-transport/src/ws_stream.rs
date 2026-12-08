@@ -162,6 +162,11 @@ pin_project! {
             #[pin]
             inner: H1WsStream,
             activity: H1Activity,
+            // Lifetime token weakly referenced by TCP `CarrierLossProbe`s
+            // handed out via `Self::loss_probe`: once this stream drops,
+            // any probe still sitting in `CarrierLossRegistry` immediately
+            // reports `alive: false` and releases its duplicated fd.
+            loss_owner: Arc<()>,
             issued_session_id: Option<SessionId>,
             downgraded_from: Option<TransportMode>,
             ack_prefix_advertised_by_server: bool,
@@ -250,6 +255,7 @@ impl TransportStream {
         TransportStream::Http1 {
             inner,
             activity,
+            loss_owner: Arc::new(()),
             issued_session_id,
             downgraded_from: None,
             ack_prefix_advertised_by_server: false,
@@ -266,12 +272,14 @@ impl TransportStream {
     /// here, both land on `None`.
     pub fn loss_probe(&self) -> Option<crate::CarrierLossProbe> {
         match self {
-            TransportStream::Http1 { inner, .. } => match inner.get_ref() {
+            TransportStream::Http1 { inner, loss_owner, .. } => match inner.get_ref() {
                 tokio_tungstenite::MaybeTlsStream::Plain(tcp) => {
                     crate::CarrierLossProbe::from_tcp_stream(tcp)
+                        .map(|p| p.with_owner(Arc::downgrade(loss_owner)))
                 },
                 tokio_tungstenite::MaybeTlsStream::Rustls(tls) => {
                     crate::CarrierLossProbe::from_tcp_stream(tls.get_ref().0)
+                        .map(|p| p.with_owner(Arc::downgrade(loss_owner)))
                 },
                 _ => None,
             },
