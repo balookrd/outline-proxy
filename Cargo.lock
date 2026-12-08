@@ -3534,6 +3534,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "libc",
+ "lru",
  "once_cell",
  "outline-metrics",
  "outline-net",
