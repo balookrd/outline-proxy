@@ -158,8 +158,7 @@ impl FallbackTransport {
     pub fn udp_dial_url(&self) -> Option<&Url> {
         match self.transport {
             UplinkTransport::Vless => self.vless_dial_url(),
-            // Phase 1a: OWF is TCP-only; UDP is scheduled for Phase 2.
-            UplinkTransport::Owf => None,
+            UplinkTransport::Owf => self.owf_url.as_ref(),
             UplinkTransport::Ss if self.is_combined_ss() => self.combined_ss_url(),
             UplinkTransport::Ss if self.udp_mode.is_xhttp() => self.udp_xhttp_url.as_ref(),
             UplinkTransport::Ss => self.udp_ws_url.as_ref(),
@@ -385,8 +384,7 @@ impl UplinkConfig {
     pub fn udp_dial_url(&self) -> Option<&Url> {
         match self.transport {
             UplinkTransport::Vless => self.vless_dial_url(),
-            // Phase 1a: OWF is TCP-only; UDP is scheduled for Phase 2.
-            UplinkTransport::Owf => None,
+            UplinkTransport::Owf => self.owf_url.as_ref(),
             UplinkTransport::Ss if self.is_combined_ss() => self.combined_ss_url(),
             UplinkTransport::Ss if self.udp_mode.is_xhttp() => self.udp_xhttp_url.as_ref(),
             UplinkTransport::Ss => self.udp_ws_url.as_ref(),

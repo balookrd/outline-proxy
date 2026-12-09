@@ -118,7 +118,10 @@ impl UplinkManager {
             if !self.inner.admin_enabled(index) {
                 continue;
             }
-            if !matches!(uplink.transport, UplinkTransport::Vless | UplinkTransport::Ss,) {
+            if !matches!(
+                uplink.transport,
+                UplinkTransport::Vless | UplinkTransport::Ss | UplinkTransport::Owf,
+            ) {
                 continue;
             }
             // UDP keepalive. The Vless and Ws variants of the warm slot

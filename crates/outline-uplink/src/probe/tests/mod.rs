@@ -249,7 +249,7 @@ async fn owf_probe_with_ws_only_checks_reachability_and_fails_on_dead_port() {
         tcp: None,
         tls: None,
     };
-    let cache = outline_transport::DnsCache::default();
+    let cache = Arc::new(outline_transport::DnsCache::default());
     let sem = Arc::new(tokio::sync::Semaphore::new(1));
     let outcome = crate::probe::probe_uplink(
         &cache,

@@ -50,6 +50,9 @@ async fn a_vless_fallback_wire_is_dialable_on_udp() {
 
     match result {
         Ok(UdpSessionTransport::Vless(_)) => {},
+        Ok(UdpSessionTransport::Owf(_)) => {
+            panic!("wire 1 is configured as VLESS but the dial built an OWF transport");
+        },
         Ok(UdpSessionTransport::Ss(_)) => {
             panic!(
                 "wire 1 is configured as VLESS but the dial built an SS transport — \

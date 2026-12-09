@@ -542,7 +542,11 @@ async fn snapshot_reports_stream_one_for_xhttp_h2_h3_and_none_udp_for_owf() {
         Some("stream-one"),
         "OWF on XhttpH2 must report stream-one"
     );
-    assert_eq!(owf_wire.udp_mode, None, "OWF Phase 1a has no UDP plane");
-    assert_eq!(owf_wire.udp_mode_effective, None, "OWF Phase 1a has no effective UDP mode");
-    assert_eq!(owf_wire.udp_xhttp_submode, None);
+    assert_eq!(owf_wire.udp_mode.as_deref(), Some("xhttp_h2"));
+    assert_eq!(owf_wire.udp_mode_effective.as_deref(), Some("xhttp_h2"));
+    assert_eq!(
+        owf_wire.udp_xhttp_submode.as_deref(),
+        Some("stream-one"),
+        "OWF on XhttpH2 UDP must report stream-one"
+    );
 }

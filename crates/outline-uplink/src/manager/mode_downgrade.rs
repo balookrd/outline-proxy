@@ -59,11 +59,10 @@ use super::carrier_descent::{
 use super::carrier_descent_state::{DescentDecision, DescentTrigger, WalkUpOutcome};
 
 /// Transports whose outer carrier participates in the per-wire downgrade
-/// ladder on a given plane (`Owf` is TCP-only in Phase 1a).
-fn supports_carrier_downgrade(transport: UplinkTransport, kind: TransportKind) -> bool {
+/// ladder on a given plane.
+fn supports_carrier_downgrade(transport: UplinkTransport, _kind: TransportKind) -> bool {
     match transport {
-        UplinkTransport::Ss | UplinkTransport::Vless => true,
-        UplinkTransport::Owf => kind == TransportKind::Tcp,
+        UplinkTransport::Ss | UplinkTransport::Vless | UplinkTransport::Owf => true,
     }
 }
 
