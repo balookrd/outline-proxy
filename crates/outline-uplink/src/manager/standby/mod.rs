@@ -286,6 +286,7 @@ impl UplinkManager {
                 cache,
                 url,
                 mode,
+                source: outline_transport::owf::DialSource::Traffic,
                 network: spec.dial_network(),
                 target: target.clone(),
                 auth_key: &auth_key,

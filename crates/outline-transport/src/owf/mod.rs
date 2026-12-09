@@ -6,7 +6,8 @@ pub mod tcp;
 
 pub use cookie_cache::{OwfCookieCache, global_cookie_cache};
 pub use tcp::{
-    ConnectedOwfTcp, OPEN_OK_TIMEOUT, OwfDialOptions, OwfTcpReader, OwfTcpWriter, connect_owf_tcp,
+    ConnectedOwfTcp, DialSource, OPEN_OK_TIMEOUT, OwfDialOptions, OwfTcpReader, OwfTcpWriter,
+    connect_owf_tcp,
 };
 
 #[cfg(test)]

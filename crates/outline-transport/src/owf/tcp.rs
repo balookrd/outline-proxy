@@ -50,12 +50,22 @@ pub const OPEN_OK_TIMEOUT: Duration = Duration::from_secs(14);
 /// Maximum random per-write `PAD` frame body length (always enabled).
 const OWF_PAD_MAX: usize = 256;
 
+/// Origin of an OWF dial (`Traffic` honours the per-host downgrade cache;
+/// `Probe` bypasses the cache to test the requested carrier directly).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DialSource {
+    #[default]
+    Traffic,
+    Probe,
+}
+
 /// Dial parameters for [`connect_owf_tcp`].
 #[derive(Clone)]
 pub struct OwfDialOptions<'a> {
     pub cache: &'a DnsCache,
     pub url: &'a Url,
     pub mode: TransportMode,
+    pub source: DialSource,
     pub network: DialNetworkOptions,
     pub target: TargetAddr,
     pub auth_key: &'a OwfAuthKey,
@@ -442,8 +452,8 @@ impl OwfTcpReader {
                 }
                 *aborted = true;
                 let _ = frame_tx.try_send(Ok(Frame::data(reset_bytes)));
-                // Даём hyper/h2 task проснуться и записать DATA(Reset) в сокет до RST_STREAM,
-                // чтобы PipeToSendStream не сбросил неотправленный кадр в том же poll-цикле.
+                // Yield so the hyper/h2 driver task wakes up and flushes DATA(Reset)
+                // to the socket before RST_STREAM aborts PipeToSendStream in the same poll.
                 tokio::task::yield_now().await;
                 tokio::task::yield_now().await;
                 if frame_tx
@@ -608,21 +618,34 @@ impl OwfTcpReader {
             match self.decoder.decode(&mut self.read_buf) {
                 Ok(Some(OwfFrame::Pad(_))) => continue,
                 Ok(Some(OwfFrame::Data(data))) => return Ok(Some(data)),
-                Ok(Some(OwfFrame::Fin)) => {
-                    while let Some(trailing) = self.decoder.decode(&mut self.read_buf)? {
-                        match trailing {
-                            OwfFrame::Pad(_) => continue,
-                            OwfFrame::Reset(code) => {
-                                bail!("OWF stream reset by peer after FIN: {code:?}");
+                Ok(Some(OwfFrame::Fin)) => loop {
+                    match self.decoder.decode(&mut self.read_buf) {
+                        Ok(Some(OwfFrame::Pad(_))) => continue,
+                        Ok(Some(OwfFrame::Reset(code))) => {
+                            self.abort_stream_with_reset(OwfResetCode::ProtocolError).await;
+                            bail!("OWF stream reset by peer after FIN: {code:?}");
+                        },
+                        Ok(Some(_)) => {
+                            self.abort_stream_with_reset(OwfResetCode::ProtocolError).await;
+                            bail!("OWF protocol violation: unexpected frame after FIN");
+                        },
+                        Ok(None) => match self.recv_raw_chunk().await? {
+                            Some(chunk) => {
+                                self.read_buf.extend_from_slice(&chunk);
                             },
-                            _ => bail!("OWF protocol violation: unexpected frame after FIN"),
-                        }
+                            None => {
+                                if !self.read_buf.is_empty() {
+                                    bail!("OWF stream ended with truncated bytes after FIN");
+                                }
+                                self.eof = true;
+                                return Ok(None);
+                            },
+                        },
+                        Err(err) => {
+                            self.abort_stream_with_reset(OwfResetCode::ProtocolError).await;
+                            return Err(anyhow!(err)).context("OWF decode failed after FIN");
+                        },
                     }
-                    if !self.read_buf.is_empty() {
-                        bail!("OWF stream ended with truncated bytes after FIN");
-                    }
-                    self.eof = true;
-                    return Ok(None);
                 },
                 Ok(Some(OwfFrame::Reset(code))) => {
                     bail!("OWF stream reset by peer: {code:?}");
@@ -651,17 +674,39 @@ impl OwfTcpReader {
 /// Connects an OWF TCP stream over HTTP/3 (with fallback to HTTP/2 on transport
 /// failure, never on [`OwfConfigRejected`]) or HTTP/2 directly.
 pub async fn connect_owf_tcp(options: OwfDialOptions<'_>) -> Result<ConnectedOwfTcp> {
-    let cookie_name = if options.cookie_name.is_empty() {
-        outline_wire::owf::DEFAULT_COOKIE_NAME
-    } else {
-        options.cookie_name
-    };
-    let effective_mode = xhttp_mode_cache::effective_mode(options.url, options.mode).await;
-    match effective_mode {
-        TransportMode::XhttpH3 => connect_owf_h3_or_fallback(options, cookie_name).await,
-        TransportMode::XhttpH2 => connect_owf_h2(options, cookie_name).await,
-        other => bail!("unsupported transport mode for OWF TCP: {other}"),
-    }
+    let url = options.url;
+    crate::fingerprint_profile::with_dial_profile(
+        url,
+        Box::pin(async move {
+            let cookie_name = if options.cookie_name.is_empty() {
+                outline_wire::owf::DEFAULT_COOKIE_NAME
+            } else {
+                options.cookie_name
+            };
+            let requested_mode = options.mode;
+            let effective_mode = match options.source {
+                DialSource::Probe => requested_mode,
+                DialSource::Traffic => {
+                    match xhttp_mode_cache::effective_mode(options.url, requested_mode).await {
+                        TransportMode::XhttpH1 if requested_mode != TransportMode::XhttpH1 => {
+                            TransportMode::XhttpH2
+                        },
+                        other => other,
+                    }
+                },
+            };
+            let (mut connected, actual_mode) = match effective_mode {
+                TransportMode::XhttpH3 => connect_owf_h3_or_fallback(options, cookie_name).await?,
+                TransportMode::XhttpH2 => {
+                    (connect_owf_h2(options, cookie_name).await?, TransportMode::XhttpH2)
+                },
+                other => bail!("unsupported transport mode for OWF TCP: {other}"),
+            };
+            connected.downgraded_from = (actual_mode != requested_mode).then_some(requested_mode);
+            Ok(connected)
+        }),
+    )
+    .await
 }
 
 struct ParsedUrl {
@@ -721,11 +766,11 @@ fn build_owf_post_headers(
 async fn connect_owf_h3_or_fallback(
     options: OwfDialOptions<'_>,
     cookie_name: &str,
-) -> Result<ConnectedOwfTcp> {
+) -> Result<(ConnectedOwfTcp, TransportMode)> {
     match Box::pin(connect_owf_h3(&options, cookie_name)).await {
         Ok(connected) => {
             xhttp_mode_cache::record_success(options.url, TransportMode::XhttpH3).await;
-            Ok(connected)
+            Ok((connected, TransportMode::XhttpH3))
         },
         Err(err) => {
             if find_typed::<OwfConfigRejected>(&err).is_some() {
@@ -738,9 +783,8 @@ async fn connect_owf_h3_or_fallback(
                 "OWF h3 dial failed, falling back to h2"
             );
             xhttp_mode_cache::record_failure(options.url, TransportMode::XhttpH3).await;
-            let mut connected = Box::pin(connect_owf_h2(options, cookie_name)).await?;
-            connected.downgraded_from = Some(TransportMode::XhttpH3);
-            Ok(connected)
+            let connected = Box::pin(connect_owf_h2(options, cookie_name)).await?;
+            Ok((connected, TransportMode::XhttpH2))
         },
     }
 }
@@ -749,9 +793,10 @@ async fn connect_owf_h3_or_fallback(
 async fn connect_owf_h3_or_fallback(
     options: OwfDialOptions<'_>,
     cookie_name: &str,
-) -> Result<ConnectedOwfTcp> {
+) -> Result<(ConnectedOwfTcp, TransportMode)> {
     debug!(url = %options.url, "h3 feature disabled, using OWF h2");
-    connect_owf_h2(options, cookie_name).await
+    let connected = connect_owf_h2(options, cookie_name).await?;
+    Ok((connected, TransportMode::XhttpH2))
 }
 
 #[cfg(feature = "h3")]

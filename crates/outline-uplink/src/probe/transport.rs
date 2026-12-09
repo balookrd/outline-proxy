@@ -188,6 +188,7 @@ async fn connect_probe_tcp_inner(
                     cache,
                     url: owf_url,
                     mode: effective_tcp_mode,
+                    source: outline_transport::owf::DialSource::Probe,
                     network: uplink.dial_network(),
                     target: target.clone(),
                     auth_key: &auth_key,
