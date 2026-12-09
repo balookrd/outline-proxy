@@ -99,7 +99,9 @@ Mode aliases: `h1` / `http1` → `ws_h1`, `h2` → `ws_h2`, `h3` → `ws_h3`.
   plus H1 `packet-up` (`GET` + `POST /<seq>`). Client `transport = "owf"`
   carries TCP and multi-target UDP (RFC 9297 `H3 DATAGRAM` with stream `0x06 UDP`
   fallback) over `owf_h3 → owf_h2 → owf_h1` (`owf_mode = "xhttp_h3"` /
-  `"xhttp_h2"` / `"xhttp_h1"`; H1 capped at 6 concurrent flows per server).
+  `"xhttp_h2"` / `"xhttp_h1"`; H1 capped at 6 concurrent flows per server;
+  cross-transport `resume` and the `owf://` share-link format are planned for
+  Phases 3 and 4).
 
 Automatic fallback works per uplink, including mid-session: WebSocket descends
 `ws_h3 → ws_h1` (and explicit `ws_h2 → ws_h1`), XHTTP descends
