@@ -143,39 +143,100 @@ proptest! {
         };
         let reset_frame = OwfFrame::Reset(reset_code);
 
-        // Stream starting with OPEN
-        let frames_c2s = vec![
-            OwfFrame::Open(open),
+        // TCP stream starting with OPEN and OPEN_OK
+        let open_tcp = match open.clone() {
+            OwfOpenMode::Fresh { target, home_affinity, .. } => OwfOpenMode::Fresh {
+                is_udp: false,
+                resume_capable: false,
+                dgram_capable: false,
+                target,
+                home_affinity,
+            },
+            OwfOpenMode::Resume { session_id, down_acked, .. } => OwfOpenMode::Resume {
+                is_udp: false,
+                dgram_capable: false,
+                session_id,
+                down_acked,
+            },
+        };
+        let frames_c2s_tcp = vec![
+            OwfFrame::Open(open_tcp),
             data_frame.clone(),
             pad_frame.clone(),
-            udp_frame.clone(),
             OwfFrame::Fin,
             reset_frame.clone(),
         ];
         let mut wire = BytesMut::new();
-        for f in &frames_c2s {
+        for f in &frames_c2s_tcp {
             encode_frame_into(f, &mut wire);
         }
         let mut dec = OwfStreamDecoder::new();
         let decoded = decode_with_chunks(&mut dec, &wire, &chunk_sizes).unwrap();
-        prop_assert_eq!(decoded, frames_c2s);
+        prop_assert_eq!(decoded, frames_c2s_tcp);
 
-        // Stream starting with OPEN_OK
-        let frames_s2c = vec![
-            OwfFrame::OpenOk(open_ok),
+        let frames_s2c_tcp = vec![
+            OwfFrame::OpenOk(open_ok.clone()),
             data_frame,
-            pad_frame,
+            pad_frame.clone(),
+            OwfFrame::Fin,
+            reset_frame.clone(),
+        ];
+        wire.clear();
+        for f in &frames_s2c_tcp {
+            encode_frame_into(f, &mut wire);
+        }
+        let mut dec = OwfStreamDecoder::new_for_response(false);
+        let decoded = decode_with_chunks(&mut dec, &wire, &chunk_sizes).unwrap();
+        prop_assert_eq!(decoded, frames_s2c_tcp);
+
+        // UDP stream starting with OPEN and OPEN_OK
+        let open_udp = match open {
+            OwfOpenMode::Fresh {
+                resume_capable,
+                dgram_capable,
+                target,
+                home_affinity,
+                ..
+            } => OwfOpenMode::Fresh {
+                is_udp: true,
+                resume_capable,
+                dgram_capable,
+                target,
+                home_affinity,
+            },
+            OwfOpenMode::Resume { dgram_capable, session_id, .. } => {
+                OwfOpenMode::Resume { is_udp: true, dgram_capable, session_id, down_acked: 0 }
+            },
+        };
+        let frames_c2s_udp = vec![
+            OwfFrame::Open(open_udp),
+            udp_frame.clone(),
+            pad_frame.clone(),
+            OwfFrame::Fin,
+            reset_frame.clone(),
+        ];
+        wire.clear();
+        for f in &frames_c2s_udp {
+            encode_frame_into(f, &mut wire);
+        }
+        let mut dec = OwfStreamDecoder::new();
+        let decoded = decode_with_chunks(&mut dec, &wire, &chunk_sizes).unwrap();
+        prop_assert_eq!(decoded, frames_c2s_udp);
+
+        let frames_s2c_udp = vec![
+            OwfFrame::OpenOk(open_ok),
             udp_frame,
+            pad_frame,
             OwfFrame::Fin,
             reset_frame,
         ];
         let mut wire_s2c = BytesMut::new();
-        for f in &frames_s2c {
+        for f in &frames_s2c_udp {
             encode_frame_into(f, &mut wire_s2c);
         }
-        let mut dec_s2c = OwfStreamDecoder::new();
+        let mut dec_s2c = OwfStreamDecoder::new_for_response(true);
         let decoded_s2c = decode_with_chunks(&mut dec_s2c, &wire_s2c, &chunk_sizes).unwrap();
-        prop_assert_eq!(decoded_s2c, frames_s2c);
+        prop_assert_eq!(decoded_s2c, frames_s2c_udp);
     }
 }
 
@@ -292,9 +353,16 @@ fn decoder_rejects_data_udp_and_second_fin_after_fin() {
     assert_eq!(dec.decode(&mut wire).unwrap(), Some(OwfFrame::Reset(OwfResetCode::Abort)));
     assert!(wire.is_empty());
 
-    // DATA after FIN is rejected.
+    // DATA after FIN is rejected (on a TCP stream).
+    let open_tcp = OwfFrame::Open(OwfOpenMode::Fresh {
+        is_udp: false,
+        resume_capable: false,
+        dgram_capable: false,
+        target: TargetAddr::Domain("example.com".into(), 443),
+        home_affinity: None,
+    });
     let mut after_fin = BytesMut::new();
-    encode_frame_into(&open, &mut after_fin);
+    encode_frame_into(&open_tcp, &mut after_fin);
     encode_frame_into(&OwfFrame::Fin, &mut after_fin);
     encode_frame_into(&OwfFrame::Data(Bytes::from_static(b"late")), &mut after_fin);
     let mut dec = OwfStreamDecoder::new();
@@ -337,4 +405,118 @@ fn pad_frame_payload_is_random_not_all_zeros() {
     assert_eq!(buf.len(), 67);
     let payload = &buf[3..];
     assert!(payload.iter().any(|&b| b != 0), "PAD payload must be random, not all zeros");
+}
+
+#[test]
+fn decoder_rejects_data_on_udp_stream_and_udp_on_tcp_stream() {
+    // Request side: OPEN(is_udp=false) rejects UDP frame
+    let open_tcp = OwfFrame::Open(OwfOpenMode::Fresh {
+        is_udp: false,
+        resume_capable: false,
+        dgram_capable: false,
+        target: TargetAddr::Domain("example.com".into(), 443),
+        home_affinity: None,
+    });
+    let mut wire = BytesMut::new();
+    encode_frame_into(&open_tcp, &mut wire);
+    encode_frame_into(
+        &OwfFrame::Udp {
+            target: None,
+            payload: Bytes::from_static(b"pkt"),
+        },
+        &mut wire,
+    );
+    let mut dec = OwfStreamDecoder::new();
+    assert!(matches!(dec.decode(&mut wire).unwrap(), Some(OwfFrame::Open(_))));
+    assert!(matches!(dec.decode(&mut wire), Err(OwfDecodeError::ProtocolViolation(_))));
+
+    // Request side: OPEN(is_udp=true) rejects DATA frame
+    let open_udp = OwfFrame::Open(OwfOpenMode::Fresh {
+        is_udp: true,
+        resume_capable: false,
+        dgram_capable: false,
+        target: TargetAddr::IpV4(std::net::Ipv4Addr::LOCALHOST, 53),
+        home_affinity: None,
+    });
+    wire.clear();
+    encode_frame_into(&open_udp, &mut wire);
+    encode_frame_into(&OwfFrame::Data(Bytes::from_static(b"tcp-data")), &mut wire);
+    let mut dec = OwfStreamDecoder::new();
+    assert!(matches!(dec.decode(&mut wire).unwrap(), Some(OwfFrame::Open(_))));
+    assert!(matches!(dec.decode(&mut wire), Err(OwfDecodeError::ProtocolViolation(_))));
+
+    // Response side: new_for_response(true) rejects DATA frame, new_for_response(false) rejects UDP
+    let open_ok = OwfFrame::OpenOk(OwfOpenOk {
+        status: OwfOpenStatus::Ok,
+        issued_session: None,
+        resume_hit: None,
+        dgram_ok: false,
+    });
+    wire.clear();
+    encode_frame_into(&open_ok, &mut wire);
+    encode_frame_into(&OwfFrame::Data(Bytes::from_static(b"bad")), &mut wire);
+    let mut dec_resp_udp = OwfStreamDecoder::new_for_response(true);
+    assert!(matches!(dec_resp_udp.decode(&mut wire).unwrap(), Some(OwfFrame::OpenOk(_))));
+    assert!(matches!(
+        dec_resp_udp.decode(&mut wire),
+        Err(OwfDecodeError::ProtocolViolation(_))
+    ));
+
+    wire.clear();
+    encode_frame_into(&open_ok, &mut wire);
+    encode_frame_into(
+        &OwfFrame::Udp {
+            target: None,
+            payload: Bytes::from_static(b"bad"),
+        },
+        &mut wire,
+    );
+    let mut dec_resp_tcp = OwfStreamDecoder::new_for_response(false);
+    assert!(matches!(dec_resp_tcp.decode(&mut wire).unwrap(), Some(OwfFrame::OpenOk(_))));
+    assert!(matches!(
+        dec_resp_tcp.decode(&mut wire),
+        Err(OwfDecodeError::ProtocolViolation(_))
+    ));
+}
+
+#[test]
+fn udp_frame_body_len_and_pack_h2_frames_respect_limits() {
+    use crate::owf::frames::udp_frame_body_len;
+
+    let v4 = TargetAddr::IpV4(std::net::Ipv4Addr::new(1, 1, 1, 1), 53);
+    assert_eq!(udp_frame_body_len(None, 10), 1 + 10);
+    assert_eq!(udp_frame_body_len(Some(&v4), 10), 1 + 7 + 10);
+
+    let open_ok = OwfFrame::OpenOk(OwfOpenOk {
+        status: OwfOpenStatus::Ok,
+        issued_session: None,
+        resume_hit: None,
+        dgram_ok: false,
+    });
+    let f1 = OwfFrame::Udp {
+        target: None,
+        payload: Bytes::from_static(&[1u8; 40]),
+    };
+    let f2 = OwfFrame::Udp {
+        target: Some(v4),
+        payload: Bytes::from_static(&[2u8; 50]),
+    };
+    let records = OwfFrameEncoder::pack_h2_frames(&[open_ok, f1.clone(), f2.clone()], 96, 8);
+    assert!(!records.is_empty());
+
+    let mut dec = OwfStreamDecoder::new_for_response(true);
+    let mut decoded = Vec::new();
+    for rec in &records {
+        assert!(rec.len() <= 96 || records.len() == 1);
+        let mut buf = BytesMut::from(rec.as_ref());
+        while let Some(frame) = dec.decode(&mut buf).unwrap() {
+            if !matches!(frame, OwfFrame::Pad(_) | OwfFrame::OpenOk(_)) {
+                decoded.push(frame);
+            }
+        }
+        assert!(buf.is_empty());
+    }
+    assert_eq!(decoded, vec![f1, f2]);
+    assert!(matches!(decoded[0], OwfFrame::Udp { .. }));
+    assert!(matches!(decoded[1], OwfFrame::Udp { .. }));
 }
