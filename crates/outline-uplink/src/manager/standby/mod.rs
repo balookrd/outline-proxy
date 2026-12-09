@@ -795,44 +795,52 @@ impl UplinkManager {
             })?;
             let auth_key = outline_wire::owf::OwfAuthKey::derive(secret);
             let mode = self.effective_udp_mode_for_wire(candidate.index, spec.wire).await;
-            let manager = self.clone();
-            let index = candidate.index;
-            let downgrade_wire = spec.wire;
-            let on_downgrade: outline_transport::VlessUdpDowngradeNotifier =
-                Arc::new(move |requested: outline_transport::TransportMode| {
-                    manager.note_silent_transport_fallback_for_wire(
-                        index,
-                        TransportKind::Udp,
-                        downgrade_wire,
-                        requested,
-                    );
-                });
-            let probe_manager = self.clone();
-            let probe_index = candidate.index;
-            let probe_wire = spec.wire;
-            let on_carrier: outline_transport::VlessUdpCarrierNotifier =
-                Arc::new(move |probe: Option<outline_transport::CarrierLossProbe>| {
-                    probe_manager.register_carrier_loss_probe(
-                        probe_index,
-                        probe_wire,
-                        TransportKind::Udp,
-                        probe,
-                    );
-                });
-            let transport = outline_transport::owf::OwfUdpTransport::new(
-                Arc::clone(&self.inner.dns_cache),
-                owf_url.clone(),
-                mode,
-                spec.dial_network(),
-                auth_key,
-                spec.owf_cookie_name.to_owned(),
-                Some(outline_transport::owf::global_cookie_cache().clone()),
-                outline_transport::owf::DialSource::Traffic,
+            let started = Instant::now();
+            let connected = Box::pin(crate::dial::dial_in_wire_scope(
+                &candidate.uplink,
+                spec.fingerprint_profile,
+                outline_transport::owf::connect_owf_udp(
+                    outline_transport::owf::OwfUdpDialOptions {
+                        cache,
+                        url: owf_url,
+                        mode,
+                        source: outline_transport::owf::DialSource::Traffic,
+                        network: spec.dial_network(),
+                        auth_key: &auth_key,
+                        cookie_name: spec.owf_cookie_name,
+                        cookie_cache: Some(outline_transport::owf::global_cookie_cache()),
+                        resume_capable: false,
+                        home_affinity: None,
+                        on_session_id_fn: None,
+                        uplink_binding: Some(binding()),
+                    },
+                ),
+            ))
+            .await
+            .with_context(|| TransportOperation::Connect { target: format!("to {}", owf_url) })?;
+            let latency = started.elapsed();
+            self.register_carrier_loss_probe(
+                candidate.index,
+                spec.wire,
+                TransportKind::Udp,
+                connected.loss_probe,
+            );
+            if let Some(requested) = connected.downgraded_from {
+                self.note_silent_transport_fallback_for_wire(
+                    candidate.index,
+                    TransportKind::Udp,
+                    spec.wire,
+                    requested,
+                );
+            }
+            self.report_connection_latency_for_wire(
+                candidate.index,
+                TransportKind::Udp,
+                spec.wire,
+                latency,
             )
-            .with_on_downgrade(Some(on_downgrade))
-            .with_on_carrier(Some(on_carrier))
-            .with_uplink_binding(binding());
-            return Ok(UdpSessionTransport::Owf(transport));
+            .await;
+            return Ok(UdpSessionTransport::Owf(connected.transport));
         }
 
         if spec.transport == UplinkTransport::Vless {

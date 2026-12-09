@@ -25,3 +25,240 @@ fn a_stall_names_its_budget_and_step() {
     assert_eq!(Phase::Queue.to_string(), "queue");
     assert_eq!(Phase::Send.to_string(), "send");
 }
+
+#[tokio::test]
+async fn owf_dns_probe_on_h1_succeeds_without_retaining_warm_slot() {
+    use std::net::Ipv4Addr;
+
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use bytes::{Bytes, BytesMut};
+    use outline_wire::owf::{
+        OwfAuthKey, OwfFrame, OwfOpenOk, OwfOpenStatus, OwfSecret, OwfStreamDecoder,
+        build_accept_marker_frame, encode_frame_into,
+    };
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    use tokio::sync::mpsc;
+
+    let secret = OwfSecret::from_bytes([0x33; 32]);
+    let auth_key = OwfAuthKey::derive(&secret);
+    let auth_srv = auth_key.clone();
+
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+
+    let (down_tx, down_rx) = mpsc::channel::<Bytes>(16);
+    let down_rx_holder = Arc::new(tokio::sync::Mutex::new(Some(down_rx)));
+    let decoder = Arc::new(tokio::sync::Mutex::new(OwfStreamDecoder::new()));
+    let dec_buf = Arc::new(tokio::sync::Mutex::new(BytesMut::new()));
+
+    let server_task = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else { break };
+            let auth = auth_srv.clone();
+            let down_tx = down_tx.clone();
+            let down_rx_holder = Arc::clone(&down_rx_holder);
+            let decoder = Arc::clone(&decoder);
+            let dec_buf = Arc::clone(&dec_buf);
+
+            tokio::spawn(async move {
+                let mut raw_buf = Vec::new();
+                loop {
+                    let header_end = loop {
+                        if let Some(pos) = raw_buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break pos + 4;
+                        }
+                        let mut tmp = [0u8; 4096];
+                        let Ok(n) = stream.read(&mut tmp).await else { return };
+                        if n == 0 {
+                            return;
+                        }
+                        raw_buf.extend_from_slice(&tmp[..n]);
+                    };
+
+                    let head = String::from_utf8_lossy(&raw_buf[..header_end]).to_string();
+                    raw_buf.drain(..header_end);
+
+                    if head.starts_with("GET ") {
+                        let cookie_val = head
+                            .lines()
+                            .find_map(|line| {
+                                let (k, v) = line.split_once(':')?;
+                                k.trim().eq_ignore_ascii_case("cookie").then(|| v.trim())
+                            })
+                            .and_then(|v| {
+                                v.split(';').find_map(|part| part.trim().strip_prefix("sid="))
+                            })
+                            .expect("GET cookie");
+                        let decoded_cookie =
+                            URL_SAFE_NO_PAD.decode(cookie_val).expect("base64url cookie");
+                        let nonce: [u8; 8] = decoded_cookie[..8].try_into().expect("8-byte nonce");
+                        let marker = build_accept_marker_frame(&auth, &nonce, &[0u8; 4]);
+
+                        let resp_head = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Type: application/octet-stream\r\n\r\n";
+                        if stream.write_all(resp_head).await.is_err() {
+                            return;
+                        }
+                        let chunk_hdr = format!("{:x}\r\n", marker.len());
+                        if stream.write_all(chunk_hdr.as_bytes()).await.is_err()
+                            || stream.write_all(&marker).await.is_err()
+                            || stream.write_all(b"\r\n").await.is_err()
+                        {
+                            return;
+                        }
+                        let Some(mut rx) = down_rx_holder.lock().await.take() else { return };
+                        while let Some(data) = rx.recv().await {
+                            let hdr = format!("{:x}\r\n", data.len());
+                            if stream.write_all(hdr.as_bytes()).await.is_err()
+                                || stream.write_all(&data).await.is_err()
+                                || stream.write_all(b"\r\n").await.is_err()
+                            {
+                                return;
+                            }
+                        }
+                        let _ = stream.write_all(b"0\r\n\r\n").await;
+                        return;
+                    }
+
+                    // POST: read Content-Length body
+                    let content_len: usize = head
+                        .lines()
+                        .find_map(|line| {
+                            let (k, v) = line.split_once(':')?;
+                            k.trim()
+                                .eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    while raw_buf.len() < content_len {
+                        let mut tmp = [0u8; 4096];
+                        let Ok(n) = stream.read(&mut tmp).await else { return };
+                        if n == 0 {
+                            return;
+                        }
+                        raw_buf.extend_from_slice(&tmp[..n]);
+                    }
+                    let body_bytes: Vec<u8> = raw_buf.drain(..content_len).collect();
+
+                    {
+                        let mut buf = dec_buf.lock().await;
+                        buf.extend_from_slice(&body_bytes);
+                        let mut dec = decoder.lock().await;
+                        while let Ok(Some(frame)) = dec.decode(&mut buf) {
+                            match frame {
+                                OwfFrame::Pad(_) => {},
+                                OwfFrame::Open(_) => {
+                                    let mut out = BytesMut::new();
+                                    encode_frame_into(
+                                        &OwfFrame::OpenOk(OwfOpenOk {
+                                            status: OwfOpenStatus::Ok,
+                                            issued_session: None,
+                                            resume_hit: None,
+                                            dgram_ok: false,
+                                        }),
+                                        &mut out,
+                                    );
+                                    let _ = down_tx.send(out.freeze()).await;
+                                },
+                                OwfFrame::Udp { payload, .. } => {
+                                    let mut dns_reply = vec![0u8; 12];
+                                    dns_reply[0] = payload[0];
+                                    dns_reply[1] = payload[1];
+                                    dns_reply[2] = 0x81;
+                                    dns_reply[3] = 0x80;
+                                    let mut out = BytesMut::new();
+                                    encode_frame_into(
+                                        &OwfFrame::Udp {
+                                            target: None,
+                                            payload: Bytes::from(dns_reply),
+                                        },
+                                        &mut out,
+                                    );
+                                    let _ = down_tx.send(out.freeze()).await;
+                                },
+                                OwfFrame::Fin => {
+                                    let mut out = BytesMut::new();
+                                    encode_frame_into(&OwfFrame::Fin, &mut out);
+                                    let _ = down_tx.send(out.freeze()).await;
+                                },
+                                _ => {},
+                            }
+                        }
+                    }
+
+                    let ok_resp = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+                    if stream.write_all(ok_resp).await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+
+    let uplink = crate::config::UplinkConfig {
+        name: "owf-h1-dns-test".to_string(),
+        transport: crate::config::UplinkTransport::Owf,
+        tcp_ws_url: None,
+        tcp_xhttp_url: None,
+        tcp_mode: crate::config::TransportMode::WsH1,
+        udp_ws_url: None,
+        udp_xhttp_url: None,
+        udp_mode: crate::config::TransportMode::WsH1,
+        vless_ws_url: None,
+        vless_xhttp_url: None,
+        vless_mode: crate::config::TransportMode::WsH1,
+        ss_ws_url: None,
+        ss_xhttp_url: None,
+        ss_mode: None,
+        owf_secret: Some(secret),
+        owf_url: Some(url::Url::parse(&format!("http://127.0.0.1:{port}/owf")).unwrap()),
+        owf_mode: crate::config::TransportMode::XhttpH1,
+        owf_cookie_name: "sid".to_string(),
+        cipher: crate::config::CipherKind::Chacha20IetfPoly1305,
+        password: String::new(),
+        weight: 1.0,
+        fwmark: None,
+        dscp: None,
+        disable_udp_gso: false,
+        ipv6_first: false,
+        ipv4_only: false,
+        vless_id: None,
+        fingerprint_profile: None,
+        fallbacks: Vec::new(),
+        shuffle_wires: false,
+        carrier_downgrade: true,
+        padding: None,
+        shuffle_timer: None,
+    };
+    let probe = crate::config::DnsProbeConfig {
+        server: "1.1.1.1".to_string(),
+        port: 53,
+        name: "example.com".to_string(),
+    };
+    let cache = Arc::new(DnsCache::default());
+    let warm_slot = warm_udp::new_slot();
+
+    let (ok, downgraded) = run_dns_probe(
+        &cache,
+        "test-group",
+        &uplink,
+        &probe,
+        Arc::new(Semaphore::new(4)),
+        TransportMode::XhttpH1,
+        Some(&warm_slot),
+        Duration::from_secs(5),
+    )
+    .await
+    .expect("OWF H1 DNS probe must succeed");
+
+    assert!(ok);
+    assert_eq!(downgraded, None);
+    assert!(
+        warm_slot.lock().is_none(),
+        "OWF H1 DNS probe must not retain a warm slot holding 2 TLS sockets and an H1 semaphore permit"
+    );
+
+    server_task.abort();
+}

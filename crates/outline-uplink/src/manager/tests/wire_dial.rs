@@ -348,3 +348,48 @@ async fn dial_over_wires_skips_remaining_wires_on_endpoint_unreachable() {
         "EndpointUnreachable marker must survive on the returned error"
     );
 }
+
+#[tokio::test]
+async fn dial_over_wires_ignores_non_uplink_owf_errors_for_wire_outcome() {
+    #[derive(Clone, Copy)]
+    enum NonUplinkCase {
+        TargetRejected,
+        ConfigRejected,
+        H1FlowCap,
+    }
+
+    for case in
+        [NonUplinkCase::TargetRejected, NonUplinkCase::ConfigRejected, NonUplinkCase::H1FlowCap]
+    {
+        let manager = sample_manager_with_three_fallbacks().await;
+        let candidate = manager.tcp_candidates_for_test(0).await;
+
+        let result: Result<(u8, u8)> = manager
+            .dial_over_wires(&candidate, TransportKind::Tcp, true, move |_wire| async move {
+                match case {
+                    NonUplinkCase::TargetRejected => Err(anyhow!("target rejected").context(
+                        outline_transport::TargetConnectRejected(
+                            outline_wire::owf::OwfOpenStatus::ConnectRefused,
+                        ),
+                    )),
+                    NonUplinkCase::ConfigRejected => {
+                        Err(anyhow!("config rejected")
+                            .context(outline_transport::OwfConfigRejected))
+                    },
+                    NonUplinkCase::H1FlowCap => {
+                        Err(anyhow!("h1 flow cap").context(outline_transport::OwfH1FlowCapReached))
+                    },
+                }
+            })
+            .await;
+
+        assert!(result.is_err());
+        for wire in 0..=3 {
+            assert_eq!(
+                manager.wire_outcome_count_for_test(0, TransportKind::Tcp, wire),
+                0,
+                "non-uplink OWF error must not record wire failure for wire {wire}"
+            );
+        }
+    }
+}

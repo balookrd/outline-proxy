@@ -13,7 +13,7 @@ use tokio::sync::Semaphore;
 use tokio::time::{Instant, timeout, timeout_at};
 use tracing::debug;
 
-use outline_transport::owf::{DialSource, OwfUdpTransport, global_cookie_cache};
+use outline_transport::owf::{DialSource, OwfUdpDialOptions, connect_owf_udp, global_cookie_cache};
 use outline_transport::{DnsCache, TransportOperation, UdpWsTransport, VlessUdpWsTransport};
 use outline_wire::owf::OwfAuthKey;
 
@@ -463,9 +463,8 @@ async fn run_dns_probe_once(
                 .filter(|_| allow_warm)
                 .and_then(|slot| warm_udp::take_if_matches(slot, effective_udp_mode));
 
-            let downgraded_slot = Arc::new(parking_lot::Mutex::new(None::<TransportMode>));
-            let (transport, dialed_fresh) = match warm_taken {
-                Some(WarmUdpProbe::Owf { transport, .. }) => (*transport, false),
+            let (transport, downgraded_from, dialed_fresh) = match warm_taken {
+                Some(WarmUdpProbe::Owf { transport, .. }) => (*transport, None, false),
                 Some(other) => {
                     *used_warm = true;
                     other.close().await;
@@ -475,41 +474,41 @@ async fn run_dns_probe_once(
                     ));
                 },
                 None => {
-                    let downgraded_capture = Arc::clone(&downgraded_slot);
-                    let t = OwfUdpTransport::new(
-                        Arc::clone(cache),
-                        owf_url.clone(),
-                        effective_udp_mode,
-                        uplink.dial_network(),
-                        auth_key,
-                        uplink.owf_cookie_name.clone(),
-                        Some(global_cookie_cache().clone()),
-                        DialSource::Probe,
-                    )
-                    .with_on_downgrade(Some(Arc::new(move |requested| {
-                        *downgraded_capture.lock() = Some(requested);
-                    })));
-                    (t, true)
+                    let (t, downgraded) = {
+                        let _permit =
+                            dial_limit.acquire_owned().await.expect("probe dial semaphore closed");
+                        phase.set(Phase::Dial);
+                        let connected = connect_owf_udp(OwfUdpDialOptions {
+                            cache,
+                            url: owf_url,
+                            mode: effective_udp_mode,
+                            source: DialSource::Probe,
+                            network: uplink.dial_network(),
+                            auth_key: &auth_key,
+                            cookie_name: &uplink.owf_cookie_name,
+                            cookie_cache: Some(global_cookie_cache()),
+                            resume_capable: false,
+                            home_affinity: None,
+                            on_session_id_fn: None,
+                            uplink_binding: None,
+                        })
+                        .await
+                        .with_context(|| TransportOperation::Connect {
+                            target: format!("DNS probe OWF stream for uplink {}", uplink.name),
+                        })?;
+                        (connected.transport, connected.downgraded_from)
+                    };
+                    (t, downgraded, true)
                 },
             };
             *used_warm = !dialed_fresh;
 
             let result = async {
-                if dialed_fresh {
-                    let _permit =
-                        dial_limit.acquire_owned().await.expect("probe dial semaphore closed");
-                    phase.set(Phase::Dial);
-                    transport
-                        .send_packet(&payload)
-                        .await
-                        .context("failed to dial and send OWF DNS probe packet")?;
-                } else {
-                    phase.set(Phase::Send);
-                    transport
-                        .send_packet(&payload)
-                        .await
-                        .context("failed to send OWF DNS probe packet")?;
-                }
+                phase.set(Phase::Send);
+                transport
+                    .send_packet(&payload)
+                    .await
+                    .context("failed to send OWF DNS probe packet")?;
                 bytes.outgoing(payload.len());
                 phase.set(Phase::Read);
                 let response = transport
@@ -524,8 +523,12 @@ async fn run_dns_probe_once(
             }
             .await;
 
-            let downgraded_from = *downgraded_slot.lock();
-            let keep_warm = result.is_ok() && downgraded_from.is_none() && warm_slot.is_some();
+            // Never retain a warm OWF H1 transport: each packet-up session holds 2 TLS
+            // sockets and a slot in `OWF_H1_MAX_CONCURRENT_FLOWS` (6 per server).
+            let keep_warm = result.is_ok()
+                && downgraded_from.is_none()
+                && warm_slot.is_some()
+                && effective_udp_mode != TransportMode::XhttpH1;
             if keep_warm {
                 if let Some(slot) = warm_slot {
                     warm_udp::put_back(

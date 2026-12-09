@@ -697,3 +697,92 @@ fn owf_h1_packet_up_tcp_streams_roundtrip() -> Result<(), BoxError> {
     server.kill()?;
     Ok(())
 }
+
+#[test]
+fn owf_h1_caps_concurrent_flows_at_six_and_stays_healthy() -> Result<(), BoxError> {
+    if !e2e_enabled() {
+        skip_notice("owf_h1_caps_concurrent_flows_at_six_and_stays_healthy");
+        return Ok(());
+    }
+
+    let dir = TestDir::new()?;
+    let echo = EchoUpstream::start()?;
+    let fallback = LocalHttpFallback::start()?;
+    let tls = TlsFixture::generate_into(dir.path())?;
+
+    let tcp_addr = reserve_addr()?;
+    let h3_addr = SocketAddr::from(([127, 0, 0, 1], tcp_addr.port()));
+    let server_cfg =
+        render_owf_server_config(tcp_addr, Some(h3_addr), &tls, fallback.addr, OWF_SECRET_A);
+    let server_cfg_path = write_file(dir.path(), "server.toml", &server_cfg)?;
+    let mut server =
+        ServerProcess::start(&server_cfg_path, &dir.path().join("server.log"), tcp_addr)?;
+    server.wait_ready(Duration::from_secs(15))?;
+
+    let socks = reserve_addr()?;
+    let control = reserve_addr()?;
+    let owf_url = format!("https://127.0.0.1:{}{OWF_PATH}", tcp_addr.port());
+    let client_cfg = render_owf_client_config(
+        socks,
+        control,
+        &dir.path().join("c.state.toml"),
+        &owf_url,
+        "xhttp_h1",
+        OWF_SECRET_A,
+    );
+    let client_cfg_path = write_file(dir.path(), "client.toml", &client_cfg)?;
+    let ca = tls.ca_der.to_string_lossy().to_string();
+    let mut client = ProxyProcess::start_with_env(
+        &client_cfg_path,
+        &dir.path().join("client.log"),
+        &[("OUTLINE_WS_TEST_TLS_CA_DER", &ca), ("RUST_LOG", "info")],
+    )?;
+    client
+        .wait_ready(socks.port(), Duration::from_secs(15))
+        .map_err(|e| format!("{e}\nclient log:\n{}", client.logs().unwrap_or_default()))?;
+
+    // Open 6 concurrent SOCKS5 TCP flows and keep them open so all 6 OWF H1 semaphore slots are held.
+    let mut held_streams = Vec::with_capacity(6);
+    for i in 0..6u8 {
+        let mut s = socks5_connect(socks.port(), "127.0.0.1", echo.tcp_addr().port())?;
+        s.set_read_timeout(Some(Duration::from_secs(10)))?;
+        s.set_write_timeout(Some(Duration::from_secs(10)))?;
+        let msg = [b'h', b'1', b'-', b'0' + i];
+        s.write_all(&msg)?;
+        let mut reply = [0u8; 4];
+        s.read_exact(&mut reply)?;
+        assert_eq!(reply, msg);
+        held_streams.push(s);
+    }
+
+    // 7th concurrent flow must fail after the ~2s OWF H1 slot acquire timeout.
+    let seventh_started = std::time::Instant::now();
+    let seventh_res = socks5_echo_roundtrip(socks.port(), echo.tcp_addr(), b"seventh-flow");
+    let seventh_elapsed = seventh_started.elapsed();
+    assert!(
+        seventh_res.is_err(),
+        "7th concurrent OWF H1 flow must be rejected while 6 slots are held"
+    );
+    assert!(
+        seventh_elapsed >= Duration::from_millis(1500) && seventh_elapsed < Duration::from_secs(6),
+        "expected ~2s slot acquire timeout for 7th OWF H1 flow, got {seventh_elapsed:?}"
+    );
+
+    // Close one held stream so its H1 slot is released, then verify a new flow succeeds.
+    drop(held_streams.pop());
+    thread::sleep(Duration::from_millis(300));
+    socks5_echo_roundtrip(socks.port(), echo.tcp_addr(), b"after-slot-released")?;
+
+    let topo = get_topology(control, CONTROL_TOKEN)?;
+    assert_ne!(
+        topo.tcp_health_effective(GROUP, "up-owf"),
+        Some(false),
+        "OWF H1 uplink must stay healthy after semaphore rejection: {}",
+        topo.raw()
+    );
+
+    drop(held_streams);
+    client.stop()?;
+    server.kill()?;
+    Ok(())
+}
