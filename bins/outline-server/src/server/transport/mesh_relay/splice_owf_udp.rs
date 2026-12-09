@@ -20,7 +20,7 @@ use tracing::debug;
 
 use super::MESH_HOME_SPLICE_CHUNK;
 use super::edge::open_ack_wait;
-use super::splice_owf_tcp::read_resume_open_ok_ack;
+use super::splice_owf_tcp::{ResumeOpenOkAck, read_resume_open_ok_ack};
 use crate::metrics::{AppProtocol, Protocol};
 use crate::server::cluster::ClusterCtx;
 use crate::server::cluster::mesh::{
@@ -28,7 +28,7 @@ use crate::server::cluster::mesh::{
     write_fresh_target_frame, write_optional_session_id,
 };
 use crate::server::nat::NatSessionSlotGuard;
-use crate::server::resumption::{Parked, ParkedOwfUdp, SessionId};
+use crate::server::resumption::{LiveOwfGuard, ParkShape, Parked, ParkedOwfUdp, SessionId};
 use crate::server::state::Services;
 use crate::server::transport::h3_datagram::{H3DatagramRoute, XHTTP_H3_CARRIER};
 use crate::server::transport::owf::relay_tcp::{
@@ -185,6 +185,13 @@ fn park_owf_udp_on_home(
     reservation.commit(Parked::OwfUdp(parked));
 }
 
+async fn wait_home_udp_preempt(guard: &mut Option<LiveOwfGuard<'_>>) {
+    match guard.as_mut() {
+        Some(g) => g.preempted().await,
+        None => std::future::pending().await,
+    }
+}
+
 pub(super) async fn splice_owf_udp_home(
     args: OwfUdpHomeArgs,
     cluster: &ClusterCtx,
@@ -206,7 +213,7 @@ pub(super) async fn splice_owf_udp_home(
 
     let budget = cluster.relay_budget;
 
-    if is_resume && !read_resume_open_ok_ack(&mut recv).await {
+    if is_resume && read_resume_open_ok_ack(&mut recv).await != ResumeOpenOkAck::Delivered {
         // Edge failed to deliver OPEN_OK to the client: re-park under the original session id.
         let _ = send.finish();
         if let Some(orig) = original_id
@@ -263,6 +270,12 @@ pub(super) async fn splice_owf_udp_home(
         down_datagrams.increment(1);
     }
     drop(drain_reservation);
+
+    let mut live_guard = park_id.map(|id| {
+        services
+            .orphan_registry
+            .register_live_owf(id, Arc::clone(&owner), ParkShape::OwfUdp)
+    });
 
     let idle_timeout = services.udp_server.nat_table.idle_timeout();
     let mut last_activity = Instant::now();
@@ -342,11 +355,15 @@ pub(super) async fn splice_owf_udp_home(
             _ = shutdown.cancelled() => {
                 break HomeUdpExit::ServerShutdown;
             }
+            _ = wait_home_udp_preempt(&mut live_guard) => {
+                break HomeUdpExit::CarrierBroken;
+            }
         }
     };
 
     match exit {
         HomeUdpExit::CleanFinOrIdle => {
+            drop(live_guard);
             cluster
                 .metrics
                 .record_mesh_relay_outcome("hit", CloseIntent::ClientDone.metric_label());
@@ -354,6 +371,7 @@ pub(super) async fn splice_owf_udp_home(
             let _ = send.finish();
         },
         HomeUdpExit::AbortedOrReset => {
+            drop(live_guard);
             cluster
                 .metrics
                 .record_mesh_relay_outcome("hit", CloseIntent::ClientDone.metric_label());
@@ -367,20 +385,23 @@ pub(super) async fn splice_owf_udp_home(
                 .metrics
                 .record_mesh_relay_outcome("hit", CloseIntent::CarrierEnded.metric_label());
             let _ = send.finish();
-            if let Some(id) = park_id
-                && services.orphan_registry.enabled()
+            if services.orphan_registry.enabled()
+                && let Some(guard) = live_guard.take()
             {
                 debug!(user = %owner, "parking relayed OWF udp session on home after edge carrier ended");
+                let res = guard.retire_for_park();
                 let initial_packets = pending_packet.into_iter().collect();
-                park_owf_udp_on_home(
-                    services,
-                    id,
+                let parked = ParkedOwfUdp::spawn_parked_with_initial(
                     sockets,
                     rx_upstream,
                     nat_slot_guard,
                     default_resolved,
+                    Arc::clone(&services.udp_server.metrics),
                     initial_packets,
                 );
+                res.commit(Parked::OwfUdp(parked));
+            } else {
+                drop(live_guard);
             }
         },
     }
@@ -757,6 +778,9 @@ pub(in crate::server) async fn relay_owf_udp_via_mesh(
                         break EdgeUdpExit::CarrierBroken;
                     },
                 }
+            }
+            _ = sink.wait_closed() => {
+                break EdgeUdpExit::CarrierBroken;
             }
             _ = shutdown.cancelled() => {
                 break EdgeUdpExit::CarrierBroken;

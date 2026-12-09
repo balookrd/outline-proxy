@@ -396,7 +396,7 @@ async fn owf_cluster_tcp_home_affinity_and_cross_edge_resume() {
         open_ok2.resume_hit,
         Some(OwfResumeHit::Tcp {
             up_acked: b"req-1".len() as u64,
-            replay_len: b"buffered-on-home".len() as u64,
+            replay_len: 0,
         })
     );
 
@@ -1050,4 +1050,111 @@ async fn owf_cluster_udp_first_buffer_open_udp_fin_delivers_response_and_fin() {
             .unwrap();
     assert_eq!(&recv_buf[..n3], b"fresh-one-shot");
     let _ = task3.await;
+}
+
+#[tokio::test]
+async fn owf_cluster_home_live_preemption_and_half_closed_edge_drop_park_on_home() {
+    let target_listener = tokio::net::TcpListener::bind(loopback()).await.unwrap();
+    let target_addr = target_listener.local_addr().unwrap();
+    let (target_tx, mut target_rx) = mpsc::channel(2);
+    let _accept_task = tokio::spawn(async move {
+        if let Ok((sock, _)) = target_listener.accept().await {
+            let _ = target_tx.send(sock).await;
+        }
+    });
+
+    let psk = b"owf-cluster-preempt-test-psk";
+    let home = OwfClusterNode::new(psk, 1, HashMap::new(), false);
+    let mut edge_peers = HashMap::new();
+    edge_peers.insert(home.shard, home.mesh_addr());
+    let edge = OwfClusterNode::new(psk, 2, edge_peers, true);
+    let alice = owf_test_user("alice", 0x11);
+    let affinity = SessionId::random_with_shard(&mut rand::rng(), &edge.key, home.shard);
+
+    // 1. Open home_affinity session via edge -> runs live inside `splice_owf_tcp_home` on home.
+    let mut client1 = OwfClientHandle::spawn(&edge.services, alice.clone(), 48001, false);
+    client1
+        .send_frame(&OwfFrame::Open(OwfOpenMode::Fresh {
+            is_udp: false,
+            resume_capable: true,
+            dgram_capable: false,
+            target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, target_addr.port()),
+            home_affinity: Some(affinity),
+        }))
+        .await;
+    let ok1 = client1.expect_open_ok().await;
+    assert_eq!(ok1.status, OwfOpenStatus::Ok);
+    let id1 = ok1.issued_session.expect("id1");
+    let mut target_sock = tokio::time::timeout(Duration::from_secs(5), target_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+
+    client1
+        .send_frame(&OwfFrame::Data(Bytes::from_static(b"hello")))
+        .await;
+    let mut buf5 = [0u8; 5];
+    tokio::time::timeout(Duration::from_secs(5), target_sock.read_exact(&mut buf5))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&buf5, b"hello");
+
+    // 2. WITHOUT dropping `client1` (mesh stream edge -> home is still LIVE!), resume `id1` directly
+    //    via edge -> home MUST preempt live `splice_owf_tcp_home`, park, and return RESUME_HIT!
+    let mut client2 = OwfClientHandle::spawn(&edge.services, alice.clone(), 48002, false);
+    client2
+        .send_frame(&OwfFrame::Open(OwfOpenMode::Resume {
+            is_udp: false,
+            dgram_capable: false,
+            session_id: id1,
+            down_acked: 0,
+        }))
+        .await;
+    let ok2 = client2.expect_open_ok().await;
+    assert_eq!(
+        ok2.status,
+        OwfOpenStatus::Ok,
+        "home must preempt live splice_owf_tcp_home on owner-matched resume instead of returning ResumeMiss"
+    );
+    assert_eq!(ok2.resume_hit, Some(OwfResumeHit::Tcp { up_acked: 5, replay_len: 0 }));
+    let id2 = ok2.issued_session.expect("id2");
+    client1.abort_carrier();
+
+    // 3. Client sends FIN on client2 (c->s half-close), wait for target to observe EOF,
+    //    then break client2's carrier BEFORE target sends response/FIN -> home MUST still park!
+    client2.send_frame(&OwfFrame::Fin).await;
+    let mut eof_probe = [0u8; 8];
+    let n_eof = tokio::time::timeout(Duration::from_secs(5), target_sock.read(&mut eof_probe))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(n_eof, 0, "target must see client FIN half-close");
+
+    client2.abort_carrier();
+    wait_for_parked_session(&home.registry, id2).await;
+
+    // 4. Target sends final response + FIN while parked; client3 resumes id2 and receives response + FIN!
+    target_sock.write_all(b"reply-after-fin").await.unwrap();
+    target_sock.shutdown().await.unwrap();
+
+    let mut client3 = OwfClientHandle::spawn(&edge.services, alice, 48003, false);
+    client3
+        .send_frame(&OwfFrame::Open(OwfOpenMode::Resume {
+            is_udp: false,
+            dgram_capable: false,
+            session_id: id2,
+            down_acked: 0,
+        }))
+        .await;
+    let ok3 = client3.expect_open_ok().await;
+    assert_eq!(ok3.status, OwfOpenStatus::Ok);
+    let reply = client3.read_data_exact(b"reply-after-fin".len()).await;
+    assert_eq!(&reply, b"reply-after-fin");
+    assert_eq!(client3.next_frame().await, Some(OwfFrame::Fin));
+    tokio::time::timeout(Duration::from_secs(5), client3.session_task)
+        .await
+        .expect("edge session_task must exit cleanly when home closes mesh after mutual FIN")
+        .unwrap();
+    assert_eq!(home.registry.len(), 0);
 }
