@@ -186,6 +186,9 @@ pub(super) fn mesh_shape(shape: ParkShape) -> MeshShape {
         ParkShape::Datagram => MeshShape::Datagram,
         ParkShape::VlessUdpSingle => MeshShape::VlessUdpSingle,
         ParkShape::VlessMux => MeshShape::VlessMux,
+        ParkShape::OwfTcp | ParkShape::OwfUdp => {
+            unreachable!("mesh park_query does not admit OWF shapes")
+        },
     }
 }
 
@@ -273,6 +276,7 @@ pub(super) async fn serve_relayed(
         ParkProbe::Splicable(None) => match query {
             ParkQuery::Exact(shape) => shape,
             ParkQuery::AnyVless => ParkShape::Stream,
+            ParkQuery::LegacyNonOwf => unreachable!("mesh park_query never produces LegacyNonOwf"),
         },
         ParkProbe::Missing => {
             cluster.metrics.record_mesh_relay_rejected("no_session");

@@ -164,9 +164,16 @@ pub(crate) struct NatTable {
 
 /// RAII guard for a reserved UDP NAT session slot; releases both the global
 /// session counter and the per-user slot when dropped.
-pub(in crate::server) struct NatSessionSlotGuard {
+pub(crate) struct NatSessionSlotGuard {
     table: Arc<NatTable>,
     user_id: Arc<str>,
+}
+
+impl NatSessionSlotGuard {
+    #[allow(dead_code)] // Read by ParkedOwfUdp (wired in OWF resumption phase 3.3).
+    pub(in crate::server) fn user_id(&self) -> &Arc<str> {
+        &self.user_id
+    }
 }
 
 impl Drop for NatSessionSlotGuard {

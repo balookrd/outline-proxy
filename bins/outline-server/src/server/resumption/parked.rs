@@ -29,12 +29,18 @@ use crate::{
     server::{nat::NatKey, resumption::downlink_ring::DownlinkRing},
 };
 
+use super::owf_udp_park::ParkedOwfUdp;
+
 /// Variant-erased payload of a parked session entry.
 pub(crate) enum Parked {
     Tcp(ParkedTcp),
     VlessUdpSingle(ParkedVlessUdpSingle),
     VlessMux(ParkedVlessMux),
     SsUdpStream(ParkedSsUdpStream),
+    #[allow(dead_code)] // Wired in OWF resumption phase 3.2.
+    OwfTcp(ParkedOwfTcp),
+    #[allow(dead_code)] // Wired in OWF resumption phase 3.3.
+    OwfUdp(ParkedOwfUdp),
 }
 
 impl Parked {
@@ -45,13 +51,15 @@ impl Parked {
             Self::VlessUdpSingle(_) => "vless_udp_single",
             Self::VlessMux(_) => "vless_mux",
             Self::SsUdpStream(_) => "ss_udp_stream",
+            Self::OwfTcp(_) => "owf_tcp",
+            Self::OwfUdp(_) => "owf_udp",
         }
     }
 
     /// All kind labels the registry can produce. Used by the sweeper to
     /// refresh per-kind gauges after evictions.
     pub(crate) fn all_kinds() -> &'static [&'static str] {
-        &["tcp", "vless_udp_single", "vless_mux", "ss_udp_stream"]
+        &["tcp", "vless_udp_single", "vless_mux", "ss_udp_stream", "owf_tcp", "owf_udp"]
     }
 }
 
@@ -216,4 +224,18 @@ pub(crate) struct ParkedSsUdpStream {
     /// build time.
     pub(crate) nat_keys: Vec<NatKey>,
     pub(crate) owner: Arc<str>,
+}
+
+/// Upstream TCP relay state preserved for OWF cross-carrier resumption.
+#[allow(dead_code)] // Wired in OWF resumption phase 3.2.
+pub(crate) struct ParkedOwfTcp {
+    pub(crate) read_half: OwnedReadHalf,
+    pub(crate) write_half: OwnedWriteHalf,
+    pub(crate) up_acked: u64,
+    pub(crate) downlink_ring: DownlinkRing,
+    pub(crate) client_fin_received: bool,
+    pub(crate) target_host: Arc<str>,
+    pub(crate) owner: Arc<str>,
+    pub(crate) user_counters: Arc<PerUserCounters>,
+    pub(crate) upstream_guard: TcpUpstreamGuard,
 }

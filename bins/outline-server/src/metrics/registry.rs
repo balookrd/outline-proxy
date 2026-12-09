@@ -423,6 +423,10 @@ pub(super) fn register_descriptions() {
          ring buffers across parked TCP orphan sessions."
     );
     describe_counter!(
+        "outline_ss_orphan_udp_dropped_total",
+        "Packets evicted or dropped from bounded parked OWF UDP buffers (32 packets / 64 KiB)."
+    );
+    describe_counter!(
         "outline_ss_tls_handshake_failed_total",
         "TLS handshake failures on the TCP listener grouped by classified reason."
     );

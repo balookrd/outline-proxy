@@ -24,7 +24,9 @@ mod table;
 pub(crate) use entry::{
     NatKey, NatScope, ResponseSender, UdpResponseCoding, UdpResponseSender, random_session_id,
 };
-pub(crate) use table::{NatLimits, NatTable, ServerSessionId, bind_nat_udp_socket};
+pub(crate) use table::{
+    NatLimits, NatSessionSlotGuard, NatTable, ServerSessionId, bind_nat_udp_socket,
+};
 
 #[cfg(test)]
 mod tests;

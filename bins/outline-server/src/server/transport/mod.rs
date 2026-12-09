@@ -31,7 +31,7 @@ mod fallback;
 mod h3_datagram;
 mod held_header;
 pub(in crate::server) mod mesh_relay;
-mod owf;
+pub(in crate::server) mod owf;
 mod proxy_protocol;
 mod resume_headers;
 pub(in crate::server) mod sink;
