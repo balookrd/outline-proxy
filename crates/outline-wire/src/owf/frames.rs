@@ -351,6 +351,56 @@ impl OwfFrameEncoder {
         }
         records
     }
+
+    /// Packs an arbitrary slice of OWF frames (such as `UDP` / `OpenOk` / `Fin`) into records
+    /// capped at `max_record_bytes`, appending optional trailing `PAD` to the final record when space allows.
+    pub fn pack_h2_frames(
+        frames: &[OwfFrame],
+        max_record_bytes: usize,
+        pad_len: usize,
+    ) -> Vec<BytesMut> {
+        let mut records = Vec::new();
+        let mut cur = BytesMut::new();
+        let mut tmp = BytesMut::new();
+
+        for frame in frames {
+            tmp.clear();
+            encode_frame_into(frame, &mut tmp);
+            if !cur.is_empty() && cur.len() + tmp.len() > max_record_bytes {
+                records.push(cur);
+                cur = BytesMut::new();
+            }
+            cur.extend_from_slice(&tmp);
+        }
+
+        if pad_len > 0 {
+            let avail = max_record_bytes.saturating_sub(cur.len());
+            if avail >= 2 {
+                let cap_no_hdr = avail - 2;
+                let hdr = if cap_no_hdr <= 63 { 2 } else { 3 };
+                if avail > hdr {
+                    let eff = pad_len.min(avail - hdr).min(MAX_FRAME_LEN);
+                    encode_frame_into(&OwfFrame::Pad(eff), &mut cur);
+                }
+            }
+        }
+
+        if !cur.is_empty() {
+            records.push(cur);
+        }
+        records
+    }
+}
+
+/// Returns the encoded body length (without the outer TLV header) of a `FRAME_UDP` frame.
+pub fn udp_frame_body_len(target: Option<&TargetAddr>, payload_len: usize) -> usize {
+    let addr_len = match target {
+        None => 0,
+        Some(TargetAddr::IpV4(..)) => 7,
+        Some(TargetAddr::IpV6(..)) => 19,
+        Some(TargetAddr::Domain(d, _)) => 1 + 1 + d.len() + 2,
+    };
+    1 + addr_len + payload_len
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -364,6 +414,7 @@ enum DecoderPhase {
 #[derive(Debug, Clone)]
 pub struct OwfStreamDecoder {
     phase: DecoderPhase,
+    stream_is_udp: Option<bool>,
 }
 
 impl Default for OwfStreamDecoder {
@@ -376,6 +427,15 @@ impl OwfStreamDecoder {
     pub const fn new() -> Self {
         Self {
             phase: DecoderPhase::BeforeOpen { pre_open_pad_bytes: 0 },
+            stream_is_udp: None,
+        }
+    }
+
+    /// Creates a response-side decoder that already knows whether the opened session carries UDP or TCP.
+    pub const fn new_for_response(is_udp: bool) -> Self {
+        Self {
+            phase: DecoderPhase::BeforeOpen { pre_open_pad_bytes: 0 },
+            stream_is_udp: Some(is_udp),
         }
     }
 
@@ -431,6 +491,11 @@ impl OwfStreamDecoder {
                     },
                 }
                 let open = decode_open(&body)?;
+                self.stream_is_udp = Some(matches!(
+                    open,
+                    OwfOpenMode::Fresh { is_udp: true, .. }
+                        | OwfOpenMode::Resume { is_udp: true, .. }
+                ));
                 self.phase = DecoderPhase::AfterOpen;
                 Ok(Some(OwfFrame::Open(open)))
             },
@@ -470,6 +535,9 @@ impl OwfStreamDecoder {
                         ));
                     },
                 }
+                if self.stream_is_udp == Some(true) {
+                    return Err(OwfDecodeError::ProtocolViolation("DATA frame on UDP stream"));
+                }
                 Ok(Some(OwfFrame::Data(body)))
             },
             FRAME_FIN => {
@@ -501,6 +569,9 @@ impl OwfStreamDecoder {
                             "frame not allowed after FIN",
                         ));
                     },
+                }
+                if self.stream_is_udp == Some(false) {
+                    return Err(OwfDecodeError::ProtocolViolation("UDP frame on TCP stream"));
                 }
                 decode_udp(body).map(Some)
             },
