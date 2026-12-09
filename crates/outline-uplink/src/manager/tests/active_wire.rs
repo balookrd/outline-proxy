@@ -499,6 +499,8 @@ fn shared_resume_scopes_the_resume_key_to_the_group_for_both_transports() {
         UplinkManager::new_for_test("cluster-a", vec![uplink.clone()], probe(), lb(false)).unwrap();
     assert_eq!(per_uplink.resume_cache_key_for("up", "tcp"), "up#tcp");
     assert_eq!(per_uplink.resume_cache_key_for("edge-b", "udp"), "edge-b#udp");
+    assert_eq!(per_uplink.owf_udp_resume_key("up"), "uplink:up#owf-udp");
+    assert_eq!(per_uplink.owf_udp_resume_key("edge-b"), "uplink:edge-b#owf-udp");
 
     let shared = UplinkManager::new_for_test(
         "cluster-a",
@@ -511,6 +513,8 @@ fn shared_resume_scopes_the_resume_key_to_the_group_for_both_transports() {
     // Session IDs in distinct cache slots.
     assert_eq!(shared.resume_cache_key_for("up", "tcp"), "cluster-a#tcp");
     assert_eq!(shared.resume_cache_key_for("edge-b", "udp"), "cluster-a#udp");
+    assert_eq!(shared.owf_udp_resume_key("up"), "cluster:cluster-a#owf-udp");
+    assert_eq!(shared.owf_udp_resume_key("edge-b"), "cluster:cluster-a#owf-udp");
 }
 
 /// The warm-standby pool is prewarmed on the active wire (see `standby_ctx`),
