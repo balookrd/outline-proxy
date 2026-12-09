@@ -75,21 +75,50 @@ pub(in crate::server) async fn h3_fallback_handle(
     }
 }
 
+/// Maximum idle gap while draining an H3 request body before forwarding the
+/// received prefix to the fallback backend. Regular short requests finish
+/// within microseconds; open-ended streaming POSTs (like OWF/XHTTP probes with a
+/// wrong secret that keep the request body open while awaiting response headers)
+/// must not deadlock waiting for client EOF.
+const FALLBACK_BODY_IDLE_TIMEOUT: Duration = Duration::from_millis(50);
+
 async fn proxy_h3_to_backend(
     request: http::Request<()>,
     mut stream: H3Stream,
     ctx: Arc<HttpFallbackContext>,
     peer_addr: SocketAddr,
 ) -> Result<()> {
-    // Drain the request body up-front. `recv_data` returns `impl Buf`
-    // chunks that we copy into a single contiguous `Bytes` so hyper's
-    // client builder can take a `Full<Bytes>` body.
-    let mut body_buf = BytesMut::new();
-    while let Some(mut chunk) = stream
-        .recv_data()
-        .await
-        .context("failed to read HTTP/3 request body")?
+    // Check explicit Content-Length before buffering or dialling the backend.
+    if let Some(cl) = request
+        .headers()
+        .get(http::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<usize>().ok())
+        && cl > MAX_FALLBACK_BODY_BYTES
     {
+        warn!(
+            content_length = cl,
+            cap = MAX_FALLBACK_BODY_BYTES,
+            "h3 fallback request Content-Length exceeded cap; rejecting with 413"
+        );
+        return respond_with_status(stream, http::StatusCode::PAYLOAD_TOO_LARGE).await;
+    }
+
+    // Drain the request body up-front up to `MAX_FALLBACK_BODY_BYTES`, bounding
+    // wait on an open-ended stream so streaming clients awaiting response
+    // headers do not deadlock with the fallback handler.
+    let mut body_buf = BytesMut::new();
+    let mut body_eof = false;
+    loop {
+        let next = tokio::time::timeout(FALLBACK_BODY_IDLE_TIMEOUT, stream.recv_data()).await;
+        let maybe_chunk = match next {
+            Ok(res) => res.context("failed to read HTTP/3 request body")?,
+            Err(_elapsed) => break,
+        };
+        let Some(mut chunk) = maybe_chunk else {
+            body_eof = true;
+            break;
+        };
         // `Buf::chunk()` is a borrow of the current contiguous slice;
         // for h3 chunks this is the full payload, but we loop on
         // `has_remaining` so the code stays correct for any future
@@ -111,10 +140,12 @@ async fn proxy_h3_to_backend(
             chunk.advance(len);
         }
     }
-    let _request_trailers = stream
-        .recv_trailers()
-        .await
-        .context("failed to read HTTP/3 request trailers")?;
+    if body_eof {
+        let _request_trailers = stream
+            .recv_trailers()
+            .await
+            .context("failed to read HTTP/3 request trailers")?;
+    }
 
     let original_uri = request.uri().clone();
     let (parts_in, _empty_body) = request.into_parts();
