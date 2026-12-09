@@ -197,9 +197,10 @@ impl OwfH1FlowLifetime {
     }
 }
 
-pub(super) async fn connect_owf_h1(
+pub(super) async fn connect_owf_h1_with_kind(
     options: &OwfDialOptions<'_>,
     cookie_name: &str,
+    is_udp: bool,
 ) -> Result<ConnectedOwfTcp> {
     let parsed = parse_owf_url(options.url)?;
     let permit =
@@ -372,13 +373,16 @@ pub(super) async fn connect_owf_h1(
             options.target.clone(),
             options.resume_capable,
             options.home_affinity,
+            is_udp,
         );
-        let reader = OwfTcpReader::new_h1(body, h1_guard, read_buf);
+        let reader = OwfTcpReader::new_h1(body, h1_guard, read_buf, is_udp);
         Ok(ConnectedOwfTcp {
             writer,
             reader,
             downgraded_from: None,
             loss_probe: None,
+            #[cfg(feature = "h3")]
+            h3_datagram: None,
         })
     };
 

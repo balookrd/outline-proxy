@@ -13,9 +13,9 @@ use hyper::body::Frame;
 use hyper::client::conn::http2;
 use outline_wire::early_shape::{EarlyShaper, ShapeDirection};
 use outline_wire::owf::{
-    AcceptMarkerCheck, MAX_FRAME_LEN, OwfAuthKey, OwfFrame, OwfFrameEncoder, OwfOpenMode,
-    OwfOpenStatus, OwfResetCode, OwfStreamDecoder, compute_accept_tag, encode_frame_into,
-    verify_accept_marker_prefix,
+    AcceptMarkerCheck, H2_DATA_PAYLOAD_MAX, MAX_FRAME_LEN, OwfAuthKey, OwfFrame, OwfFrameEncoder,
+    OwfOpenMode, OwfOpenOk, OwfOpenStatus, OwfResetCode, OwfStreamDecoder, compute_accept_tag,
+    encode_frame_into, udp_frame_body_len, verify_accept_marker_prefix,
 };
 use rand::RngExt;
 use socks5_proto::TargetAddr;
@@ -74,6 +74,13 @@ pub struct OwfDialOptions<'a> {
     pub home_affinity: Option<SessionId>,
 }
 
+#[cfg(feature = "h3")]
+pub(super) struct OwfH3ClientDatagram {
+    pub(super) connection: quinn::Connection,
+    pub(super) quarter_stream_id: u64,
+    pub(super) registration: outline_wire::h3_datagram::DatagramRegistration,
+}
+
 /// Result of opening an OWF TCP stream over HTTP/3 or HTTP/2.
 pub struct ConnectedOwfTcp {
     pub writer: OwfTcpWriter,
@@ -82,6 +89,9 @@ pub struct ConnectedOwfTcp {
     pub downgraded_from: Option<TransportMode>,
     /// Live carrier loss probe for the underlying QUIC or TCP socket.
     pub loss_probe: Option<crate::CarrierLossProbe>,
+    /// RFC 9297 H3 `DATAGRAM` route (only populated for UDP streams on H3 carriers with datagrams).
+    #[cfg(feature = "h3")]
+    pub(super) h3_datagram: Option<OwfH3ClientDatagram>,
 }
 
 type H2BodyFrameTx = mpsc::Sender<Result<Frame<Bytes>, std::io::Error>>;
@@ -163,11 +173,12 @@ impl OwfTcpWriter {
         target: TargetAddr,
         resume_capable: bool,
         home_affinity: Option<SessionId>,
+        is_udp: bool,
     ) -> Self {
         Self {
             sink: Some(WriterSink::H1 { h1_guard }),
             pending_open: Some(OwfFrame::Open(OwfOpenMode::Fresh {
-                is_udp: false,
+                is_udp,
                 resume_capable,
                 dgram_capable: false,
                 target,
@@ -186,19 +197,21 @@ impl OwfTcpWriter {
         target: TargetAddr,
         resume_capable: bool,
         home_affinity: Option<SessionId>,
+        is_udp: bool,
     ) -> Self {
-        let shaper =
-            EarlyShaper::new(ShapeDirection::ClientToServer, true, &mut draw_in(&mut rand::rng()));
+        let shaper = (!is_udp).then(|| {
+            EarlyShaper::new(ShapeDirection::ClientToServer, true, &mut draw_in(&mut rand::rng()))
+        });
         Self {
             sink: Some(WriterSink::H2 { frame_tx, _h2_session: h2_session }),
             pending_open: Some(OwfFrame::Open(OwfOpenMode::Fresh {
-                is_udp: false,
+                is_udp,
                 resume_capable,
                 dgram_capable: false,
                 target,
                 home_affinity,
             })),
-            shaper: Some(shaper),
+            shaper,
             kind: WriterKind::H2,
             finished: false,
             _lifetime: None,
@@ -211,13 +224,15 @@ impl OwfTcpWriter {
         target: TargetAddr,
         resume_capable: bool,
         home_affinity: Option<SessionId>,
+        is_udp: bool,
+        dgram_capable: bool,
     ) -> Self {
         Self {
             sink: Some(WriterSink::H3 { h3_guard }),
             pending_open: Some(OwfFrame::Open(OwfOpenMode::Fresh {
-                is_udp: false,
+                is_udp,
                 resume_capable,
-                dgram_capable: false,
+                dgram_capable,
                 target,
                 home_affinity,
             })),
@@ -400,6 +415,88 @@ impl OwfTcpWriter {
         Ok(())
     }
 
+    /// Sends one OWF `0x06 UDP` frame (coalescing any pending `OPEN` on the first write).
+    pub(super) async fn send_udp_frame(
+        &mut self,
+        target: Option<TargetAddr>,
+        payload: Bytes,
+    ) -> Result<()> {
+        if self.finished {
+            bail!("OWF writer already closed");
+        }
+        if udp_frame_body_len(target.as_ref(), payload.len()) > MAX_FRAME_LEN {
+            bail!(crate::OversizedUdpDatagram {
+                transport: "owf-udp",
+                payload_len: payload.len(),
+                limit: MAX_FRAME_LEN,
+            });
+        }
+
+        let open_frame = self.pending_open.take();
+        let udp_frame = OwfFrame::Udp { target, payload };
+        let pad_len = rand::rng().random_range(0..=OWF_PAD_MAX);
+
+        match self.kind {
+            WriterKind::H1 => {
+                let mut current = BytesMut::new();
+                if let Some(open) = open_frame.as_ref() {
+                    encode_frame_into(open, &mut current);
+                }
+                encode_frame_into(&udp_frame, &mut current);
+                if pad_len > 0 {
+                    encode_frame_into(&OwfFrame::Pad(pad_len), &mut current);
+                }
+                let Some(WriterSink::H1 { h1_guard }) = self.sink.as_ref() else {
+                    bail!("OWF H1 writer sink missing");
+                };
+                Arc::clone(h1_guard).send_post(current.freeze(), false).await
+            },
+            WriterKind::H2 => {
+                let mut frames = Vec::with_capacity(2);
+                if let Some(open) = open_frame {
+                    frames.push(open);
+                }
+                frames.push(udp_frame);
+                let records =
+                    OwfFrameEncoder::pack_h2_frames(&frames, H2_DATA_PAYLOAD_MAX, pad_len);
+                let Some(WriterSink::H2 { frame_tx, .. }) = self.sink.as_mut() else {
+                    bail!("OWF H2 writer sink missing");
+                };
+                for rec in records {
+                    frame_tx
+                        .send(Ok(Frame::data(rec.freeze())))
+                        .await
+                        .map_err(|_| anyhow!("OWF H2 request body closed"))?;
+                }
+                Ok(())
+            },
+            #[cfg(feature = "h3")]
+            WriterKind::H3 => {
+                let mut current = BytesMut::new();
+                if let Some(open) = open_frame.as_ref() {
+                    encode_frame_into(open, &mut current);
+                }
+                encode_frame_into(&udp_frame, &mut current);
+                if pad_len > 0 {
+                    encode_frame_into(&OwfFrame::Pad(pad_len), &mut current);
+                }
+                let Some(WriterSink::H3 { h3_guard }) = self.sink.as_mut() else {
+                    bail!("OWF H3 writer sink missing");
+                };
+                let mut guard = h3_guard.send_half.lock().await;
+                let Some(send_half) = guard.as_mut() else {
+                    bail!("OWF H3 writer sink closed");
+                };
+                if let Err(err) = send_half.send_data(current.freeze()).await {
+                    let _ = crate::h3::vendored::finish_send_side_without_grease(send_half).await;
+                    *guard = None;
+                    return Err(anyhow!(err)).context("OWF H3 UDP send_data failed");
+                }
+                Ok(())
+            },
+        }
+    }
+
     /// No-op keepalive for OWF (carrier keepalive is handled by H2/QUIC).
     pub async fn send_keepalive(&mut self) -> Result<()> {
         Ok(())
@@ -475,10 +572,11 @@ impl OwfTcpReader {
         body: hyper::body::Incoming,
         h1_guard: Arc<super::h1::OwfH1FlowLifetime>,
         read_buf: BytesMut,
+        is_udp: bool,
     ) -> Self {
         Self {
             source: ReaderSource::H1 { body, h1_guard, aborted: false },
-            decoder: OwfStreamDecoder::new(),
+            decoder: OwfStreamDecoder::new_for_response(is_udp),
             read_buf,
             pending_data: VecDeque::new(),
             open_ok_received: false,
@@ -493,6 +591,7 @@ impl OwfTcpReader {
         abort_tx: watch::Sender<bool>,
         h2_session: Arc<PooledH2Session>,
         read_buf: BytesMut,
+        is_udp: bool,
     ) -> Self {
         Self {
             source: ReaderSource::H2 {
@@ -502,7 +601,7 @@ impl OwfTcpReader {
                 _h2_session: h2_session,
                 aborted: false,
             },
-            decoder: OwfStreamDecoder::new(),
+            decoder: OwfStreamDecoder::new_for_response(is_udp),
             read_buf,
             pending_data: VecDeque::new(),
             open_ok_received: false,
@@ -519,10 +618,11 @@ impl OwfTcpReader {
         >,
         h3_guard: Arc<H3StreamLifetime>,
         read_buf: BytesMut,
+        is_udp: bool,
     ) -> Self {
         Self {
             source: ReaderSource::H3 { recv_half, h3_guard, aborted: false },
-            decoder: OwfStreamDecoder::new(),
+            decoder: OwfStreamDecoder::new_for_response(is_udp),
             read_buf,
             pending_data: VecDeque::new(),
             open_ok_received: false,
@@ -650,6 +750,98 @@ impl OwfTcpReader {
         }
     }
 
+    async fn wait_for_open_ok(&mut self) -> Result<OwfOpenOk> {
+        let deadline = Instant::now() + OPEN_OK_TIMEOUT;
+        loop {
+            match self.decoder.decode(&mut self.read_buf) {
+                Ok(Some(OwfFrame::Pad(_))) => continue,
+                Ok(Some(OwfFrame::OpenOk(open_ok))) => {
+                    self.open_ok_received = true;
+                    if open_ok.status != OwfOpenStatus::Ok {
+                        self.abort_stream_no_reset().await;
+                        return Err(anyhow!("OWF OPEN_OK rejected: {:?}", open_ok.status)
+                            .context(TargetConnectRejected(open_ok.status)));
+                    }
+                    return Ok(open_ok);
+                },
+                Ok(Some(OwfFrame::Reset(code))) => {
+                    self.abort_stream_no_reset().await;
+                    bail!("OWF stream reset before OPEN_OK: {code:?}");
+                },
+                Ok(Some(OwfFrame::Fin)) => {
+                    self.abort_stream_with_reset(OwfResetCode::ProtocolError).await;
+                    bail!("OWF stream received FIN before OPEN_OK");
+                },
+                Ok(Some(_other)) => {
+                    self.abort_stream_with_reset(OwfResetCode::ProtocolError).await;
+                    bail!("OWF protocol violation: unexpected frame before OPEN_OK");
+                },
+                Ok(None) => match timeout_at(deadline, self.recv_raw_chunk()).await {
+                    Ok(Ok(Some(chunk))) => {
+                        self.read_buf.extend_from_slice(&chunk);
+                    },
+                    Ok(Ok(None)) => {
+                        self.abort_stream_no_reset().await;
+                        bail!("OWF response ended before OPEN_OK");
+                    },
+                    Ok(Err(err)) => {
+                        self.abort_stream_no_reset().await;
+                        return Err(err);
+                    },
+                    Err(_elapsed) => {
+                        self.abort_stream_with_reset(OwfResetCode::Abort).await;
+                        bail!("OWF OPEN_OK timed out after {}s", OPEN_OK_TIMEOUT.as_secs());
+                    },
+                },
+                Err(err) => {
+                    self.abort_stream_with_reset(OwfResetCode::ProtocolError).await;
+                    return Err(anyhow!(err)).context("OWF decode failed before OPEN_OK");
+                },
+            }
+        }
+    }
+
+    pub(super) async fn read_open_ok_udp(&mut self) -> Result<OwfOpenOk> {
+        self.wait_for_open_ok().await
+    }
+
+    /// Reads the next `0x06 UDP` frame from the OWF response stream (`Ok(None)` on clean `FIN`/EOF).
+    pub(super) async fn read_next_udp_frame(
+        &mut self,
+    ) -> Result<Option<(Option<TargetAddr>, Bytes)>> {
+        if self.eof {
+            return Ok(None);
+        }
+        loop {
+            match self.decoder.decode(&mut self.read_buf) {
+                Ok(Some(OwfFrame::Pad(_))) => continue,
+                Ok(Some(OwfFrame::Udp { target, payload })) => return Ok(Some((target, payload))),
+                Ok(Some(OwfFrame::Fin)) => {
+                    self.eof = true;
+                    return Ok(None);
+                },
+                Ok(Some(OwfFrame::Reset(code))) => {
+                    bail!("OWF UDP stream reset by peer: {code:?}");
+                },
+                Ok(Some(_other)) => {
+                    self.abort_stream_with_reset(OwfResetCode::ProtocolError).await;
+                    bail!("OWF protocol violation: unexpected frame on UDP stream");
+                },
+                Ok(None) => match self.recv_raw_chunk().await? {
+                    Some(chunk) => self.read_buf.extend_from_slice(&chunk),
+                    None => {
+                        self.eof = true;
+                        return Ok(None);
+                    },
+                },
+                Err(err) => {
+                    self.abort_stream_with_reset(OwfResetCode::ProtocolError).await;
+                    return Err(anyhow!(err)).context("OWF UDP decode failed");
+                },
+            }
+        }
+    }
+
     /// Reads the next decrypted/deframed payload chunk (`Ok(None)` on clean `FIN`/EOF).
     ///
     /// On the first call (before `OPEN_OK`), enforces [`OPEN_OK_TIMEOUT`] (14 s).
@@ -665,54 +857,7 @@ impl OwfTcpReader {
         }
 
         if !self.open_ok_received {
-            let deadline = Instant::now() + OPEN_OK_TIMEOUT;
-            loop {
-                match self.decoder.decode(&mut self.read_buf) {
-                    Ok(Some(OwfFrame::Pad(_))) => continue,
-                    Ok(Some(OwfFrame::OpenOk(open_ok))) => {
-                        self.open_ok_received = true;
-                        if open_ok.status != OwfOpenStatus::Ok {
-                            self.abort_stream_no_reset().await;
-                            return Err(anyhow!("OWF OPEN_OK rejected: {:?}", open_ok.status)
-                                .context(TargetConnectRejected(open_ok.status)));
-                        }
-                        break;
-                    },
-                    Ok(Some(OwfFrame::Reset(code))) => {
-                        self.abort_stream_no_reset().await;
-                        bail!("OWF stream reset before OPEN_OK: {code:?}");
-                    },
-                    Ok(Some(OwfFrame::Fin)) => {
-                        self.abort_stream_with_reset(OwfResetCode::ProtocolError).await;
-                        bail!("OWF stream received FIN before OPEN_OK");
-                    },
-                    Ok(Some(_other)) => {
-                        self.abort_stream_with_reset(OwfResetCode::ProtocolError).await;
-                        bail!("OWF protocol violation: unexpected frame before OPEN_OK");
-                    },
-                    Ok(None) => match timeout_at(deadline, self.recv_raw_chunk()).await {
-                        Ok(Ok(Some(chunk))) => {
-                            self.read_buf.extend_from_slice(&chunk);
-                        },
-                        Ok(Ok(None)) => {
-                            self.abort_stream_no_reset().await;
-                            bail!("OWF response ended before OPEN_OK");
-                        },
-                        Ok(Err(err)) => {
-                            self.abort_stream_no_reset().await;
-                            return Err(err);
-                        },
-                        Err(_elapsed) => {
-                            self.abort_stream_with_reset(OwfResetCode::Abort).await;
-                            bail!("OWF OPEN_OK timed out after {}s", OPEN_OK_TIMEOUT.as_secs());
-                        },
-                    },
-                    Err(err) => {
-                        self.abort_stream_with_reset(OwfResetCode::ProtocolError).await;
-                        return Err(anyhow!(err)).context("OWF decode failed before OPEN_OK");
-                    },
-                }
-            }
+            self.wait_for_open_ok().await?;
         }
 
         loop {
@@ -776,6 +921,18 @@ impl OwfTcpReader {
 /// on transport failure, never on [`OwfConfigRejected`]), HTTP/2 (with fallback to HTTP/1.1),
 /// or HTTP/1.1 directly.
 pub async fn connect_owf_tcp(options: OwfDialOptions<'_>) -> Result<ConnectedOwfTcp> {
+    connect_owf_with_kind(options, false).await
+}
+
+/// Connects an OWF UDP stream (supporting RFC 9297 H3 `DATAGRAM` on H3 and `0x06 UDP` on H2/H1).
+pub(super) async fn connect_owf_udp_stream(options: OwfDialOptions<'_>) -> Result<ConnectedOwfTcp> {
+    connect_owf_with_kind(options, true).await
+}
+
+async fn connect_owf_with_kind(
+    options: OwfDialOptions<'_>,
+    is_udp: bool,
+) -> Result<ConnectedOwfTcp> {
     let url = options.url;
     crate::fingerprint_profile::with_dial_profile(
         url,
@@ -793,15 +950,17 @@ pub async fn connect_owf_tcp(options: OwfDialOptions<'_>) -> Result<ConnectedOwf
                 },
             };
             let (mut connected, actual_mode) = match effective_mode {
-                TransportMode::XhttpH3 => connect_owf_h3_or_fallback(options, cookie_name).await?,
+                TransportMode::XhttpH3 => {
+                    connect_owf_h3_or_fallback(options, cookie_name, is_udp).await?
+                },
                 TransportMode::XhttpH2 => {
-                    connect_owf_h2_or_fallback(options, cookie_name, false).await?
+                    connect_owf_h2_or_fallback(options, cookie_name, false, is_udp).await?
                 },
                 TransportMode::XhttpH1 => (
-                    super::h1::connect_owf_h1(&options, cookie_name).await?,
+                    super::h1::connect_owf_h1_with_kind(&options, cookie_name, is_udp).await?,
                     TransportMode::XhttpH1,
                 ),
-                other => bail!("unsupported transport mode for OWF TCP: {other}"),
+                other => bail!("unsupported transport mode for OWF: {other}"),
             };
             connected.downgraded_from = (actual_mode != requested_mode).then_some(requested_mode);
             Ok(connected)
@@ -867,8 +1026,9 @@ pub(super) fn build_owf_post_headers(
 async fn connect_owf_h3_or_fallback(
     options: OwfDialOptions<'_>,
     cookie_name: &str,
+    is_udp: bool,
 ) -> Result<(ConnectedOwfTcp, TransportMode)> {
-    match Box::pin(connect_owf_h3(&options, cookie_name)).await {
+    match Box::pin(connect_owf_h3(&options, cookie_name, is_udp)).await {
         Ok(connected) => {
             xhttp_mode_cache::record_success(options.url, TransportMode::XhttpH3).await;
             Ok((connected, TransportMode::XhttpH3))
@@ -884,7 +1044,7 @@ async fn connect_owf_h3_or_fallback(
                 "OWF h3 dial failed, falling back to h2"
             );
             xhttp_mode_cache::record_failure(options.url, TransportMode::XhttpH3).await;
-            Box::pin(connect_owf_h2_or_fallback(options, cookie_name, true)).await
+            Box::pin(connect_owf_h2_or_fallback(options, cookie_name, true, is_udp)).await
         },
     }
 }
@@ -893,17 +1053,19 @@ async fn connect_owf_h3_or_fallback(
 async fn connect_owf_h3_or_fallback(
     options: OwfDialOptions<'_>,
     cookie_name: &str,
+    is_udp: bool,
 ) -> Result<(ConnectedOwfTcp, TransportMode)> {
     debug!(url = %options.url, "h3 feature disabled, using OWF h2");
-    connect_owf_h2_or_fallback(options, cookie_name, false).await
+    connect_owf_h2_or_fallback(options, cookie_name, false, is_udp).await
 }
 
 async fn connect_owf_h2_or_fallback(
     options: OwfDialOptions<'_>,
     cookie_name: &str,
     via_h3_fallback: bool,
+    is_udp: bool,
 ) -> Result<(ConnectedOwfTcp, TransportMode)> {
-    match Box::pin(connect_owf_h2(&options, cookie_name)).await {
+    match Box::pin(connect_owf_h2(&options, cookie_name, is_udp)).await {
         Ok(connected) => {
             if !via_h3_fallback {
                 xhttp_mode_cache::record_success(options.url, TransportMode::XhttpH2).await;
@@ -923,7 +1085,8 @@ async fn connect_owf_h2_or_fallback(
                 "OWF h2 dial failed, falling back to h1"
             );
             xhttp_mode_cache::record_failure(options.url, TransportMode::XhttpH2).await;
-            let connected = super::h1::connect_owf_h1(&options, cookie_name).await?;
+            let connected =
+                super::h1::connect_owf_h1_with_kind(&options, cookie_name, is_udp).await?;
             Ok((connected, TransportMode::XhttpH1))
         },
     }
@@ -933,6 +1096,7 @@ async fn connect_owf_h2_or_fallback(
 async fn connect_owf_h3(
     options: &OwfDialOptions<'_>,
     cookie_name: &str,
+    is_udp: bool,
 ) -> Result<ConnectedOwfTcp> {
     let parsed = parse_owf_url(options.url)?;
     let profile = crate::fingerprint_profile::select(options.url);
@@ -972,6 +1136,18 @@ async fn connect_owf_h3(
                 .await
                 .map_err(|e| anyhow!(e))
                 .context("OWF h3 send_request failed")?;
+
+            let h3_datagram = if is_udp {
+                let qsid = crate::h3::vendored::request_quarter_stream_id(&stream);
+                carrier.datagrams.as_ref().map(|demux| OwfH3ClientDatagram {
+                    connection: carrier.connection.clone(),
+                    quarter_stream_id: qsid,
+                    registration: demux.register(qsid),
+                })
+            } else {
+                None
+            };
+            let dgram_capable = h3_datagram.is_some();
 
             // Wait for 200 OK AND AcceptMarkerCheck::Verified BEFORE writing OPEN + DATA.
             let resp = stream
@@ -1038,14 +1214,21 @@ async fn connect_owf_h3(
                 _carrier: carrier.carrier,
                 send_half: tokio::sync::Mutex::new(Some(Box::new(send_half))),
             });
-            let writer =
-                OwfTcpWriter::new_h3(Arc::clone(&h3_guard), target, resume_capable, home_affinity);
-            let reader = OwfTcpReader::new_h3(recv_half, h3_guard, read_buf);
+            let writer = OwfTcpWriter::new_h3(
+                Arc::clone(&h3_guard),
+                target,
+                resume_capable,
+                home_affinity,
+                is_udp,
+                dgram_capable,
+            );
+            let reader = OwfTcpReader::new_h3(recv_half, h3_guard, read_buf, is_udp);
             Ok(ConnectedOwfTcp {
                 writer,
                 reader,
                 downgraded_from: None,
                 loss_probe,
+                h3_datagram,
             })
         }
     };
@@ -1146,6 +1329,7 @@ async fn connect_owf_h3(
 async fn connect_owf_h2(
     options: &OwfDialOptions<'_>,
     cookie_name: &str,
+    is_udp: bool,
 ) -> Result<ConnectedOwfTcp> {
     let parsed = parse_owf_url(options.url)?;
     let profile = crate::fingerprint_profile::select(options.url);
@@ -1271,13 +1455,17 @@ async fn connect_owf_h2(
                 target,
                 resume_capable,
                 home_affinity,
+                is_udp,
             );
-            let reader = OwfTcpReader::new_h2(body, frame_tx, abort_tx, carrier._session, read_buf);
+            let reader =
+                OwfTcpReader::new_h2(body, frame_tx, abort_tx, carrier._session, read_buf, is_udp);
             Ok(ConnectedOwfTcp {
                 writer,
                 reader,
                 downgraded_from: None,
                 loss_probe: carrier.loss_probe,
+                #[cfg(feature = "h3")]
+                h3_datagram: None,
             })
         }
     };

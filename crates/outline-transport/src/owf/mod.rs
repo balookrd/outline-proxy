@@ -4,6 +4,7 @@ pub mod cookie_cache;
 pub(crate) mod h1;
 pub(crate) mod h2_pool;
 pub mod tcp;
+pub mod udp;
 
 pub use cookie_cache::{OwfCookieCache, global_cookie_cache};
 pub use h1::{OWF_H1_FLOW_ACQUIRE_TIMEOUT, OWF_H1_MAX_CONCURRENT_FLOWS};
@@ -11,6 +12,7 @@ pub use tcp::{
     ConnectedOwfTcp, DialSource, OPEN_OK_TIMEOUT, OwfDialOptions, OwfTcpReader, OwfTcpWriter,
     connect_owf_tcp,
 };
+pub use udp::OwfUdpTransport;
 
 #[cfg(test)]
 #[path = "tests/mod.rs"]

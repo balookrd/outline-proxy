@@ -701,6 +701,7 @@ pub(crate) mod tests;
 pub enum UdpSessionTransport {
     Ss(UdpWsTransport),
     Vless(crate::vless::VlessUdpSessionMux),
+    Owf(crate::owf::OwfUdpTransport),
 }
 
 impl UdpSessionTransport {
@@ -715,6 +716,7 @@ impl UdpSessionTransport {
                 None => Self::Ss(t),
             },
             Self::Vless(t) => Self::Vless(t.with_throttle_handle(handle)),
+            Self::Owf(t) => Self::Owf(t),
         }
     }
 
@@ -722,6 +724,7 @@ impl UdpSessionTransport {
         match self {
             Self::Ss(t) => t.send_packet(socks5_payload).await,
             Self::Vless(t) => t.send_packet(socks5_payload).await,
+            Self::Owf(t) => t.send_packet(socks5_payload).await,
         }
     }
 
@@ -729,6 +732,7 @@ impl UdpSessionTransport {
         match self {
             Self::Ss(t) => t.read_packet().await,
             Self::Vless(t) => t.read_packet().await,
+            Self::Owf(t) => t.read_packet().await,
         }
     }
 
@@ -736,6 +740,7 @@ impl UdpSessionTransport {
         match self {
             Self::Ss(t) => t.try_read_packet(),
             Self::Vless(t) => t.try_read_packet(),
+            Self::Owf(t) => t.try_read_packet(),
         }
     }
 
@@ -743,6 +748,7 @@ impl UdpSessionTransport {
         match self {
             Self::Ss(t) => t.close().await,
             Self::Vless(t) => t.close().await,
+            Self::Owf(t) => t.close().await,
         }
     }
 }
