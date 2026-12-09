@@ -166,10 +166,18 @@ pub fn encode_owf_h3_datagram(
     Ok(())
 }
 
-/// Decodes an OWF HTTP/3 datagram from `raw`.
+/// Decodes an OWF HTTP/3 datagram from `raw` (including leading `quarter_stream_id` varint).
 pub fn decode_owf_h3_datagram(raw: &[u8]) -> Result<OwfDecodedDatagram, OwfDatagramDecodeError> {
     let (quarter_stream_id, qlen) = decode_varint(raw).ok_or(OwfDatagramDecodeError::Truncated)?;
-    let mut pos = qlen;
+    decode_owf_h3_datagram_body(quarter_stream_id, &raw[qlen..])
+}
+
+/// Decodes an OWF HTTP/3 datagram body after `DatagramDemux` has stripped `quarter_stream_id`.
+pub fn decode_owf_h3_datagram_body(
+    quarter_stream_id: u64,
+    raw: &[u8],
+) -> Result<OwfDecodedDatagram, OwfDatagramDecodeError> {
+    let mut pos = 0usize;
 
     let &flags = raw.get(pos).ok_or(OwfDatagramDecodeError::Truncated)?;
     pos += 1;

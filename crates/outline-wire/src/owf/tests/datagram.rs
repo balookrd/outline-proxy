@@ -6,7 +6,7 @@ use proptest::prelude::*;
 use crate::TargetAddr;
 use crate::owf::datagram::{
     OwfDatagramDecodeError, OwfDatagramEncodeError, OwfDecodedDatagram, decode_owf_h3_datagram,
-    encode_owf_h3_datagram, owf_h3_datagram_overhead,
+    decode_owf_h3_datagram_body, encode_owf_h3_datagram, owf_h3_datagram_overhead,
 };
 
 #[test]
@@ -76,6 +76,10 @@ fn owf_h3_datagram_roundtrip_with_ipv4_ipv6_and_clamped_pad() {
     assert_eq!(tight[1] & 0x02, 0);
     let dec_tight = decode_owf_h3_datagram(&tight).unwrap();
     assert_eq!(dec_tight.payload.as_ref(), payload);
+
+    // Stripped quarter_stream_id path (DatagramDemux body)
+    let dec_body = decode_owf_h3_datagram_body(1, &exact[1..]).unwrap();
+    assert_eq!(dec_body, dec);
 }
 
 #[test]

@@ -12,7 +12,8 @@ pub use cookie::{
 };
 pub use datagram::{
     DGRAM_FLAG_HAS_ADDR, DGRAM_FLAG_HAS_PAD, OwfDatagramDecodeError, OwfDatagramEncodeError,
-    OwfDecodedDatagram, decode_owf_h3_datagram, encode_owf_h3_datagram, owf_h3_datagram_overhead,
+    OwfDecodedDatagram, decode_owf_h3_datagram, decode_owf_h3_datagram_body,
+    encode_owf_h3_datagram, owf_h3_datagram_overhead,
 };
 pub use frames::{
     OwfDecodeError, OwfFrame, OwfFrameEncoder, OwfOpenMode, OwfOpenOk, OwfOpenStatus, OwfResetCode,
