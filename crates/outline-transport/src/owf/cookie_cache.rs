@@ -6,7 +6,7 @@
 //! memory to 64 entries.
 
 use std::num::NonZeroUsize;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
@@ -38,8 +38,9 @@ struct CachedCookie {
 
 /// Thread-safe bounded LRU cache mapping `(authority, base_path, cookie_name, ts_bucket_120s)`
 /// (scoped by a keyed digest of `auth_key`) to `(HeaderValue, cookie_nonce)`.
+#[derive(Clone)]
 pub struct OwfCookieCache {
-    inner: Mutex<LruCache<CookieCacheKey, CachedCookie>>,
+    inner: Arc<Mutex<LruCache<CookieCacheKey, CachedCookie>>>,
 }
 
 impl Default for OwfCookieCache {
@@ -52,7 +53,9 @@ impl OwfCookieCache {
     /// Creates an empty [`OwfCookieCache`] with a 64-entry LRU bound.
     pub fn new() -> Self {
         let cap = NonZeroUsize::new(COOKIE_CACHE_CAPACITY).expect("non-zero cache capacity");
-        Self { inner: Mutex::new(LruCache::new(cap)) }
+        Self {
+            inner: Arc::new(Mutex::new(LruCache::new(cap))),
+        }
     }
 
     /// Number of entries currently stored in the cache.

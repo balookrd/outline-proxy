@@ -35,13 +35,21 @@ fn walk_up_table_matches_the_documented_chains() {
 }
 
 #[test]
-fn owf_descent_stops_at_xhttp_h2_floor() {
+fn owf_descent_walks_full_h3_h2_h1_ladder() {
     assert_eq!(
         one_step_down_for_transport(UplinkTransport::Owf, TransportMode::XhttpH3),
         Some(TransportMode::XhttpH2)
     );
-    assert_eq!(one_step_down_for_transport(UplinkTransport::Owf, TransportMode::XhttpH2), None);
+    assert_eq!(
+        one_step_down_for_transport(UplinkTransport::Owf, TransportMode::XhttpH2),
+        Some(TransportMode::XhttpH1)
+    );
+    assert_eq!(one_step_down_for_transport(UplinkTransport::Owf, TransportMode::XhttpH1), None);
     assert!(is_carrier_floor_mode_for_transport(
+        UplinkTransport::Owf,
+        TransportMode::XhttpH1
+    ));
+    assert!(!is_carrier_floor_mode_for_transport(
         UplinkTransport::Owf,
         TransportMode::XhttpH2
     ));
@@ -49,6 +57,45 @@ fn owf_descent_stops_at_xhttp_h2_floor() {
         UplinkTransport::Owf,
         TransportMode::XhttpH3
     ));
+}
+
+#[tokio::test]
+async fn owf_h1_flow_cap_reached_does_not_penalize_uplink_health() {
+    use std::time::Duration;
+
+    use outline_transport::OwfH1FlowCapReached;
+
+    use crate::config::{LoadBalancingMode, RoutingScope};
+    use crate::types::{TransportKind, UplinkManager};
+
+    let mut lb = crate::tests::fallback::make_lb(Duration::from_secs(60));
+    lb.mode = LoadBalancingMode::ActivePassive;
+    lb.routing_scope = RoutingScope::Global;
+    let manager = UplinkManager::new_for_test(
+        "strict",
+        vec![crate::tests::make_uplink("up-owf", "wss://example.com/tcp")],
+        crate::tests::fallback::make_probe(2),
+        lb,
+    )
+    .unwrap();
+
+    for _ in 0..4 {
+        let err = anyhow::anyhow!("cap reached").context(OwfH1FlowCapReached);
+        manager
+            .report_runtime_failure_for_wire(0, TransportKind::Tcp, 0, &err)
+            .await;
+    }
+
+    let status = manager.read_status_for_test(0);
+    assert_eq!(
+        status.tcp.consecutive_runtime_failures, 0,
+        "OwfH1FlowCapReached must not increment consecutive_runtime_failures"
+    );
+    assert_ne!(
+        status.tcp.healthy,
+        Some(false),
+        "OwfH1FlowCapReached must not flip status.tcp.healthy to Some(false)"
+    );
 }
 
 #[test]

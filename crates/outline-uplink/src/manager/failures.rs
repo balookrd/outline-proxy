@@ -335,13 +335,14 @@ impl UplinkManager {
 
         if outline_transport::is_target_connect_rejected(error)
             || outline_transport::is_owf_config_rejected(error)
+            || outline_transport::is_owf_h1_flow_cap_reached(error)
         {
             debug!(
                 uplink = %self.inner.uplinks[index].name,
                 uplink_index = index,
                 transport = ?transport,
                 error = %format!("{error:#}"),
-                "runtime uplink failure ignored for health streak: target or OWF config rejection"
+                "runtime uplink failure ignored for health streak: target, OWF config rejection, or H1 flow cap"
             );
             return;
         }

@@ -1,0 +1,434 @@
+//! Client-side OWF HTTP/1.1 `packet-up` transport (`GET <base>/<stream_id>` +
+//! `POST <base>/<stream_id>/<seq>`) with a per-server concurrent flow cap of
+//! [`OWF_H1_MAX_CONCURRENT_FLOWS`] (6).
+
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock, Weak};
+use std::time::Duration;
+
+use anyhow::{Context, Result, anyhow};
+use bytes::{Bytes, BytesMut};
+use http::{HeaderMap, HeaderValue, Method, Request, StatusCode, Version};
+use http_body_util::{BodyExt, Empty, Full, combinators::BoxBody};
+use hyper::client::conn::http1;
+use hyper_util::rt::TokioIo;
+use outline_wire::owf::{
+    AcceptMarkerCheck, OwfAuthKey, OwfFrame, OwfResetCode, compute_accept_tag, encode_frame_into,
+    verify_accept_marker_prefix,
+};
+use outline_wire::xhttp::SESSION_ID_ALPHABET;
+use rand::RngExt;
+use rustls::pki_types::ServerName;
+use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
+use tokio::time::timeout;
+use tokio_rustls::TlsConnector;
+use tracing::debug;
+
+use super::cookie_cache::{OwfCookieCache, global_cookie_cache};
+use super::tcp::{
+    ConnectedOwfTcp, OwfDialOptions, OwfTcpReader, OwfTcpWriter, parse_owf_url,
+    warn_config_rejected,
+};
+use crate::dial_timeouts::fresh_connect_timeout;
+use crate::dns::resolve_host_with_preference;
+use crate::fingerprint_profile::Profile;
+use crate::guards::AbortOnDrop;
+use crate::request_headers::{
+    CarrierSlots, HttpVersion, RequestKind, browser_headers, h1_browser_case,
+};
+use crate::xhttp::stream::BoxedIo;
+use crate::{OwfConfigRejected, OwfH1FlowCapReached, TransportOperation, connect_tcp_socket};
+
+/// Maximum concurrent OWF HTTP/1.1 `packet-up` flows per server `(host, port, fwmark)`.
+/// Each H1 flow holds 2 TLS sockets, keeping total sockets per server <= 12 (well below
+/// the server's `max_connections_per_ip` default of 32).
+pub const OWF_H1_MAX_CONCURRENT_FLOWS: usize = 6;
+
+/// Bounded wait for acquiring a per-server OWF HTTP/1.1 flow slot before fast-failing
+/// with [`OwfH1FlowCapReached`].
+pub const OWF_H1_FLOW_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(2);
+
+const H1_POST_TIMEOUT: Duration = Duration::from_secs(30);
+const H1_RESET_TIMEOUT: Duration = Duration::from_secs(2);
+const H1_STREAM_ID_LEN: usize = 16;
+
+type H1Body = BoxBody<Bytes, std::convert::Infallible>;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct OwfH1ServerKey {
+    host: Arc<str>,
+    port: u16,
+    mark: Option<u32>,
+}
+
+static H1_FLOW_SEMAPHORES: OnceLock<StdMutex<HashMap<OwfH1ServerKey, Weak<Semaphore>>>> =
+    OnceLock::new();
+
+fn semaphore_for_server(host: &str, port: u16, mark: Option<u32>) -> Arc<Semaphore> {
+    let map = H1_FLOW_SEMAPHORES.get_or_init(|| StdMutex::new(HashMap::new()));
+    let key = OwfH1ServerKey {
+        host: Arc::from(host.to_ascii_lowercase().as_str()),
+        port,
+        mark,
+    };
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    guard.retain(|_, weak| weak.strong_count() > 0);
+    if let Some(existing) = guard.get(&key).and_then(Weak::upgrade) {
+        return existing;
+    }
+    let sem = Arc::new(Semaphore::new(OWF_H1_MAX_CONCURRENT_FLOWS));
+    guard.insert(key, Arc::downgrade(&sem));
+    sem
+}
+
+async fn acquire_h1_flow_permit(
+    host: &str,
+    port: u16,
+    mark: Option<u32>,
+) -> Result<OwnedSemaphorePermit> {
+    let sem = semaphore_for_server(host, port, mark);
+    match timeout(OWF_H1_FLOW_ACQUIRE_TIMEOUT, sem.acquire_owned()).await {
+        Ok(Ok(permit)) => Ok(permit),
+        Ok(Err(_)) => Err(anyhow!("OWF H1 flow semaphore closed").context(OwfH1FlowCapReached)),
+        Err(_) => Err(anyhow!(
+            "OWF H1 concurrent flow cap ({OWF_H1_MAX_CONCURRENT_FLOWS}) reached for {host}:{port}"
+        )
+        .context(OwfH1FlowCapReached)),
+    }
+}
+
+pub(super) struct OwfH1UplinkSender {
+    send: http1::SendRequest<H1Body>,
+    uri_prefix: String,
+    base_headers: HeaderMap,
+    next_seq: u64,
+    profile: Option<&'static Profile>,
+    auth_key: OwfAuthKey,
+    authority: String,
+    base_path: String,
+    cookie_name: String,
+    cookie_cache: OwfCookieCache,
+    closed: bool,
+}
+
+impl OwfH1UplinkSender {
+    async fn send_post(&mut self, payload: Bytes, close_after: bool) -> Result<()> {
+        if self.closed {
+            anyhow::bail!("OWF H1 uplink already closed");
+        }
+        let seq = self.next_seq;
+        self.next_seq = self.next_seq.saturating_add(1);
+        if close_after {
+            self.closed = true;
+        }
+
+        self.send
+            .ready()
+            .await
+            .context("OWF H1 uplink connection not ready")?;
+
+        let (cookie_header, _) = self.cookie_cache.get_or_insert(
+            &self.auth_key,
+            &self.authority,
+            &self.base_path,
+            &self.cookie_name,
+        )?;
+        let content_len = payload.len();
+        let mut headers = self.base_headers.clone();
+        if let Some(val) = headers.get_mut(http::header::CONTENT_LENGTH) {
+            *val = HeaderValue::from(content_len);
+        }
+        if let Some(val) = headers.get_mut(http::header::COOKIE) {
+            *val = cookie_header;
+        }
+
+        let body: H1Body = Full::new(payload).boxed();
+        let mut req = Request::builder()
+            .method(Method::POST)
+            .uri(format!("{}{}", self.uri_prefix, seq))
+            .version(Version::HTTP_11)
+            .body(body)
+            .context("failed to build OWF H1 POST request")?;
+        *req.headers_mut() = headers;
+        crate::hyper_vendored::set_h1_header_case(&mut req, self.profile);
+
+        timeout(H1_POST_TIMEOUT, async {
+            let resp = self
+                .send
+                .send_request(req)
+                .await
+                .context("OWF H1 POST send_request failed")?;
+            let status = resp.status();
+            let _ = resp.into_body().collect().await;
+            if !status.is_success() {
+                anyhow::bail!("OWF H1 POST seq={seq} returned {status}");
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await
+        .with_context(|| {
+            format!("OWF H1 POST seq={seq} timed out after {}s", H1_POST_TIMEOUT.as_secs())
+        })??;
+        Ok(())
+    }
+}
+
+pub(super) struct OwfH1FlowLifetime {
+    _permit: OwnedSemaphorePermit,
+    _down_conn: AbortOnDrop,
+    _up_conn: AbortOnDrop,
+    uplink: Mutex<OwfH1UplinkSender>,
+}
+
+impl OwfH1FlowLifetime {
+    pub(super) async fn send_post(&self, payload: Bytes, close_after: bool) -> Result<()> {
+        self.uplink.lock().await.send_post(payload, close_after).await
+    }
+
+    pub(super) async fn send_reset_and_close(&self, code: OwfResetCode) {
+        let mut out = BytesMut::with_capacity(4);
+        encode_frame_into(&OwfFrame::Reset(code), &mut out);
+        if let Ok(mut guard) = timeout(H1_RESET_TIMEOUT, self.uplink.lock()).await
+            && !guard.closed
+        {
+            let _ = timeout(H1_RESET_TIMEOUT, guard.send_post(out.freeze(), true)).await;
+        }
+    }
+}
+
+pub(super) async fn connect_owf_h1(
+    options: &OwfDialOptions<'_>,
+    cookie_name: &str,
+) -> Result<ConnectedOwfTcp> {
+    let parsed = parse_owf_url(options.url)?;
+    let permit =
+        acquire_h1_flow_permit(&parsed.host, parsed.port, options.network.socket_mark().fwmark)
+            .await?;
+
+    let profile = crate::fingerprint_profile::select(options.url);
+    let browser_case = h1_browser_case(profile);
+    let cookie_cache = match options.cookie_cache {
+        Some(c) => c.clone(),
+        None => global_cookie_cache().clone(),
+    };
+
+    let dial_fut = async {
+        let addrs = resolve_host_with_preference(
+            options.cache,
+            &parsed.host,
+            parsed.port,
+            "failed to resolve OWF h1 host",
+            options.network.ipv6_first,
+            options.network.ipv4_only,
+        )
+        .await?;
+        let server_addr = *addrs.first().ok_or_else(|| {
+            anyhow::Error::new(TransportOperation::DnsResolveNoAddresses {
+                host: parsed.host.clone(),
+            })
+        })?;
+
+        let mark = options.network.socket_mark();
+        let (mut down_send, down_conn) =
+            h1_handshake(server_addr, &parsed.host, parsed.use_tls, mark, browser_case).await?;
+        let (up_send, up_conn) =
+            h1_handshake(server_addr, &parsed.host, parsed.use_tls, mark, browser_case).await?;
+
+        let stream_id = generate_owf_stream_id();
+        let (cookie_header, cookie_nonce) = cookie_cache.get_or_insert(
+            options.auth_key,
+            &parsed.authority,
+            &parsed.base_path,
+            cookie_name,
+        )?;
+        let expected_tag = compute_accept_tag(options.auth_key, &cookie_nonce);
+
+        let host_hdr = HeaderValue::try_from(parsed.authority.as_str())
+            .context("invalid OWF H1 authority for Host header")?;
+        let get_slots = CarrierSlots {
+            host: Some(host_hdr.clone()),
+            cookie: Some(cookie_header.clone()),
+            ..Default::default()
+        };
+        let mut get_headers = HeaderMap::new();
+        browser_headers(
+            profile,
+            RequestKind::FetchGet,
+            HttpVersion::H1,
+            &parsed.web_origin,
+            &get_slots,
+            &mut get_headers,
+        );
+        let get_body: H1Body = Empty::new().boxed();
+        let mut get_req = Request::builder()
+            .method(Method::GET)
+            .uri(format!("{}/{}", parsed.base_path, stream_id))
+            .version(Version::HTTP_11)
+            .body(get_body)
+            .context("failed to build OWF H1 GET request")?;
+        *get_req.headers_mut() = get_headers;
+        crate::hyper_vendored::set_h1_header_case(&mut get_req, profile);
+
+        down_send.ready().await.context("OWF H1 GET connection not ready")?;
+        let resp = down_send
+            .send_request(get_req)
+            .await
+            .context("OWF H1 GET send_request failed")?;
+        let status = resp.status();
+        if status != StatusCode::OK {
+            warn_config_rejected(
+                options.url,
+                status,
+                resp.headers(),
+                "OWF h1 server returned non-200 status",
+            );
+            return Err(anyhow!("OWF h1 server returned {status}").context(OwfConfigRejected));
+        }
+
+        let resp_headers = resp.headers().clone();
+        let mut body = resp.into_body();
+        let mut read_buf = BytesMut::new();
+        loop {
+            match verify_accept_marker_prefix(&read_buf, &expected_tag) {
+                AcceptMarkerCheck::Verified { consumed } => {
+                    let _ = read_buf.split_to(consumed);
+                    break;
+                },
+                AcceptMarkerCheck::Rejected => {
+                    warn_config_rejected(
+                        options.url,
+                        status,
+                        &resp_headers,
+                        "OWF h1 accept_tag verification rejected",
+                    );
+                    return Err(
+                        anyhow!("OWF h1 accept_tag verification failed").context(OwfConfigRejected)
+                    );
+                },
+                AcceptMarkerCheck::NeedMore => match body.frame().await {
+                    Some(Ok(frame)) => {
+                        if let Some(data) = frame.data_ref()
+                            && !data.is_empty()
+                        {
+                            read_buf.extend_from_slice(data);
+                        }
+                    },
+                    Some(Err(err)) => {
+                        return Err(anyhow!(err))
+                            .context("OWF h1 GET response body during accept_tag");
+                    },
+                    None => {
+                        warn_config_rejected(
+                            options.url,
+                            status,
+                            &resp_headers,
+                            "OWF h1 response ended before accept_tag",
+                        );
+                        return Err(anyhow!("OWF h1 response ended before accept_tag")
+                            .context(OwfConfigRejected));
+                    },
+                },
+            }
+        }
+
+        let post_slots = CarrierSlots {
+            host: Some(host_hdr),
+            content_length: Some(HeaderValue::from(0_usize)),
+            cookie: Some(cookie_header),
+            ..Default::default()
+        };
+        let mut base_post_headers = HeaderMap::new();
+        browser_headers(
+            profile,
+            RequestKind::FetchPost,
+            HttpVersion::H1,
+            &parsed.web_origin,
+            &post_slots,
+            &mut base_post_headers,
+        );
+
+        let h1_guard = Arc::new(OwfH1FlowLifetime {
+            _permit: permit,
+            _down_conn: down_conn,
+            _up_conn: up_conn,
+            uplink: Mutex::new(OwfH1UplinkSender {
+                send: up_send,
+                uri_prefix: format!("{}/{}/", parsed.base_path, stream_id),
+                base_headers: base_post_headers,
+                next_seq: 0,
+                profile,
+                auth_key: options.auth_key.clone(),
+                authority: parsed.authority,
+                base_path: parsed.base_path,
+                cookie_name: cookie_name.to_owned(),
+                cookie_cache,
+                closed: false,
+            }),
+        });
+
+        let writer = OwfTcpWriter::new_h1(
+            Arc::clone(&h1_guard),
+            options.target.clone(),
+            options.resume_capable,
+            options.home_affinity,
+        );
+        let reader = OwfTcpReader::new_h1(body, h1_guard, read_buf);
+        Ok(ConnectedOwfTcp {
+            writer,
+            reader,
+            downgraded_from: None,
+            loss_probe: None,
+        })
+    };
+
+    timeout(fresh_connect_timeout(), dial_fut)
+        .await
+        .with_context(|| format!("OWF h1 dial to {} timed out", options.url))?
+}
+
+fn generate_owf_stream_id() -> String {
+    let mut raw = [0u8; H1_STREAM_ID_LEN];
+    rand::rng().fill(&mut raw);
+    raw.iter()
+        .map(|b| char::from(SESSION_ID_ALPHABET[(*b as usize) % SESSION_ID_ALPHABET.len()]))
+        .collect()
+}
+
+pub(super) async fn h1_handshake(
+    addr: SocketAddr,
+    host: &str,
+    use_tls: bool,
+    mark: crate::SocketMark,
+    browser_case: bool,
+) -> Result<(http1::SendRequest<H1Body>, AbortOnDrop)> {
+    let tcp = connect_tcp_socket(addr, mark).await?;
+    let io = if use_tls {
+        let tls_cfg = crate::tls::build_client_config(&[b"http/1.1"]);
+        let connector = TlsConnector::from(tls_cfg);
+        let server_name = if let Ok(ip) = host.parse::<IpAddr>() {
+            ServerName::IpAddress(ip.into())
+        } else {
+            ServerName::try_from(host.to_string())
+                .map_err(|_| anyhow!("invalid TLS server name for OWF h1: {host}"))?
+        };
+        let tls = connector
+            .connect(server_name, tcp)
+            .await
+            .context("TLS handshake for OWF h1 failed")?;
+        BoxedIo::Tls(Box::new(tls))
+    } else {
+        BoxedIo::Plain(tcp)
+    };
+    let (send_request, conn) = http1::Builder::new()
+        .preserve_header_case(browser_case)
+        .handshake(TokioIo::new(io))
+        .await
+        .context("OWF h1 handshake failed")?;
+    let conn_task = AbortOnDrop::new(tokio::spawn(async move {
+        if let Err(error) = conn.await {
+            debug!(?error, "OWF h1 connection ended");
+        }
+    }));
+    Ok((send_request, conn_task))
+}

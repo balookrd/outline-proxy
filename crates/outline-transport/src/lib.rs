@@ -142,6 +142,28 @@ pub fn is_owf_config_rejected(err: &anyhow::Error) -> bool {
     find_typed::<OwfConfigRejected>(err).is_some()
 }
 
+/// Typed marker placed in an `anyhow` error chain when an OWF HTTP/1.1 dial
+/// could not acquire one of the `OWF_H1_MAX_CONCURRENT_FLOWS` (6) per-server
+/// concurrent flow slots within the bounded wait window.
+///
+/// Represents local socket-cap saturation rather than uplink failure, so
+/// `outline-uplink` ignores it for health streaks and cooldowns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OwfH1FlowCapReached;
+
+impl fmt::Display for OwfH1FlowCapReached {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("OWF H1 concurrent flow cap reached")
+    }
+}
+
+impl std::error::Error for OwfH1FlowCapReached {}
+
+/// Returns `true` if `err` carries [`OwfH1FlowCapReached`] in its chain.
+pub fn is_owf_h1_flow_cap_reached(err: &anyhow::Error) -> bool {
+    find_typed::<OwfH1FlowCapReached>(err).is_some()
+}
+
 /// Typed marker for the high-level operation that produced a transport error.
 /// Placed as an `anyhow` context layer at the failure site so classifiers can
 /// identify the operation via `downcast_ref` rather than grepping the

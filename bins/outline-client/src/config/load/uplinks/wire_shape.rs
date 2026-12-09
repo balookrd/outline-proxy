@@ -495,9 +495,12 @@ pub(super) fn resolve_primary_wire_shape(input: PrimaryWireInput<'_>) -> Result<
                 bail!("uplink {name}: transport=owf requires `owf_url`");
             }
             let mode = owf_mode.unwrap_or(TransportMode::XhttpH3);
-            if !matches!(mode, TransportMode::XhttpH3 | TransportMode::XhttpH2) {
+            if !matches!(
+                mode,
+                TransportMode::XhttpH3 | TransportMode::XhttpH2 | TransportMode::XhttpH1
+            ) {
                 bail!(
-                    "uplink {name}: transport=owf only supports owf_mode `xhttp_h3` or `xhttp_h2` in Phase 1a, got {mode}"
+                    "uplink {name}: transport=owf only supports owf_mode `xhttp_h3`, `xhttp_h2`, or `xhttp_h1`, got {mode}"
                 );
             }
             #[cfg(not(feature = "h3"))]

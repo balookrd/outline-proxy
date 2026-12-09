@@ -1145,14 +1145,16 @@ async fn reader_drains_fragmented_trailing_pad_after_fin_cleanly() {
 }
 
 #[tokio::test]
-async fn connect_owf_tcp_clamps_xhttp_h1_cache_floor_to_h2_and_marks_downgraded_from() {
+async fn connect_owf_tcp_uses_xhttp_h1_from_cache_and_probe_bypasses_it() {
+    use hyper::server::conn::http1::Builder as H1ServerBuilder;
+
     let auth_key = test_auth_key();
 
     #[cfg(feature = "h3")]
     {
         let udp = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("udp bind");
         let port = udp.local_addr().unwrap().port();
-        let h2_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+        let tcp_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
             .await
             .expect("tcp bind same port");
 
@@ -1161,17 +1163,19 @@ async fn connect_owf_tcp_clamps_xhttp_h1_cache_floor_to_h2_and_marks_downgraded_
 
         let (_cert, key_bytes) = crate::tls::shared_test_localhost_identity();
         let key_der = rustls::pki_types::PrivateKeyDer::Pkcs8(key_bytes.clone().into());
-        let mut h2_tls_cfg = rustls::ServerConfig::builder()
+        let mut tcp_tls_cfg = rustls::ServerConfig::builder()
             .with_no_client_auth()
             .with_single_cert(vec![cert_der], key_der)
-            .expect("h2 tls config");
-        h2_tls_cfg.alpn_protocols = vec![b"h2".to_vec()];
-        let tls_acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(h2_tls_cfg));
+            .expect("tcp tls config");
+        tcp_tls_cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        let tls_acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tcp_tls_cfg));
 
         let h3_hits = Arc::new(AtomicUsize::new(0));
         let h3_hits_srv = Arc::clone(&h3_hits);
         let h2_hits = Arc::new(AtomicUsize::new(0));
         let h2_hits_srv = Arc::clone(&h2_hits);
+        let h1_hits = Arc::new(AtomicUsize::new(0));
+        let h1_hits_srv = Arc::clone(&h1_hits);
 
         let endpoint = quinn::Endpoint::new(
             quinn::EndpointConfig::default(),
@@ -1216,14 +1220,17 @@ async fn connect_owf_tcp_clamps_xhttp_h1_cache_floor_to_h2_and_marks_downgraded_
             }
         }));
 
-        let auth_h2 = auth_key.clone();
-        let _h2_srv = AbortOnDrop::new(tokio::spawn(async move {
-            while let Ok((stream, _)) = h2_listener.accept().await {
+        let auth_tcp = auth_key.clone();
+        let _tcp_srv = AbortOnDrop::new(tokio::spawn(async move {
+            while let Ok((stream, _)) = tcp_listener.accept().await {
                 let acceptor = tls_acceptor.clone();
-                let auth = auth_h2.clone();
-                let hits = Arc::clone(&h2_hits_srv);
+                let auth = auth_tcp.clone();
+                let h2_hits = Arc::clone(&h2_hits_srv);
+                let h1_hits = Arc::clone(&h1_hits_srv);
                 tokio::spawn(async move {
                     let tls_stream = acceptor.accept(stream).await.expect("tls accept");
+                    let is_h2 = tls_stream.get_ref().1.alpn_protocol() == Some(b"h2".as_slice());
+                    let hits = if is_h2 { h2_hits } else { h1_hits };
                     let svc = service_fn(move |req: Request<Incoming>| {
                         let auth = auth.clone();
                         let hits = Arc::clone(&hits);
@@ -1257,15 +1264,21 @@ async fn connect_owf_tcp_clamps_xhttp_h1_cache_floor_to_h2_and_marks_downgraded_
                                     })
                                 });
                             let resp_body: BoxBody<Bytes, std::convert::Infallible> =
-                                StreamBody::new(body_stream).boxed();
+                                BodyExt::boxed(StreamBody::new(body_stream));
                             Ok::<_, std::convert::Infallible>(
                                 Response::builder().status(StatusCode::OK).body(resp_body).unwrap(),
                             )
                         }
                     });
-                    let _ = H2ServerBuilder::new(TokioExecutor::new())
-                        .serve_connection(TokioIo::new(tls_stream), svc)
-                        .await;
+                    if is_h2 {
+                        let _ = H2ServerBuilder::new(TokioExecutor::new())
+                            .serve_connection(TokioIo::new(tls_stream), svc)
+                            .await;
+                    } else {
+                        let _ = H1ServerBuilder::new()
+                            .serve_connection(TokioIo::new(tls_stream), svc)
+                            .await;
+                    }
                 });
             }
         }));
@@ -1290,10 +1303,11 @@ async fn connect_owf_tcp_clamps_xhttp_h1_cache_floor_to_h2_and_marks_downgraded_
             home_affinity: None,
         })
         .await
-        .expect("Traffic dial must clamp XhttpH1 cache floor to XhttpH2");
+        .expect("Traffic dial must reach XhttpH1 when mode cache failed H3 and H2");
 
         assert_eq!(traffic.downgraded_from, Some(TransportMode::XhttpH3));
-        assert_eq!(h2_hits.load(Ordering::SeqCst), 1);
+        assert!(h1_hits.load(Ordering::SeqCst) >= 1, "Traffic dial must hit H1");
+        assert_eq!(h2_hits.load(Ordering::SeqCst), 0);
         assert_eq!(h3_hits.load(Ordering::SeqCst), 0);
 
         let probe = connect_owf_tcp(OwfDialOptions {
@@ -1321,14 +1335,26 @@ async fn connect_owf_tcp_clamps_xhttp_h1_cache_floor_to_h2_and_marks_downgraded_
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.expect("bind");
         let addr = listener.local_addr().expect("addr");
         let auth_srv = auth_key.clone();
+        let h2_hits = Arc::new(AtomicUsize::new(0));
+        let h2_hits_srv = Arc::clone(&h2_hits);
+        let h1_hits = Arc::new(AtomicUsize::new(0));
+        let h1_hits_srv = Arc::clone(&h1_hits);
 
         let _srv = AbortOnDrop::new(tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
                 let auth = auth_srv.clone();
+                let h2_hits = Arc::clone(&h2_hits_srv);
+                let h1_hits = Arc::clone(&h1_hits_srv);
                 tokio::spawn(async move {
+                    let mut peek_buf = [0u8; 14];
+                    let n = stream.peek(&mut peek_buf).await.unwrap_or(0);
+                    let is_h2 = peek_buf[..n].starts_with(b"PRI * HTTP/2");
+                    let hits = if is_h2 { h2_hits } else { h1_hits };
                     let svc = service_fn(move |req: Request<Incoming>| {
                         let auth = auth.clone();
+                        let hits = Arc::clone(&hits);
                         async move {
+                            hits.fetch_add(1, Ordering::SeqCst);
                             let now_sec = std::time::SystemTime::now()
                                 .duration_since(std::time::UNIX_EPOCH)
                                 .unwrap()
@@ -1357,15 +1383,21 @@ async fn connect_owf_tcp_clamps_xhttp_h1_cache_floor_to_h2_and_marks_downgraded_
                                     })
                                 });
                             let resp_body: BoxBody<Bytes, std::convert::Infallible> =
-                                StreamBody::new(body_stream).boxed();
+                                BodyExt::boxed(StreamBody::new(body_stream));
                             Ok::<_, std::convert::Infallible>(
                                 Response::builder().status(StatusCode::OK).body(resp_body).unwrap(),
                             )
                         }
                     });
-                    let _ = H2ServerBuilder::new(TokioExecutor::new())
-                        .serve_connection(TokioIo::new(stream), svc)
-                        .await;
+                    if is_h2 {
+                        let _ = H2ServerBuilder::new(TokioExecutor::new())
+                            .serve_connection(TokioIo::new(stream), svc)
+                            .await;
+                    } else {
+                        let _ = H1ServerBuilder::new()
+                            .serve_connection(TokioIo::new(stream), svc)
+                            .await;
+                    }
                 });
             }
         }));
@@ -1390,9 +1422,10 @@ async fn connect_owf_tcp_clamps_xhttp_h1_cache_floor_to_h2_and_marks_downgraded_
             home_affinity: None,
         })
         .await
-        .expect("Traffic dial must clamp XhttpH1 cache floor to XhttpH2");
+        .expect("Traffic dial must reach XhttpH1 when mode cache failed H3 and H2");
 
         assert_eq!(traffic.downgraded_from, Some(TransportMode::XhttpH3));
+        assert!(h1_hits.load(Ordering::SeqCst) >= 1);
 
         let probe = connect_owf_tcp(OwfDialOptions {
             cache: &dns,
@@ -1410,5 +1443,509 @@ async fn connect_owf_tcp_clamps_xhttp_h1_cache_floor_to_h2_and_marks_downgraded_
         .await
         .expect("Probe dial must bypass mode cache");
         assert_eq!(probe.downgraded_from, Some(TransportMode::XhttpH3));
+        assert_eq!(h2_hits.load(Ordering::SeqCst), 1);
     }
+}
+
+struct HeaderSpyIo {
+    inner: tokio::net::TcpStream,
+    captured: Arc<std::sync::Mutex<Vec<u8>>>,
+    done: bool,
+}
+
+impl tokio::io::AsyncRead for HeaderSpyIo {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        let poll = std::pin::Pin::new(&mut self.inner).poll_read(cx, buf);
+        if !self.done
+            && let std::task::Poll::Ready(Ok(())) = &poll
+        {
+            let newly = &buf.filled()[before..];
+            if !newly.is_empty() {
+                let is_done = {
+                    let mut guard = self.captured.lock().unwrap();
+                    guard.extend_from_slice(newly);
+                    guard.windows(4).any(|w| w == b"\r\n\r\n")
+                };
+                if is_done {
+                    self.done = true;
+                }
+            }
+        }
+        poll
+    }
+}
+
+impl tokio::io::AsyncWrite for HeaderSpyIo {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+fn parse_raw_header_names(raw: &[u8]) -> Vec<String> {
+    let end = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap_or(raw.len());
+    let text = std::str::from_utf8(&raw[..end]).unwrap_or_default();
+    text.split("\r\n")
+        .skip(1)
+        .filter_map(|line| line.split_once(':').map(|(name, _)| name.to_owned()))
+        .collect()
+}
+
+#[tokio::test]
+async fn owf_h1_tcp_streams_with_browser_header_case_and_single_initial_post() {
+    use crate::fingerprint_profile::{Strategy, with_strategy_override};
+    use futures_util::StreamExt as _;
+    use hyper::server::conn::http1::Builder as H1ServerBuilder;
+    use std::sync::atomic::AtomicBool;
+
+    let auth_key = test_auth_key();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let base_path = "/api/v1/sync";
+    let authority = format!("127.0.0.1:{}", addr.port());
+
+    let accept_marker_sent = Arc::new(AtomicBool::new(false));
+    let raw_requests: Arc<std::sync::Mutex<Vec<Vec<u8>>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+    let post0_bytes = Arc::new(tokio::sync::Mutex::new(Vec::<u8>::new()));
+    let post_count = Arc::new(AtomicUsize::new(0));
+
+    let marker_flag_srv = Arc::clone(&accept_marker_sent);
+    let raw_srv = Arc::clone(&raw_requests);
+    let post0_srv = Arc::clone(&post0_bytes);
+    let post_count_srv = Arc::clone(&post_count);
+    let auth_srv = auth_key.clone();
+    let authority_srv = authority.clone();
+
+    let _srv = AbortOnDrop::new(tokio::spawn(async move {
+        let (downlink_tx, downlink_rx) = mpsc::channel::<Bytes>(16);
+        let downlink_tx = Arc::new(std::sync::Mutex::new(Some(downlink_tx)));
+        let downlink_rx = Arc::new(tokio::sync::Mutex::new(Some(downlink_rx)));
+        while let Ok((stream, _)) = listener.accept().await {
+            let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+            raw_srv.lock().unwrap().push(Vec::new());
+            let slot_idx = raw_srv.lock().unwrap().len() - 1;
+            let raw_srv_inner = Arc::clone(&raw_srv);
+            let spy = HeaderSpyIo {
+                inner: stream,
+                captured: Arc::clone(&captured),
+                done: false,
+            };
+
+            let marker_flag = Arc::clone(&marker_flag_srv);
+            let post0 = Arc::clone(&post0_srv);
+            let post_cnt = Arc::clone(&post_count_srv);
+            let auth = auth_srv.clone();
+            let authority = authority_srv.clone();
+            let dl_tx = Arc::clone(&downlink_tx);
+            let dl_rx = Arc::clone(&downlink_rx);
+
+            tokio::spawn(async move {
+                let svc = service_fn(move |req: Request<Incoming>| {
+                    let marker_flag = Arc::clone(&marker_flag);
+                    let post0 = Arc::clone(&post0);
+                    let post_cnt = Arc::clone(&post_cnt);
+                    let auth = auth.clone();
+                    let authority = authority.clone();
+                    let dl_tx = Arc::clone(&dl_tx);
+                    let dl_rx = Arc::clone(&dl_rx);
+                    async move {
+                        let now_sec = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap()
+                            .as_secs();
+                        let (_idx, nonce) = verify_cookie_headers(
+                            req.headers(),
+                            "sid",
+                            &authority,
+                            base_path,
+                            now_sec,
+                            std::iter::once(&auth),
+                        )
+                        .expect("valid cookie on OWF H1");
+
+                        if req.method() == http::Method::GET {
+                            let marker = build_accept_marker_frame(&auth, &nonce, &[0u8; 4]);
+                            let rx = dl_rx.lock().await.take().expect("single GET");
+                            marker_flag.store(true, Ordering::SeqCst);
+                            let body_stream = futures_util::stream::once(std::future::ready(Ok::<
+                                _,
+                                std::convert::Infallible,
+                            >(
+                                Frame::data(marker),
+                            )))
+                            .chain(futures_util::stream::unfold(rx, |mut rx| async move {
+                                rx.recv().await.map(|b| {
+                                    (Ok::<_, std::convert::Infallible>(Frame::data(b)), rx)
+                                })
+                            }));
+                            let resp_body: BoxBody<Bytes, std::convert::Infallible> =
+                                BodyExt::boxed(StreamBody::new(body_stream));
+                            return Ok::<_, std::convert::Infallible>(
+                                Response::builder().status(StatusCode::OK).body(resp_body).unwrap(),
+                            );
+                        }
+
+                        assert!(
+                            marker_flag.load(Ordering::SeqCst),
+                            "POST /0 must not be sent before accept_tag is verified on GET"
+                        );
+                        let seq_idx = post_cnt.fetch_add(1, Ordering::SeqCst);
+                        let body_bytes = req.into_body().collect().await.unwrap().to_bytes();
+                        if seq_idx == 0 {
+                            *post0.lock().await = body_bytes.to_vec();
+                            let mut resp_bytes = BytesMut::new();
+                            encode_frame_into(
+                                &OwfFrame::OpenOk(OwfOpenOk {
+                                    status: OwfOpenStatus::Ok,
+                                    issued_session: None,
+                                    resume_hit: None,
+                                    dgram_ok: false,
+                                }),
+                                &mut resp_bytes,
+                            );
+                            encode_frame_into(
+                                &OwfFrame::Data(Bytes::from_static(b"pong-h1")),
+                                &mut resp_bytes,
+                            );
+                            let tx = dl_tx.lock().unwrap().clone();
+                            if let Some(tx) = tx {
+                                tx.send(resp_bytes.freeze()).await.unwrap();
+                            }
+                        } else {
+                            let mut fin = BytesMut::new();
+                            encode_frame_into(&OwfFrame::Fin, &mut fin);
+                            let tx = dl_tx.lock().unwrap().take();
+                            if let Some(tx) = tx {
+                                let _ = tx.send(fin.freeze()).await;
+                            }
+                        }
+                        let resp_body: BoxBody<Bytes, std::convert::Infallible> =
+                            Full::new(Bytes::new()).boxed();
+                        Ok::<_, std::convert::Infallible>(
+                            Response::builder().status(StatusCode::OK).body(resp_body).unwrap(),
+                        )
+                    }
+                });
+                let _ = H1ServerBuilder::new()
+                    .preserve_header_case(true)
+                    .serve_connection(TokioIo::new(spy), svc)
+                    .await;
+                let data = captured.lock().unwrap().clone();
+                raw_srv_inner.lock().unwrap()[slot_idx] = data;
+            });
+        }
+    }));
+
+    let url = Url::parse(&format!("http://{authority}{base_path}")).unwrap();
+    let dns = DnsCache::default();
+    let cache = OwfCookieCache::new();
+    let ConnectedOwfTcp {
+        mut writer, mut reader, downgraded_from, ..
+    } = with_strategy_override(Strategy::PerHostStable, async {
+        connect_owf_tcp(OwfDialOptions {
+            cache: &dns,
+            url: &url,
+            mode: TransportMode::XhttpH1,
+            source: DialSource::Traffic,
+            network: DialNetworkOptions::default(),
+            target: TargetAddr::Domain("example.com".into(), 443),
+            auth_key: &auth_key,
+            cookie_name: "sid",
+            cookie_cache: Some(&cache),
+            resume_capable: false,
+            home_affinity: None,
+        })
+        .await
+    })
+    .await
+    .expect("connect_owf_tcp XhttpH1");
+    assert_eq!(downgraded_from, None);
+
+    let big_chunk = vec![0x55u8; 2000];
+    writer.send_chunk(&big_chunk).await.expect("send 2000B chunk");
+    assert_eq!(
+        post_count.load(Ordering::SeqCst),
+        1,
+        "2000B initial chunk must go in a single POST /0 without EarlyShaper splitting"
+    );
+
+    let reply = reader.read_chunk().await.expect("read_chunk").expect("pong");
+    assert_eq!(reply.as_ref(), b"pong-h1");
+    writer.finish().await.expect("finish");
+    assert_eq!(reader.read_chunk().await.expect("read fin"), None);
+    drop(writer);
+    drop(reader);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    // Decode POST /0 frames: OPEN + 2000B DATA (no splitting).
+    let p0 = post0_bytes.lock().await.clone();
+    let mut p0_buf = BytesMut::from(&p0[..]);
+    let mut dec = OwfStreamDecoder::new();
+    let mut saw_open = false;
+    let mut data_total = 0usize;
+    while let Some(f) = dec.decode(&mut p0_buf).expect("decode post0") {
+        match f {
+            OwfFrame::Open(_) => saw_open = true,
+            OwfFrame::Data(d) => data_total += d.len(),
+            OwfFrame::Pad(_) => {},
+            other => panic!("unexpected frame in POST /0: {other:?}"),
+        }
+    }
+    assert!(saw_open);
+    assert_eq!(data_total, 2000);
+
+    // Inspect raw wire header casing and placement on both sockets.
+    let raw_list = raw_requests.lock().unwrap().clone();
+    assert!(raw_list.len() >= 2, "expected 2 H1 sockets (GET + POST)");
+    for raw in &raw_list[..2] {
+        let names = parse_raw_header_names(raw);
+        assert!(
+            names.iter().any(|n| n == "Host"),
+            "Host header must use browser case: {names:?}"
+        );
+        assert!(
+            names.iter().any(|n| n == "User-Agent"),
+            "User-Agent must use browser case: {names:?}"
+        );
+        assert!(names.iter().any(|n| n == "Cookie"), "Cookie must use browser case: {names:?}");
+        assert!(
+            !names.iter().any(|n| n.eq_ignore_ascii_case("content-type")),
+            "fetch POST/GET must not emit Content-Type: {names:?}"
+        );
+        assert!(
+            !names.iter().any(|n| n.to_ascii_lowercase().starts_with("x-")),
+            "OWF H1 must not emit any x-* header: {names:?}"
+        );
+    }
+    let post_names = parse_raw_header_names(&raw_list[1]);
+    assert!(
+        post_names.iter().any(|n| n == "Content-Length"),
+        "POST must emit Content-Length in browser case: {post_names:?}"
+    );
+}
+
+#[tokio::test]
+async fn owf_h1_wrong_accept_tag_rejects_before_sending_post_0() {
+    use hyper::server::conn::http1::Builder as H1ServerBuilder;
+
+    let auth_key = test_auth_key();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let post_hits = Arc::new(AtomicUsize::new(0));
+    let post_hits_srv = Arc::clone(&post_hits);
+
+    let _srv = AbortOnDrop::new(tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let hits = Arc::clone(&post_hits_srv);
+            tokio::spawn(async move {
+                let svc = service_fn(move |req: Request<Incoming>| {
+                    let hits = Arc::clone(&hits);
+                    async move {
+                        if req.method() == http::Method::POST {
+                            hits.fetch_add(1, Ordering::SeqCst);
+                        }
+                        let body: BoxBody<Bytes, std::convert::Infallible> =
+                            Full::new(Bytes::from_static(b"<html>fallback</html>")).boxed();
+                        Ok::<_, std::convert::Infallible>(
+                            Response::builder()
+                                .status(StatusCode::OK)
+                                .header(http::header::DATE, "Wed, 21 Oct 2015 07:28:00 GMT")
+                                .body(body)
+                                .unwrap(),
+                        )
+                    }
+                });
+                let _ = H1ServerBuilder::new()
+                    .serve_connection(TokioIo::new(stream), svc)
+                    .await;
+            });
+        }
+    }));
+
+    let url = Url::parse(&format!("http://127.0.0.1:{}/api/v1/sync", addr.port())).unwrap();
+    let dns = DnsCache::default();
+    let cache = OwfCookieCache::new();
+    let err = match connect_owf_tcp(OwfDialOptions {
+        cache: &dns,
+        url: &url,
+        mode: TransportMode::XhttpH1,
+        source: DialSource::Traffic,
+        network: DialNetworkOptions::default(),
+        target: TargetAddr::Domain("example.com".into(), 443),
+        auth_key: &auth_key,
+        cookie_name: "sid",
+        cookie_cache: Some(&cache),
+        resume_capable: false,
+        home_affinity: None,
+    })
+    .await
+    {
+        Ok(_) => panic!("must reject HTML fallback response on H1 GET"),
+        Err(e) => e,
+    };
+
+    assert!(
+        find_typed::<OwfConfigRejected>(&err).is_some(),
+        "error must carry OwfConfigRejected, got: {err:#}"
+    );
+    assert_eq!(post_hits.load(Ordering::SeqCst), 0, "no POST must be sent after bad accept_tag");
+}
+
+#[tokio::test]
+async fn owf_h1_semaphore_caps_concurrent_flows_at_6_per_server_and_holds_until_reader_drops() {
+    use futures_util::StreamExt as _;
+    use hyper::server::conn::http1::Builder as H1ServerBuilder;
+
+    let auth_key = test_auth_key();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let authority = format!("127.0.0.1:{}", addr.port());
+    let base_path = "/api/v1/sync";
+
+    let tcp_accepts = Arc::new(AtomicUsize::new(0));
+    let tcp_accepts_srv = Arc::clone(&tcp_accepts);
+    let auth_srv = auth_key.clone();
+    let authority_srv = authority.clone();
+
+    let _srv = AbortOnDrop::new(tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            tcp_accepts_srv.fetch_add(1, Ordering::SeqCst);
+            let auth = auth_srv.clone();
+            let authority = authority_srv.clone();
+            tokio::spawn(async move {
+                let svc = service_fn(move |req: Request<Incoming>| {
+                    let auth = auth.clone();
+                    let authority = authority.clone();
+                    async move {
+                        let now_sec = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap()
+                            .as_secs();
+                        let (_idx, nonce) = verify_cookie_headers(
+                            req.headers(),
+                            "sid",
+                            &authority,
+                            base_path,
+                            now_sec,
+                            std::iter::once(&auth),
+                        )
+                        .expect("valid cookie");
+                        if req.method() == http::Method::GET {
+                            let marker = build_accept_marker_frame(&auth, &nonce, &[0u8; 4]);
+                            let (_tx, rx) = mpsc::channel::<Bytes>(4);
+                            let body_stream = futures_util::stream::once(std::future::ready(Ok::<
+                                _,
+                                std::convert::Infallible,
+                            >(
+                                Frame::data(marker),
+                            )))
+                            .chain(futures_util::stream::unfold(rx, |mut rx| async move {
+                                rx.recv().await.map(|b| {
+                                    (Ok::<_, std::convert::Infallible>(Frame::data(b)), rx)
+                                })
+                            }));
+                            let resp_body: BoxBody<Bytes, std::convert::Infallible> =
+                                BodyExt::boxed(StreamBody::new(body_stream));
+                            return Ok::<_, std::convert::Infallible>(
+                                Response::builder().status(StatusCode::OK).body(resp_body).unwrap(),
+                            );
+                        }
+                        let resp_body: BoxBody<Bytes, std::convert::Infallible> =
+                            Full::new(Bytes::new()).boxed();
+                        Ok::<_, std::convert::Infallible>(
+                            Response::builder().status(StatusCode::OK).body(resp_body).unwrap(),
+                        )
+                    }
+                });
+                let _ = H1ServerBuilder::new()
+                    .serve_connection(TokioIo::new(stream), svc)
+                    .await;
+            });
+        }
+    }));
+
+    let url = Url::parse(&format!("http://{authority}{base_path}")).unwrap();
+    let dns = DnsCache::default();
+    let cache = OwfCookieCache::new();
+
+    let dial_one = || {
+        connect_owf_tcp(OwfDialOptions {
+            cache: &dns,
+            url: &url,
+            mode: TransportMode::XhttpH1,
+            source: DialSource::Traffic,
+            network: DialNetworkOptions::default(),
+            target: TargetAddr::Domain("example.com".into(), 443),
+            auth_key: &auth_key,
+            cookie_name: "sid",
+            cookie_cache: Some(&cache),
+            resume_capable: false,
+            home_affinity: None,
+        })
+    };
+
+    let mut flows = Vec::new();
+    for _ in 0..6 {
+        flows.push(dial_one().await.expect("first 6 H1 flows must succeed"));
+    }
+    assert!(
+        tcp_accepts.load(Ordering::SeqCst) <= 12,
+        "6 H1 flows must use <= 12 TCP connections, got {}",
+        tcp_accepts.load(Ordering::SeqCst)
+    );
+
+    // 7th parallel flow must fail with OwfH1FlowCapReached within ~2s.
+    let t0 = std::time::Instant::now();
+    let err7 = match dial_one().await {
+        Ok(_) => panic!("7th H1 flow must fail when 6 slots are held"),
+        Err(e) => e,
+    };
+    assert!(
+        crate::is_owf_h1_flow_cap_reached(&err7),
+        "expected OwfH1FlowCapReached, got: {err7:#}"
+    );
+    assert!(
+        t0.elapsed() <= Duration::from_secs(3),
+        "cap wait exceeded 2s budget: {:?}",
+        t0.elapsed()
+    );
+
+    // Half-close (drop writer only) must keep holding the semaphore slot while reader is alive.
+    let flow0 = flows.remove(0);
+    let reader0 = flow0.reader;
+    drop(flow0.writer);
+    let err_half_closed = match dial_one().await {
+        Ok(_) => panic!("slot must stay held while reader is alive"),
+        Err(e) => e,
+    };
+    assert!(crate::is_owf_h1_flow_cap_reached(&err_half_closed));
+
+    // Dropping reader releases the slot immediately.
+    drop(reader0);
+    let flow_new = dial_one().await.expect("new flow must succeed once reader drops");
+    drop(flow_new);
+    drop(flows);
 }

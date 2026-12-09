@@ -12,11 +12,9 @@ use http_body_util::{BodyExt, StreamBody};
 use hyper::body::Frame;
 use hyper::client::conn::http2;
 use outline_wire::early_shape::{EarlyShaper, ShapeDirection};
-#[cfg(feature = "h3")]
-use outline_wire::owf::MAX_FRAME_LEN;
 use outline_wire::owf::{
-    AcceptMarkerCheck, OwfAuthKey, OwfFrame, OwfFrameEncoder, OwfOpenMode, OwfOpenStatus,
-    OwfResetCode, OwfStreamDecoder, compute_accept_tag, encode_frame_into,
+    AcceptMarkerCheck, MAX_FRAME_LEN, OwfAuthKey, OwfFrame, OwfFrameEncoder, OwfOpenMode,
+    OwfOpenStatus, OwfResetCode, OwfStreamDecoder, compute_accept_tag, encode_frame_into,
     verify_accept_marker_prefix,
 };
 use rand::RngExt;
@@ -48,7 +46,8 @@ use super::h2_pool::{OwfH2Body, PooledH2Session, PooledOwfH2Carrier};
 pub const OPEN_OK_TIMEOUT: Duration = Duration::from_secs(14);
 
 /// Maximum random per-write `PAD` frame body length (always enabled).
-const OWF_PAD_MAX: usize = 256;
+pub(super) const OWF_PAD_MAX: usize = 256;
+const MAX_H1_POST_PAYLOAD: usize = 240 * 1024;
 
 /// Origin of an OWF dial (`Traffic` honours the per-host downgrade cache;
 /// `Probe` bypasses the cache to test the requested carrier directly).
@@ -94,12 +93,23 @@ type H3SendHalf = h3::client::RequestStream<
 >;
 
 enum WriterSink {
+    H1 {
+        h1_guard: Arc<super::h1::OwfH1FlowLifetime>,
+    },
     H2 {
         frame_tx: H2BodyFrameTx,
         _h2_session: Arc<PooledH2Session>,
     },
     #[cfg(feature = "h3")]
     H3 { h3_guard: Arc<H3StreamLifetime> },
+}
+
+#[derive(Clone, Copy)]
+enum WriterKind {
+    H1,
+    H2,
+    #[cfg(feature = "h3")]
+    H3,
 }
 
 #[cfg(feature = "h3")]
@@ -110,6 +120,11 @@ struct H3StreamLifetime {
 }
 
 enum ReaderSource {
+    H1 {
+        body: hyper::body::Incoming,
+        h1_guard: Arc<super::h1::OwfH1FlowLifetime>,
+        aborted: bool,
+    },
     H2 {
         body: hyper::body::Incoming,
         frame_tx: H2BodyFrameTx,
@@ -137,12 +152,34 @@ pub struct OwfTcpWriter {
     sink: Option<WriterSink>,
     pending_open: Option<OwfFrame>,
     shaper: Option<EarlyShaper>,
-    is_h2: bool,
+    kind: WriterKind,
     finished: bool,
     _lifetime: Option<Arc<crate::UpstreamTransportGuard>>,
 }
 
 impl OwfTcpWriter {
+    pub(super) fn new_h1(
+        h1_guard: Arc<super::h1::OwfH1FlowLifetime>,
+        target: TargetAddr,
+        resume_capable: bool,
+        home_affinity: Option<SessionId>,
+    ) -> Self {
+        Self {
+            sink: Some(WriterSink::H1 { h1_guard }),
+            pending_open: Some(OwfFrame::Open(OwfOpenMode::Fresh {
+                is_udp: false,
+                resume_capable,
+                dgram_capable: false,
+                target,
+                home_affinity,
+            })),
+            shaper: None,
+            kind: WriterKind::H1,
+            finished: false,
+            _lifetime: None,
+        }
+    }
+
     fn new_h2(
         frame_tx: H2BodyFrameTx,
         h2_session: Arc<PooledH2Session>,
@@ -162,7 +199,7 @@ impl OwfTcpWriter {
                 home_affinity,
             })),
             shaper: Some(shaper),
-            is_h2: true,
+            kind: WriterKind::H2,
             finished: false,
             _lifetime: None,
         }
@@ -185,7 +222,7 @@ impl OwfTcpWriter {
                 home_affinity,
             })),
             shaper: None,
-            is_h2: false,
+            kind: WriterKind::H3,
             finished: false,
             _lifetime: None,
         }
@@ -227,11 +264,55 @@ impl OwfTcpWriter {
             return Ok(());
         }
 
-        if self.is_h2 {
-            self.send_h2_chunk(open_frame.as_ref(), payload).await
-        } else {
-            self.send_h3_chunk(open_frame.as_ref(), payload).await
+        match self.kind {
+            WriterKind::H1 => self.send_h1_chunk(open_frame.as_ref(), payload).await,
+            WriterKind::H2 => self.send_h2_chunk(open_frame.as_ref(), payload).await,
+            #[cfg(feature = "h3")]
+            WriterKind::H3 => self.send_h3_chunk(open_frame.as_ref(), payload).await,
         }
+    }
+
+    async fn send_h1_chunk(&mut self, open_frame: Option<&OwfFrame>, payload: &[u8]) -> Result<()> {
+        let posts = {
+            let mut rng = rand::rng();
+            let mut out = Vec::new();
+            let mut current = BytesMut::new();
+            if let Some(open) = open_frame {
+                encode_frame_into(open, &mut current);
+            }
+            let mut offset = 0usize;
+            while offset < payload.len() {
+                let end = (offset + MAX_FRAME_LEN).min(payload.len());
+                let slice = &payload[offset..end];
+                let frame_wire_len = 3 + slice.len();
+                if !current.is_empty() && current.len() + frame_wire_len > MAX_H1_POST_PAYLOAD {
+                    let pad_len = rng.random_range(0..=OWF_PAD_MAX);
+                    if pad_len > 0 && current.len() + 3 + pad_len <= MAX_H1_POST_PAYLOAD + 300 {
+                        encode_frame_into(&OwfFrame::Pad(pad_len), &mut current);
+                    }
+                    out.push(current.split().freeze());
+                }
+                encode_frame_into(&OwfFrame::Data(Bytes::copy_from_slice(slice)), &mut current);
+                offset = end;
+            }
+            let pad_len = rng.random_range(0..=OWF_PAD_MAX);
+            if pad_len > 0 {
+                encode_frame_into(&OwfFrame::Pad(pad_len), &mut current);
+            }
+            if !current.is_empty() {
+                out.push(current.freeze());
+            }
+            out
+        };
+
+        let Some(WriterSink::H1 { h1_guard }) = self.sink.as_ref() else {
+            bail!("OWF H1 writer sink missing");
+        };
+        let h1_guard = Arc::clone(h1_guard);
+        for post_bytes in posts {
+            h1_guard.send_post(post_bytes, false).await?;
+        }
+        Ok(())
     }
 
     async fn send_h2_chunk(&mut self, open_frame: Option<&OwfFrame>, payload: &[u8]) -> Result<()> {
@@ -278,52 +359,45 @@ impl OwfTcpWriter {
         Ok(())
     }
 
+    #[cfg(feature = "h3")]
     async fn send_h3_chunk(&mut self, open_frame: Option<&OwfFrame>, payload: &[u8]) -> Result<()> {
-        #[cfg(not(feature = "h3"))]
-        {
-            let _ = (open_frame, payload);
-            unreachable!("H3 writer cannot be constructed without feature h3");
-        }
-        #[cfg(feature = "h3")]
-        {
-            let buf = {
-                let mut rng = rand::rng();
-                let mut out = BytesMut::new();
-                if let Some(open) = open_frame {
-                    encode_frame_into(open, &mut out);
-                }
-                let mut offset = 0usize;
-                while offset < payload.len() {
-                    let end = (offset + MAX_FRAME_LEN).min(payload.len());
-                    encode_frame_into(
-                        &OwfFrame::Data(Bytes::copy_from_slice(&payload[offset..end])),
-                        &mut out,
-                    );
-                    offset = end;
-                }
-                let pad_len = rng.random_range(0..=OWF_PAD_MAX);
-                if pad_len > 0 {
-                    encode_frame_into(&OwfFrame::Pad(pad_len), &mut out);
-                }
-                out.freeze()
-            };
-
-            let Some(WriterSink::H3 { h3_guard }) = self.sink.as_mut() else {
-                bail!("OWF H3 writer sink missing");
-            };
-            let mut guard = h3_guard.send_half.lock().await;
-            let Some(send_half) = guard.as_mut() else {
-                bail!("OWF H3 writer sink closed");
-            };
-            if !buf.is_empty()
-                && let Err(err) = send_half.send_data(buf).await
-            {
-                let _ = crate::h3::vendored::finish_send_side_without_grease(send_half).await;
-                *guard = None;
-                return Err(anyhow!(err)).context("OWF H3 send_data failed");
+        let buf = {
+            let mut rng = rand::rng();
+            let mut out = BytesMut::new();
+            if let Some(open) = open_frame {
+                encode_frame_into(open, &mut out);
             }
-            Ok(())
+            let mut offset = 0usize;
+            while offset < payload.len() {
+                let end = (offset + MAX_FRAME_LEN).min(payload.len());
+                encode_frame_into(
+                    &OwfFrame::Data(Bytes::copy_from_slice(&payload[offset..end])),
+                    &mut out,
+                );
+                offset = end;
+            }
+            let pad_len = rng.random_range(0..=OWF_PAD_MAX);
+            if pad_len > 0 {
+                encode_frame_into(&OwfFrame::Pad(pad_len), &mut out);
+            }
+            out.freeze()
+        };
+
+        let Some(WriterSink::H3 { h3_guard }) = self.sink.as_mut() else {
+            bail!("OWF H3 writer sink missing");
+        };
+        let mut guard = h3_guard.send_half.lock().await;
+        let Some(send_half) = guard.as_mut() else {
+            bail!("OWF H3 writer sink closed");
+        };
+        if !buf.is_empty()
+            && let Err(err) = send_half.send_data(buf).await
+        {
+            let _ = crate::h3::vendored::finish_send_side_without_grease(send_half).await;
+            *guard = None;
+            return Err(anyhow!(err)).context("OWF H3 send_data failed");
         }
+        Ok(())
     }
 
     /// No-op keepalive for OWF (carrier keepalive is handled by H2/QUIC).
@@ -345,6 +419,7 @@ impl OwfTcpWriter {
         let fin_bytes = out.freeze();
 
         match self.sink.take() {
+            Some(WriterSink::H1 { h1_guard }) => h1_guard.send_post(fin_bytes, true).await,
             Some(WriterSink::H2 { frame_tx, .. }) => {
                 let _ = frame_tx.send(Ok(Frame::data(fin_bytes))).await;
                 drop(frame_tx);
@@ -394,6 +469,22 @@ impl OwfTcpReader {
     pub fn with_lifetime(mut self, lifetime: Arc<crate::UpstreamTransportGuard>) -> Self {
         self._lifetime = Some(lifetime);
         self
+    }
+
+    pub(super) fn new_h1(
+        body: hyper::body::Incoming,
+        h1_guard: Arc<super::h1::OwfH1FlowLifetime>,
+        read_buf: BytesMut,
+    ) -> Self {
+        Self {
+            source: ReaderSource::H1 { body, h1_guard, aborted: false },
+            decoder: OwfStreamDecoder::new(),
+            read_buf,
+            pending_data: VecDeque::new(),
+            open_ok_received: false,
+            eof: false,
+            _lifetime: None,
+        }
     }
 
     fn new_h2(
@@ -446,6 +537,13 @@ impl OwfTcpReader {
         let reset_bytes = out.freeze();
 
         match &mut self.source {
+            ReaderSource::H1 { h1_guard, aborted, .. } => {
+                if *aborted {
+                    return;
+                }
+                *aborted = true;
+                h1_guard.send_reset_and_close(code).await;
+            },
             ReaderSource::H2 { frame_tx, abort_tx, aborted, .. } => {
                 if *aborted {
                     return;
@@ -484,6 +582,9 @@ impl OwfTcpReader {
 
     async fn abort_stream_no_reset(&mut self) {
         match &mut self.source {
+            ReaderSource::H1 { aborted, .. } => {
+                *aborted = true;
+            },
             ReaderSource::H2 { frame_tx, abort_tx, aborted, .. } => {
                 if *aborted {
                     return;
@@ -516,7 +617,7 @@ impl OwfTcpReader {
 
     async fn recv_raw_chunk(&mut self) -> Result<Option<Bytes>> {
         match &mut self.source {
-            ReaderSource::H2 { body, .. } => loop {
+            ReaderSource::H1 { body, .. } | ReaderSource::H2 { body, .. } => loop {
                 match body.frame().await {
                     Some(Ok(frame)) => {
                         if let Some(data) = frame.data_ref()
@@ -671,8 +772,9 @@ impl OwfTcpReader {
     }
 }
 
-/// Connects an OWF TCP stream over HTTP/3 (with fallback to HTTP/2 on transport
-/// failure, never on [`OwfConfigRejected`]) or HTTP/2 directly.
+/// Connects an OWF TCP stream over HTTP/3 (with fallback `XhttpH3 → XhttpH2 → XhttpH1`
+/// on transport failure, never on [`OwfConfigRejected`]), HTTP/2 (with fallback to HTTP/1.1),
+/// or HTTP/1.1 directly.
 pub async fn connect_owf_tcp(options: OwfDialOptions<'_>) -> Result<ConnectedOwfTcp> {
     let url = options.url;
     crate::fingerprint_profile::with_dial_profile(
@@ -687,19 +789,18 @@ pub async fn connect_owf_tcp(options: OwfDialOptions<'_>) -> Result<ConnectedOwf
             let effective_mode = match options.source {
                 DialSource::Probe => requested_mode,
                 DialSource::Traffic => {
-                    match xhttp_mode_cache::effective_mode(options.url, requested_mode).await {
-                        TransportMode::XhttpH1 if requested_mode != TransportMode::XhttpH1 => {
-                            TransportMode::XhttpH2
-                        },
-                        other => other,
-                    }
+                    xhttp_mode_cache::effective_mode(options.url, requested_mode).await
                 },
             };
             let (mut connected, actual_mode) = match effective_mode {
                 TransportMode::XhttpH3 => connect_owf_h3_or_fallback(options, cookie_name).await?,
                 TransportMode::XhttpH2 => {
-                    (connect_owf_h2(options, cookie_name).await?, TransportMode::XhttpH2)
+                    connect_owf_h2_or_fallback(options, cookie_name, false).await?
                 },
+                TransportMode::XhttpH1 => (
+                    super::h1::connect_owf_h1(&options, cookie_name).await?,
+                    TransportMode::XhttpH1,
+                ),
                 other => bail!("unsupported transport mode for OWF TCP: {other}"),
             };
             connected.downgraded_from = (actual_mode != requested_mode).then_some(requested_mode);
@@ -709,17 +810,17 @@ pub async fn connect_owf_tcp(options: OwfDialOptions<'_>) -> Result<ConnectedOwf
     .await
 }
 
-struct ParsedUrl {
-    host: String,
-    port: u16,
-    use_tls: bool,
-    authority: String,
-    base_path: String,
-    full_uri: String,
-    web_origin: String,
+pub(super) struct ParsedUrl {
+    pub(super) host: String,
+    pub(super) port: u16,
+    pub(super) use_tls: bool,
+    pub(super) authority: String,
+    pub(super) base_path: String,
+    pub(super) full_uri: String,
+    pub(super) web_origin: String,
 }
 
-fn parse_owf_url(url: &Url) -> Result<ParsedUrl> {
+pub(super) fn parse_owf_url(url: &Url) -> Result<ParsedUrl> {
     let host = url
         .host_str()
         .ok_or_else(|| anyhow!("owf url missing host: {url}"))?
@@ -747,7 +848,7 @@ fn parse_owf_url(url: &Url) -> Result<ParsedUrl> {
     })
 }
 
-fn build_owf_post_headers(
+pub(super) fn build_owf_post_headers(
     profile: Option<&'static crate::fingerprint_profile::Profile>,
     version: HttpVersion,
     origin: &str,
@@ -783,8 +884,7 @@ async fn connect_owf_h3_or_fallback(
                 "OWF h3 dial failed, falling back to h2"
             );
             xhttp_mode_cache::record_failure(options.url, TransportMode::XhttpH3).await;
-            let connected = Box::pin(connect_owf_h2(options, cookie_name)).await?;
-            Ok((connected, TransportMode::XhttpH2))
+            Box::pin(connect_owf_h2_or_fallback(options, cookie_name, true)).await
         },
     }
 }
@@ -795,8 +895,38 @@ async fn connect_owf_h3_or_fallback(
     cookie_name: &str,
 ) -> Result<(ConnectedOwfTcp, TransportMode)> {
     debug!(url = %options.url, "h3 feature disabled, using OWF h2");
-    let connected = connect_owf_h2(options, cookie_name).await?;
-    Ok((connected, TransportMode::XhttpH2))
+    connect_owf_h2_or_fallback(options, cookie_name, false).await
+}
+
+async fn connect_owf_h2_or_fallback(
+    options: OwfDialOptions<'_>,
+    cookie_name: &str,
+    via_h3_fallback: bool,
+) -> Result<(ConnectedOwfTcp, TransportMode)> {
+    match Box::pin(connect_owf_h2(&options, cookie_name)).await {
+        Ok(connected) => {
+            if !via_h3_fallback {
+                xhttp_mode_cache::record_success(options.url, TransportMode::XhttpH2).await;
+            }
+            Ok((connected, TransportMode::XhttpH2))
+        },
+        Err(err) => {
+            if find_typed::<OwfConfigRejected>(&err).is_some()
+                || find_typed::<crate::L4ConnectError>(&err).is_some()
+            {
+                return Err(err);
+            }
+            warn!(
+                url = %options.url,
+                error = %format!("{err:#}"),
+                fallback = "xhttp_h1",
+                "OWF h2 dial failed, falling back to h1"
+            );
+            xhttp_mode_cache::record_failure(options.url, TransportMode::XhttpH2).await;
+            let connected = super::h1::connect_owf_h1(&options, cookie_name).await?;
+            Ok((connected, TransportMode::XhttpH1))
+        },
+    }
 }
 
 #[cfg(feature = "h3")]
@@ -1013,7 +1143,10 @@ async fn connect_owf_h3(
         .with_context(|| format!("OWF h3 redial to {} timed out", options.url))?
 }
 
-async fn connect_owf_h2(options: OwfDialOptions<'_>, cookie_name: &str) -> Result<ConnectedOwfTcp> {
+async fn connect_owf_h2(
+    options: &OwfDialOptions<'_>,
+    cookie_name: &str,
+) -> Result<ConnectedOwfTcp> {
     let parsed = parse_owf_url(options.url)?;
     let profile = crate::fingerprint_profile::select(options.url);
     let cookie_cache = match options.cookie_cache {
@@ -1233,14 +1366,20 @@ async fn connect_owf_h2(options: OwfDialOptions<'_>, cookie_name: &str) -> Resul
         let fresh =
             super::h2_pool::redial(stale, server_addr, &parsed.host, options.network.socket_mark())
                 .await?;
-        open_h2_on(fresh, options.target, options.resume_capable, options.home_affinity).await
+        open_h2_on(fresh, options.target.clone(), options.resume_capable, options.home_affinity)
+            .await
     };
     timeout(fresh_connect_timeout(), retry)
         .await
         .with_context(|| format!("OWF h2 redial to {} timed out", options.url))?
 }
 
-fn warn_config_rejected(url: &Url, status: StatusCode, headers: &HeaderMap, reason: &str) {
+pub(super) fn warn_config_rejected(
+    url: &Url,
+    status: StatusCode,
+    headers: &HeaderMap,
+    reason: &str,
+) {
     let client_unix_sec = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
