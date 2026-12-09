@@ -26,8 +26,8 @@ pub(super) use parked::{
     ParkedTcp, ParkedVlessMux, ParkedVlessUdpSingle,
 };
 pub(super) use registry::{
-    ClusterIdentity, OrphanRegistry, PARK_HARVEST_WAIT, ParkProbe, ParkQuery, ParkReservation,
-    ParkShape, ResumeMiss, ResumeOutcome,
+    ClusterIdentity, LiveOwfGuard, OrphanRegistry, PARK_HARVEST_WAIT, ParkProbe, ParkQuery,
+    ParkReservation, ParkShape, ResumeMiss, ResumeOutcome,
 };
 
 #[cfg(test)]

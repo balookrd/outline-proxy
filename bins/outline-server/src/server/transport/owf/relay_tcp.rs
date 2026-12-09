@@ -44,7 +44,8 @@ use crate::server::{
     constants::{WS_PONG_DEADLINE_MULTIPLIER, ws_keepalive_interval},
     h3::vendored::{H3RecvStream, H3RequestStream, H3SendStream, finish_send_side_without_grease},
     resumption::{
-        ParkQuery, ParkReservation, ParkShape, Parked, ParkedOwfTcp, ResumeOutcome, SessionId,
+        LiveOwfGuard, ParkQuery, ParkReservation, ParkShape, Parked, ParkedOwfTcp, ResumeOutcome,
+        SessionId,
         downlink_ring::{DownlinkRing, ReplayOutcome},
     },
     state::Services,
@@ -1124,6 +1125,13 @@ async fn park_owf_tcp(
     .await;
 }
 
+async fn wait_tcp_preempt(guard: &mut Option<LiveOwfGuard<'_>>) {
+    match guard.as_mut() {
+        Some(g) => g.preempted().await,
+        None => std::future::pending().await,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_owf_tcp_post_open_ok(
     mut uplink: OwfUplinkSource,
@@ -1146,16 +1154,21 @@ async fn run_owf_tcp_post_open_ok(
     mut shaper: Option<EarlyShaper>,
     mut read_buf: Vec<u8>,
 ) {
+    let mut live_guard = active_session_id.map(|id| {
+        services
+            .orphan_registry
+            .register_live_owf(id, Arc::clone(&user.id), ParkShape::OwfTcp)
+    });
     let tcp_in_counter = user_counters.tcp_in(AppProtocol::Owf, protocol);
     let tcp_out_counter = user_counters.tcp_out(AppProtocol::Owf, protocol);
 
     let mut server_fin_sent = false;
     if tcp_eof {
-        let eof_reservation = active_session_id.map(|id| services.orphan_registry.reserve_park(id));
         let records =
             OwfFrameEncoder::pack_h2_record(Some(&OwfFrame::Fin), &[], draw_owf_pad_len());
         if sink.send_records(records).await.is_err() {
-            if let Some(res) = eof_reservation {
+            if let Some(guard) = live_guard.take() {
+                let res = guard.retire_for_park();
                 park_owf_tcp_with_reservation(
                     res,
                     false,
@@ -1176,9 +1189,9 @@ async fn run_owf_tcp_post_open_ok(
             }
             return;
         }
-        drop(eof_reservation);
         server_fin_sent = true;
         if client_fin_received {
+            drop(live_guard);
             sink.finish().await;
             return;
         }
@@ -1289,14 +1302,19 @@ async fn run_owf_tcp_post_open_ok(
             _ = shutdown.cancelled() => {
                 break TcpRelayExit::ServerShutdown;
             }
+            _ = wait_tcp_preempt(&mut live_guard) => {
+                break TcpRelayExit::CarrierBroken;
+            }
         }
     };
 
     match exit {
         TcpRelayExit::CleanMutualFin => {
+            drop(live_guard);
             sink.finish().await;
         },
         TcpRelayExit::AbortedOrReset => {
+            drop(live_guard);
             if let Some(id) = active_session_id {
                 services.orphan_registry.remove_if_owned(id, &user.id);
             }
@@ -1304,12 +1322,10 @@ async fn run_owf_tcp_post_open_ok(
         },
         TcpRelayExit::CarrierBroken | TcpRelayExit::ServerShutdown => {
             let is_shutdown = matches!(exit, TcpRelayExit::ServerShutdown);
-            if let Some(id) = active_session_id
-                && !server_fin_sent
-            {
-                park_owf_tcp(
-                    &services,
-                    id,
+            if !server_fin_sent && let Some(guard) = live_guard.take() {
+                let res = guard.retire_for_park();
+                park_owf_tcp_with_reservation(
+                    res,
                     is_shutdown,
                     sink,
                     tcp_read,
@@ -1324,6 +1340,7 @@ async fn run_owf_tcp_post_open_ok(
                 )
                 .await;
             } else {
+                drop(live_guard);
                 sink.finish().await;
             }
         },

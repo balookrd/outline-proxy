@@ -281,3 +281,81 @@ async fn parked_owf_udp_caps_at_32_packets_and_64kib_evicting_oldest() {
     rx_upstream = active2.rx_upstream;
     drop(rx_upstream);
 }
+
+#[tokio::test]
+async fn live_owf_session_is_preempted_only_on_matching_owner_and_shape() {
+    let (metrics, reg) = test_registry();
+    let reg = Arc::new(reg);
+    let alice: Arc<str> = Arc::from("alice");
+    let id = reg.mint_session_id().unwrap();
+
+    let mut live = reg.register_live_owf(id, Arc::clone(&alice), ParkShape::OwfTcp);
+
+    assert_eq!(
+        reg.probe_park(id, ParkQuery::Exact(ParkShape::OwfTcp)),
+        ParkProbe::Splicable(Some(ParkShape::OwfTcp))
+    );
+    assert_eq!(reg.probe_park(id, ParkQuery::Exact(ParkShape::OwfUdp)), ParkProbe::OtherShape);
+    assert_eq!(reg.probe_park(id, ParkQuery::LegacyNonOwf), ParkProbe::OtherShape);
+
+    // Wrong user or wrong shape MUST miss without preempting alice's live session.
+    assert!(matches!(
+        reg.take_for_resume_matching(id, "bob", ParkQuery::Exact(ParkShape::OwfTcp))
+            .await,
+        ResumeOutcome::Miss(ResumeMiss::OwnerMismatch)
+    ));
+    assert!(!live.is_preempted());
+
+    assert!(matches!(
+        reg.take_for_resume_matching(id, "alice", ParkQuery::Exact(ParkShape::OwfUdp))
+            .await,
+        ResumeOutcome::Miss(ResumeMiss::Unknown)
+    ));
+    assert!(!live.is_preempted());
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let client_fut = tokio::net::TcpStream::connect(addr);
+    let (stream, _) = tokio::join!(client_fut, listener.accept());
+    let (read_half, write_half) = stream.unwrap().into_split();
+
+    let mut ring = DownlinkRing::new(reg.effective_owf_downlink_buffer_bytes());
+    ring.push(b"preempt-ok");
+
+    let metrics_bg = Arc::clone(&metrics);
+    let alice_bg = Arc::clone(&alice);
+    let park_fut = async move {
+        live.preempted().await;
+        let reservation = live.retire_for_park();
+        reservation.commit(Parked::OwfTcp(ParkedOwfTcp {
+            read_half,
+            write_half,
+            up_acked: 77,
+            downlink_ring: ring,
+            client_fin_received: false,
+            target_host: Arc::from("example.com:443"),
+            owner: Arc::clone(&alice_bg),
+            user_counters: metrics_bg.user_counters(&alice_bg),
+            upstream_guard: metrics_bg.open_tcp_upstream_connection(
+                alice_bg,
+                Protocol::Http3,
+                AppProtocol::Owf,
+            ),
+        }));
+    };
+
+    let ((), outcome) = tokio::join!(
+        park_fut,
+        reg.take_for_resume_matching(id, "alice", ParkQuery::Exact(ParkShape::OwfTcp))
+    );
+    match outcome {
+        ResumeOutcome::Hit(Parked::OwfTcp(parked)) => {
+            assert_eq!(parked.up_acked, 77);
+            assert_eq!(
+                parked.downlink_ring.replay_from(0),
+                ReplayOutcome::Available(b"preempt-ok".to_vec())
+            );
+        },
+        _ => panic!("expected preempted OwfTcp hit"),
+    }
+}
