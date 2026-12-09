@@ -51,11 +51,11 @@ There are two independent axes: the payload protocol (what rides inside) and
 the carrier (how it is delivered). The client and the server agree on one pair
 per uplink.
 
-| Payload \ Carrier | WebSocket (h1/h2/h3) | XHTTP (h1/h2/h3) | OWF (h2/h3, Phase 1a) |
+| Payload \ Carrier | WebSocket (h1/h2/h3) | XHTTP (h1/h2/h3) | OWF (h1/h2/h3) |
 |---|:---:|:---:|:---:|
 | Shadowsocks (AEAD / SS2022) | yes | yes | — |
 | VLESS | yes | yes | — |
-| OWF (TCP; Phase 1b/2: H1 & UDP) | — | — | yes |
+| OWF (TCP & multi-target UDP) | — | — | yes |
 
 XHTTP is a `packet-up` / `stream-one` protocol. VLESS rides it for TCP + UDP on
 one path; Shadowsocks rides it on the forward path (client→server) for both TCP
@@ -75,7 +75,7 @@ The client picks a `transport` + `mode` pair on each uplink:
 | `ss` (alias `shadowsocks`; deprecated `ws` / `websocket`) | split | `ws_h1` · `ws_h2` · `ws_h3` · `xhttp_h1` · `xhttp_h2` · `xhttp_h3` | `tcp_ws_url` / `udp_ws_url` (ws) · `tcp_xhttp_url` / `udp_xhttp_url` (xhttp) |
 | `ss` | combined | `ws_h1` · `ws_h2` · `ws_h3` · `xhttp_h1` · `xhttp_h2` · `xhttp_h3` | `ss_ws_url` or `ss_xhttp_url` + `ss_mode` |
 | `vless` | — | `ws_h1` · `ws_h2` · `ws_h3` · `xhttp_h1` · `xhttp_h2` · `xhttp_h3` | `vless_ws_url` (ws) · `vless_xhttp_url` (xhttp) |
-| `owf` | TCP (Phase 1a) | `xhttp_h3` · `xhttp_h2` (`owf_mode`) | `owf_url` + `owf_secret` (+ optional `owf_cookie_name`) |
+| `owf` | TCP & UDP | `xhttp_h3` · `xhttp_h2` · `xhttp_h1` (`owf_mode`) | `owf_url` + `owf_secret` (+ optional `owf_cookie_name`) |
 
 Mode aliases: `h1` / `http1` → `ws_h1`, `h2` → `ws_h2`, `h3` → `ws_h3`.
 
@@ -93,16 +93,17 @@ Mode aliases: `h1` / `http1` → `ws_h1`, `h2` → `ws_h2`, `h3` → `ws_h3`.
   `unmatched_route_response` without `505` or `x-padding`). H2 and H3 default
   to `stream-one` unless `?mode=packet-up` is specified. It carries VLESS
   (TCP + UDP) and Shadowsocks (forward-path TCP + UDP).
-- OWF (Outline Wire Format, Phase 1a): server `[[endpoint]] kind = "owf"`
+- OWF (Outline Wire Format): server `[[endpoint]] kind = "owf"`
   (`cookie_name`, default `"sid"`, authenticated with per-user `owf_secret`),
-  with always-on `0..=256` B padding and `EarlyShaper` on H2/H3 `stream-one`.
-  Client `transport = "owf"` currently carries TCP over `owf_h3 → owf_h2`
-  (`owf_mode = "xhttp_h3"` / `"xhttp_h2"`); the `owf_h1` step and UDP are
-  planned for Phases 1b and 2.
+  with always-on `0..=256` B padding and `EarlyShaper` on H2/H3 `stream-one`,
+  plus H1 `packet-up` (`GET` + `POST /<seq>`). Client `transport = "owf"`
+  carries TCP and multi-target UDP (RFC 9297 `H3 DATAGRAM` with stream `0x06 UDP`
+  fallback) over `owf_h3 → owf_h2 → owf_h1` (`owf_mode = "xhttp_h3"` /
+  `"xhttp_h2"` / `"xhttp_h1"`; H1 capped at 6 concurrent flows per server).
 
 Automatic fallback works per uplink, including mid-session: WebSocket descends
 `ws_h3 → ws_h1` (and explicit `ws_h2 → ws_h1`), XHTTP descends
-`xhttp_h3 → xhttp_h2 → xhttp_h1`, and OWF descends `owf_h3 → owf_h2`.
+`xhttp_h3 → xhttp_h2 → xhttp_h1`, and OWF descends `owf_h3 → owf_h2 → owf_h1`.
 
 ### Outline compatibility
 

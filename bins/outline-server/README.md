@@ -23,7 +23,7 @@ This document describes the server binary: transports, the configuration file, t
 - Shadowsocks AEAD (including SS-2022) over WebSocket, TCP and UDP
 - VLESS over WebSocket: TCP, UDP, and mux.cool with XUDP per-packet addressing (accepted by xray, Happ and Hiddify)
 - VLESS over XHTTP, both `packet-up` (long-lived GET plus sequenced POSTs) and `stream-one` (one full-duplex POST; default on H2/H3 unless `?mode=packet-up` is set), selected per session by `?mode=` in the request URL, with `X-Padding` and SSE-style response headers. Use it behind CDNs that block WebSocket upgrades (accepted by xray, sing-box and Hiddify)
-- OWF (Outline Wire Format, Phase 1a): `[[endpoint]] kind = "owf"` for TCP over H2/H3 `stream-one` with cookie-based auth (`owf_secret`, `cookie_name`), always-on `0..=256` B padding and `EarlyShaper` (`owf_h1` and UDP follow in Phases 1b and 2)
+- OWF (Outline Wire Format): `[[endpoint]] kind = "owf"` for TCP and multi-target UDP (RFC 9297 `H3 DATAGRAM` + stream `0x06 UDP` fallback) over H3 (`stream-one`), H2 (`stream-one`), and H1 (`packet-up`), with cookie-based auth (`owf_secret`, `cookie_name`), always-on `0..=256` B padding and `EarlyShaper` on H2/H1 server-to-client responses
 - Cross-transport session resumption, including over XHTTP: a parked VLESS upstream re-attaches after an XHTTP reconnect, also when the client switches carrier (h3→h2 fallback)
 - Multiple users with independent Shadowsocks passwords and/or VLESS UUIDs
 - Per-user cipher selection
@@ -57,7 +57,7 @@ This document describes the server binary: transports, the configuration file, t
 | VLESS over WebSocket | Supported | TCP, UDP, mux.cool with XUDP per-packet addressing, up to 8 concurrent sub-connections per session; over HTTP/1.1, HTTP/2 and HTTP/3 |
 | VLESS over XHTTP packet-up | Supported | Long-lived GET plus sequenced POSTs on one HTTP/2 (or HTTP/3) connection; a reorder buffer accepts out-of-order POSTs; the downlink ring survives a GET dropped mid-flight (CDNs cut long requests at about 100 s); `X-Padding` and SSE-style headers (`text/event-stream`, `Cache-Control: no-store`, `X-Accel-Buffering: no`) |
 | VLESS over XHTTP stream-one | Supported | One bidirectional request: request body is the uplink, response body is the downlink. Default on H2/H3 (or selected by `?mode=stream-one`) on the same base path. Requires h2 or h3 (h1 returns 505); on h3 the bidi stream is split with `RequestStream::split` and each half runs in its own task |
-| OWF (Phase 1a, TCP) | Supported | `[[endpoint]] kind = "owf"` over H2/H3 `stream-one`: cookie auth (`cookie_name`, default `"sid"`, per-user `owf_secret`), always-on `0..=256` B padding and `EarlyShaper`; H1 and UDP arrive in Phases 1b and 2 |
+| OWF | Supported | `[[endpoint]] kind = "owf"` over H3/H2 `stream-one` and H1 `packet-up`: TCP and multi-target UDP (`H3 DATAGRAM` + `0x06 UDP` stream fallback), cookie auth (`cookie_name`, default `"sid"`, per-user `owf_secret`), always-on `0..=256` B padding and `EarlyShaper` |
 | XHTTP cross-transport session resumption | Supported | The server issues `X-Outline-Session` on first contact, parks the VLESS upstream when the carrier drops and re-attaches it on the next request carrying `X-Outline-Resume`, also across a carrier switch (client failed h3, re-dialled h2 with the same token) |
 | HTTP fallback (camouflage) | Supported | Reverse-proxies unmatched HTTP/1.1 and HTTP/2 requests (and HTTP/3 with `apply_to_h3`) to a backend (haproxy, nginx, caddy) instead of returning Caddy's empty 200 OK. Optional HAProxy PROXY protocol v1/v2 header passes the client IP to the backend |
 | SNI fallback (L4 camouflage) | Supported | Peeks the ClientHello on the TLS listener and splices connections with a foreign SNI (raw TCP, including the captured ClientHello) to a backend that holds its own certificate. nginx-style wildcards in `match_sni`; without PROXY protocol v1/v2 the backend sees `127.0.0.1` as the peer |
@@ -177,9 +177,9 @@ Each entry is `{ path, kind, padded, cookie_name }`:
 | `xhttp_ss_tcp` | XHTTP | Split Shadowsocks: TCP leg only |
 | `xhttp_ss_udp` | XHTTP | Split Shadowsocks: UDP leg only |
 | `xhttp_vless` | XHTTP | VLESS: TCP, UDP and mux.cool, multiplexed on one base path |
-| `owf` | OWF (H2/H3 `stream-one`) | Phase 1a TCP with cookie auth (`owf_secret`), always-on `0..=256` B padding and `EarlyShaper` (H1 and UDP in Phases 1b and 2) |
+| `owf` | OWF (H3/H2 `stream-one`, H1 `packet-up`) | TCP and multi-target UDP (`H3 DATAGRAM` / `0x06 UDP`) with cookie auth (`owf_secret`), always-on `0..=256` B padding and `EarlyShaper` |
 
-  `ws_*` endpoints are served on the main TCP listener (HTTP/1.1, HTTP/2) and, when configured, on HTTP/3 (`[server.h3].listen`). `xhttp_*` endpoints are served over HTTP/1.1, HTTP/2 and HTTP/3. `owf` endpoints are served over HTTP/2 and HTTP/3 (`stream-one`) in Phase 1a. The HTTP version depends on the listener the client dials, not on the endpoint.
+  `ws_*` endpoints are served on the main TCP listener (HTTP/1.1, HTTP/2) and, when configured, on HTTP/3 (`[server.h3].listen`). `xhttp_*` and `owf` endpoints are served over HTTP/1.1 (`packet-up` on `<base>/{id}` + `<base>/{id}/{seq}`), HTTP/2 and HTTP/3 (`stream-one`). The HTTP version depends on the listener the client dials, not on the endpoint.
 - `padded`: optional, default `false` (alias `padding`). Wraps every chunk on this endpoint in a padding frame; see [Carrier padding](#carrier-padding). (For `kind = "owf"`, `0..=256` B padding and `EarlyShaper` are always active.)
 - `cookie_name`: optional for `kind = "owf"`, default `"sid"` (must be a valid RFC 6265 token and not collide with the reserved root auth cookie). Ignored/disallowed on non-OWF endpoints.
 

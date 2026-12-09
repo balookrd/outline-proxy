@@ -23,7 +23,7 @@
 - Shadowsocks AEAD (включая SS-2022) поверх WebSocket, TCP и UDP
 - VLESS поверх WebSocket: TCP, UDP и mux.cool с XUDP per-packet addressing (принимают xray, Happ и Hiddify)
 - VLESS поверх XHTTP, режимы `packet-up` (long-lived GET плюс POST'ы с порядковым номером) и `stream-one` (один full-duplex POST; по умолчанию на H2/H3, если не задан `?mode=packet-up`); режим выбирается на сессию через `?mode=` в URL запроса; заголовки `X-Padding` и в стиле SSE. Для CDN, блокирующих WebSocket-апгрейд (принимают xray, sing-box и Hiddify)
-- OWF (Outline Wire Format, Фаза 1a): `[[endpoint]] kind = "owf"` для TCP поверх `stream-one` на H2/H3 с cookie-аутентификацией (`owf_secret`, `cookie_name`), всегда активным паддингом `0..=256` Б и `EarlyShaper` (`owf_h1` и UDP появятся в Фазах 1b и 2)
+- OWF (Outline Wire Format): `[[endpoint]] kind = "owf"` для TCP и multi-target UDP (RFC 9297 `H3 DATAGRAM` + fallback в потоковый кадр `0x06 UDP`) поверх H3 (`stream-one`), H2 (`stream-one`) и H1 (`packet-up`) с cookie-аутентификацией (`owf_secret`, `cookie_name`), всегда активным паддингом `0..=256` Б и `EarlyShaper` на ответах H2/H1
 - Cross-transport session resumption, в том числе поверх XHTTP: припаркованный VLESS-upstream переподключается после XHTTP-реконнекта, и при смене носителя клиентом (откат h3→h2)
 - Несколько пользователей с независимыми паролями Shadowsocks и/или VLESS UUID
 - Шифр на пользователя
@@ -57,7 +57,7 @@
 | VLESS поверх WebSocket | Поддерживается | TCP, UDP, mux.cool с XUDP per-packet addressing, до 8 одновременных под-соединений на сессию; поверх HTTP/1.1, HTTP/2 и HTTP/3 |
 | VLESS поверх XHTTP packet-up | Поддерживается | Long-lived GET плюс POST'ы с порядковым номером на одном HTTP/2 (или HTTP/3) соединении; reorder-буфер принимает POST'ы не по порядку; downlink-кольцо переживает обрыв GET'а в полёте (CDN рвут длинные запросы примерно через 100 с); `X-Padding` и заголовки в стиле SSE (`text/event-stream`, `Cache-Control: no-store`, `X-Accel-Buffering: no`) |
 | VLESS поверх XHTTP stream-one | Поддерживается | Один двунаправленный запрос: тело запроса — uplink, тело ответа — downlink. По умолчанию на H2/H3 (или через `?mode=stream-one`) на том же base path. Требует h2 или h3 (h1 → 505); на h3 bidi-стрим делится через `RequestStream::split`, каждая половина работает в своём task |
-| OWF (Фаза 1a, TCP) | Поддерживается | `[[endpoint]] kind = "owf"` поверх `stream-one` на H2/H3: cookie-аутентификация (`cookie_name`, по умолчанию `"sid"`, `owf_secret` на пользователя), всегда активный паддинг `0..=256` Б и `EarlyShaper`; H1 и UDP появятся в Фазах 1b и 2 |
+| OWF | Поддерживается | `[[endpoint]] kind = "owf"` поверх `stream-one` на H3/H2 и `packet-up` на H1: TCP и multi-target UDP (`H3 DATAGRAM` + потоковый fallback `0x06 UDP`), cookie-аутентификация (`cookie_name`, по умолчанию `"sid"`, `owf_secret` на пользователя), всегда активный паддинг `0..=256` Б и `EarlyShaper` |
 | Resumption через XHTTP | Поддерживается | Сервер выдаёт `X-Outline-Session` на первом запросе, паркует VLESS-upstream при разрыве носителя и переподключает его на следующем запросе с `X-Outline-Resume`, в том числе при смене носителя (клиент не смог h3 и переподключился по h2 с тем же токеном) |
 | HTTP fallback (маскировка) | Поддерживается | Reverse-proxy не совпавших с маршрутами HTTP/1.1 и HTTP/2 запросов (а с `apply_to_h3` — и HTTP/3) на бэкенд (haproxy, nginx, caddy) вместо пустого `200 OK` Caddy. Опциональный заголовок HAProxy PROXY protocol v1/v2 передаёт бэкенду IP клиента |
 | SNI fallback (L4-маскировка) | Поддерживается | Подсматривает ClientHello на TLS-слушателе и сплайсит соединения с чужим SNI (сырой TCP вместе с захваченным ClientHello) на бэкенд с собственным сертификатом. nginx-style wildcards в `match_sni`; без PROXY protocol v1/v2 бэкенд видит peer `127.0.0.1` |
@@ -177,9 +177,9 @@ padded = true
 | `xhttp_ss_tcp` | XHTTP | Split Shadowsocks: только TCP-нога |
 | `xhttp_ss_udp` | XHTTP | Split Shadowsocks: только UDP-нога |
 | `xhttp_vless` | XHTTP | VLESS: TCP, UDP и mux.cool, мультиплексированные на одном base-пути |
-| `owf` | OWF (H2/H3 `stream-one`) | Фаза 1a TCP с cookie-аутентификацией (`owf_secret`), всегда активным паддингом `0..=256` Б и `EarlyShaper` (H1 и UDP — в Фазах 1b и 2) |
+| `owf` | OWF (H3/H2 `stream-one`, H1 `packet-up`) | TCP и multi-target UDP (`H3 DATAGRAM` / `0x06 UDP`) с cookie-аутентификацией (`owf_secret`), всегда активным паддингом `0..=256` Б и `EarlyShaper` |
 
-  Эндпоинты `ws_*` обслуживаются на основном TCP-слушателе (HTTP/1.1, HTTP/2) и, если он настроен, на HTTP/3 (`[server.h3].listen`). Эндпоинты `xhttp_*` обслуживаются по HTTP/1.1, HTTP/2 и HTTP/3. Эндпоинты `owf` в Фазе 1a обслуживаются по HTTP/2 и HTTP/3 (`stream-one`). Версия HTTP определяется слушателем, к которому подключается клиент, а не эндпоинтом.
+  Эндпоинты `ws_*` обслуживаются на основном TCP-слушателе (HTTP/1.1, HTTP/2) и, если он настроен, на HTTP/3 (`[server.h3].listen`). Эндпоинты `xhttp_*` и `owf` обслуживаются по HTTP/1.1 (`packet-up` на `<base>/{id}` + `<base>/{id}/{seq}`), HTTP/2 и HTTP/3 (`stream-one`). Версия HTTP определяется слушателем, к которому подключается клиент, а не эндпоинтом.
 - `padded` — опционально, по умолчанию `false` (алиас `padding`). Оборачивает каждый chunk на этом эндпоинте в padding-кадр; см. [Carrier-padding](#carrier-padding). (Для `kind = "owf"` паддинг `0..=256` Б и `EarlyShaper` включены всегда.)
 - `cookie_name` — опционально для `kind = "owf"`, по умолчанию `"sid"` (должен быть валидным RFC 6265 токеном и не совпадать с зарезервированной root auth cookie). На прочих эндпоинтах не используется.
 
