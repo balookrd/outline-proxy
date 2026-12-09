@@ -21,6 +21,7 @@ use super::auth::{
     verify_request_cookie,
 };
 use super::relay_tcp::{OwfDownlinkSink, OwfUplinkSource, run_owf_session};
+use crate::metrics::Protocol;
 use crate::server::state::AppState;
 
 pub(in crate::server) async fn owf_h2_handler(
@@ -67,7 +68,7 @@ pub(in crate::server) async fn owf_h2_handler(
     let sink = OwfDownlinkSink::H2(tx);
     let services = Arc::clone(&state.services);
     tokio::spawn(async move {
-        run_owf_session(uplink, sink, services, user, peer_addr, true).await;
+        run_owf_session(uplink, sink, services, user, peer_addr, Protocol::XhttpH2).await;
     });
 
     response

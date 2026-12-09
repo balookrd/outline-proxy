@@ -20,6 +20,7 @@ use tokio::{
 use tracing::debug;
 
 use super::super::carrier_padding::owf_padding_range;
+use super::h1_packet_up::OwfH1Session;
 use super::{
     FIRST_RESPONSE_HOLD_WITH_DATA, OPEN_READ_TIMEOUT, OWF_CONNECT_BUDGET, OwfUser,
     SERVER_FIRST_HOLD,
@@ -35,6 +36,7 @@ use crate::server::{
 const TCP_READ_BUF_SIZE: usize = 16_384;
 
 pub(in crate::server) enum OwfUplinkSource {
+    H1(Arc<OwfH1Session>),
     H2(BodyDataStream),
     H3(H3RequestStream<H3RecvStream>),
 }
@@ -42,6 +44,7 @@ pub(in crate::server) enum OwfUplinkSource {
 impl OwfUplinkSource {
     async fn next_chunk(&mut self) -> Option<Result<Bytes, ()>> {
         match self {
+            Self::H1(session) => session.next_uplink_chunk().await,
             Self::H2(stream) => match stream.next().await {
                 Some(Ok(bytes)) => Some(Ok(bytes)),
                 Some(Err(_)) => Some(Err(())),
@@ -60,6 +63,10 @@ impl OwfUplinkSource {
 }
 
 pub(in crate::server) enum OwfDownlinkSink {
+    H1 {
+        tx: mpsc::Sender<Bytes>,
+        session: Arc<OwfH1Session>,
+    },
     H2(mpsc::Sender<Bytes>),
     H3 {
         send_half: Box<H3RequestStream<H3SendStream>>,
@@ -80,6 +87,10 @@ impl OwfDownlinkSink {
             return Ok(());
         }
         match self {
+            Self::H1 { tx, session } => {
+                session.touch_progress();
+                tx.send(data).await.map_err(|_| ())
+            },
             Self::H2(tx) => tx.send(data).await.map_err(|_| ()),
             Self::H3 { send_half, poisoned } => {
                 if send_half.send_data(data).await.is_err() {
@@ -100,6 +111,7 @@ impl OwfDownlinkSink {
 
     async fn finish(self) {
         match self {
+            Self::H1 { tx, .. } => drop(tx),
             Self::H2(tx) => drop(tx),
             Self::H3 { mut send_half, poisoned } => {
                 if poisoned {
@@ -240,9 +252,8 @@ pub(in crate::server) async fn run_owf_session(
     services: Arc<Services>,
     user: OwfUser,
     peer_addr: SocketAddr,
-    is_h2: bool,
+    protocol: Protocol,
 ) {
-    let protocol = if is_h2 { Protocol::XhttpH2 } else { Protocol::XhttpH3 };
     let tcp_ctx = &services.tcp_server;
     tcp_ctx.metrics.record_tcp_authenticated_session(
         Arc::clone(&user.id),
@@ -445,7 +456,7 @@ pub(in crate::server) async fn run_owf_session(
         resume_hit: None,
         dgram_ok: false,
     });
-    let mut shaper = is_h2.then(|| {
+    let mut shaper = matches!(protocol, Protocol::XhttpH2 | Protocol::XhttpH1).then(|| {
         EarlyShaper::new(ShapeDirection::ServerToClient, false, &mut draw_in(&mut rand::rng()))
     });
 

@@ -143,6 +143,7 @@ pub(super) fn spawn_maintenance(
     // in the registry for the whole process lifetime.
     {
         let registry = Arc::clone(&built.services.xhttp_registry);
+        let owf_h1_registry = Arc::clone(&built.services.owf_h1_registry);
         let mut sd = shutdown.clone();
         spawn_supervised(
             "xhttp_registry_eviction",
@@ -157,7 +158,10 @@ pub(super) fn spawn_maintenance(
                     tokio::select! {
                         biased;
                         _ = sd.cancelled() => break,
-                        _ = interval.tick() => registry.evict_idle(),
+                        _ = interval.tick() => {
+                            registry.evict_idle();
+                            owf_h1_registry.evict_idle();
+                        }
                     }
                 }
             },

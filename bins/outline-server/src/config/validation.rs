@@ -87,6 +87,12 @@ impl Config {
                 bail!("endpoint path {:?} must start with '/'", ep.path);
             }
             if ep.kind.is_owf() {
+                if ep.path == "/" || ep.path.ends_with('/') {
+                    bail!(
+                        "endpoint kind = \"owf\" path {:?} must not be '/' or end with '/'",
+                        ep.path
+                    );
+                }
                 if !ep.padded {
                     bail!(
                         "endpoint kind = \"owf\" is always padded; padded = false is not supported"

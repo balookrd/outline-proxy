@@ -20,8 +20,8 @@ use super::replay::ReplayStore;
 use super::resumption::OrphanRegistry;
 use super::salt_replay::SaltReplayStore;
 use super::transport::{
-    HttpFallbackContext, OwfRoute, UdpServerCtx, VlessWsServerCtx, WsTcpServerCtx, XhttpRegistry,
-    XhttpRegistryLimits,
+    HttpFallbackContext, OwfH1Registry, OwfRoute, UdpServerCtx, VlessWsServerCtx, WsTcpServerCtx,
+    XhttpRegistry, XhttpRegistryLimits,
 };
 
 use super::dns_cache::DnsCache;
@@ -90,6 +90,8 @@ pub(super) struct Services {
     /// (h1/h2) and h3 entry points so a session opened over one
     /// transport version is not split-brain with the other.
     pub(super) xhttp_registry: Arc<XhttpRegistry>,
+    /// Per-process OWF HTTP/1.1 `packet-up` session registry.
+    pub(super) owf_h1_registry: Arc<OwfH1Registry>,
     /// Snapshot of live routing state, populated once at server startup so
     /// the mesh home handler can look up user `fwmark` / `VlessUser` for
     /// `x-outline-home-affinity` brand-new sessions.
@@ -177,6 +179,7 @@ impl Services {
             vless_server,
             orphan_registry,
             xhttp_registry: XhttpRegistry::with_limits(xhttp_limits),
+            owf_h1_registry: OwfH1Registry::with_limits(xhttp_limits),
             routes: std::sync::OnceLock::new(),
         }
     }
