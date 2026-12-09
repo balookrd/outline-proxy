@@ -255,6 +255,30 @@ impl OwfTcpWriter {
         self.pending_open.is_some()
     }
 
+    /// Updates the `TargetAddr` inside a pending fresh `OPEN` frame prior to the first write.
+    pub(super) fn set_open_target(&mut self, new_target: TargetAddr) {
+        if let Some(OwfFrame::Open(OwfOpenMode::Fresh { target, .. })) = self.pending_open.as_mut()
+        {
+            *target = new_target;
+        }
+    }
+
+    /// Tears down the uplink stream cleanly when closed before `OPEN` was ever sent.
+    pub(super) async fn abort_without_open(&mut self) {
+        self.pending_open = None;
+        self.finished = true;
+        match self.sink.take() {
+            #[cfg(feature = "h3")]
+            Some(WriterSink::H3 { h3_guard }) => {
+                if let Some(mut send_half) = h3_guard.send_half.lock().await.take() {
+                    let _ =
+                        crate::h3::vendored::finish_send_side_without_grease(&mut send_half).await;
+                }
+            },
+            _ => {},
+        }
+    }
+
     /// OWF supports half-close via `OwfFrame::Fin`.
     pub fn supports_half_close(&self) -> bool {
         true
@@ -805,7 +829,39 @@ impl OwfTcpReader {
         self.wait_for_open_ok().await
     }
 
-    /// Reads the next `0x06 UDP` frame from the OWF response stream (`Ok(None)` on clean `FIN`/EOF).
+    async fn drain_post_fin(&mut self, stream_label: &str) -> Result<()> {
+        loop {
+            match self.decoder.decode(&mut self.read_buf) {
+                Ok(Some(OwfFrame::Pad(_))) => continue,
+                Ok(Some(OwfFrame::Reset(code))) => {
+                    self.abort_stream_with_reset(OwfResetCode::ProtocolError).await;
+                    bail!("OWF {stream_label} stream reset by peer after FIN: {code:?}");
+                },
+                Ok(Some(_)) => {
+                    self.abort_stream_with_reset(OwfResetCode::ProtocolError).await;
+                    bail!("OWF protocol violation: unexpected frame after FIN");
+                },
+                Ok(None) => match self.recv_raw_chunk().await? {
+                    Some(chunk) => {
+                        self.read_buf.extend_from_slice(&chunk);
+                    },
+                    None => {
+                        if !self.read_buf.is_empty() {
+                            bail!("OWF {stream_label} stream ended with truncated bytes after FIN");
+                        }
+                        self.eof = true;
+                        return Ok(());
+                    },
+                },
+                Err(err) => {
+                    self.abort_stream_with_reset(OwfResetCode::ProtocolError).await;
+                    return Err(anyhow!(err)).context("OWF decode failed after FIN");
+                },
+            }
+        }
+    }
+
+    /// Reads the next `0x06 UDP` frame from the OWF response stream (`Ok(None)` on clean `FIN`).
     pub(super) async fn read_next_udp_frame(
         &mut self,
     ) -> Result<Option<(Option<TargetAddr>, Bytes)>> {
@@ -817,7 +873,7 @@ impl OwfTcpReader {
                 Ok(Some(OwfFrame::Pad(_))) => continue,
                 Ok(Some(OwfFrame::Udp { target, payload })) => return Ok(Some((target, payload))),
                 Ok(Some(OwfFrame::Fin)) => {
-                    self.eof = true;
+                    self.drain_post_fin("UDP").await?;
                     return Ok(None);
                 },
                 Ok(Some(OwfFrame::Reset(code))) => {
@@ -830,8 +886,7 @@ impl OwfTcpReader {
                 Ok(None) => match self.recv_raw_chunk().await? {
                     Some(chunk) => self.read_buf.extend_from_slice(&chunk),
                     None => {
-                        self.eof = true;
-                        return Ok(None);
+                        bail!("OWF UDP response stream ended before FIN");
                     },
                 },
                 Err(err) => {
@@ -864,34 +919,9 @@ impl OwfTcpReader {
             match self.decoder.decode(&mut self.read_buf) {
                 Ok(Some(OwfFrame::Pad(_))) => continue,
                 Ok(Some(OwfFrame::Data(data))) => return Ok(Some(data)),
-                Ok(Some(OwfFrame::Fin)) => loop {
-                    match self.decoder.decode(&mut self.read_buf) {
-                        Ok(Some(OwfFrame::Pad(_))) => continue,
-                        Ok(Some(OwfFrame::Reset(code))) => {
-                            self.abort_stream_with_reset(OwfResetCode::ProtocolError).await;
-                            bail!("OWF stream reset by peer after FIN: {code:?}");
-                        },
-                        Ok(Some(_)) => {
-                            self.abort_stream_with_reset(OwfResetCode::ProtocolError).await;
-                            bail!("OWF protocol violation: unexpected frame after FIN");
-                        },
-                        Ok(None) => match self.recv_raw_chunk().await? {
-                            Some(chunk) => {
-                                self.read_buf.extend_from_slice(&chunk);
-                            },
-                            None => {
-                                if !self.read_buf.is_empty() {
-                                    bail!("OWF stream ended with truncated bytes after FIN");
-                                }
-                                self.eof = true;
-                                return Ok(None);
-                            },
-                        },
-                        Err(err) => {
-                            self.abort_stream_with_reset(OwfResetCode::ProtocolError).await;
-                            return Err(anyhow!(err)).context("OWF decode failed after FIN");
-                        },
-                    }
+                Ok(Some(OwfFrame::Fin)) => {
+                    self.drain_post_fin("TCP").await?;
+                    return Ok(None);
                 },
                 Ok(Some(OwfFrame::Reset(code))) => {
                     bail!("OWF stream reset by peer: {code:?}");
