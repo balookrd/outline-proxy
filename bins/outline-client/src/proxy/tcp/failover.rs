@@ -280,9 +280,11 @@ pub(super) async fn connect_tcp_specific_wire_fresh(
         if spec.transport == UplinkTransport::Owf {
             let (writer, reader) =
                 uplinks.connect_owf_tcp_on_wire(candidate, wire_index, target).await?;
+            let binding = tcp_binding(uplinks, spec.name);
+            let lifetime = UpstreamTransportGuard::new_with_uplink("socks_tcp_fb", "tcp", binding);
             return Ok(ConnectedTcpUplink {
-                writer: TcpWriter::Owf(writer),
-                reader: TcpReader::Owf(reader),
+                writer: TcpWriter::Owf(writer.with_lifetime(Arc::clone(&lifetime))),
+                reader: TcpReader::Owf(reader.with_lifetime(lifetime)),
                 source: TcpUplinkSource::FreshDial,
                 wire_index,
                 session_id: None,
@@ -335,11 +337,14 @@ async fn connect_tcp_uplink_on_wire(
 ) -> Result<ConnectedTcpUplink> {
     let keepalive_interval = uplinks.load_balancing().tcp_ws_keepalive_interval;
     let wire = spec.wire;
+    let source = if wire == 0 { "socks_tcp" } else { "socks_tcp_fb" };
     if spec.transport == UplinkTransport::Owf {
         let (writer, reader) = uplinks.connect_owf_tcp_on_wire(candidate, wire, target).await?;
+        let binding = tcp_binding(uplinks, spec.name);
+        let lifetime = UpstreamTransportGuard::new_with_uplink(source, "tcp", binding);
         return Ok(ConnectedTcpUplink {
-            writer: TcpWriter::Owf(writer),
-            reader: TcpReader::Owf(reader),
+            writer: TcpWriter::Owf(writer.with_lifetime(Arc::clone(&lifetime))),
+            reader: TcpReader::Owf(reader.with_lifetime(lifetime)),
             source: TcpUplinkSource::FreshDial,
             wire_index: wire,
             session_id: None,
@@ -347,7 +352,6 @@ async fn connect_tcp_uplink_on_wire(
     }
     // The dial source labels stay split primary/fallback exactly as they were
     // before the pool was widened, so the metric series do not move.
-    let source = if wire == 0 { "socks_tcp" } else { "socks_tcp_fb" };
 
     // Variant A: try a standby pool connection first.  If it turns out to be
     // stale (fails before any server bytes arrive), discard it silently and
@@ -416,9 +420,11 @@ pub(super) async fn connect_tcp_uplink_fresh(
     let spec = WireSpec::from_uplink(&candidate.uplink);
     if spec.transport == UplinkTransport::Owf {
         let (writer, reader) = uplinks.connect_owf_tcp_on_wire(candidate, 0, target).await?;
+        let binding = tcp_binding(uplinks, spec.name);
+        let lifetime = UpstreamTransportGuard::new_with_uplink("socks_tcp", "tcp", binding);
         return Ok(ConnectedTcpUplink {
-            writer: TcpWriter::Owf(writer),
-            reader: TcpReader::Owf(reader),
+            writer: TcpWriter::Owf(writer.with_lifetime(Arc::clone(&lifetime))),
+            reader: TcpReader::Owf(reader.with_lifetime(lifetime)),
             source: TcpUplinkSource::FreshDial,
             wire_index: 0,
             session_id: None,

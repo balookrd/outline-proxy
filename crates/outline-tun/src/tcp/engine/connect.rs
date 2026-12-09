@@ -343,9 +343,11 @@ async fn connect_tcp_uplink_inner(
             if spec.transport == UplinkTransport::Owf {
                 let (writer, reader) =
                     uplinks.connect_owf_tcp_on_wire(candidate, wire, target).await?;
+                let binding = tun_tcp_binding(uplinks, &candidate.uplink.name);
+                let lifetime = UpstreamTransportGuard::new_with_uplink("tun_tcp", "tcp", binding);
                 return Ok(WireAttempt::Built((
-                    TcpWriter::Owf(writer),
-                    TcpReader::Owf(reader),
+                    TcpWriter::Owf(writer.with_lifetime(Arc::clone(&lifetime))),
+                    TcpReader::Owf(reader.with_lifetime(lifetime)),
                     None,
                 )));
             }
