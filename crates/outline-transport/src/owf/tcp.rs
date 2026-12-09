@@ -129,6 +129,7 @@ pub struct OwfTcpWriter {
     shaper: Option<EarlyShaper>,
     is_h2: bool,
     finished: bool,
+    _lifetime: Option<Arc<crate::UpstreamTransportGuard>>,
 }
 
 impl OwfTcpWriter {
@@ -153,6 +154,7 @@ impl OwfTcpWriter {
             shaper: Some(shaper),
             is_h2: true,
             finished: false,
+            _lifetime: None,
         }
     }
 
@@ -175,7 +177,15 @@ impl OwfTcpWriter {
             shaper: None,
             is_h2: false,
             finished: false,
+            _lifetime: None,
         }
+    }
+
+    /// Attach an [`UpstreamTransportGuard`] so transport-lifetime metrics stay
+    /// active until this writer is dropped.
+    pub fn with_lifetime(mut self, lifetime: Arc<crate::UpstreamTransportGuard>) -> Self {
+        self._lifetime = Some(lifetime);
+        self
     }
 
     /// Returns `true` if `OPEN` has not yet been flushed to the stream.
@@ -360,12 +370,20 @@ pub struct OwfTcpReader {
     pending_data: VecDeque<Bytes>,
     open_ok_received: bool,
     eof: bool,
+    _lifetime: Option<Arc<crate::UpstreamTransportGuard>>,
 }
 
 impl OwfTcpReader {
     /// Returns `true` if the stream observed a clean `FIN`/EOF.
     pub fn closed_cleanly(&self) -> bool {
         self.eof
+    }
+
+    /// Attach an [`UpstreamTransportGuard`] so transport-lifetime metrics stay
+    /// active until this reader is dropped.
+    pub fn with_lifetime(mut self, lifetime: Arc<crate::UpstreamTransportGuard>) -> Self {
+        self._lifetime = Some(lifetime);
+        self
     }
 
     fn new_h2(
@@ -388,6 +406,7 @@ impl OwfTcpReader {
             pending_data: VecDeque::new(),
             open_ok_received: false,
             eof: false,
+            _lifetime: None,
         }
     }
 
@@ -407,6 +426,7 @@ impl OwfTcpReader {
             pending_data: VecDeque::new(),
             open_ok_received: false,
             eof: false,
+            _lifetime: None,
         }
     }
 

@@ -497,3 +497,52 @@ async fn snapshot_clears_carrier_loss_once_staleness_expires() {
         "stale UDP carrier loss packets must not be published",
     );
 }
+
+#[tokio::test]
+async fn snapshot_reports_stream_one_for_xhttp_h2_h3_and_none_udp_for_owf() {
+    let mut primary = uplink();
+    primary.transport = UplinkTransport::Vless;
+    primary.tcp_ws_url = None;
+    primary.udp_ws_url = None;
+    primary.vless_xhttp_url = Some(Url::parse("https://cdn.example.com/SECRET/xhttp").unwrap());
+    primary.vless_mode = TransportMode::XhttpH3;
+    primary.vless_id = Some([0x11; 16]);
+
+    let mut owf_fb = ss_fallback();
+    owf_fb.transport = UplinkTransport::Owf;
+    owf_fb.tcp_ws_url = None;
+    owf_fb.udp_ws_url = None;
+    owf_fb.owf_url = Some(Url::parse("http://127.0.0.1:8080/owf").unwrap());
+    owf_fb.owf_mode = TransportMode::XhttpH2;
+    owf_fb.owf_secret = Some(outline_wire::owf::OwfSecret::from_bytes([0x5a; 32]));
+    owf_fb.owf_cookie_name = "sid".to_string();
+    primary.fallbacks = vec![owf_fb];
+
+    let manager =
+        UplinkManager::new_for_test("main", vec![primary], probe_disabled(), lb(false)).unwrap();
+    let snap = manager.snapshot().await;
+    let up = &snap.uplinks[0];
+
+    assert_eq!(
+        up.tcp_xhttp_submode.as_deref(),
+        Some("stream-one"),
+        "bare XhttpH3 URL without ?mode= must report stream-one"
+    );
+    assert_eq!(
+        up.udp_xhttp_submode.as_deref(),
+        Some("stream-one"),
+        "bare XhttpH3 UDP URL without ?mode= must report stream-one"
+    );
+    assert_eq!(up.configured_wire_chain.len(), 2);
+    let owf_wire = &up.configured_wire_chain[1];
+    assert_eq!(owf_wire.transport, "owf");
+    assert_eq!(owf_wire.tcp_mode.as_deref(), Some("xhttp_h2"));
+    assert_eq!(
+        owf_wire.tcp_xhttp_submode.as_deref(),
+        Some("stream-one"),
+        "OWF on XhttpH2 must report stream-one"
+    );
+    assert_eq!(owf_wire.udp_mode, None, "OWF Phase 1a has no UDP plane");
+    assert_eq!(owf_wire.udp_mode_effective, None, "OWF Phase 1a has no effective UDP mode");
+    assert_eq!(owf_wire.udp_xhttp_submode, None);
+}

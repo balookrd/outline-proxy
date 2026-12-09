@@ -146,41 +146,51 @@ fn wire_tcp_mode(
     }
 }
 
-/// XHTTP submode view for a per-wire dial URL. Returns
-/// `(configured_submode, block_remaining_ms)`. Returns `(None, None)`
-/// for non-VLESS / non-XHTTP wires — same semantics as
-/// [`xhttp_submode_view`] but without the `transport` arg shadow check
-/// because the caller already knows whether VLESS is the wire's
-/// transport.
+fn wire_udp_mode(
+    transport: crate::config::UplinkTransport,
+    ws_mode: crate::config::TransportMode,
+    vless_mode: crate::config::TransportMode,
+) -> Option<String> {
+    use crate::config::UplinkTransport;
+    match transport {
+        UplinkTransport::Vless => Some(vless_mode.to_string()),
+        UplinkTransport::Ss => Some(ws_mode.to_string()),
+        UplinkTransport::Owf => None,
+    }
+}
+
+/// XHTTP submode view for a per-wire dial URL and configured [`TransportMode`].
+/// Returns `(configured_submode, block_remaining_ms)`, or `(None, None)` when
+/// the direction has no URL, is not an XHTTP carrier, or uses `Ss` without an
+/// XHTTP mode. `Owf` always resolves via `submode_from_url_for_mode` (returning
+/// `"stream-one"` on `XhttpH2 | XhttpH3`).
 async fn wire_xhttp_submode(
     transport: crate::config::UplinkTransport,
     dial_url: Option<&url::Url>,
+    mode: crate::config::TransportMode,
 ) -> (Option<String>, Option<u128>) {
     use crate::config::UplinkTransport;
     let Some(url) = dial_url else { return (None, None) };
-    if !matches!(transport, UplinkTransport::Vless) {
+    if !matches!(transport, UplinkTransport::Vless | UplinkTransport::Owf) || !mode.is_xhttp() {
         return (None, None);
     }
-    let configured = outline_transport::submode_from_url(url).to_string();
-    let remaining = outline_transport::xhttp_stream_one_block_remaining(url)
-        .await
-        .map(|d| d.as_millis());
+    let configured = outline_transport::submode_from_url_for_mode(url, mode).to_string();
+    let remaining = if transport == UplinkTransport::Vless {
+        outline_transport::xhttp_stream_one_block_remaining(url)
+            .await
+            .map(|d| d.as_millis())
+    } else {
+        None
+    };
     (Some(configured), remaining)
 }
 
 async fn xhttp_submode_view(
     dial_url: Option<&url::Url>,
     transport: UplinkTransport,
+    mode: crate::config::TransportMode,
 ) -> (Option<String>, Option<u128>) {
-    let Some(url) = dial_url else { return (None, None) };
-    if !matches!(transport, UplinkTransport::Vless) {
-        return (None, None);
-    }
-    let configured = outline_transport::submode_from_url(url).to_string();
-    let remaining = outline_transport::xhttp_stream_one_block_remaining(url)
-        .await
-        .map(|d| d.as_millis());
-    (Some(configured), remaining)
+    wire_xhttp_submode(transport, dial_url, mode).await
 }
 
 impl UplinkManager {
@@ -221,17 +231,22 @@ impl UplinkManager {
         let primary_tcp_configured =
             wire_tcp_mode(uplink.transport, uplink.tcp_dial_mode(), uplink.vless_mode);
         let primary_udp_configured =
-            wire_tcp_mode(uplink.transport, uplink.udp_dial_mode(), uplink.vless_mode);
+            wire_udp_mode(uplink.transport, uplink.udp_dial_mode(), uplink.vless_mode);
         let primary_tcp_eff = self.effective_tcp_mode_for_wire(index, 0).await.to_string();
-        let primary_udp_eff = self.effective_udp_mode_for_wire(index, 0).await.to_string();
+        let primary_udp_eff = (uplink.transport != UplinkTransport::Owf)
+            .then_some(self.effective_udp_mode_for_wire(index, 0).await.to_string());
         let (primary_tcp_sm, primary_tcp_block) =
-            wire_xhttp_submode(uplink.transport, uplink.tcp_dial_url()).await;
-        let (primary_udp_sm, primary_udp_block) =
-            wire_xhttp_submode(uplink.transport, uplink.udp_dial_url()).await;
+            wire_xhttp_submode(uplink.transport, uplink.tcp_dial_url(), uplink.tcp_dial_mode())
+                .await;
+        let (primary_udp_sm, primary_udp_block) = if uplink.transport == UplinkTransport::Owf {
+            (None, None)
+        } else {
+            wire_xhttp_submode(uplink.transport, uplink.udp_dial_url(), uplink.udp_dial_mode())
+                .await
+        };
         let primary_tcp_eff_opt = Some(primary_tcp_eff.clone());
         let primary_tcp_dg = primary_tcp_configured.as_deref() != Some(&primary_tcp_eff);
-        let primary_udp_eff_opt = Some(primary_udp_eff.clone());
-        let primary_udp_dg = primary_udp_configured.as_deref() != Some(&primary_udp_eff);
+        let primary_udp_dg = primary_udp_configured != primary_udp_eff;
         chain.push(WireSnapshot {
             transport: uplink.transport.to_string(),
             tcp_downgrade_active: primary_tcp_dg,
@@ -239,7 +254,7 @@ impl UplinkManager {
             tcp_mode: primary_tcp_configured,
             udp_mode: primary_udp_configured,
             tcp_mode_effective: primary_tcp_eff_opt,
-            udp_mode_effective: primary_udp_eff_opt,
+            udp_mode_effective: primary_udp_eff,
             tcp_xhttp_submode: primary_tcp_sm,
             tcp_xhttp_submode_block_remaining_ms: primary_tcp_block,
             udp_xhttp_submode: primary_udp_sm,
@@ -248,15 +263,20 @@ impl UplinkManager {
         for (offset, fb) in uplink.fallbacks.iter().enumerate() {
             let wire_idx = (offset + 1) as u8;
             let configured_tcp = wire_tcp_mode(fb.transport, fb.tcp_dial_mode(), fb.vless_mode);
-            let configured_udp = wire_tcp_mode(fb.transport, fb.udp_dial_mode(), fb.vless_mode);
+            let configured_udp = wire_udp_mode(fb.transport, fb.udp_dial_mode(), fb.vless_mode);
             let eff_tcp = self.effective_tcp_mode_for_wire(index, wire_idx).await.to_string();
-            let eff_udp = self.effective_udp_mode_for_wire(index, wire_idx).await.to_string();
-            let (sm_tcp, block_tcp) = wire_xhttp_submode(fb.transport, fb.tcp_dial_url()).await;
-            let (sm_udp, block_udp) = wire_xhttp_submode(fb.transport, fb.udp_dial_url()).await;
+            let eff_udp = (fb.transport != UplinkTransport::Owf)
+                .then_some(self.effective_udp_mode_for_wire(index, wire_idx).await.to_string());
+            let (sm_tcp, block_tcp) =
+                wire_xhttp_submode(fb.transport, fb.tcp_dial_url(), fb.tcp_dial_mode()).await;
+            let (sm_udp, block_udp) = if fb.transport == UplinkTransport::Owf {
+                (None, None)
+            } else {
+                wire_xhttp_submode(fb.transport, fb.udp_dial_url(), fb.udp_dial_mode()).await
+            };
             let eff_tcp_opt = Some(eff_tcp.clone());
             let dg_tcp = configured_tcp.as_deref() != Some(&eff_tcp);
-            let eff_udp_opt = Some(eff_udp.clone());
-            let dg_udp = configured_udp.as_deref() != Some(&eff_udp);
+            let dg_udp = configured_udp != eff_udp;
             chain.push(WireSnapshot {
                 transport: fb.transport.to_string(),
                 tcp_downgrade_active: dg_tcp,
@@ -264,7 +284,7 @@ impl UplinkManager {
                 tcp_mode: configured_tcp,
                 udp_mode: configured_udp,
                 tcp_mode_effective: eff_tcp_opt,
-                udp_mode_effective: eff_udp_opt,
+                udp_mode_effective: eff_udp,
                 tcp_xhttp_submode: sm_tcp,
                 tcp_xhttp_submode_block_remaining_ms: block_tcp,
                 udp_xhttp_submode: sm_udp,
@@ -354,9 +374,16 @@ impl UplinkManager {
             // and signal when a stream-one URL is being silently served
             // by packet-up because of a recent failure.
             let (tcp_xhttp_submode, tcp_xhttp_submode_block_remaining_ms) =
-                xhttp_submode_view(uplink.tcp_dial_url(), uplink.transport).await;
-            let (udp_xhttp_submode, udp_xhttp_submode_block_remaining_ms) =
-                xhttp_submode_view(uplink.udp_dial_url(), uplink.transport).await;
+                xhttp_submode_view(uplink.tcp_dial_url(), uplink.transport, uplink.tcp_dial_mode())
+                    .await;
+            let (udp_xhttp_submode, udp_xhttp_submode_block_remaining_ms) = if uplink.transport
+                == UplinkTransport::Owf
+            {
+                (None, None)
+            } else {
+                xhttp_submode_view(uplink.udp_dial_url(), uplink.transport, uplink.udp_dial_mode())
+                    .await
+            };
             uplinks.push(UplinkSnapshot {
                 index,
                 name: uplink.name.clone(),

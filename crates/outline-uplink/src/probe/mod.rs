@@ -165,6 +165,7 @@ async fn run_tcp_probe(
     // cascade rewrites the outer carrier, so a failure of the far exit leg
     // (measured by the app stage below) must not reach it. A live warm pipe
     // counts as proof the same handshake still works this cycle.
+    let has_app_probe = probe.tls.is_some() || probe.http.is_some() || probe.tcp.is_some();
     let (carrier_ok, carrier_probe_ran) = if ws_warm_elided {
         (true, true)
     } else if probe.ws.enabled
@@ -202,6 +203,16 @@ async fn run_tcp_probe(
                     Err(_) => (false, true),
                 }
             },
+        }
+    } else if probe.ws.enabled && uplink.transport == UplinkTransport::Owf && !has_app_probe {
+        let owf_attempt =
+            run_owf_carrier_probe(cache, uplink, effective_tcp_mode, Arc::clone(&dial_limit));
+        match run_stage(group, &uplink.name, "tcp", "ws", probe.timeout, owf_attempt).await {
+            Ok(marker) => {
+                downgraded_from = downgraded_from.or(marker);
+                (true, true)
+            },
+            Err(_) => (false, true),
         }
     } else {
         // No dedicated carrier probe this cycle — fold the decision into the
@@ -447,4 +458,50 @@ async fn run_udp_probe(
         latency,
         downgraded_from,
     }
+}
+
+/// Carrier-only probe for `UplinkTransport::Owf` when `[probe.ws]` is enabled
+/// and no inner app probe (`http`/`tcp`/`tls`) is configured: dials `connect_owf_tcp`
+/// to verify TLS/QUIC + Cookie auth + `200 OK` + valid `accept_tag`, without
+/// sending `OPEN` to an exit target.
+async fn run_owf_carrier_probe(
+    cache: &DnsCache,
+    uplink: &UplinkConfig,
+    effective_tcp_mode: TransportMode,
+    dial_limit: Arc<Semaphore>,
+) -> Result<Option<TransportMode>> {
+    use anyhow::anyhow;
+    use outline_transport::owf::{OwfDialOptions, connect_owf_tcp, global_cookie_cache};
+    use outline_wire::owf::OwfAuthKey;
+
+    let _permit = dial_limit.acquire_owned().await.expect("probe dial semaphore closed");
+    let owf_url = uplink
+        .owf_url
+        .as_ref()
+        .ok_or_else(|| anyhow!("uplink {} missing owf_url", uplink.name))?;
+    let secret = uplink
+        .owf_secret
+        .as_ref()
+        .ok_or_else(|| anyhow!("uplink {} missing owf_secret", uplink.name))?;
+    let auth_key = OwfAuthKey::derive(secret);
+    let target = crate::config::TargetAddr::Domain("owf-probe.invalid".to_string(), 443);
+    let connected = crate::dial::dial_in_uplink_scope(
+        uplink,
+        Box::pin(connect_owf_tcp(OwfDialOptions {
+            cache,
+            url: owf_url,
+            mode: effective_tcp_mode,
+            network: uplink.dial_network(),
+            target,
+            auth_key: &auth_key,
+            cookie_name: &uplink.owf_cookie_name,
+            cookie_cache: Some(global_cookie_cache()),
+            resume_capable: false,
+            home_affinity: None,
+        })),
+    )
+    .await?;
+    let downgraded_from = connected.downgraded_from;
+    drop(connected);
+    Ok(downgraded_from)
 }

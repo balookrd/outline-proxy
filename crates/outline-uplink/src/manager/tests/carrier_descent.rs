@@ -1,5 +1,7 @@
 use outline_transport::TransportMode;
 
+use crate::config::UplinkTransport;
+
 use super::*;
 
 const ALL_MODES: [TransportMode; 6] = [
@@ -13,7 +15,7 @@ const ALL_MODES: [TransportMode; 6] = [
 
 #[test]
 fn descent_table_matches_the_documented_chains() {
-    assert_eq!(one_step_down(TransportMode::WsH3), Some(TransportMode::WsH2));
+    assert_eq!(one_step_down(TransportMode::WsH3), Some(TransportMode::WsH1));
     assert_eq!(one_step_down(TransportMode::WsH2), Some(TransportMode::WsH1));
     assert_eq!(one_step_down(TransportMode::XhttpH3), Some(TransportMode::XhttpH2));
     assert_eq!(one_step_down(TransportMode::XhttpH2), Some(TransportMode::XhttpH1));
@@ -23,13 +25,30 @@ fn descent_table_matches_the_documented_chains() {
 
 #[test]
 fn walk_up_table_matches_the_documented_chains() {
-    assert_eq!(one_step_up(TransportMode::WsH1), Some(TransportMode::WsH2));
+    assert_eq!(one_step_up(TransportMode::WsH1), Some(TransportMode::WsH3));
     assert_eq!(one_step_up(TransportMode::WsH2), Some(TransportMode::WsH3));
     assert_eq!(one_step_up(TransportMode::XhttpH1), Some(TransportMode::XhttpH2));
     assert_eq!(one_step_up(TransportMode::XhttpH2), Some(TransportMode::XhttpH3));
     // Family tops have nothing higher.
     assert_eq!(one_step_up(TransportMode::WsH3), None);
     assert_eq!(one_step_up(TransportMode::XhttpH3), None);
+}
+
+#[test]
+fn owf_descent_stops_at_xhttp_h2_floor() {
+    assert_eq!(
+        one_step_down_for_transport(UplinkTransport::Owf, TransportMode::XhttpH3),
+        Some(TransportMode::XhttpH2)
+    );
+    assert_eq!(one_step_down_for_transport(UplinkTransport::Owf, TransportMode::XhttpH2), None);
+    assert!(is_carrier_floor_mode_for_transport(
+        UplinkTransport::Owf,
+        TransportMode::XhttpH2
+    ));
+    assert!(!is_carrier_floor_mode_for_transport(
+        UplinkTransport::Owf,
+        TransportMode::XhttpH3
+    ));
 }
 
 #[test]
@@ -65,8 +84,14 @@ fn floor_predicate_matches_descent_exhaustion() {
 #[test]
 fn every_descent_is_reversible_within_the_ws_and_xhttp_chains() {
     // Walking down then up returns to the starting carrier for every
-    // in-family step.
-    for mode in ALL_MODES {
+    // active step in the WsH3<->WsH1 and XhttpH3<->XhttpH2<->XhttpH1 chains.
+    for mode in [
+        TransportMode::WsH1,
+        TransportMode::WsH3,
+        TransportMode::XhttpH1,
+        TransportMode::XhttpH2,
+        TransportMode::XhttpH3,
+    ] {
         if let Some(down) = one_step_down(mode) {
             assert_eq!(one_step_up(down), Some(mode));
         }

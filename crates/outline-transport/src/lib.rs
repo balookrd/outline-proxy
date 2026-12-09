@@ -303,7 +303,7 @@ pub async fn connect_tcp_socket(addr: SocketAddr, mark: SocketMark) -> Result<Tc
 // Config data types reused by callers that construct transport parameters
 // (uplink config loader, CLI args, main-binary schema).
 pub use config::{ServerAddr, TransportMode};
-pub use xhttp::{SsPathKind, XhttpSubmode, submode_from_url};
+pub use xhttp::{SsPathKind, XhttpSubmode, submode_from_url, submode_from_url_for_mode};
 
 // Test-only TLS knob: cross-repo integration tests in `outline-server`
 // (which spin up an in-process self-signed server) call this before
