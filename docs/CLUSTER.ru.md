@@ -10,7 +10,7 @@ home по QUIC-каналу mesh; маршрут выбирается по shard
 Если home недоступен или mesh встал, клиент получает новую сессию — так же, как
 на standalone-сервере при resume-miss.
 
-Область: носители VLESS и combined-SS. Раздельный SS кластером не
+Область: носители VLESS, combined-SS и OWF (`transport = "owf"`). Раздельный SS кластером не
 поддерживается. Шаги развёртывания — в [`CLUSTER-DEPLOY.ru.md`](CLUSTER-DEPLOY.ru.md).
 
 ## Почему сама сессия не переезжает
@@ -74,7 +74,8 @@ Edge должен узнать shard до любого SS/VLESS-payload. Shard �
 
 | Носитель | Где shard | Когда виден |
 | --- | --- | --- |
-| WS / H3 / XHTTP resume | заголовок `X-Outline-Resume: <hex>` | при апгрейде, до тела |
+| WS / H3 / XHTTP resume | заголовок `X-Outline-Resume: <hex>` (или `X-Outline-Home-Affinity: <hex>`) | при апгрейде, до тела |
+| OWF resume / home-affinity | кадр `OPEN` (`0x02`): `session_id` / `home_affinity` (16 байт) | в первом кадре клиента, до `OPEN_OK` |
 | Первое подключение (нет resume) | — | edge и есть home: обрабатывает локально, генерирует session id с `shard = self` |
 
 ```
@@ -116,11 +117,13 @@ shard. Все последующие resume этой сессии — через
 
 О теле до home доходят две вещи, обе в OPEN-заголовке: как оно кадрировано
 (байтовый поток либо датаграммы с длиной) и какой прокси-протокол терминировал
-edge (SS или VLESS). По кадрированию home выбирает splice; протокол нужен
-только чтобы парковка не резюмировалась через границу протокола — то же правило,
-что на прямых resume-путях. Пути запроса в заголовке нет (маршрутизация и
-padding — локальное дело edge), вида носителя тоже нет (различие WS/XHTTP до
-home не доходит).
+edge (`Ss`, `Vless` или `Owf` через `FLAG_OWF = 0x40`). По кадрированию home
+выбирает splice; протокол нужен, чтобы парковка не резюмировалась через границу
+протокола — то же правило, что на прямых resume-путях. Для `MeshProtocol::Owf`
+метод `committed_shape()` сопоставляет `MeshFraming::Tcp` → `MeshShape::OwfTcp` и
+`MeshFraming::Udp` → `MeshShape::OwfUdp`. Пути запроса в заголовке нет
+(маршрутизация и padding — локальное дело edge), вида носителя тоже нет
+(различие WS / XHTTP / OWF H3/H2/H1 до home не доходит).
 
 Релей SS-UDP тоже маршрутизирует без ключей. Идентичность (пользователь,
 routing mark, scope сессии) приходит один раз на поток в setup-обмене, а цель
@@ -261,17 +264,27 @@ padding'а, так что на релеимой сессии home padding-кад
 
 ```
 edge → home:  OPEN                     OpenHeader с префиксом длины: version (5), framing tcp|udp,
-                                       protocol ss|vless, session_id, resume-возможности клиента,
-                                       необязательный адрес клиента
+                                       protocol ss|vless|owf (FLAG_OWF = 0x40), session_id,
+                                       resume-возможности клиента, необязательный адрес клиента
 home → edge:  ack (1 байт)             OPEN_ACK_ACCEPTED либо форма парковки, если OPEN её
                                        не зафиксировал (VLESS)
 edge → home:  USER                     имя пользователя, которого аутентифицировал edge
                                        (длина 1 байт, ≤ 64)
-home → edge:  UPSTREAM-ACK (8 байт)    только если OPEN выставил ack-prefix
-home → edge:  хвост downlink-replay    только если OPEN выставил symmetric replay
+home → edge:  UPSTREAM-ACK (8 байт)    только если OPEN выставил ack-prefix (SS/VLESS)
+home → edge:  хвост downlink-replay    только если OPEN выставил symmetric replay (SS/VLESS)
 в обе:        тело                     plaintext: байтовый поток (framing tcp) или
                                        `u32 BE length | payload` на датаграмму (framing udp)
 ```
+
+### Splice для OWF (`MeshProtocol::Owf`)
+
+Для `MeshProtocol::Owf` (`FLAG_OWF = 0x40`) на mesh-стриме (`9443/udp`) после `USER` (и `FreshTargetFrame` при `FLAG_HOME_AFFINITY`) выполняется OWF-специфичный обмен Фазы 2:
+
+1. **Следующий `SessionId`**: edge передаёт `write_optional_session_id` со свежим `issued_session`, выданным клиенту в `OPEN_OK`, чтобы при повторном обрыве home перепарковал сессию уже под этим ID.
+2. **Ответ home (`OwfMeshReply`)**: home отправляет `FreshOk` (`0x00`), `ResumeTcpHit { up_acked, replay_len }` (`0x01`, сразу за которым следуют `replay_len` сырых байт повтора), `ResumeUdpHit` (`0x02`), `OpenStatus(OwfOpenStatus)` (`0x03`, например `ResumeMiss` или `ResumeTruncated`) либо `Reset(OwfResetCode)` (`0x04`). При `ResumeTcpHit` edge доставляет клиенту `OPEN_OK` + replay `DATA` и возвращает на home 1-байтовый ack (`0x01`) до начала живого splice (иначе home возвращает сессию обратно в парковку).
+3. **Plaintext-сплайс и перепарковка**:
+   - `OwfTcp` (`splice_owf_tcp_home`) передаёт сырые TLV-кадры `OwfFrame::{Data, Fin, Reset}` без `PAD` (паддинг `0..=256` Б и `EarlyShaper` со стороны клиента держит edge) и сохраняет на home кольцо `DownlinkRing` ёмкостью не менее `64 КиБ`.
+   - `OwfUdp` (`splice_owf_udp_home`) релеит датаграммы с префиксом длины (`TargetAddr || payload`), сохраняя флаг `client_fin_received`, NAT-слот на home и ограниченный буфер запаркованных UDP-пакетов (`32` пакета / `64 КиБ`) при смене edge или обрывах носителя (`GOAWAY`, `END_STREAM` без `FIN`).
 
 Кадра данных на чанк нет. Стрим завершается QUIC `finish` (штатно) или `reset`
 с кодом ошибки `CloseReason`:
@@ -682,17 +695,18 @@ mesh-объекта есть лимит:
 автоматического фейловера клиента (`SwitchIntent::Failover`):
 
 - **Маршрутизация на Edge**: когда `X-Outline-Resume` отсутствует, а
-  `X-Outline-Home-Affinity: <session_id>` содержит чужой шард, `edge_route`
-  генерирует свежий уникальный `SessionId` с этим домашним шардом и открывает
-  mesh-релей с флагом `FLAG_HOME_AFFINITY` (`0x20`) в `OpenHeader` (с
-  сокращённым ожиданием Фазы 1 `1.2 с` и `ack_prefix = false`). Если домашний
-  узел недоступен по mesh, Edge прозрачно открывает сессию локально и возвращает
-  клиенту свой собственный шард в `X-Outline-Session`.
+  `X-Outline-Home-Affinity: <session_id>` (или в OWF — `OwfOpenMode::Fresh` с флагом
+  `OPEN_FLAG_HAS_HOME_AFFINITY = 0x08` и полем `home_affinity`) содержит чужой шард,
+  `edge_route` генерирует свежий уникальный `SessionId` с этим домашним шардом
+  и открывает mesh-релей с флагом `FLAG_HOME_AFFINITY` (`0x20`) в `OpenHeader` (с
+  сокращённым ожиданием Фазы 1 `1,2 с` — `HOME_AFFINITY_ACK_WAIT` — и `ack_prefix = false`).
+  Если домашний узел недоступен по mesh, Edge прозрачно откатывается на локальный выход
+  и возвращает клиенту свой собственный шард в `X-Outline-Session` / `OPEN_OK`.
 - **Передача цели в Фазе 2**: сразу после `UserFrame` Edge отправляет
   `FreshTargetFrame` (`FreshSessionKind`: `Tcp(TargetAddr)`, `SsUdp`,
-  `VlessUdp(TargetAddr)` или `VlessMux`).
+  `VlessUdp(TargetAddr)`, `VlessMux`, `OwfTcp(TargetAddr)` или `OwfUdp(TargetAddr)`).
 - **Обработка на Home**: `serve_relayed` сразу подтверждает Фазу 1 без обращения
-  к `OrphanRegistry`, читает `UserFrame` + `FreshTargetFrame`, открывает
-  исходящий сокет на домашнем сервере (с учётом `fwmark` пользователя) и
-  запускает соответствующий `splice_plaintext_*`, который при последующем
+  к `OrphanRegistry`, читает `UserFrame` + `FreshTargetFrame` (и выданный `SessionId` для OWF),
+  открывает исходящий сокет на домашнем сервере (с учётом `fwmark` пользователя) и
+  запускает соответствующий `splice_plaintext_*` / `splice_owf_*_home`, который при последующем
   обрыве носителя паркует новую сессию под её уникальным `SessionId`.

@@ -97,10 +97,16 @@ UDP. По умолчанию TCP и UDP идут через раздельные
   пользователя), со всегда активным паддингом `0..=256` Б и `EarlyShaper` поверх
   `stream-one` на H2/H3, а также `packet-up` (`GET` + `POST /<seq>`) на H1.
   Клиентский `transport = "owf"` передаёт TCP и multi-target UDP (RFC 9297
-  `H3 DATAGRAM` с fallback'ом в потоковый кадр `0x06 UDP`) поверх `owf_h3 →
-  owf_h2 → owf_h1` (`owf_mode = "xhttp_h3"` / `"xhttp_h2"` / `"xhttp_h1"`; на H1
-  действует лимит 6 одновременных потоков на сервер; кросс-транспортный `resume`
-  и формат ссылки `owf://` запланированы на Фазы 3 и 4).
+  `H3 DATAGRAM` с fallback'ом в потоковый кадр `0x06 UDP`) по полной лестнице
+  `owf_h3 ↔ owf_h2 ↔ owf_h1` (`owf_mode = "xhttp_h3"` / `"xhttp_h2"` /
+  `"xhttp_h1"`; на H1 действует лимит 6 одновременных потоков на сервер).
+  Поддерживаются сквозной кросс-транспортный TCP и UDP `Resume` внутри кадров
+  `OPEN` / `OPEN_OK` (без HTTP-заголовков `x-outline-*` и кадров `ORSM`/`ORDR`,
+  с `DownlinkRing ≥ 64 КиБ`, ограниченным буфером запаркованного UDP `32`
+  пакета / `64 КиБ`, preemption живой сессии и клиентским
+  `retire_for_migration`) и кластерные `shared_resume` / `home_affinity` поверх
+  `mesh_relay` (`MeshProtocol::Owf`, `FLAG_OWF = 0x40`). Формат ссылки `owf://`,
+  интеграция в UI и выкатка запланированы на Фазу 4.
 
 Автоматический fallback работает per-uplink, в том числе посреди сессии:
 WebSocket спускается `ws_h3 → ws_h1` (и явный `ws_h2 → ws_h1`), XHTTP —

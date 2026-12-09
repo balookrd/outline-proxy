@@ -18,7 +18,7 @@ per-bin файлах относится к старой раздельной р�
 
 `outline-proxy` — единый Cargo workspace, объединивший ранее раздельные
 проекты сервера (`outline-server`) и клиента (`outline-client`). Они делят общий
-wire-protocol (Shadowsocks AEAD / VLESS поверх WebSocket / XHTTP / HTTP3),
+wire-protocol (Shadowsocks AEAD / VLESS поверх WebSocket / XHTTP / HTTP3 и OWF),
 поэтому живут в одном дереве с общими крейтами и vendored-копиями.
 
 Цель консолидации — убрать дублирование общего wire-protocol между сервером и
@@ -312,8 +312,8 @@ lock-файлов вместе с vendored-крейтами, которые об
 - **Bounded resources.** UDP/NAT/session/resumption и любые новые
   долгоживущие socket/task/buffer должны иметь явный лимит/eviction/
   cancellation/shutdown.
-- **Transport fallback / resume.** Сохраняй `ws_h3 → ws_h1` (и `ws_h2 → ws_h1`, так как H2 `SETTINGS` сервера выровнен со штатным Caddy без RFC 8441), `xhttp_h3 → xhttp_h2 → xhttp_h1` (на H2/H3 по умолчанию `stream-one`), `owf_h3 → owf_h2 → owf_h1` (`transport = "owf"`, TCP + multi-target UDP с RFC 9297 `H3 DATAGRAM` / `0x06 UDP`),
-  per-uplink fallback wires и cross-transport resume (`X-Outline-Resume*`),
+- **Transport fallback / resume.** Сохраняй `ws_h3 → ws_h1` (и `ws_h2 → ws_h1`, так как H2 `SETTINGS` сервера выровнен со штатным Caddy без RFC 8441), `xhttp_h3 → xhttp_h2 → xhttp_h1` (на H2/H3 по умолчанию `stream-one`), полную лестницу `owf_h3 ↔ owf_h2 ↔ owf_h1` (`transport = "owf"`, TCP + multi-target UDP с RFC 9297 `H3 DATAGRAM` / `0x06 UDP`, встроенным в `OPEN`/`OPEN_OK` кросс-транспортным TCP/UDP `Resume` без `x-outline-*` и `ORSM`/`ORDR`, клиентским `retire_for_migration`, preemption живой сессии, `DownlinkRing ≥ 64 КиБ`, буфером запаркованного UDP `32` пакета / `64 КиБ` и кластерным `shared_resume` / `home_affinity` через `MeshProtocol::Owf` с `FLAG_OWF = 0x40`),
+  per-uplink fallback wires и cross-transport resume (`X-Outline-Resume*` для SS/VLESS),
   если задача явно не нацелена на них.
 
 ## Vendored patches

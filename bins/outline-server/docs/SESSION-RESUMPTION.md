@@ -28,7 +28,8 @@ The same mechanism lets the `outline-client` TUN client survive the death of a s
 
 Session resumption is opt-in on both sides. Clients that do not advertise it get the same behaviour as without the feature. Third-party clients (sing-box, v2ray-core, the official Outline client) are unaffected:
 
-- the negotiation uses `X-Outline-*` headers that other clients do not send and ignore in responses;
+- WebSocket and XHTTP negotiation uses `X-Outline-*` headers that other clients do not send and ignore in responses;
+- OWF carries resumption fields natively inside its `OPEN` / `OPEN_OK` TLV frames (no `X-Outline-*` HTTP headers and no in-band `"ORSM"` / `"ORDR"` control frames);
 - no bytes are added to handshakes that do not negotiate.
 
 The feature is for the `outline-server` ↔ `outline-client` pair; it is not a public protocol.
@@ -90,6 +91,21 @@ For a carrier without HTTP headers the server also parses resume opcodes in the 
 | Response | `0x10` | 16 | Issued Session ID |
 | Response | `0x11` | 1 | Result: `0x00` hit, `0x02` miss-unknown (an owner mismatch is reported as miss-unknown) |
 
+### OWF built-in resumption
+
+The OWF protocol (`crates/outline-wire/src/owf/frames.rs`) embeds session resumption directly in its `OPEN` (`0x02`) and `OPEN_OK` (`0x03`) TLV frames. Unlike WebSocket and XHTTP, OWF endpoints do not send or parse `x-outline-*` HTTP headers and never emit in-band `"ORSM"` / `"ORDR"` frames.
+
+- **`OPEN` (`0x02`) flags (`OwfOpenMode`)**:
+  - `RESUME_CAPABLE` (`0x02`, in `OwfOpenMode::Fresh`): asks the server to issue a `SessionId` so the session can park on disconnect.
+  - `HAS_RESUME` (`0x04`, in `OwfOpenMode::Resume`): carries the 16-byte `session_id` to resume and, for TCP (`IS_UDP == 0`), the client's `down_acked` offset encoded as a QUIC varint.
+  - `HAS_HOME_AFFINITY` (`0x08`, in `OwfOpenMode::Fresh`, mutually exclusive with `HAS_RESUME`): carries an optional 16-byte `home_affinity` Session ID used by cluster edges to pin a fresh session to an existing home shard.
+  - On a migrating TCP flow (`HAS_RESUME == 1`), the client's first write buffer must contain strictly `[PAD (cover, optional)] + OPEN + [PAD]` **without `DATA`** so the server resolves the resume before any fresh uplink payload arrives.
+- **`OPEN_OK` (`0x03`) flags and status (`OwfOpenOk`)**:
+  - `SESSION_ISSUED` (`0x01`): followed by the newly minted 16-byte `issued_session` under which this stream will park next time.
+  - `RESUME_HIT` (`0x02`): confirms the park was reattached (`OwfResumeHit::Tcp { up_acked, replay_len }` encoded as two QUIC varints for TCP, followed immediately by `replay_len` downstream bytes in `DATA` frames; `OwfResumeHit::Udp` with no offset fields for UDP).
+  - `OwfOpenStatus`: `ResumeMiss` (`0x05`) when no matching park exists (including owner mismatch, shape mismatch, or TTL expiry) and `ResumeTruncated` (`0x07`) when `down_acked` falls outside the retained `DownlinkRing` or exceeds the server's sent offset.
+  - The server-side `OPEN_OK` hold-back (`FIRST_RESPONSE_HOLD_WITH_DATA` / `SERVER_FIRST_HOLD`) is `0 ms` whenever `HAS_RESUME` or `IS_UDP` is set.
+
 ### Negotiation matrix
 
 ```
@@ -113,23 +129,36 @@ One in-memory registry per server process (`server/resumption/registry.rs`):
 struct OrphanRegistry {
     by_id:        DashMap<SessionId, ParkedEntry>,       // ParkedEntry = { owner, deadline, parked }
     reservations: DashMap<SessionId, Arc<Notify>>,       // parks in flight
+    live_owf:     DashMap<SessionId, LiveOwfEntry>,      // active OWF sessions eligible for preemption
     per_user:     DashMap<Arc<str>, Mutex<Vec<SessionId>>>,
     ...
 }
 ```
 
-A `Parked` value has one of four shapes (`server/resumption/parked.rs`):
+A `Parked` value has one of six shapes (`server/resumption/parked.rs`), each mapped 1-to-1 to a `ParkShape`:
 
 ```
 enum Parked {
-    Tcp(ParkedTcp),                       // upstream reader/writer halves, up_acked counter, v2 ring
-    VlessUdpSingle(ParkedVlessUdpSingle), // connected UdpSocket + half-decoded length-prefixed frame
-    VlessMux(ParkedVlessMux),             // sub-connections by mux id + half-decoded mux frame
-    SsUdpStream(ParkedSsUdpStream),       // NAT keys this stream was the responder for
+    Tcp(ParkedTcp),                       // ParkShape::Stream — upstream halves, up_acked, v2 ring
+    VlessUdpSingle(ParkedVlessUdpSingle), // ParkShape::VlessUdpSingle — connected UdpSocket + partial frame
+    VlessMux(ParkedVlessMux),             // ParkShape::VlessMux — sub-connections by mux id + partial mux frame
+    SsUdpStream(ParkedSsUdpStream),       // ParkShape::Datagram — NAT keys this stream was the responder for
+    OwfTcp(ParkedOwfTcp),                 // ParkShape::OwfTcp — upstream halves, up_acked, DownlinkRing (≥ 64 KiB)
+    OwfUdp(ParkedOwfUdp),                 // ParkShape::OwfUdp — UdpSocketPair + bounded packet collector
 }
 ```
 
+Resumption lookups enforce strict `(owner, ParkShape)` isolation via `ParkQuery`: OWF queries use `ParkQuery::Exact(ParkShape::OwfTcp)` or `ParkQuery::Exact(ParkShape::OwfUdp)`, while legacy SS and VLESS paths use `ParkQuery::LegacyNonOwf` (or `Exact` / `AnyVless`). An OWF session can never capture a Shadowsocks/VLESS park or vice versa, and `OwfTcp` can never claim an `OwfUdp` park.
+
 A periodic task calls `sweep_expired` every 5 seconds (`ORPHAN_SWEEP_INTERVAL_SECS`) and destroys entries whose deadline has passed.
+
+#### Live OWF session preemption (fast migration)
+
+During rapid client migration or silent H3 UDP loss (before the server's QUIC idle timeout fires), a `Resume` request may arrive while the previous OWF carrier is still live in `live_owf` (guarded by `LiveOwfGuard`). In `take_for_resume_matching`:
+
+1. `owner` and `ParkQuery` compatibility (`ParkShape::OwfTcp` / `OwfUdp`) are verified **before** triggering preemption so an unauthorized or shape-mismatched probe can never disrupt another user's live flow.
+2. On match, the registry inserts a shared reservation in `reservations` and signals `preempt_tx`.
+3. The live OWF session exits its relay loop without sending `FIN` or `RESET` and calls `LiveOwfGuard::retire_for_park()`, which atomically converts the live entry into a `ParkReservation` (removing it from `live_owf` only after reserving the slot) so the waiting `Resume` never hits an unguarded race window.
 
 ### Park sequence
 
@@ -148,6 +177,12 @@ When a client transport stream closes and a Session ID was issued for it:
 On WebSocket carriers (h1/h2/h3) the close is visible to the relay: a Close frame, or the death of the TCP/QUIC stream under it, ends the relay's carrier read and the park sequence starts within milliseconds.
 
 XHTTP packet-up has no such signal. The downlink GET and each uplink POST are separate requests; a client that stops POSTing looks the same as one that has gone quiet, and a dropped GET only frees the downlink slot for a reattach. The close is therefore sent as a header: the client's final POST carries `X-Xhttp-Fin`, which closes the session's uplink, so the relay reads EOF and parks. `outline-client` sends it on an explicit `close()` and on a plain drop of the transport (which is how the TUN data plane tears flows down). A client that is killed, or whose network dies, sends nothing; the session is then removed only by the XHTTP session idle eviction (3 × the relay keepalive interval, 180 s in production), which is too late for a soft switch that needs the park to exist when the redial arrives. The FIN closes the uplink, so it must be the session's last POST; otherwise the rest of the upload is discarded.
+
+OWF separates logical stream teardown from transport-level close via directional half-close rules:
+
+- **Mutual `FIN` or `RESET`**: exchanging `OwfFrame::Fin` (`0x04`) in both directions (`CleanMutualFin`), or sending/receiving `OwfFrame::Reset` (`0x05`), closes the session cleanly without parking. An authenticated client `RESET` also deletes any matching parked slot (`OrphanRegistry::remove_if_owned`, counted as `outline_ss_orphan_evicted_total{reason="client_reset"}`).
+- **Pre-`OPEN_OK` drop**: an abort or carrier loss before `OPEN_OK` is sent never parks.
+- **Transport close without `FIN`/`RESET` or `GOAWAY`**: `END_STREAM` without `FIN` (e.g., `outline-client`'s `retire_for_migration()` — which on H1 `packet-up` also closes GET/POST sockets without `FIN` and frees the 6-flow concurrency slot), a carrier read/write error, or a server `ShutdownSignal` (`GOAWAY`) tears down the transport stream without sending `FIN`/`RESET` and parks the session.
 
 #### Park on carrier failure
 
@@ -207,6 +242,7 @@ UDP cannot be back-pressured. While the client is gone:
 
 - SS-UDP: the stream has detached from its NAT entries, so datagrams that the NAT reader receives from the upstream are dropped. The NAT entries keep ageing normally and can expire before the resume.
 - VLESS-UDP (single target) and UDP sub-connections of a VLESS mux: no task reads the socket; datagrams stay in the kernel receive buffer, and further ones are dropped by the kernel once it is full.
+- OWF multi-target UDP (`ParkedOwfUdp`): an in-memory collector task keeps draining the session's `UdpSocketPair` into a bounded FIFO capped at `MAX_PARKED_UDP_PACKETS = 32` packets and `MAX_PARKED_UDP_BYTES = 65_536` (`64 KiB`). When either cap is exceeded, the oldest packets are evicted and counted on `outline_ss_orphan_udp_dropped_total`; on `RESUME_HIT`, the buffered packets are flushed to the resuming client before live upstream traffic continues.
 - The park must not depend on the old carrier draining. A VLESS-UDP downlink pump blocked on a full stream sees the park signal, a stream that is already closed at park time still parks the socket, and the wait for the pump is bounded (`PARK_HARVEST_WAIT`, 2 s). An SS-UDP NAT reader on `xhttp_h3` does not wait on the sender of a carrier the session has moved away from: on the slot change it drops the one in-flight datagram and delivers the following ones to the new carrier.
 
 ### VLESS mux
@@ -358,7 +394,7 @@ If the header is malformed (not decimal, overflow) or missing on a v2 resume req
 When v2 is enabled on the server (`[session_resumption] downlink_buffer_bytes > 0`), every TCP session whose starting dial advertised v2 has a bounded FIFO of recently emitted downstream bytes:
 
 - Bytes are pushed into the ring before the sink write, so the session's `total_sent` counter reflects what the server has committed to send. If the write fails, the bytes stay in the ring for the next resume hit.
-- Ring capacity is `downlink_buffer_bytes`. On overflow the oldest bytes are evicted.
+- Ring capacity is `downlink_buffer_bytes`. On overflow the oldest bytes are evicted. For `OwfTcp`, whenever `orphan_registry.enabled()` is true, the effective `DownlinkRing` capacity is floored at `65_536` bytes (`64 KiB`) even if `downlink_buffer_bytes` is smaller or `0`.
 - The ring moves into `ParkedTcp::downlink_ring` on disconnect and back out on a resume hit, like the v1 `upstream_bytes_acked` counter.
 - The ring belongs to the session, not to the carrier. It is moved back out of the park on every resume hit, including one whose carrier did not negotiate v2. A client may advertise v2 on one dial and not on the next (the wire-handover redial advertises nothing); dropping the ring on such a hop would make the next carrier that asks for a replay get `REPLAY_TRUNCATED` (`reason="no_ring"`) for a session that had a ring. Allocating a new ring for a park that has none still requires the resuming carrier to negotiate v2.
 - A ring exists only if the dial that started the session asked for one. The advertisement allocates it, once, at upstream-handshake time; a client that advertises only on its migration redial gets a park with no ring when it needs one. Every client dial that starts a new session should therefore advertise v1 and v2, including pooled/pre-warmed carriers, which are new sessions for the server. Advertising on a dial without a Session ID costs nothing: a resume hit, and therefore a control frame, is impossible on it.
@@ -525,13 +561,14 @@ All metrics are exported through the server's Prometheus endpoint.
 | `outline_ss_orphan_resume_hit_total` | counter | `kind` | Successful resumes |
 | `outline_ss_orphan_resume_cross_protocol_total` | counter | `parked`, `resumed` | Resumes where the parked and resuming protocols differ (`ss` / `vless`); subset of the hit counter |
 | `outline_ss_orphan_resume_miss_total` | counter | `reason` | Failed resumes: `unknown` (includes owner mismatch), `expired`, `disabled` |
-| `outline_ss_orphan_evicted_total` | counter | `kind`, `reason` | Evictions: `per_user_cap`, `global_cap`, `ttl_expired` |
+| `outline_ss_orphan_evicted_total` | counter | `kind`, `reason` | Evictions: `per_user_cap`, `global_cap`, `ttl_expired`, `client_reset` |
 | `outline_ss_orphan_current` | gauge | `kind` | Parked entries by kind |
-| `outline_ss_orphan_downlink_replay_bytes_total` | counter | `transport` | Bytes replayed downstream on v2 resume hits |
-| `outline_ss_orphan_downlink_replay_truncated_total` | counter | `transport`, `reason`, `path` | v2 downlink replays the server could not serve, by `reason`: `no_ring`, `evicted`, `client_ahead`. `path="direct"`: the client resumed on this node and was sent `REPLAY_TRUNCATED`. `path="mesh"`: this node is the home of a session relayed from a cluster edge; the edge has no such flag to pass on, so the client continues with the gap unannounced |
-| `outline_ss_orphan_downlink_buf_bytes` | gauge | — | Bytes currently held in the v2 rings of parked TCP sessions |
+| `outline_ss_orphan_downlink_replay_bytes_total` | counter | `transport` | Bytes replayed downstream on v2 / OWF resume hits |
+| `outline_ss_orphan_downlink_replay_truncated_total` | counter | `transport`, `reason`, `path` | Downlink replays the server could not serve, by `reason`: `no_ring`, `evicted`, `client_ahead` (`offset_ahead` on OWF). `path="direct"`: the client resumed on this node and was sent `REPLAY_TRUNCATED` / `ResumeTruncated`. `path="mesh"`: this node is the home of a session relayed from a cluster edge; on legacy v2 the edge has no flag to pass on, whereas on OWF mesh `ResumeTruncated` is forwarded to the client |
+| `outline_ss_orphan_downlink_buf_bytes` | gauge | — | Bytes currently held in the downlink rings of parked TCP and `OwfTcp` sessions |
+| `outline_ss_orphan_udp_dropped_total` | counter | — | Packets evicted or dropped from bounded parked OWF UDP buffers (`32` packets / `64 KiB`) |
 
-`kind` values: `tcp`, `vless_udp_single`, `vless_mux`, `ss_udp_stream`. `transport` is `tcp` for both v2 metrics.
+`kind` values: `tcp`, `vless_udp_single`, `vless_mux`, `ss_udp_stream`, `owf_tcp`, `owf_udp`. `transport` is `tcp` or `owf` for the downlink-replay metrics.
 
 ## Out of scope
 

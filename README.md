@@ -98,10 +98,16 @@ Mode aliases: `h1` / `http1` → `ws_h1`, `h2` → `ws_h2`, `h3` → `ws_h3`.
   with always-on `0..=256` B padding and `EarlyShaper` on H2/H3 `stream-one`,
   plus H1 `packet-up` (`GET` + `POST /<seq>`). Client `transport = "owf"`
   carries TCP and multi-target UDP (RFC 9297 `H3 DATAGRAM` with stream `0x06 UDP`
-  fallback) over `owf_h3 → owf_h2 → owf_h1` (`owf_mode = "xhttp_h3"` /
-  `"xhttp_h2"` / `"xhttp_h1"`; H1 capped at 6 concurrent flows per server;
-  cross-transport `resume` and the `owf://` share-link format are planned for
-  Phases 3 and 4).
+  fallback) across the full `owf_h3 ↔ owf_h2 ↔ owf_h1` ladder
+  (`owf_mode = "xhttp_h3"` / `"xhttp_h2"` / `"xhttp_h1"`; H1 capped at 6
+  concurrent flows per server). It supports end-to-end cross-transport TCP and
+  UDP `Resume` natively inside `OPEN` / `OPEN_OK` frames (no `x-outline-*`
+  headers or `ORSM`/`ORDR` frames, `DownlinkRing ≥ 64 KiB`, bounded `32`-packet
+  / `64 KiB` parked UDP buffer, live-session preemption, and client
+  `retire_for_migration`) as well as cluster `shared_resume` and
+  `home_affinity` over `mesh_relay` (`MeshProtocol::Owf`, `FLAG_OWF = 0x40`).
+  The `owf://` share-link format, dashboard/app integration and rollout are
+  planned for Phase 4.
 
 Automatic fallback works per uplink, including mid-session: WebSocket descends
 `ws_h3 → ws_h1` (and explicit `ws_h2 → ws_h1`), XHTTP descends
