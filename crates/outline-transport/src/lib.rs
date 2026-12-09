@@ -495,6 +495,7 @@ pub(crate) fn ws_client_config() -> tokio_tungstenite::tungstenite::protocol::We
 /// again (DNS rotation, server IP change, etc.).
 pub async fn gc_shared_connections() {
     h2::gc_shared_h2_connections().await;
+    owf::h2_pool::gc().await;
     #[cfg(feature = "h3")]
     crate::h3::gc_shared_h3_connections().await;
     #[cfg(feature = "h3")]

@@ -374,7 +374,7 @@ pub(super) async fn drain_hyper_body(
 // stream or a TLS stream behind a single `TokioIo` without an enum
 // in the type signature of `spawn_h2`. Sibling modules (h1, h2)
 // reuse the same wrapper for their own handshakes.
-pub(super) enum BoxedIo {
+pub(crate) enum BoxedIo {
     Plain(TcpStream),
     // Boxed: the TLS state machine is an order of magnitude larger than a
     // plain TcpStream, and one connection-scoped allocation is cheaper than

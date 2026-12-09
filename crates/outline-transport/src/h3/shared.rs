@@ -20,6 +20,7 @@ use url::Url;
 use outline_metrics as metrics;
 
 use crate::fingerprint_profile::TlsFingerprint;
+pub(crate) use crate::shared_cache::choose_slot;
 use crate::shared_cache::{
     CarrierIdleState, ConnLife, ConnLifeGuard, ConnLifeLevel, SharedConnectionRegistry,
     carriers_to_reap, classify_by_substrings,
@@ -152,60 +153,6 @@ const H3_CARRIER_MAX: u8 = 16;
 // `MIN` by itself.
 const REAP_AFTER_SWEEPS: u32 = 24;
 const REAP_KEEP_WARM: u8 = 1;
-
-/// Pure carrier-selection policy, factored out of `pick_h3_carrier_slot` so it
-/// can be unit-tested without a live registry.
-///
-/// `loads[i]` is `Some(active_streams)` for the carrier in slot `i` when it is
-/// open, or `None` when that slot is empty (or holds a dead carrier the caller
-/// will re-dial). The returned slot index is always `< loads.len()`.
-///
-/// Policy, in order:
-///   1. Below the MIN carrier floor → open the first empty slot for isolation.
-///   2. Otherwise pack onto the least-loaded open carrier under CAP.
-///   3. If every open carrier is at CAP → open the first empty slot (grow).
-///   4. If none is empty either (MAX carriers, all full) → soft-overflow onto
-///      the least-loaded carrier overall.
-///
-/// Ties resolve to the lowest slot index, which makes selection deterministic
-/// and self-balancing: successive dials fill slot 0, then 1, … up to the floor,
-/// then keep the pool evenly loaded.
-pub(crate) fn choose_slot(loads: &[Option<u64>], min: u8, cap: u64) -> u8 {
-    let mut populated: u8 = 0;
-    let mut first_empty: Option<u8> = None;
-    let mut best_under_cap: Option<(u8, u64)> = None;
-    let mut least_overall: Option<(u8, u64)> = None;
-
-    for (slot, load) in loads.iter().enumerate() {
-        let slot = slot as u8;
-        match *load {
-            Some(active) => {
-                populated += 1;
-                if least_overall.is_none_or(|(_, a)| active < a) {
-                    least_overall = Some((slot, active));
-                }
-                if active < cap && best_under_cap.is_none_or(|(_, a)| active < a) {
-                    best_under_cap = Some((slot, active));
-                }
-            },
-            None if first_empty.is_none() => first_empty = Some(slot),
-            None => {},
-        }
-    }
-
-    if populated < min
-        && let Some(empty) = first_empty
-    {
-        return empty;
-    }
-    if let Some((slot, _)) = best_under_cap {
-        return slot;
-    }
-    if let Some(empty) = first_empty {
-        return empty;
-    }
-    least_overall.map_or(0, |(slot, _)| slot)
-}
 
 /// Inspect every carrier slot for `(server_name, server_port, mark,
 /// disable_udp_gso, tls)` and pick
