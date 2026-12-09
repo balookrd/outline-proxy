@@ -1690,3 +1690,296 @@ async fn run_relay_shared_resume_fails_over_cross_uplink_when_primary_redial_fai
     old_srv.abort();
     new_srv.abort();
 }
+
+#[tokio::test]
+async fn owf_shared_resume_truncated_does_not_penalize_uplink_or_redial_backup() {
+    use bytes::{Bytes, BytesMut};
+    use hyper::body::Incoming;
+    use hyper::server::conn::http2::Builder as H2ServerBuilder;
+    use hyper::service::service_fn;
+    use hyper::{Request, Response, StatusCode};
+    use hyper_util::rt::{TokioExecutor, TokioIo};
+    use outline_transport::owf::{
+        ConnectedOwfTcp, DialSource, OwfCookieCache, OwfDialOptions, connect_owf_tcp,
+    };
+    use outline_transport::{DialNetworkOptions, DnsCache};
+    use outline_uplink::OwfSecret;
+    use outline_wire::owf::{
+        OwfAuthKey, OwfFrame, OwfOpenMode, OwfOpenOk, OwfOpenStatus, OwfStreamDecoder,
+        build_accept_marker_frame, encode_frame_into, verify_cookie_headers,
+    };
+    use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+    use tokio::sync::{Notify, mpsc};
+
+    type BoxBody<D, E> = http_body_util::combinators::BoxBody<D, E>;
+    use http_body_util::{BodyExt, StreamBody};
+    use hyper::body::Frame;
+
+    let secret = OwfSecret::from_bytes([0x7b; 32]);
+    let auth_key = OwfAuthKey::derive(&secret);
+    let issued_sid_1 = SessionId::from_bytes([0x61; 16]);
+    let drop_first_stream = Arc::new(Notify::new());
+    let backup_dialed = Arc::new(AtomicBool::new(false));
+
+    // Primary OWF mock: first request serves Fresh + "HELLO1" then aborts stream when notified;
+    // second request (same-uplink resume redial) returns OPEN_OK(ResumeTruncated) + END_STREAM!
+    let primary_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let primary_addr = primary_listener.local_addr().unwrap();
+    let primary_auth = auth_key.clone();
+    let drop_first_srv = Arc::clone(&drop_first_stream);
+    let primary_srv = tokio::spawn(async move {
+        let authority = format!("127.0.0.1:{}", primary_addr.port());
+        while let Ok((stream, _)) = primary_listener.accept().await {
+            let auth = primary_auth.clone();
+            let authority = authority.clone();
+            let drop_notify = Arc::clone(&drop_first_srv);
+            tokio::spawn(async move {
+                let svc = service_fn(move |req: Request<Incoming>| {
+                    let auth = auth.clone();
+                    let authority = authority.clone();
+                    let drop_notify = Arc::clone(&drop_notify);
+                    async move {
+                        let now_sec = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap()
+                            .as_secs();
+                        let (_user, nonce) = verify_cookie_headers(
+                            req.headers(),
+                            "sid",
+                            &authority,
+                            "/owf",
+                            now_sec,
+                            std::iter::once(&auth),
+                        )
+                        .expect("valid cookie");
+                        let (tx, rx) = mpsc::channel::<Bytes>(8);
+                        tx.send(build_accept_marker_frame(&auth, &nonce, &[0u8; 4]))
+                            .await
+                            .unwrap();
+                        let mut req_body = req.into_body();
+                        tokio::spawn(async move {
+                            let mut dec = OwfStreamDecoder::new();
+                            let mut buf = BytesMut::new();
+                            while let Some(Ok(frame)) = req_body.frame().await {
+                                if let Some(data) = frame.data_ref() {
+                                    buf.extend_from_slice(data);
+                                    while let Ok(Some(f)) = dec.decode(&mut buf) {
+                                        match f {
+                                            OwfFrame::Open(OwfOpenMode::Fresh { .. }) => {
+                                                let mut out = BytesMut::new();
+                                                encode_frame_into(
+                                                    &OwfFrame::OpenOk(OwfOpenOk {
+                                                        status: OwfOpenStatus::Ok,
+                                                        issued_session: Some(issued_sid_1),
+                                                        resume_hit: None,
+                                                        dgram_ok: false,
+                                                    }),
+                                                    &mut out,
+                                                );
+                                                encode_frame_into(
+                                                    &OwfFrame::Data(Bytes::from_static(b"HELLO1")),
+                                                    &mut out,
+                                                );
+                                                let _ = tx.send(out.freeze()).await;
+                                                drop_notify.notified().await;
+                                                drop(tx);
+                                                return;
+                                            },
+                                            OwfFrame::Open(OwfOpenMode::Resume { .. }) => {
+                                                let mut out = BytesMut::new();
+                                                encode_frame_into(
+                                                    &OwfFrame::OpenOk(OwfOpenOk {
+                                                        status: OwfOpenStatus::ResumeTruncated,
+                                                        issued_session: None,
+                                                        resume_hit: None,
+                                                        dgram_ok: false,
+                                                    }),
+                                                    &mut out,
+                                                );
+                                                encode_frame_into(&OwfFrame::Pad(48), &mut out);
+                                                let _ = tx.send(out.freeze()).await;
+                                                drop(tx);
+                                                return;
+                                            },
+                                            _ => {},
+                                        }
+                                    }
+                                }
+                            }
+                        });
+                        let body_stream = futures_util::stream::unfold(rx, |mut rx| async move {
+                            rx.recv()
+                                .await
+                                .map(|b| (Ok::<_, std::convert::Infallible>(Frame::data(b)), rx))
+                        });
+                        let resp_body: BoxBody<Bytes, std::convert::Infallible> =
+                            StreamBody::new(body_stream).boxed();
+                        Ok::<_, std::convert::Infallible>(
+                            Response::builder().status(StatusCode::OK).body(resp_body).unwrap(),
+                        )
+                    }
+                });
+                let _ = H2ServerBuilder::new(TokioExecutor::new())
+                    .serve_connection(TokioIo::new(stream), svc)
+                    .await;
+            });
+        }
+    });
+
+    let backup_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let backup_addr = backup_listener.local_addr().unwrap();
+    let backup_dialed_srv = Arc::clone(&backup_dialed);
+    let backup_srv = tokio::spawn(async move {
+        if backup_listener.accept().await.is_ok() {
+            backup_dialed_srv.store(true, AtomicOrdering::SeqCst);
+        }
+    });
+
+    let make_owf_uplink = |name: &str, addr: SocketAddr| UplinkConfig {
+        name: name.to_string(),
+        transport: UplinkTransport::Owf,
+        tcp_ws_url: None,
+        tcp_xhttp_url: None,
+        tcp_mode: TransportMode::WsH1,
+        udp_ws_url: None,
+        udp_xhttp_url: None,
+        udp_mode: TransportMode::WsH1,
+        vless_ws_url: None,
+        vless_xhttp_url: None,
+        vless_mode: TransportMode::WsH1,
+        ss_ws_url: None,
+        ss_xhttp_url: None,
+        ss_mode: None,
+        owf_secret: Some(secret.clone()),
+        owf_url: Some(format!("http://127.0.0.1:{}/owf", addr.port()).parse().unwrap()),
+        owf_mode: TransportMode::XhttpH2,
+        owf_cookie_name: "sid".to_string(),
+        cipher: CipherKind::Chacha20IetfPoly1305,
+        password: String::new(),
+        weight: 1.0,
+        fwmark: None,
+        dscp: None,
+        disable_udp_gso: false,
+        ipv6_first: false,
+        ipv4_only: false,
+        vless_id: None,
+        fingerprint_profile: None,
+        fallbacks: Vec::new(),
+        shuffle_wires: false,
+        carrier_downgrade: true,
+        padding: None,
+        shuffle_timer: None,
+    };
+
+    let primary = make_owf_uplink("primary", primary_addr);
+    let backup = make_owf_uplink("backup", backup_addr);
+    let mut lb = lb_with_mode(
+        LoadBalancingMode::ActivePassive,
+        RoutingScope::Global,
+        Duration::from_secs(60),
+    );
+    lb.shared_resume = true;
+    let manager = UplinkManager::new_for_test(
+        "owf-cluster-trunc",
+        vec![primary.clone(), backup],
+        probe_disabled(),
+        lb,
+    )
+    .unwrap();
+    manager
+        .set_active_uplink_by_name("primary", None, false)
+        .await
+        .unwrap();
+
+    let target = outline_transport::TargetAddr::IpV4(Ipv4Addr::LOCALHOST, 443);
+    let dns = DnsCache::default();
+    let cache = OwfCookieCache::new();
+    let ConnectedOwfTcp { mut writer, mut reader, .. } = connect_owf_tcp(OwfDialOptions {
+        cache: &dns,
+        url: primary.owf_url.as_ref().unwrap(),
+        mode: TransportMode::XhttpH2,
+        source: DialSource::Traffic,
+        network: DialNetworkOptions::default(),
+        target: target.clone(),
+        auth_key: &auth_key,
+        cookie_name: "sid",
+        cookie_cache: Some(&cache),
+        resume_capable: true,
+        home_affinity: None,
+        resume: None,
+        on_session_id: None,
+    })
+    .await
+    .unwrap();
+
+    writer.send_chunk(b"ABC").await.unwrap();
+    let first_chunk = reader.read_chunk().await.unwrap().unwrap().to_vec();
+    assert_eq!(first_chunk, b"HELLO1");
+    let active = ActiveTcpUplink {
+        index: 0,
+        name: Arc::from(primary.name.as_str()),
+        candidate: UplinkCandidate { index: 0, uplink: primary.into() },
+        writer: TcpWriter::Owf(writer),
+        reader: TcpReader::Owf(reader),
+        source: TcpUplinkSource::FreshDial,
+        wire_index: 0,
+        session_id: None,
+    };
+
+    let client_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client_addr = client_listener.local_addr().unwrap();
+    let (connect_res, accept_res) =
+        tokio::join!(TcpStream::connect(client_addr), client_listener.accept());
+    let mut client_side = connect_res.unwrap();
+    let (server_side, _) = accept_res.unwrap();
+    let (client_read, client_write) = server_side.into_split();
+
+    let timeouts = TcpTimeouts {
+        post_client_eof_downstream: Duration::from_secs(30),
+        upstream_response: Duration::from_secs(15),
+        socks_upstream_idle: Duration::from_secs(60),
+        direct_idle: Duration::from_secs(120),
+    };
+    let seeded_ring = outline_transport::uplink_replay::ClientUpstreamRingBuffer::from_seeded_bytes(
+        64 * 1024,
+        b"ABC",
+    );
+    let manager_for_relay = manager.clone();
+    let relay_task = tokio::spawn(async move {
+        run_relay(
+            manager_for_relay,
+            active,
+            target,
+            Arc::from("test"),
+            first_chunk,
+            client_read,
+            client_write,
+            &timeouts,
+            Some(seeded_ring),
+        )
+        .await
+    });
+
+    let mut buf1 = [0u8; 6];
+    client_side.read_exact(&mut buf1).await.unwrap();
+    assert_eq!(&buf1, b"HELLO1");
+
+    // Break first stream without FIN -> same-uplink retry hits primary and receives ResumeTruncated.
+    drop_first_stream.notify_one();
+    let _ = tokio::time::timeout(Duration::from_secs(5), relay_task)
+        .await
+        .expect("relay_task must terminate on ResumeTruncated");
+
+    assert!(
+        !backup_dialed.load(AtomicOrdering::SeqCst),
+        "ResumeTruncated already closed the upstream on the server; client must NOT redial backup"
+    );
+    assert_eq!(
+        manager.active_uplinks_snapshot().global,
+        Some(0),
+        "ResumeTruncated on a healthy carrier must NOT penalize/failover primary to backup"
+    );
+
+    primary_srv.abort();
+    backup_srv.abort();
+}

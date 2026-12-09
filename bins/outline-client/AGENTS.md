@@ -186,7 +186,7 @@ cargo client-release-musl-aarch64
 - Сохраняйте transport fallback semantics:
   - `ws_h3 -> ws_h1` (и `ws_h2 -> ws_h1`; H2 `SETTINGS` сервера выровнен со штатным Caddy без RFC 8441)
   - `xhttp_h3 -> xhttp_h2 -> xhttp_h1` (на H2/H3 по умолчанию `stream-one`)
-  - `owf_h3 -> owf_h2 -> owf_h1` (`transport = "owf"`, TCP + multi-target UDP)
+  - `owf_h3 -> owf_h2 -> owf_h1` (`transport = "owf"`, TCP + multi-target UDP с RFC 9297 `H3 DATAGRAM` / `0x06 UDP`, встроенным сквозным TCP/UDP `Resume` `owf_h3 <-> owf_h2 <-> owf_h1` в `OPEN`/`OPEN_OK` и кластерным `shared_resume` / `home_affinity`)
   - per-uplink fallback wires через `[[outline.uplinks.fallbacks]]`
 - Сохраняйте cross-transport resume behavior (`X-Outline-Resume-Capable`,
   `X-Outline-Session`, `X-Outline-Resume`), если изменение явно не нацелено на

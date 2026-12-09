@@ -539,7 +539,7 @@ async fn open_active_owf_udp(
                     }
                 }
                 if let Some(cb) = options.on_session_id_fn.as_ref() {
-                    cb(Some(entry.session_id), open_ok.issued_session);
+                    cb(None, open_ok.issued_session);
                 }
                 DialState::Resumed {
                     connected,

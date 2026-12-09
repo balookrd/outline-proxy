@@ -1176,3 +1176,131 @@ async fn owf_udp_eager_connect_defers_open_until_first_packet_or_aborts_cleanly(
         "close before first send_packet must not emit placeholder OPEN"
     );
 }
+
+#[tokio::test]
+async fn owf_udp_resume_hit_reports_none_sent_home_affinity_to_session_callback() {
+    use crate::resumption::{OwfUdpResumeEntry, SessionId, UdpResumeStore};
+    use hyper::server::conn::http2::Builder as H2ServerBuilder;
+
+    let auth_key = super::test_auth_key();
+    let auth_srv = auth_key.clone();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let base_path = "/owf";
+    let old_sid = SessionId::from_bytes([0x41; 16]);
+    let new_sid = SessionId::from_bytes([0x42; 16]);
+    let default_target = TargetAddr::IpV4(Ipv4Addr::new(1, 1, 1, 1), 53);
+
+    let _srv = AbortOnDrop::new(tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.expect("accept");
+        let authority = format!("127.0.0.1:{port}");
+        let svc = service_fn(move |req: Request<Incoming>| {
+            let auth = auth_srv.clone();
+            let authority = authority.clone();
+            async move {
+                let now_sec = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs();
+                let (_user, nonce) = verify_cookie_headers(
+                    req.headers(),
+                    "sid",
+                    &authority,
+                    base_path,
+                    now_sec,
+                    std::iter::once(&auth),
+                )
+                .expect("valid cookie");
+
+                let (down_tx, down_rx) = mpsc::channel::<Bytes>(4);
+                down_tx
+                    .send(build_accept_marker_frame(&auth, &nonce, &[0u8; 4]))
+                    .await
+                    .unwrap();
+
+                let mut body = req.into_body();
+                tokio::spawn(async move {
+                    let mut dec = OwfStreamDecoder::new();
+                    let mut buf = BytesMut::new();
+                    while let Some(Ok(frame)) = body.frame().await {
+                        if let Ok(data) = frame.into_data() {
+                            buf.extend_from_slice(&data);
+                            while let Ok(Some(f)) = dec.decode(&mut buf) {
+                                if let OwfFrame::Open(OwfOpenMode::Resume {
+                                    is_udp: true,
+                                    session_id,
+                                    ..
+                                }) = f
+                                {
+                                    assert_eq!(session_id, old_sid);
+                                    let mut out = BytesMut::new();
+                                    encode_frame_into(
+                                        &OwfFrame::OpenOk(OwfOpenOk {
+                                            status: OwfOpenStatus::Ok,
+                                            issued_session: Some(new_sid),
+                                            resume_hit: Some(outline_wire::owf::OwfResumeHit::Udp),
+                                            dgram_ok: false,
+                                        }),
+                                        &mut out,
+                                    );
+                                    let _ = down_tx.send(out.freeze()).await;
+                                }
+                            }
+                        }
+                    }
+                });
+
+                let body_stream = futures_util::stream::unfold(down_rx, |mut rx| async move {
+                    rx.recv()
+                        .await
+                        .map(|b| (Ok::<_, std::convert::Infallible>(Frame::data(b)), rx))
+                });
+                Ok::<_, std::convert::Infallible>(
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .body(BodyExt::boxed(StreamBody::new(body_stream)))
+                        .unwrap(),
+                )
+            }
+        });
+        let _ = H2ServerBuilder::new(TokioExecutor::new())
+            .serve_connection(TokioIo::new(tcp), svc)
+            .await;
+    }));
+
+    let store = UdpResumeStore::private();
+    store.owf().store_owf_udp(
+        "uplink:test#owf-udp",
+        OwfUdpResumeEntry { session_id: old_sid, default_target },
+    );
+    let recorded = Arc::new(parking_lot::Mutex::new(None));
+    let recorded_cb = Arc::clone(&recorded);
+    let url = Url::parse(&format!("http://127.0.0.1:{port}{base_path}")).unwrap();
+    let connected = connect_owf_udp(OwfUdpDialOptions {
+        cache: &DnsCache::default(),
+        url: &url,
+        mode: TransportMode::XhttpH2,
+        source: DialSource::Traffic,
+        network: DialNetworkOptions::default(),
+        auth_key: &auth_key,
+        cookie_name: "sid",
+        cookie_cache: Some(&OwfCookieCache::new()),
+        resume_capable: true,
+        home_affinity: None,
+        on_session_id_fn: Some(Arc::new(move |sent_affinity, issued| {
+            *recorded_cb.lock() = Some((sent_affinity, issued));
+        })),
+        uplink_binding: None,
+        resume_store: store,
+        resume_key: Some("uplink:test#owf-udp".to_owned()),
+    })
+    .await
+    .expect("resume connect succeeds");
+
+    assert_eq!(
+        *recorded.lock(),
+        Some((None, Some(new_sid))),
+        "UDP RESUME_HIT dial did not send home_affinity and must pass None as first callback argument"
+    );
+    connected.transport.close().await.ok();
+}

@@ -190,6 +190,8 @@ impl ControlledUdpForwarder {
 #[derive(Default)]
 struct TcpForwardControl {
     block_h2: bool,
+    blackhole_downlink: bool,
+    blackholed_bytes: usize,
     paused: bool,
     reject_new: bool,
     stopped: bool,
@@ -320,8 +322,37 @@ impl ControlledTcpForwarder {
                         return;
                     }
 
+                    let (mut c_read, mut c_write) = client.into_split();
+                    let (mut s_read, mut s_write) = server.into_split();
+                    let ctrl_down = Arc::clone(&ctrl_conn);
+                    let up_fut = async move {
+                        let _ = tokio::io::copy(&mut c_read, &mut s_write).await;
+                    };
+                    let down_fut = async move {
+                        let mut buf = [0u8; 16_384];
+                        loop {
+                            let Ok(n) = s_read.read(&mut buf).await else {
+                                break;
+                            };
+                            if n == 0 {
+                                break;
+                            }
+                            let drop_down = {
+                                let mut g = ctrl_down.lock().expect("ctrl");
+                                if g.blackhole_downlink {
+                                    g.blackholed_bytes += n;
+                                    true
+                                } else {
+                                    false
+                                }
+                            };
+                            if !drop_down && c_write.write_all(&buf[..n]).await.is_err() {
+                                break;
+                            }
+                        }
+                    };
                     tokio::select! {
-                        _ = tokio::io::copy_bidirectional(&mut client, &mut server) => {}
+                        _ = async { tokio::join!(up_fut, down_fut) } => {}
                         _ = wait_gen_change(&mut drop_rx, started_gen) => {}
                     }
                 });
@@ -339,6 +370,14 @@ impl ControlledTcpForwarder {
 
     fn drop_active(&self) {
         self.drop_tx.send_modify(|g| *g += 1);
+    }
+
+    fn set_blackhole_downlink(&self, on: bool) {
+        self.ctrl.lock().expect("ctrl").blackhole_downlink = on;
+    }
+
+    fn blackholed_bytes(&self) -> usize {
+        self.ctrl.lock().expect("ctrl").blackholed_bytes
     }
 
     fn set_block_h2(&self, on: bool) {
@@ -985,25 +1024,22 @@ fn e2e_owf_tcp_resume_truncated_closes_cleanly_on_ring_overflow() -> Result<(), 
     stream.read_exact(&mut ack)?;
     assert_eq!(&ack, b"ack-trunc");
 
-    // Hold new dials so the server parks and buffers the 256 KiB burst before resume arrives.
-    tcp_fwd.set_paused(true);
-    tcp_fwd.drop_active();
-
-    let parked = poll_until(
-        || {
-            metrics_scrape(server_metrics)
-                .map(|m| m.sum("outline_ss_orphan_current", &[("kind", "owf_tcp")]) >= 1.0)
-                .unwrap_or(false)
-        },
-        Duration::from_secs(5),
-    );
-    assert!(parked, "server did not park owf_tcp session after H2 carrier drop");
-
+    // Blackhole server->client TLS records while the old H2 connection stays open from the
+    // server's perspective, so `outline-server` reads > 64 KiB from the target into its
+    // 64 KiB `DownlinkRing` (evicting `down_acked == 9`) before the carrier drops.
+    tcp_fwd.set_blackhole_downlink(true);
     burst_go_tx.send(())?;
     burst_sent_rx.recv_timeout(Duration::from_secs(10))?;
+    let swallowed_enough =
+        poll_until(|| tcp_fwd.blackholed_bytes() >= 96 * 1024, Duration::from_secs(5));
+    assert!(
+        swallowed_enough,
+        "expected blackholed downlink >= 96 KiB, got {} B",
+        tcp_fwd.blackholed_bytes()
+    );
 
-    // Allow client's mid-session retry to reach the server and observe ResumeTruncated.
-    tcp_fwd.set_paused(false);
+    tcp_fwd.set_blackhole_downlink(false);
+    tcp_fwd.drop_active();
 
     let mut after = Vec::new();
     let read_res = stream.read_to_end(&mut after);

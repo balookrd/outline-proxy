@@ -2917,8 +2917,8 @@ async fn owf_udp_client_resumes_immediately_and_receives_buffered_packets_before
     );
     assert_eq!(
         *observed_ids.lock().await,
-        vec![(Some(sid1), Some(sid2))],
-        "on_session_id_fn must observe (Some(sid1), Some(sid2))"
+        vec![(None, Some(sid2))],
+        "on_session_id_fn must observe (None, Some(sid2)) since resume dials do not send home_affinity"
     );
 
     // Must receive parked-reply immediately before any send_packet(), with restored default_target.
@@ -4010,4 +4010,135 @@ async fn owf_udp_eof_before_fin_returns_owf_carrier_broken() {
         find_typed::<OwfCarrierBroken>(&err).is_some(),
         "EOF before FIN on OWF UDP stream must be tagged with OwfCarrierBroken, got: {err:#}"
     );
+}
+
+#[tokio::test]
+async fn reader_returns_eof_on_server_fin_while_response_body_stays_open_for_half_close() {
+    let auth_key = test_auth_key();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let auth_srv = auth_key.clone();
+    let (client_upload_tx, client_upload_rx) = tokio::sync::oneshot::channel::<Vec<u8>>();
+
+    let _srv = AbortOnDrop::new(tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.expect("accept");
+        let upload_tx = Arc::new(tokio::sync::Mutex::new(Some(client_upload_tx)));
+        let svc = service_fn(move |req: Request<Incoming>| {
+            let auth = auth_srv.clone();
+            let upload_tx = Arc::clone(&upload_tx);
+            async move {
+                let now_sec = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs();
+                let (_user, nonce) = verify_cookie_headers(
+                    req.headers(),
+                    "sid",
+                    &format!("127.0.0.1:{}", addr.port()),
+                    "/owf",
+                    now_sec,
+                    std::iter::once(&auth),
+                )
+                .expect("valid cookie");
+
+                let (tx, rx) = mpsc::channel::<Bytes>(8);
+                tx.send(build_accept_marker_frame(&auth, &nonce, &[0u8; 4]))
+                    .await
+                    .unwrap();
+
+                let mut body = req.into_body();
+                tokio::spawn(async move {
+                    let mut dec = OwfStreamDecoder::new();
+                    let mut buf = BytesMut::new();
+                    let mut uploaded = Vec::new();
+                    while let Some(Ok(frame)) = body.frame().await {
+                        if let Some(d) = frame.data_ref() {
+                            buf.extend_from_slice(d);
+                            while let Ok(Some(f)) = dec.decode(&mut buf) {
+                                match f {
+                                    OwfFrame::Open(_) => {
+                                        // Server sends OPEN_OK + FIN + PAD immediately (s->c half-close),
+                                        // while keeping `tx` (HTTP response body) OPEN until client sends FIN!
+                                        let mut out = BytesMut::new();
+                                        encode_frame_into(
+                                            &OwfFrame::OpenOk(OwfOpenOk {
+                                                status: OwfOpenStatus::Ok,
+                                                issued_session: None,
+                                                resume_hit: None,
+                                                dgram_ok: false,
+                                            }),
+                                            &mut out,
+                                        );
+                                        encode_frame_into(&OwfFrame::Fin, &mut out);
+                                        encode_frame_into(&OwfFrame::Pad(48), &mut out);
+                                        let _ = tx.send(out.freeze()).await;
+                                    },
+                                    OwfFrame::Data(chunk) => uploaded.extend_from_slice(&chunk),
+                                    OwfFrame::Fin => {
+                                        if let Some(done) = upload_tx.lock().await.take() {
+                                            let _ = done.send(uploaded.clone());
+                                        }
+                                        drop(tx);
+                                        return;
+                                    },
+                                    _ => {},
+                                }
+                            }
+                        }
+                    }
+                });
+
+                let body_stream = futures_util::stream::unfold(rx, |mut rx| async move {
+                    rx.recv()
+                        .await
+                        .map(|b| (Ok::<_, std::convert::Infallible>(Frame::data(b)), rx))
+                });
+                let resp_body: BoxBody<Bytes, std::convert::Infallible> =
+                    StreamBody::new(body_stream).boxed();
+                Ok::<_, std::convert::Infallible>(
+                    Response::builder().status(StatusCode::OK).body(resp_body).unwrap(),
+                )
+            }
+        });
+        let _ = H2ServerBuilder::new(TokioExecutor::new())
+            .serve_connection(TokioIo::new(stream), svc)
+            .await;
+    }));
+
+    let url = Url::parse(&format!("http://127.0.0.1:{}/owf", addr.port())).unwrap();
+    let dns = DnsCache::default();
+    let cache = OwfCookieCache::new();
+    let ConnectedOwfTcp { mut writer, mut reader, .. } = connect_owf_tcp(OwfDialOptions {
+        cache: &dns,
+        url: &url,
+        mode: TransportMode::XhttpH2,
+        source: DialSource::Traffic,
+        network: DialNetworkOptions::default(),
+        target: TargetAddr::Domain("example.com".into(), 443),
+        auth_key: &auth_key,
+        cookie_name: "sid",
+        cookie_cache: Some(&cache),
+        resume_capable: false,
+        home_affinity: None,
+        resume: None,
+        on_session_id: None,
+    })
+    .await
+    .expect("connect_owf_tcp");
+
+    writer.send_chunk(b"part1-").await.expect("send part1");
+    let eof = tokio::time::timeout(Duration::from_millis(500), reader.read_chunk())
+        .await
+        .expect("read_chunk must not deadlock waiting for HTTP END_STREAM on server-first FIN")
+        .expect("read_chunk result");
+    assert_eq!(eof, None);
+    assert!(reader.closed_cleanly());
+
+    writer.send_chunk(b"part2").await.expect("send part2 after s->c FIN");
+    writer.finish().await.expect("client FIN");
+    let got = tokio::time::timeout(Duration::from_secs(2), client_upload_rx)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(got, b"part1-part2");
 }

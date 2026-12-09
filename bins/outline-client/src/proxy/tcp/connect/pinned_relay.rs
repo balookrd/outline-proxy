@@ -950,6 +950,20 @@ async fn try_cross_uplink_failover_retry(
     if !shared_resume {
         return None;
     }
+    if outline_transport::find_typed::<outline_transport::TargetConnectRejected>(retry_err)
+        .is_some_and(|r| {
+            matches!(
+                r.0,
+                outline_wire::owf::OwfOpenStatus::ResumeTruncated
+                    | outline_wire::owf::OwfOpenStatus::ResumeMiss
+            )
+        })
+    {
+        // The server was reachable and definitively answered `ResumeTruncated` (parked
+        // upstream closed) or `ResumeMiss` (no parked session anywhere in the cluster):
+        // do not penalize the healthy carrier and do not issue a doomed cross-node redial.
+        return None;
+    }
     let report_err = if crate::error_class::is_upstream_runtime_failure(retry_err) {
         retry_err
     } else {
@@ -1268,7 +1282,10 @@ async fn try_mid_session_retry(
                     return Err(anyhow!(
                         "mid-session retry: ring buffer cannot satisfy replay from offset \
                          {replay_from_offset} (server-reported: {server_acked_offset:?})"
-                    ));
+                    )
+                    .context(outline_transport::TargetConnectRejected(
+                        outline_wire::owf::OwfOpenStatus::ResumeTruncated,
+                    )));
                 },
             }
         },
@@ -1337,7 +1354,10 @@ async fn consume_downlink_replay_step(
                     "mid-session retry: server signalled REPLAY_TRUNCATED on v2 \
                      downlink replay; tcp_mid_session_retry_overflow_policy = \"hard\" \
                      drops the session"
-                )),
+                )
+                .context(outline_transport::TargetConnectRejected(
+                    outline_wire::owf::OwfOpenStatus::ResumeTruncated,
+                ))),
                 OverflowPolicy::Soft => {
                     warn!(
                         uplink = %active_name,
@@ -1348,7 +1368,10 @@ async fn consume_downlink_replay_step(
                     if close_on_truncated {
                         return Err(anyhow!(
                             "mid-session retry: server closed OWF stream with ResumeTruncated"
-                        ));
+                        )
+                        .context(outline_transport::TargetConnectRejected(
+                            outline_wire::owf::OwfOpenStatus::ResumeTruncated,
+                        )));
                     }
                     Ok(None)
                 },

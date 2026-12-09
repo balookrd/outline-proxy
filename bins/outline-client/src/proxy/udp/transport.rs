@@ -218,7 +218,7 @@ pub(super) async fn failover_udp_transport(
             &replacement.uplink_name,
         );
         metrics::record_uplink_selected("udp", uplinks.group_name(), &replacement.uplink_name);
-        close_udp_transport(previous_transport, "failover").await;
+        retire_udp_transport(previous_transport, "failover").await;
         return Ok(replacement);
     }
     Ok((**active_transport.load()).clone())
