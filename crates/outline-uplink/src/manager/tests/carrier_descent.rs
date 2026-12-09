@@ -98,6 +98,46 @@ async fn owf_h1_flow_cap_reached_does_not_penalize_uplink_health() {
     );
 }
 
+#[tokio::test]
+async fn owf_primary_wire_effective_udp_mode_honours_carrier_descent() {
+    use std::time::Duration;
+
+    use crate::config::{OwfSecret, UplinkTransport};
+    use crate::types::{TransportKind, UplinkManager};
+
+    let mut uplink = crate::tests::make_uplink("up-owf-udp", "wss://example.com/tcp");
+    uplink.transport = UplinkTransport::Owf;
+    uplink.owf_url = Some("https://example.com:443/api/v1/sync".parse().unwrap());
+    uplink.owf_mode = TransportMode::XhttpH3;
+    uplink.owf_secret = Some(OwfSecret::from_bytes([0x55; 32]));
+    uplink.carrier_downgrade = true;
+
+    let lb = crate::tests::fallback::make_lb(Duration::from_secs(60));
+    let manager = UplinkManager::new_for_test(
+        "owf-udp-descent",
+        vec![uplink],
+        crate::tests::fallback::make_probe(2),
+        lb,
+    )
+    .unwrap();
+
+    assert_eq!(manager.effective_udp_mode_for_wire(0, 0).await, TransportMode::XhttpH3);
+
+    // Trigger runtime UDP failures on wire 0 to descend XhttpH3 -> XhttpH2.
+    for _ in 0..3 {
+        let err = anyhow::anyhow!("QUIC H3 UDP carrier broken");
+        manager
+            .report_runtime_failure_for_wire(0, TransportKind::Udp, 0, &err)
+            .await;
+    }
+
+    assert_eq!(
+        manager.effective_udp_mode_for_wire(0, 0).await,
+        TransportMode::XhttpH2,
+        "OWF primary wire effective_udp_mode must honour UDP carrier descent"
+    );
+}
+
 #[test]
 fn descent_stays_in_family_and_strictly_lowers_rank() {
     for mode in ALL_MODES {

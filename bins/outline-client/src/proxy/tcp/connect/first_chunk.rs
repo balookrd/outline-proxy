@@ -96,31 +96,23 @@ pub(super) async fn await_first_upstream_chunk(
                         *client_half_closed = true;
                     }
                     Ok(n) => {
+                        // Record bytes into the chunk-0 replay buffer BEFORE sending:
+                        // on replayable transports (SS/VLESS) a failed `send_chunk` must
+                        // not drop bytes already consumed from `client_read`, while on OWF
+                        // (`supports_unacked_data_replay == false`) a partially transmitted
+                        // `OPEN + DATA` must immediately disarm chunk-0 retry per spec §3.1.
+                        let was_empty = replay.is_empty();
+                        if replay.push(&rbuf[..n])
+                            || (was_empty && !ctx.supports_unacked_data_replay)
+                        {
+                            attempt_timeout = attempt_timeout.max(ctx.upstream_response_timeout);
+                        }
                         active
                             .writer
                             .send_chunk(&rbuf[..n])
                             .await
                             .context("uplink write failed")?;
                         up_bytes.add(n);
-                        // Do not treat client→upstream bytes during phase 1
-                        // as proof that the uplink is healthy yet.  A broken
-                        // uplink can still accept writes and then reset or
-                        // stall before producing the first response byte.
-                        let was_empty = replay.is_empty();
-                        if replay.push(&rbuf[..n])
-                            || (was_empty && !ctx.supports_unacked_data_replay)
-                        {
-                            // Overflow or first client chunk on a non-replayable
-                            // transport disables further chunk-0 failover, so promote
-                            // to the full upstream response window (keeping any
-                            // active transport floor such as OWF's 15s OPEN_OK budget).
-                            attempt_timeout = attempt_timeout.max(ctx.upstream_response_timeout);
-                        }
-                        // Treat the deadline as "no response after the last
-                        // request activity", not "no response since the
-                        // beginning of phase 1".  Computed after the
-                        // possible promotion above so the longer window
-                        // takes effect on the very same chunk.
                         deadline = tokio::time::Instant::now() + attempt_timeout;
                     }
                     Err(e) => return Err(e.into()),

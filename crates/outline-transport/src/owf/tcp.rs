@@ -1122,7 +1122,11 @@ impl OwfTcpReader {
         self.wait_for_open_ok().await
     }
 
-    async fn drain_post_fin(&mut self, stream_label: &str) -> Result<()> {
+    async fn drain_post_fin(
+        &mut self,
+        stream_label: &str,
+        wait_for_stream_end: bool,
+    ) -> Result<()> {
         loop {
             match self.decoder.decode(&mut self.read_buf) {
                 Ok(Some(OwfFrame::Pad(_))) => continue,
@@ -1133,6 +1137,10 @@ impl OwfTcpReader {
                 Ok(Some(_)) => {
                     self.abort_stream_with_reset(OwfResetCode::ProtocolError).await;
                     bail!("OWF protocol violation: unexpected frame after FIN");
+                },
+                Ok(None) if !wait_for_stream_end && self.read_buf.is_empty() => {
+                    self.eof = true;
+                    return Ok(());
                 },
                 Ok(None) => match self.recv_raw_chunk().await? {
                     Some(chunk) => {
@@ -1166,7 +1174,7 @@ impl OwfTcpReader {
                 Ok(Some(OwfFrame::Pad(_))) => continue,
                 Ok(Some(OwfFrame::Udp { target, payload })) => return Ok(Some((target, payload))),
                 Ok(Some(OwfFrame::Fin)) => {
-                    self.drain_post_fin("UDP").await?;
+                    self.drain_post_fin("UDP", true).await?;
                     return Ok(None);
                 },
                 Ok(Some(OwfFrame::Reset(code))) => {
@@ -1214,7 +1222,7 @@ impl OwfTcpReader {
                 Ok(Some(OwfFrame::Pad(_))) => continue,
                 Ok(Some(OwfFrame::Data(data))) => return Ok(Some(data)),
                 Ok(Some(OwfFrame::Fin)) => {
-                    self.drain_post_fin("TCP").await?;
+                    self.drain_post_fin("TCP", false).await?;
                     return Ok(None);
                 },
                 Ok(Some(OwfFrame::Reset(code))) => {

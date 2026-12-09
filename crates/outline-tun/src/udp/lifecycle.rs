@@ -536,8 +536,13 @@ impl TunUdpEngine {
                     },
                     Err(error) => {
                         // Reconnect off the read-loop (was
-                        // `recreate_flow_after_send_error`): report the failure,
-                        // re-dial, respawn the reader, and retry once.
+                        // `recreate_flow_after_send_error`): stop the old reader
+                        // first so it cannot race and tear down the flow record
+                        // mid-redial, retire the dead carrier without sending
+                        // `OwfFrame::Fin`, report the failure, re-dial, respawn
+                        // the reader, and retry once.
+                        drop(reader.take());
+                        let _ = transport.retire_for_migration().await;
                         report_udp_runtime_failure(&manager, uplink_index, &error).await;
                         match select_candidate_and_connect(
                             &manager,

@@ -177,7 +177,10 @@ impl UplinkManager {
     pub(crate) async fn effective_udp_mode(&self, index: usize) -> crate::config::TransportMode {
         let uplink = &self.inner.uplinks[index];
         let configured = uplink.udp_dial_mode();
-        if !matches!(uplink.transport, UplinkTransport::Ss | UplinkTransport::Vless) {
+        if !matches!(
+            uplink.transport,
+            UplinkTransport::Ss | UplinkTransport::Vless | UplinkTransport::Owf
+        ) {
             return configured;
         }
         self.inner
