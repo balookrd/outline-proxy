@@ -26,10 +26,11 @@
 
 ### Совместимость
 
-Возобновление сессии включается с обеих сторон явно. Клиенты, которые его не объявляют, работают так же, как без этой функции. Сторонние клиенты (sing-box, v2ray-core, официальный клиент Outline) не затронуты:
+Возобновление сессии включается с обеих сторон явно. Клиенты, которые его не объявляют, работают так же, как без этой функции. Сторонние клиенты (sing-box, v2ray-core, официальный клиент Outline) не затронуты:
 
-- согласование идёт через заголовки `X-Outline-*`, которые другие клиенты не шлют, а в ответах игнорируют;
-- в handshake без согласования байты не добавляются.
+- согласование для WebSocket и XHTTP идёт через заголовки `X-Outline-*`, которые другие клиенты не шлют, а в ответах игнорируют;
+- OWF передаёт поля возобновления напрямую внутри TLV-кадров `OPEN` / `OPEN_OK` (без HTTP-заголовков `x-outline-*` и без внутрипоточных управляющих кадров `«ORSM»` / `«ORDR»`);
+- в handshake без согласования байты не добавляются.
 
 Функция рассчитана на пару `outline-server` ↔ `outline-client`; это не публичный протокол.
 
@@ -90,6 +91,21 @@ Session ID принадлежит ровно одному аутентифици
 | Ответ | `0x10` | 16 | Выданный Session ID |
 | Ответ | `0x11` | 1 | Результат: `0x00` попадание, `0x02` miss-unknown (несовпадение владельца отдаётся как miss-unknown) |
 
+### Встроенное возобновление OWF
+
+Протокол OWF (`crates/outline-wire/src/owf/frames.rs`) встраивает возобновление сессии непосредственно в TLV-кадры `OPEN` (`0x02`) и `OPEN_OK` (`0x03`). В отличие от WebSocket и XHTTP, на путях OWF не отправляются и не разбираются HTTP-заголовки `x-outline-*` и не используются внутрипоточные кадры `«ORSM»` / `«ORDR»`.
+
+- **Флаги `OPEN` (`0x02`, `OwfOpenMode`)**:
+  - `RESUME_CAPABLE` (`0x02`, в `OwfOpenMode::Fresh`) — клиент запрашивает выпуск `SessionId`, чтобы сессия могла запарковаться при разрыве;
+  - `HAS_RESUME` (`0x04`, в `OwfOpenMode::Resume`) — клиент предъявляет 16-байтный `session_id` и (для TCP, `IS_UDP == 0`) смещение `down_acked` в формате QUIC varint (`u64`);
+  - `HAS_HOME_AFFINITY` (`0x08`, в `OwfOpenMode::Fresh`, взаимоисключающий с `HAS_RESUME`) — необязательный 16-байтный `home_affinity` для привязки свежей сессии к существующему домашнему шарду кластера;
+  - на мигрирующем TCP-потоке (`HAS_RESUME == 1`) первый буфер клиента содержит строго `[PAD (cover, опц.)] + OPEN + [PAD]` **без `DATA`**, чтобы сервер разрешил resume до прихода нового uplink-трафика.
+- **Флаги и статусы `OPEN_OK` (`0x03`, `OwfOpenOk`)**:
+  - `SESSION_ISSUED` (`0x01`) — за флагом следует новый 16-байтный `issued_session`, под которым поток запаркуется в следующий раз;
+  - `RESUME_HIT` (`0x02`) — подтверждает переподключение парковки (`OwfResumeHit::Tcp { up_acked, replay_len }` в виде двух QUIC varint для TCP, сразу за которыми сервер шлёт `replay_len` байт downstream replay в кадрах `DATA`; для UDP — `OwfResumeHit::Udp` без счётчиков смещения);
+  - `OwfOpenStatus`: `ResumeMiss` (`0x05`) при отсутствии подходящей парковки (включая несовпадение владельца, несовпадение формы или истечение TTL) и `ResumeTruncated` (`0x07`), если `down_acked` вышел за пределы сохранённого `DownlinkRing` или опережает счётчик сервера;
+  - серверное удержание `OPEN_OK` (`FIRST_RESPONSE_HOLD_WITH_DATA` / `SERVER_FIRST_HOLD`) равно `0 мс`, если выставлен флаг `HAS_RESUME` или `IS_UDP`.
+
 ### Матрица согласования
 
 ```
@@ -113,23 +129,36 @@ Resume-Capable + Resume=X   Session=<new>                      Попадани�
 struct OrphanRegistry {
     by_id:        DashMap<SessionId, ParkedEntry>,       // ParkedEntry = { owner, deadline, parked }
     reservations: DashMap<SessionId, Arc<Notify>>,       // парковки в процессе
+    live_owf:     DashMap<SessionId, LiveOwfEntry>,      // живые OWF-сессии, доступные для preemption
     per_user:     DashMap<Arc<str>, Mutex<Vec<SessionId>>>,
     ...
 }
 ```
 
-Значение `Parked` имеет одну из четырёх форм (`server/resumption/parked.rs`):
+Значение `Parked` имеет одну из шести форм (`server/resumption/parked.rs`), взаимно однозначно отображаемых на `ParkShape`:
 
 ```
 enum Parked {
-    Tcp(ParkedTcp),                       // половинки upstream reader/writer, счётчик up_acked, кольцо v2
-    VlessUdpSingle(ParkedVlessUdpSingle), // connected UdpSocket + недоразобранный кадр с префиксом длины
-    VlessMux(ParkedVlessMux),             // под-соединения по mux id + недоразобранный mux-кадр
-    SsUdpStream(ParkedSsUdpStream),       // NAT-ключи, для которых стрим был ответчиком
+    Tcp(ParkedTcp),                       // ParkShape::Stream — половинки upstream, up_acked, кольцо v2
+    VlessUdpSingle(ParkedVlessUdpSingle), // ParkShape::VlessUdpSingle — connected UdpSocket + недоразобранный кадр
+    VlessMux(ParkedVlessMux),             // ParkShape::VlessMux — под-соединения по mux id + недоразобранный mux-кадр
+    SsUdpStream(ParkedSsUdpStream),       // ParkShape::Datagram — NAT-ключи, для которых стрим был ответчиком
+    OwfTcp(ParkedOwfTcp),                 // ParkShape::OwfTcp — половинки upstream, up_acked, DownlinkRing (≥ 64 КиБ)
+    OwfUdp(ParkedOwfUdp),                 // ParkShape::OwfUdp — UdpSocketPair + ограниченный коллектор пакетов
 }
 ```
 
+Поиск в реестре жёстко изолирует пары `(owner, ParkShape)` через `ParkQuery`: пути OWF запрашивают строго `ParkQuery::Exact(ParkShape::OwfTcp)` или `ParkQuery::Exact(ParkShape::OwfUdp)`, а пути SS и VLESS — `ParkQuery::LegacyNonOwf` (либо `Exact` / `AnyVless`). Таким образом исключается перекрёстный захват между `Ss`/`Vless` и `Owf`, а также между `OwfTcp` и `OwfUdp`.
+
 Периодическая задача вызывает `sweep_expired` каждые 5 секунд (`ORPHAN_SWEEP_INTERVAL_SECS`) и уничтожает записи с истёкшим deadline.
+
+#### Вытеснение (preemption) живой OWF-сессии при быстрой миграции
+
+При быстрой миграции клиента или тихой потере H3 UDP (до срабатывания QUIC idle-таймаута на сервере) запрос `Resume` может прийти, пока предыдущий OWF-носитель ещё активен в `live_owf` (под защитой `LiveOwfGuard`). В `take_for_resume_matching`:
+
+1. Совпадение `owner` и совместимость `ParkQuery` (`ParkShape::OwfTcp` / `OwfUdp`) проверяются **до** отправки сигнала preemption, чтобы неавторизованный или несовпадающий по форме запрос не мог прервать чужую живую сессию.
+2. При совпадении реестр создаёт общую резервацию в `reservations` и отправляет сигнал `preempt_tx`.
+3. Живая OWF-сессия выходит из цикла relay без отправки `FIN` и `RESET` и вызывает `LiveOwfGuard::retire_for_park()`, атомарно превращая живую регистрацию в `ParkReservation` (удаляя запись из `live_owf` уже после постановки резервации), чтобы ожидающий `Resume` гарантированно не попал в окно гонки.
 
 ### Последовательность парковки
 
@@ -148,6 +177,12 @@ enum Parked {
 На WebSocket-носителях (h1/h2/h3) закрытие relay видит сам: Close-кадр или смерть TCP/QUIC-стрима под ним завершают чтение носителя, и парковка начинается за миллисекунды.
 
 У XHTTP packet-up такого сигнала нет. Downlink-GET и каждый uplink-POST — отдельные запросы; клиент, переставший слать POST, выглядит так же, как притихший, а оборванный GET только освобождает downlink-слот для повторного подключения. Поэтому закрытие передаётся заголовком: финальный POST клиента несёт `X-Xhttp-Fin`, который закрывает uplink сессии, relay читает EOF и паркует. `outline-client` шлёт его и на явном `close()`, и при дропе транспорта без `close()` (так TUN-плоскость рвёт flow). Убитый клиент или клиент с умершей сетью не пришлёт ничего; тогда сессию уберёт только idle-вытеснение XHTTP-сессий (3 × интервал keepalive relay, в продакшене 180 с) — слишком поздно для soft switch, которому парковка нужна к моменту повторного дозвона. FIN закрывает uplink, поэтому он должен быть последним POST сессии; иначе остаток загрузки отбрасывается.
+
+На OWF логическое закрытие потока отделено от закрытия транспорта по-направленным правилом парковки:
+
+- **Взаимный `FIN` или `RESET`**: обмен `OwfFrame::Fin` (`0x04`) в обе стороны (`CleanMutualFin`) либо отправка/получение `OwfFrame::Reset` (`0x05`) закрывают сессию без парковки. Аутентифицированный клиентский `RESET` дополнительно удаляет совпадающий слот (`OrphanRegistry::remove_if_owned`, метрика `outline_ss_orphan_evicted_total{reason="client_reset"}`).
+- **Обрыв до `OPEN_OK`**: сбой или закрытие носителя до отправки `OPEN_OK` никогда не паркует сессию.
+- **Закрытие транспорта без `FIN`/`RESET` или `GOAWAY`**: `END_STREAM` без `FIN` (например, клиентский `retire_for_migration()`, который на H1 `packet-up` также закрывает GET/POST-сокеты без `FIN` и освобождает слот лимита 6 потоков), ошибка чтения/записи носителя либо серверный сигнал `ShutdownSignal` (`GOAWAY`) закрывают стрим на уровне транспорта без `FIN`/`RESET` и паркуют сессию.
 
 #### Парковка при сбое носителя
 
@@ -207,6 +242,7 @@ UDP нельзя притормозить back-pressure. Пока клиента
 
 - SS-UDP: стрим отвязан от своих NAT-записей, поэтому датаграммы, которые NAT-читатель получает от upstream, отбрасываются. NAT-записи стареют как обычно и могут истечь до resume.
 - VLESS-UDP (один адресат) и UDP-под-соединения VLESS mux: сокет никто не читает; датаграммы лежат в приёмном буфере ядра, а после его заполнения ядро отбрасывает следующие.
+- OWF multi-target UDP (`ParkedOwfUdp`): фоновый коллектор продолжает вычитывать `UdpSocketPair` сессии в ограниченный FIFO-буфер с лимитами `MAX_PARKED_UDP_PACKETS = 32` пакета и `MAX_PARKED_UDP_BYTES = 65_536` (`64 КиБ`). При превышении любого лимита вытесняются старейшие пакеты с увеличением счётчика `outline_ss_orphan_udp_dropped_total`; при `RESUME_HIT` накопленные пакеты сразу доставляются клиенту до нового трафика.
 - Парковка не должна зависеть от того, вычитан ли старый носитель. Насос downlink VLESS-UDP, заблокированный на полном потоке, видит сигнал парковки; стрим, уже закрытый к моменту парковки, всё равно паркует сокет; ожидание насоса ограничено (`PARK_HARVEST_WAIT`, 2 с). NAT-читатель SS-UDP на `xhttp_h3` не ждёт отправителя носителя, с которого сессия ушла: при смене слота он отбрасывает одну датаграмму в полёте и доставляет следующие на новый носитель.
 
 ### VLESS mux
@@ -358,7 +394,7 @@ v2 строится поверх v1. Обе возможности соглас�
 Когда v2 на сервере включён (`[session_resumption] downlink_buffer_bytes > 0`), у каждой TCP-сессии, чей начальный дозвон объявил v2, есть ограниченный FIFO недавно отправленных downstream-байт:
 
 - Байты кладутся в кольцо до записи в sink, поэтому счётчик `total_sent` сессии отражает то, что сервер обязался отправить. Если запись упала, байты остаются в кольце до следующего попадания resume.
-- Ёмкость кольца — `downlink_buffer_bytes`. При переполнении вытесняются самые старые байты.
+- Ёмкость кольца — `downlink_buffer_bytes`. При переполнении вытесняются самые старые байты. Для `OwfTcp` при `orphan_registry.enabled() == true` эффективная ёмкость `DownlinkRing` всегда не меньше `65_536` байт (`64 КиБ`), даже если `downlink_buffer_bytes` задан меньше или равен `0`.
 - При разрыве кольцо переезжает в `ParkedTcp::downlink_ring`, при попадании resume — обратно, как счётчик v1 `upstream_bytes_acked`.
 - Кольцо принадлежит сессии, а не носителю. Оно забирается из парковки при каждом попадании resume, в том числе когда носитель v2 не согласовал. Клиент может объявить v2 на одном дозвоне и не объявить на следующем (повторный дозвон при передаче wire не объявляет ничего); если бы кольцо терялось на таком переходе, следующий носитель, запросивший повтор, получил бы `REPLAY_TRUNCATED` (`reason="no_ring"`) для сессии, у которой кольцо было. Выделение нового кольца для парковки без кольца по-прежнему требует, чтобы возобновляющий носитель согласовал v2.
 - Кольцо существует, только если его попросил дозвон, начавший сессию. Объявление выделяет кольцо один раз, в момент upstream-handshake; клиент, объявивший v2 только на повторном дозвоне при миграции, получает парковку без кольца ровно тогда, когда оно нужно. Поэтому каждый дозвон, начинающий новую сессию, должен объявлять v1 и v2, включая пуловые и прогретые носители — для сервера это новые сессии. Объявление на дозвоне без Session ID ничего не стоит: попадание resume, а значит и управляющий кадр, на нём невозможны.
@@ -525,13 +561,14 @@ downlink_buffer_bytes = 0
 | `outline_ss_orphan_resume_hit_total` | counter | `kind` | Успешные resume |
 | `outline_ss_orphan_resume_cross_protocol_total` | counter | `parked`, `resumed` | Resume, где протоколы парковки и возобновления различаются (`ss` / `vless`); подмножество счётчика попаданий |
 | `outline_ss_orphan_resume_miss_total` | counter | `reason` | Неудачные resume: `unknown` (включая несовпадение владельца), `expired`, `disabled` |
-| `outline_ss_orphan_evicted_total` | counter | `kind`, `reason` | Вытеснения: `per_user_cap`, `global_cap`, `ttl_expired` |
+| `outline_ss_orphan_evicted_total` | counter | `kind`, `reason` | Вытеснения: `per_user_cap`, `global_cap`, `ttl_expired`, `client_reset` |
 | `outline_ss_orphan_current` | gauge | `kind` | Запаркованных записей по видам |
-| `outline_ss_orphan_downlink_replay_bytes_total` | counter | `transport` | Байт, повторённых в downstream при попаданиях resume с v2 |
-| `outline_ss_orphan_downlink_replay_truncated_total` | counter | `transport`, `reason`, `path` | Downlink-replay v2, который сервер не смог отдать, по `reason`: `no_ring`, `evicted`, `client_ahead`. `path="direct"`: клиент возобновил сессию на этом узле и получил `REPLAY_TRUNCATED`. `path="mesh"`: этот узел — home сессии, перенесённой с edge кластера; у edge нет такого флага, чтобы передать его клиенту, поэтому клиент продолжает с дырой без уведомления |
-| `outline_ss_orphan_downlink_buf_bytes` | gauge | — | Байт, занятых сейчас в кольцах v2 запаркованных TCP-сессий |
+| `outline_ss_orphan_downlink_replay_bytes_total` | counter | `transport` | Байт, повторённых в downstream при попаданиях resume с v2 / OWF |
+| `outline_ss_orphan_downlink_replay_truncated_total` | counter | `transport`, `reason`, `path` | Downlink-replay, который сервер не смог отдать, по `reason`: `no_ring`, `evicted`, `client_ahead` (`offset_ahead` на OWF). `path="direct"`: клиент возобновил сессию на этом узле и получил `REPLAY_TRUNCATED` / `ResumeTruncated`. `path="mesh"`: этот узел — home сессии, перенесённой с edge кластера; на legacy v2 у edge нет флага для клиента, тогда как в OWF mesh `ResumeTruncated` передаётся клиенту |
+| `outline_ss_orphan_downlink_buf_bytes` | gauge | — | Байт, занятых сейчас в downlink-кольцах запаркованных TCP- и `OwfTcp`-сессий |
+| `outline_ss_orphan_udp_dropped_total` | counter | — | Пакеты, вытесненные или отброшенные из ограниченного буфера запаркованного OWF UDP (`32` пакета / `64 КиБ`) |
 
-Значения `kind`: `tcp`, `vless_udp_single`, `vless_mux`, `ss_udp_stream`. `transport` у обеих метрик v2 — `tcp`.
+Значения `kind`: `tcp`, `vless_udp_single`, `vless_mux`, `ss_udp_stream`, `owf_tcp`, `owf_udp`. `transport` у обеих метрик повтора — `tcp` или `owf`.
 
 ## Вне рамок
 

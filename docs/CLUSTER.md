@@ -10,7 +10,7 @@ plaintext to the home over a QUIC mesh link, routed by a shard id embedded in
 the session id. If the home is unreachable or the mesh stalls, the client gets a
 fresh session, which is what a standalone server does on a resume miss.
 
-Scope: VLESS and combined-SS carriers. Split SS is not covered by the cluster.
+Scope: VLESS, combined-SS, and OWF (`transport = "owf"`) carriers. Split SS is not covered by the cluster.
 Deployment steps are in [`CLUSTER-DEPLOY.md`](CLUSTER-DEPLOY.md).
 
 ## Why the session itself never moves
@@ -75,7 +75,8 @@ carrier metadata that arrives ahead of the body:
 
 | Carrier | Where the shard is | When visible |
 | --- | --- | --- |
-| WS / H3 / XHTTP resume | `X-Outline-Resume: <hex>` header | at upgrade, before body |
+| WS / H3 / XHTTP resume | `X-Outline-Resume: <hex>` header (or `X-Outline-Home-Affinity: <hex>`) | at upgrade, before body |
+| OWF resume / home-affinity | `OPEN` (`0x02`) frame `session_id` / `home_affinity` (16 bytes) | in the client's first frame, before `OPEN_OK` |
 | First connect (no resume) | — | edge is home: handle locally, mint a session id with `shard = self` |
 
 ```
@@ -118,11 +119,13 @@ connection, which is mutually authenticated by the `cluster_psk` (see
 
 Two things about the body reach the home, both in the OPEN header: how it is
 framed (a byte stream, or length-delimited datagrams) and which proxy protocol
-the edge terminated (SS or VLESS). The framing selects the home's splice; the
-protocol only keeps a park from being resumed across a protocol boundary, the
-same rule the direct resume paths enforce. The header carries no request path
-(routing and padding are local to the edge) and no carrier kind (WS vs XHTTP
-never reaches the home).
+the edge terminated (`Ss`, `Vless`, or `Owf` via `FLAG_OWF = 0x40`). The framing
+selects the home's splice; the protocol keeps a park from being resumed across a
+protocol boundary, the same rule the direct resume paths enforce. For `MeshProtocol::Owf`,
+`committed_shape()` maps `MeshFraming::Tcp` → `MeshShape::OwfTcp` and
+`MeshFraming::Udp` → `MeshShape::OwfUdp`. The header carries no request path
+(routing and padding are local to the edge) and no carrier kind (WS vs XHTTP vs
+OWF H3/H2/H1 never reaches the home).
 
 An SS-UDP relay routes without a key as well. The identity (user, routing mark,
 session scope) arrives once per stream in the setup exchange, and the target
@@ -269,16 +272,26 @@ A stream is a fixed setup sequence followed by the relayed body
 
 ```
 edge → home:  OPEN                     length-prefixed OpenHeader: version (5), framing tcp|udp,
-                                       protocol ss|vless, session_id, client resume capabilities,
-                                       optional peer address
+                                       protocol ss|vless|owf (FLAG_OWF = 0x40), session_id,
+                                       client resume capabilities, optional peer address
 home → edge:  ack (1 byte)             OPEN_ACK_ACCEPTED, or the park's shape when the OPEN
                                        committed to none (VLESS)
 edge → home:  USER                     user name the edge authenticated (1-byte length, ≤ 64)
-home → edge:  UPSTREAM-ACK (8 bytes)   only if the OPEN set the ack-prefix capability
-home → edge:  downlink replay suffix   only if the OPEN set symmetric replay
+home → edge:  UPSTREAM-ACK (8 bytes)   only if the OPEN set the ack-prefix capability (SS/VLESS)
+home → edge:  downlink replay suffix   only if the OPEN set symmetric replay (SS/VLESS)
 both ways:    body                     plaintext: raw byte stream (framing tcp) or
                                        `u32 BE length | payload` per datagram (framing udp)
 ```
+
+### OWF mesh splice (`MeshProtocol::Owf`)
+
+For `MeshProtocol::Owf` (`FLAG_OWF = 0x40`), the mesh stream (`9443/udp`) runs an OWF-specific Phase-2 exchange after `USER` (and `FreshTargetFrame` when `FLAG_HOME_AFFINITY` is set):
+
+1. **Next `SessionId`**: the edge sends `write_optional_session_id` with the fresh `issued_session` minted for the client's `OPEN_OK`, so the home can re-park the session under that ID if the carrier drops again.
+2. **Home reply (`OwfMeshReply`)**: the home sends `FreshOk` (`0x00`), `ResumeTcpHit { up_acked, replay_len }` (`0x01`, followed by `replay_len` raw replay bytes), `ResumeUdpHit` (`0x02`), `OpenStatus(OwfOpenStatus)` (`0x03`, e.g., `ResumeMiss` or `ResumeTruncated`), or `Reset(OwfResetCode)` (`0x04`). On `ResumeTcpHit`, the edge delivers `OPEN_OK` + replay `DATA` to the client and sends a 1-byte ack (`0x01`) back to the home before live splicing starts (otherwise the home re-parks the session untouched).
+3. **Plaintext splice and re-parking**:
+   - `OwfTcp` (`splice_owf_tcp_home`) exchanges raw TLV `OwfFrame::{Data, Fin, Reset}` frames without `PAD` (the edge owns client-facing `0..=256` B padding and `EarlyShaper`) and preserves the ≥ `64 KiB` `DownlinkRing` on the home.
+   - `OwfUdp` (`splice_owf_udp_home`) relays length-framed datagrams (`TargetAddr || payload`) while preserving `client_fin_received`, the home's NAT slot, and the bounded (`32` packets / `64 KiB`) parked UDP collector across edge switches or home-side carrier drops (`GOAWAY`, `END_STREAM` without `FIN`).
 
 There is no per-chunk data frame. The stream ends with a QUIC `finish`
 (graceful) or a `reset` whose error code is a `CloseReason`:
@@ -694,17 +707,20 @@ supports opening brand-new sessions on a pinned home shard after an automatic
 client failover (`SwitchIntent::Failover`):
 
 - **Edge routing**: when `X-Outline-Resume` is absent and
-  `X-Outline-Home-Affinity: <session_id>` carries a foreign shard, `edge_route`
-  mints a fresh unique `SessionId` stamped with that home shard and opens a
-  mesh relay with `FLAG_HOME_AFFINITY` (`0x20`) in `OpenHeader` (with a
-  shortened `1.2 s` Phase-1 ack wait and `ack_prefix = false`). If the home is
-  unreachable over mesh, the edge transparently falls back to local egress and
-  returns its own shard in `X-Outline-Session`.
+  `X-Outline-Home-Affinity: <session_id>` (or, on OWF, `OwfOpenMode::Fresh` with
+  `OPEN_FLAG_HAS_HOME_AFFINITY = 0x08` and `home_affinity`) carries a foreign
+  shard, `edge_route` mints a fresh unique `SessionId` stamped with that home
+  shard and opens a mesh relay with `FLAG_HOME_AFFINITY` (`0x20`) in `OpenHeader`
+  (with a shortened `1.2 s` Phase-1 ack wait — `HOME_AFFINITY_ACK_WAIT` — and
+  `ack_prefix = false`). If the home is unreachable over mesh, the edge
+  transparently falls back to local egress and returns its own shard in
+  `X-Outline-Session` / `OPEN_OK`.
 - **Phase-2 target framing**: right after `UserFrame`, the edge sends
   `FreshTargetFrame` (`FreshSessionKind`: `Tcp(TargetAddr)`, `SsUdp`,
-  `VlessUdp(TargetAddr)`, or `VlessMux`).
+  `VlessUdp(TargetAddr)`, `VlessMux`, `OwfTcp(TargetAddr)`, or `OwfUdp(TargetAddr)`).
 - **Home execution**: `serve_relayed` acknowledges Phase 1 immediately without
-  probing `OrphanRegistry`, reads `UserFrame` + `FreshTargetFrame`, opens the
-  outbound socket on the home node (using the user's `fwmark`), and enters the
-  matching plaintext splice (`splice_plaintext_*`), which also parks the new
-  session under its unique `SessionId` on subsequent carrier drops.
+  probing `OrphanRegistry`, reads `UserFrame` + `FreshTargetFrame` (plus the
+  issued `SessionId` for OWF), opens the outbound socket on the home node (using
+  the user's `fwmark`), and enters the matching plaintext splice
+  (`splice_plaintext_*` / `splice_owf_*_home`), which also parks the new session
+  under its unique `SessionId` on subsequent carrier drops.
