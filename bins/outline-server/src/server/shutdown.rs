@@ -9,6 +9,8 @@
 //! Tests that exercise a single `serve_*` helper can use
 //! [`ShutdownSignal::never`] to opt out of cancellation.
 
+use std::sync::Arc;
+
 use tokio::sync::watch;
 use tracing::info;
 
@@ -29,18 +31,15 @@ impl ShutdownSender {
 #[derive(Clone)]
 pub(crate) struct ShutdownSignal {
     rx: watch::Receiver<bool>,
+    _never_guard: Option<Arc<watch::Sender<bool>>>,
 }
 
 impl ShutdownSignal {
-    /// Signal that never fires. Intended for tests of individual `serve_*`
-    /// helpers that don't exercise the graceful-shutdown path.
-    #[cfg(test)]
+    /// Signal that never fires. Intended for tests and fallback contexts
+    /// that haven't been bound to a server [`ShutdownSender`].
     pub(crate) fn never() -> Self {
         let (tx, rx) = watch::channel(false);
-        // Leak the sender so the channel is never closed (closed channel would
-        // make `changed()` return immediately).
-        Box::leak(Box::new(tx));
-        Self { rx }
+        Self { rx, _never_guard: Some(Arc::new(tx)) }
     }
 
     /// Resolves when shutdown has been requested. Cheap to `.await` repeatedly —
@@ -62,7 +61,7 @@ impl ShutdownSignal {
 
 pub(crate) fn shutdown_channel() -> (ShutdownSender, ShutdownSignal) {
     let (tx, rx) = watch::channel(false);
-    (ShutdownSender { tx }, ShutdownSignal { rx })
+    (ShutdownSender { tx }, ShutdownSignal { rx, _never_guard: None })
 }
 
 /// Blocks until SIGTERM/SIGINT (Unix) or Ctrl-C (Windows) is delivered.

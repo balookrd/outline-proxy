@@ -9,12 +9,13 @@ use outline_wire::TargetAddr;
 use outline_wire::early_shape::{EarlyShaper, ShapeDirection};
 use outline_wire::owf::{
     OwfDecodeError, OwfFrame, OwfFrameEncoder, OwfOpenMode, OwfOpenOk, OwfOpenStatus, OwfResetCode,
-    OwfStreamDecoder, encode_frame_into,
+    OwfResumeHit, OwfStreamDecoder, encode_frame_into,
 };
 use outline_wire::padding_frames::draw_in;
 use rand::RngExt;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
+    net::tcp::{OwnedReadHalf, OwnedWriteHalf},
     sync::mpsc,
     time::Instant,
 };
@@ -23,20 +24,25 @@ use tracing::debug;
 use super::super::carrier_padding::owf_padding_range;
 use super::super::h3_datagram::H3DatagramRoute;
 use super::h1_packet_up::OwfH1Session;
-use super::relay_udp::run_owf_udp_session;
+use super::relay_udp::{OwfUdpMode, run_owf_udp_session};
 use super::{
     FIRST_RESPONSE_HOLD_WITH_DATA, OPEN_READ_TIMEOUT, OWF_CONNECT_BUDGET, OwfUser,
     SERVER_FIRST_HOLD,
 };
-use crate::metrics::{AppProtocol, Protocol};
+use crate::metrics::{AppProtocol, PerUserCounters, Protocol, TcpUpstreamGuard};
 use crate::server::{
     connect::connect_tcp_target,
     constants::{WS_PONG_DEADLINE_MULTIPLIER, ws_keepalive_interval},
     h3::vendored::{H3RecvStream, H3RequestStream, H3SendStream, finish_send_side_without_grease},
+    resumption::{
+        ParkQuery, ParkShape, Parked, ParkedOwfTcp, ResumeOutcome, SessionId,
+        downlink_ring::{DownlinkRing, ReplayOutcome},
+    },
     state::Services,
 };
 
 const TCP_READ_BUF_SIZE: usize = 16_384;
+const MAX_PARK_DRAIN_BYTES: usize = 1024 * 1024;
 
 pub(in crate::server) enum OwfUplinkSource {
     H1(Arc<OwfH1Session>),
@@ -167,10 +173,17 @@ pub(super) async fn send_open_error_and_finish(mut sink: OwfDownlinkSink, status
     sink.finish().await;
 }
 
-pub(super) async fn send_reset_and_finish(mut sink: OwfDownlinkSink, code: OwfResetCode) {
+pub(super) async fn send_reset_bytes(
+    sink: &mut OwfDownlinkSink,
+    code: OwfResetCode,
+) -> Result<(), ()> {
     let mut out = BytesMut::with_capacity(8);
     encode_frame_into(&OwfFrame::Reset(code), &mut out);
-    let _ = sink.send_bytes(out.freeze()).await;
+    sink.send_bytes(out.freeze()).await
+}
+
+pub(super) async fn send_reset_and_finish(mut sink: OwfDownlinkSink, code: OwfResetCode) {
+    let _ = send_reset_bytes(&mut sink, code).await;
     sink.finish().await;
 }
 
@@ -178,6 +191,78 @@ pub(super) async fn send_fin_and_finish(mut sink: OwfDownlinkSink) {
     let records = OwfFrameEncoder::pack_h2_record(Some(&OwfFrame::Fin), &[], draw_owf_pad_len());
     let _ = sink.send_records(records).await;
     sink.finish().await;
+}
+
+fn new_server_shaper(protocol: Protocol) -> Option<EarlyShaper> {
+    matches!(protocol, Protocol::XhttpH2 | Protocol::XhttpH1).then(|| {
+        EarlyShaper::new(ShapeDirection::ServerToClient, false, &mut draw_in(&mut rand::rng()))
+    })
+}
+
+async fn send_records_tracked(
+    sink: &mut OwfDownlinkSink,
+    records: Vec<BytesMut>,
+    sent_any: &mut bool,
+) -> Result<(), bool> {
+    for rec in records {
+        if sink.send_bytes(rec.freeze()).await.is_err() {
+            return Err(*sent_any);
+        }
+        *sent_any = true;
+    }
+    Ok(())
+}
+
+async fn send_open_ok_with_optional_data(
+    sink: &mut OwfDownlinkSink,
+    shaper: &mut Option<EarlyShaper>,
+    open_ok: &OwfOpenOk,
+    data: &[u8],
+) -> Result<(), bool> {
+    let open_ok_frame = OwfFrame::OpenOk(open_ok.clone());
+    let mut sent_any = false;
+    if data.is_empty() {
+        let records =
+            OwfFrameEncoder::pack_h2_record(Some(&open_ok_frame), &[], draw_owf_pad_len());
+        return send_records_tracked(sink, records, &mut sent_any).await;
+    }
+    if let Some(shaper) = shaper.as_mut() {
+        let plan = shaper.plan(data.len(), &mut draw_in(&mut rand::rng()));
+        let mut offset = 0usize;
+        for (idx, piece_len) in plan.pieces.into_iter().enumerate() {
+            let prefix = (idx == 0).then_some(&open_ok_frame);
+            let slice = &data[offset..offset + piece_len];
+            offset += piece_len;
+            let records = OwfFrameEncoder::pack_h2_record(prefix, slice, draw_owf_pad_len());
+            send_records_tracked(sink, records, &mut sent_any).await?;
+        }
+        Ok(())
+    } else {
+        let records =
+            OwfFrameEncoder::pack_h2_record(Some(&open_ok_frame), data, draw_owf_pad_len());
+        send_records_tracked(sink, records, &mut sent_any).await
+    }
+}
+
+async fn send_downlink_data(
+    sink: &mut OwfDownlinkSink,
+    shaper: &mut Option<EarlyShaper>,
+    data: &[u8],
+) -> Result<(), ()> {
+    if let Some(shaper) = shaper.as_mut().filter(|s| s.is_active()) {
+        let plan = shaper.plan(data.len(), &mut draw_in(&mut rand::rng()));
+        let mut offset = 0usize;
+        for piece_len in plan.pieces {
+            let slice = &data[offset..offset + piece_len];
+            offset += piece_len;
+            let records = OwfFrameEncoder::pack_h2_record(None, slice, draw_owf_pad_len());
+            sink.send_records(records).await?;
+        }
+        Ok(())
+    } else {
+        let records = OwfFrameEncoder::pack_h2_record(None, data, draw_owf_pad_len());
+        sink.send_records(records).await
+    }
 }
 
 struct InitialOpen {
@@ -259,7 +344,7 @@ async fn read_initial_open(
 
 pub(in crate::server) async fn run_owf_session(
     mut uplink: OwfUplinkSource,
-    mut sink: OwfDownlinkSink,
+    sink: OwfDownlinkSink,
     services: Arc<Services>,
     user: OwfUser,
     peer_addr: SocketAddr,
@@ -280,7 +365,7 @@ pub(in crate::server) async fn run_owf_session(
         mode,
         initial_data,
         initial_udps,
-        mut client_fin,
+        client_fin,
     } = match read_initial_open(&mut uplink, &mut uplink_buf, &mut decoder).await {
         Ok(open) => open,
         Err(InitialOpenError::SilentEof) => {
@@ -297,12 +382,14 @@ pub(in crate::server) async fn run_owf_session(
         },
     };
 
-    let target = match mode {
-        OwfOpenMode::Resume { .. } => {
-            send_open_error_and_finish(sink, OwfOpenStatus::ResumeMiss).await;
-            return;
-        },
-        OwfOpenMode::Fresh { is_udp: true, dgram_capable, target, .. } => {
+    match mode {
+        OwfOpenMode::Fresh {
+            is_udp: true,
+            resume_capable,
+            dgram_capable,
+            target,
+            ..
+        } => {
             run_owf_udp_session(
                 uplink,
                 sink,
@@ -310,8 +397,7 @@ pub(in crate::server) async fn run_owf_session(
                 user,
                 peer_addr,
                 protocol,
-                target,
-                dgram_capable,
+                OwfUdpMode::Fresh { target, resume_capable, dgram_capable },
                 datagram_route,
                 decoder,
                 uplink_buf,
@@ -319,14 +405,85 @@ pub(in crate::server) async fn run_owf_session(
                 client_fin,
             )
             .await;
-            return;
         },
-        OwfOpenMode::Fresh { is_udp: false, target, .. } => {
+        OwfOpenMode::Resume {
+            is_udp: true, dgram_capable, session_id, ..
+        } => {
+            run_owf_udp_session(
+                uplink,
+                sink,
+                services,
+                user,
+                peer_addr,
+                protocol,
+                OwfUdpMode::Resume { session_id, dgram_capable },
+                datagram_route,
+                decoder,
+                uplink_buf,
+                initial_udps,
+                client_fin,
+            )
+            .await;
+        },
+        OwfOpenMode::Resume {
+            is_udp: false, session_id, down_acked, ..
+        } => {
             drop(datagram_route);
-            target
+            run_owf_tcp_resume(
+                uplink,
+                sink,
+                services,
+                user,
+                protocol,
+                session_id,
+                down_acked,
+                decoder,
+                uplink_buf,
+                initial_data,
+                client_fin,
+            )
+            .await;
         },
-    };
+        OwfOpenMode::Fresh {
+            is_udp: false, resume_capable, target, ..
+        } => {
+            drop(datagram_route);
+            run_owf_tcp_fresh(
+                uplink,
+                sink,
+                services,
+                user,
+                peer_addr,
+                protocol,
+                target,
+                resume_capable,
+                decoder,
+                uplink_buf,
+                initial_data,
+                client_fin,
+            )
+            .await;
+        },
+    }
+}
 
+#[allow(clippy::too_many_arguments)]
+async fn run_owf_tcp_fresh(
+    mut uplink: OwfUplinkSource,
+    mut sink: OwfDownlinkSink,
+    services: Arc<Services>,
+    user: OwfUser,
+    peer_addr: SocketAddr,
+    protocol: Protocol,
+    target: TargetAddr,
+    resume_capable: bool,
+    mut decoder: OwfStreamDecoder,
+    mut uplink_buf: BytesMut,
+    initial_data: Vec<Bytes>,
+    mut client_fin: bool,
+) {
+    let tcp_ctx = &services.tcp_server;
+    let target_host: Arc<str> = Arc::from(target.to_string());
     let connect_started = Instant::now();
     let connect_res = tokio::time::timeout(
         OWF_CONNECT_BUDGET,
@@ -389,7 +546,7 @@ pub(in crate::server) async fn run_owf_session(
         },
     };
 
-    let _upstream_guard = tcp_ctx.metrics.open_tcp_upstream_connection(
+    let upstream_guard = tcp_ctx.metrics.open_tcp_upstream_connection(
         Arc::clone(&user.id),
         protocol,
         AppProtocol::Owf,
@@ -398,13 +555,26 @@ pub(in crate::server) async fn run_owf_session(
     let tcp_in_counter = user_counters.tcp_in(AppProtocol::Owf, protocol);
     let tcp_out_counter = user_counters.tcp_out(AppProtocol::Owf, protocol);
 
+    let active_session_id = if resume_capable && services.orphan_registry.enabled() {
+        services.orphan_registry.mint_session_id()
+    } else {
+        None
+    };
+    let mut downlink_ring = DownlinkRing::new(if active_session_id.is_some() {
+        services.orphan_registry.effective_owf_downlink_buffer_bytes()
+    } else {
+        0
+    });
+
     let (mut tcp_read, mut tcp_write) = tcp_stream.into_split();
     let had_initial_data = !initial_data.is_empty();
+    let mut up_acked: u64 = 0;
     for chunk in initial_data {
         if tcp_write.write_all(&chunk).await.is_err() {
             send_reset_and_finish(sink, OwfResetCode::UpstreamReset).await;
             return;
         }
+        up_acked += chunk.len() as u64;
         tcp_in_counter.increment(chunk.len() as u64);
     }
     if client_fin {
@@ -421,6 +591,7 @@ pub(in crate::server) async fn run_owf_session(
     let mut read_buf = vec![0u8; TCP_READ_BUF_SIZE];
     let mut first_chunk: Option<Bytes> = None;
     let mut tcp_eof = false;
+    let mut shutdown = services.shutdown_signal();
 
     loop {
         tokio::select! {
@@ -453,6 +624,7 @@ pub(in crate::server) async fn run_owf_session(
                                         send_reset_and_finish(sink, OwfResetCode::UpstreamReset).await;
                                         return;
                                     }
+                                    up_acked += d.len() as u64;
                                     tcp_in_counter.increment(d.len() as u64);
                                 },
                                 Ok(Some(OwfFrame::Fin)) => {
@@ -472,8 +644,9 @@ pub(in crate::server) async fn run_owf_session(
                         }
                     },
                     Some(Err(())) | None => {
-                        // Carrier ended or aborted before OwfFrame::Fin; tear down
-                        // upstream immediately without holding or half-closing.
+                        // Carrier ended before OPEN_OK; never park because the client
+                        // has not received `issued_session` yet.
+                        sink.finish().await;
                         return;
                     },
                 }
@@ -481,141 +654,472 @@ pub(in crate::server) async fn run_owf_session(
             _ = tokio::time::sleep_until(hold_deadline) => {
                 break;
             }
+            _ = shutdown.cancelled() => {
+                sink.finish().await;
+                return;
+            }
         }
     }
 
-    let open_ok = OwfFrame::OpenOk(OwfOpenOk {
+    let open_ok = OwfOpenOk {
         status: OwfOpenStatus::Ok,
-        issued_session: None,
+        issued_session: active_session_id,
         resume_hit: None,
         dgram_ok: false,
-    });
-    let mut shaper = matches!(protocol, Protocol::XhttpH2 | Protocol::XhttpH1).then(|| {
-        EarlyShaper::new(ShapeDirection::ServerToClient, false, &mut draw_in(&mut rand::rng()))
-    });
-
-    let send_initial_res = if let Some(data) = first_chunk {
-        if let Some(shaper) = shaper.as_mut() {
-            let plan = shaper.plan(data.len(), &mut draw_in(&mut rand::rng()));
-            let mut offset = 0usize;
-            let mut res = Ok(());
-            for (idx, piece_len) in plan.pieces.into_iter().enumerate() {
-                let prefix = (idx == 0).then_some(&open_ok);
-                let slice = &data[offset..offset + piece_len];
-                offset += piece_len;
-                let records = OwfFrameEncoder::pack_h2_record(prefix, slice, draw_owf_pad_len());
-                if sink.send_records(records).await.is_err() {
-                    res = Err(());
-                    break;
-                }
-            }
-            res
-        } else {
-            let records =
-                OwfFrameEncoder::pack_h2_record(Some(&open_ok), &data, draw_owf_pad_len());
-            sink.send_records(records).await
-        }
-    } else {
-        let records = OwfFrameEncoder::pack_h2_record(Some(&open_ok), &[], draw_owf_pad_len());
-        sink.send_records(records).await
     };
+    let mut shaper = new_server_shaper(protocol);
+    if let Some(ref data) = first_chunk {
+        downlink_ring.push(data);
+    }
 
-    if send_initial_res.is_err() {
+    if let Err(open_ok_sent) = send_open_ok_with_optional_data(
+        &mut sink,
+        &mut shaper,
+        &open_ok,
+        first_chunk.as_deref().unwrap_or(&[]),
+    )
+    .await
+    {
+        if open_ok_sent
+            && !tcp_eof
+            && let Some(id) = active_session_id
+        {
+            park_owf_tcp(
+                &services,
+                id,
+                false,
+                &mut sink,
+                tcp_read,
+                tcp_write,
+                up_acked,
+                downlink_ring,
+                client_fin,
+                target_host,
+                Arc::clone(&user.id),
+                user_counters,
+                upstream_guard,
+            )
+            .await;
+            return;
+        }
         sink.finish().await;
         return;
     }
 
-    if tcp_eof {
-        send_fin_and_finish(sink).await;
+    run_owf_tcp_post_open_ok(
+        uplink,
+        sink,
+        services,
+        user,
+        protocol,
+        decoder,
+        uplink_buf,
+        tcp_read,
+        tcp_write,
+        up_acked,
+        downlink_ring,
+        client_fin,
+        tcp_eof,
+        active_session_id,
+        target_host,
+        user_counters,
+        upstream_guard,
+        shaper,
+        read_buf,
+    )
+    .await;
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_owf_tcp_resume(
+    uplink: OwfUplinkSource,
+    mut sink: OwfDownlinkSink,
+    services: Arc<Services>,
+    user: OwfUser,
+    protocol: Protocol,
+    session_id: SessionId,
+    down_acked: u64,
+    decoder: OwfStreamDecoder,
+    uplink_buf: BytesMut,
+    initial_data: Vec<Bytes>,
+    client_fin: bool,
+) {
+    if !initial_data.is_empty() {
+        send_reset_and_finish(sink, OwfResetCode::ProtocolError).await;
         return;
+    }
+
+    let outcome = services
+        .orphan_registry
+        .take_for_resume_matching(session_id, &user.id, ParkQuery::Exact(ParkShape::OwfTcp))
+        .await;
+    let mut parked = match outcome {
+        ResumeOutcome::Hit(Parked::OwfTcp(p)) => p,
+        ResumeOutcome::Hit(_) | ResumeOutcome::Miss(_) => {
+            send_open_error_and_finish(sink, OwfOpenStatus::ResumeMiss).await;
+            return;
+        },
+    };
+
+    let tcp_ctx = &services.tcp_server;
+    let tcp_out_counter = parked.user_counters.tcp_out(AppProtocol::Owf, protocol);
+    let mut read_buf = vec![0u8; TCP_READ_BUF_SIZE];
+    let mut tcp_eof = false;
+    let mut upstream_read_err = false;
+    let mut drained = 0usize;
+    while drained < MAX_PARK_DRAIN_BYTES {
+        match parked.read_half.try_read(&mut read_buf) {
+            Ok(0) => {
+                tcp_eof = true;
+                break;
+            },
+            Ok(n) => {
+                drained += n;
+                tcp_out_counter.increment(n as u64);
+                parked.downlink_ring.push(&read_buf[..n]);
+            },
+            Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => break,
+            Err(_) => {
+                upstream_read_err = true;
+                break;
+            },
+        }
+    }
+
+    let replay_bytes: Bytes = match parked.downlink_ring.replay_from(down_acked) {
+        ReplayOutcome::Available(vec) => Bytes::from(vec),
+        ReplayOutcome::Truncated => {
+            tcp_ctx.metrics.record_orphan_downlink_replay_truncated(
+                "owf",
+                "evicted",
+                protocol.as_str(),
+            );
+            drop(parked);
+            send_open_error_and_finish(sink, OwfOpenStatus::ResumeTruncated).await;
+            return;
+        },
+        ReplayOutcome::OffsetAhead => {
+            tcp_ctx.metrics.record_orphan_downlink_replay_truncated(
+                "owf",
+                "offset_ahead",
+                protocol.as_str(),
+            );
+            drop(parked);
+            send_open_error_and_finish(sink, OwfOpenStatus::ResumeTruncated).await;
+            return;
+        },
+    };
+    tcp_ctx
+        .metrics
+        .record_orphan_downlink_replay_bytes("owf", replay_bytes.len() as u64);
+
+    let next_session_id = services.orphan_registry.mint_session_id();
+    let open_ok = OwfOpenOk {
+        status: OwfOpenStatus::Ok,
+        issued_session: next_session_id,
+        resume_hit: Some(OwfResumeHit::Tcp {
+            up_acked: parked.up_acked,
+            replay_len: replay_bytes.len() as u64,
+        }),
+        dgram_ok: false,
+    };
+    let mut shaper = new_server_shaper(protocol);
+
+    // 0 ms hold: emit OPEN_OK + replay DATA + PAD immediately.
+    if send_open_ok_with_optional_data(&mut sink, &mut shaper, &open_ok, &replay_bytes)
+        .await
+        .is_err()
+    {
+        if let Some(id) = next_session_id {
+            services.orphan_registry.park(id, Parked::OwfTcp(parked));
+        }
+        sink.finish().await;
+        return;
+    }
+
+    if client_fin && !parked.client_fin_received {
+        let _ = parked.write_half.shutdown().await;
+        parked.client_fin_received = true;
+    }
+
+    if upstream_read_err {
+        if let Some(id) = next_session_id {
+            services.orphan_registry.remove_if_owned(id, &user.id);
+        }
+        send_reset_and_finish(sink, OwfResetCode::UpstreamReset).await;
+        return;
+    }
+
+    run_owf_tcp_post_open_ok(
+        uplink,
+        sink,
+        services,
+        user,
+        protocol,
+        decoder,
+        uplink_buf,
+        parked.read_half,
+        parked.write_half,
+        parked.up_acked,
+        parked.downlink_ring,
+        parked.client_fin_received,
+        tcp_eof,
+        next_session_id,
+        parked.target_host,
+        parked.user_counters,
+        parked.upstream_guard,
+        shaper,
+        read_buf,
+    )
+    .await;
+}
+
+enum TcpRelayExit {
+    CleanMutualFin,
+    AbortedOrReset,
+    CarrierBroken,
+    ServerShutdown,
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn park_owf_tcp(
+    services: &Services,
+    id: SessionId,
+    is_shutdown: bool,
+    sink: &mut OwfDownlinkSink,
+    read_half: OwnedReadHalf,
+    write_half: OwnedWriteHalf,
+    up_acked: u64,
+    downlink_ring: DownlinkRing,
+    client_fin_received: bool,
+    target_host: Arc<str>,
+    owner: Arc<str>,
+    user_counters: Arc<PerUserCounters>,
+    upstream_guard: TcpUpstreamGuard,
+) {
+    let reservation = services.orphan_registry.reserve_park(id);
+    if is_shutdown {
+        // Take ownership of closing HTTP body cleanly WITHOUT OwfFrame::Fin or Reset.
+        let placeholder = OwfDownlinkSink::H2(mpsc::channel(1).0);
+        let real_sink = std::mem::replace(sink, placeholder);
+        real_sink.finish().await;
+    }
+    reservation.commit(Parked::OwfTcp(ParkedOwfTcp {
+        read_half,
+        write_half,
+        up_acked,
+        downlink_ring,
+        client_fin_received,
+        target_host,
+        owner,
+        user_counters,
+        upstream_guard,
+    }));
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_owf_tcp_post_open_ok(
+    mut uplink: OwfUplinkSource,
+    mut sink: OwfDownlinkSink,
+    services: Arc<Services>,
+    user: OwfUser,
+    protocol: Protocol,
+    mut decoder: OwfStreamDecoder,
+    mut uplink_buf: BytesMut,
+    mut tcp_read: OwnedReadHalf,
+    mut tcp_write: OwnedWriteHalf,
+    mut up_acked: u64,
+    mut downlink_ring: DownlinkRing,
+    mut client_fin_received: bool,
+    tcp_eof: bool,
+    active_session_id: Option<SessionId>,
+    target_host: Arc<str>,
+    user_counters: Arc<PerUserCounters>,
+    upstream_guard: TcpUpstreamGuard,
+    mut shaper: Option<EarlyShaper>,
+    mut read_buf: Vec<u8>,
+) {
+    let tcp_in_counter = user_counters.tcp_in(AppProtocol::Owf, protocol);
+    let tcp_out_counter = user_counters.tcp_out(AppProtocol::Owf, protocol);
+
+    let mut server_fin_sent = false;
+    if tcp_eof {
+        let records =
+            OwfFrameEncoder::pack_h2_record(Some(&OwfFrame::Fin), &[], draw_owf_pad_len());
+        if sink.send_records(records).await.is_err() {
+            if let Some(id) = active_session_id {
+                park_owf_tcp(
+                    &services,
+                    id,
+                    false,
+                    &mut sink,
+                    tcp_read,
+                    tcp_write,
+                    up_acked,
+                    downlink_ring,
+                    client_fin_received,
+                    target_host,
+                    Arc::clone(&user.id),
+                    user_counters,
+                    upstream_guard,
+                )
+                .await;
+            }
+            sink.finish().await;
+            return;
+        }
+        server_fin_sent = true;
+        if client_fin_received {
+            sink.finish().await;
+            return;
+        }
     }
 
     let idle_timeout = ws_keepalive_interval().saturating_mul(WS_PONG_DEADLINE_MULTIPLIER);
     let mut idle_deadline = Instant::now() + idle_timeout;
+    let mut uplink_closed = false;
+    let mut shutdown = services.shutdown_signal();
 
-    loop {
+    let exit = loop {
         tokio::select! {
-            read_res = tcp_read.read(&mut read_buf) => {
+            read_res = tcp_read.read(&mut read_buf), if !server_fin_sent => {
                 match read_res {
                     Ok(0) => {
-                        send_fin_and_finish(sink).await;
-                        return;
+                        let records =
+                            OwfFrameEncoder::pack_h2_record(Some(&OwfFrame::Fin), &[], draw_owf_pad_len());
+                        if sink.send_records(records).await.is_err() {
+                            break TcpRelayExit::CarrierBroken;
+                        }
+                        server_fin_sent = true;
+                        if client_fin_received {
+                            break TcpRelayExit::CleanMutualFin;
+                        }
+                        idle_deadline = Instant::now() + idle_timeout;
                     },
                     Ok(n) => {
                         idle_deadline = Instant::now() + idle_timeout;
                         tcp_out_counter.increment(n as u64);
                         let data = &read_buf[..n];
-                        if let Some(shaper) = shaper.as_mut().filter(|s| s.is_active()) {
-                            let plan = shaper.plan(n, &mut draw_in(&mut rand::rng()));
-                            let mut offset = 0usize;
-                            for piece_len in plan.pieces {
-                                let slice = &data[offset..offset + piece_len];
-                                offset += piece_len;
-                                let records = OwfFrameEncoder::pack_h2_record(None, slice, draw_owf_pad_len());
-                                if sink.send_records(records).await.is_err() {
-                                    sink.finish().await;
-                                    return;
-                                }
-                            }
-                        } else {
-                            let records = OwfFrameEncoder::pack_h2_record(None, data, draw_owf_pad_len());
-                            if sink.send_records(records).await.is_err() {
-                                sink.finish().await;
-                                return;
-                            }
+                        downlink_ring.push(data);
+                        if send_downlink_data(&mut sink, &mut shaper, data).await.is_err() {
+                            break TcpRelayExit::CarrierBroken;
                         }
                     },
                     Err(_) => {
-                        send_reset_and_finish(sink, OwfResetCode::UpstreamReset).await;
-                        return;
+                        let _ = send_reset_bytes(&mut sink, OwfResetCode::UpstreamReset).await;
+                        break TcpRelayExit::AbortedOrReset;
                     },
                 }
             }
-            chunk_opt = uplink.next_chunk(), if !client_fin => {
+            chunk_opt = uplink.next_chunk(), if !uplink_closed => {
                 match chunk_opt {
                     Some(Ok(bytes)) => {
                         uplink_buf.extend_from_slice(&bytes);
+                        let mut loop_exit = None;
                         loop {
                             match decoder.decode(&mut uplink_buf) {
                                 Ok(Some(OwfFrame::Pad(_))) => continue,
                                 Ok(Some(OwfFrame::Data(d))) => {
-                                    if tcp_write.write_all(&d).await.is_err() {
-                                        send_reset_and_finish(sink, OwfResetCode::UpstreamReset).await;
-                                        return;
+                                    if client_fin_received {
+                                        let _ = send_reset_bytes(&mut sink, OwfResetCode::ProtocolError).await;
+                                        loop_exit = Some(TcpRelayExit::AbortedOrReset);
+                                        break;
                                     }
+                                    if tcp_write.write_all(&d).await.is_err() {
+                                        let _ = send_reset_bytes(&mut sink, OwfResetCode::UpstreamReset).await;
+                                        loop_exit = Some(TcpRelayExit::AbortedOrReset);
+                                        break;
+                                    }
+                                    up_acked += d.len() as u64;
                                     tcp_in_counter.increment(d.len() as u64);
                                 },
                                 Ok(Some(OwfFrame::Fin)) => {
                                     let _ = tcp_write.shutdown().await;
-                                    client_fin = true;
+                                    client_fin_received = true;
                                     idle_deadline = Instant::now() + idle_timeout;
+                                    if server_fin_sent {
+                                        loop_exit = Some(TcpRelayExit::CleanMutualFin);
+                                        break;
+                                    }
                                 },
                                 Ok(Some(OwfFrame::Reset(_))) => {
-                                    sink.finish().await;
-                                    return;
+                                    loop_exit = Some(TcpRelayExit::AbortedOrReset);
+                                    break;
                                 },
                                 Ok(Some(_)) | Err(_) => {
-                                    send_reset_and_finish(sink, OwfResetCode::ProtocolError).await;
-                                    return;
+                                    let _ = send_reset_bytes(&mut sink, OwfResetCode::ProtocolError).await;
+                                    loop_exit = Some(TcpRelayExit::AbortedOrReset);
+                                    break;
                                 },
                                 Ok(None) => break,
                             }
                         }
+                        if let Some(ex) = loop_exit {
+                            break ex;
+                        }
                     },
-                    Some(Err(())) | None => {
-                        // Carrier ended or aborted without OwfFrame::Fin; close upstream
-                        // immediately without sending OwfFrame::Fin to client.
-                        return;
+                    None => {
+                        if client_fin_received {
+                            uplink_closed = true;
+                        } else {
+                            break TcpRelayExit::CarrierBroken;
+                        }
+                    },
+                    Some(Err(())) => {
+                        break TcpRelayExit::CarrierBroken;
                     },
                 }
             }
             // Enforce the application idle deadline only in the half-closed phase
-            // (`client_fin == true`); while the client stream is open, transport
-            // H2 PING / QUIC keep-alive own connection liveness.
-            _ = tokio::time::sleep_until(idle_deadline), if client_fin => {
-                send_reset_and_finish(sink, OwfResetCode::Abort).await;
-                return;
+            // (`client_fin_received || server_fin_sent`); while both directions are open,
+            // transport H2 PING / QUIC keep-alive own connection liveness.
+            _ = tokio::time::sleep_until(idle_deadline), if client_fin_received || server_fin_sent => {
+                let _ = send_reset_bytes(&mut sink, OwfResetCode::Abort).await;
+                break TcpRelayExit::AbortedOrReset;
+            }
+            _ = shutdown.cancelled() => {
+                break TcpRelayExit::ServerShutdown;
             }
         }
+    };
+
+    match exit {
+        TcpRelayExit::CleanMutualFin => {
+            sink.finish().await;
+        },
+        TcpRelayExit::AbortedOrReset => {
+            if let Some(id) = active_session_id {
+                services.orphan_registry.remove_if_owned(id, &user.id);
+            }
+            sink.finish().await;
+        },
+        TcpRelayExit::CarrierBroken | TcpRelayExit::ServerShutdown => {
+            let is_shutdown = matches!(exit, TcpRelayExit::ServerShutdown);
+            if let Some(id) = active_session_id
+                && !server_fin_sent
+            {
+                park_owf_tcp(
+                    &services,
+                    id,
+                    is_shutdown,
+                    &mut sink,
+                    tcp_read,
+                    tcp_write,
+                    up_acked,
+                    downlink_ring,
+                    client_fin_received,
+                    target_host,
+                    Arc::clone(&user.id),
+                    user_counters,
+                    upstream_guard,
+                )
+                .await;
+                if !is_shutdown {
+                    sink.finish().await;
+                }
+            } else {
+                sink.finish().await;
+            }
+        },
     }
 }

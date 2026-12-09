@@ -49,7 +49,6 @@ impl ParkedUdpQueue {
     }
 }
 
-#[allow(dead_code)] // Wired in OWF resumption phase 3.3.
 pub(crate) struct ActiveOwfUdpState {
     pub(crate) queued_packets: VecDeque<(SocketAddr, Bytes)>,
     pub(crate) rx_upstream: mpsc::Receiver<(SocketAddr, Bytes)>,
@@ -60,7 +59,6 @@ pub(crate) struct ActiveOwfUdpState {
 
 type CollectorHarvest = (VecDeque<(SocketAddr, Bytes)>, mpsc::Receiver<(SocketAddr, Bytes)>);
 
-#[allow(dead_code)] // Wired in OWF resumption phase 3.3.
 pub(crate) struct ParkedOwfUdp {
     sockets: UdpSocketPair,
     nat_slot_guard: NatSessionSlotGuard,
@@ -75,18 +73,39 @@ impl ParkedOwfUdp {
         self.nat_slot_guard.user_id()
     }
 
-    #[allow(dead_code)] // Wired in OWF resumption phase 3.3.
     pub(crate) fn spawn_parked(
+        sockets: UdpSocketPair,
+        rx_upstream: mpsc::Receiver<(SocketAddr, Bytes)>,
+        nat_slot_guard: NatSessionSlotGuard,
+        default_resolved: SocketAddr,
+        metrics: Arc<Metrics>,
+    ) -> Self {
+        Self::spawn_parked_with_initial(
+            sockets,
+            rx_upstream,
+            nat_slot_guard,
+            default_resolved,
+            metrics,
+            VecDeque::new(),
+        )
+    }
+
+    pub(crate) fn spawn_parked_with_initial(
         sockets: UdpSocketPair,
         mut rx_upstream: mpsc::Receiver<(SocketAddr, Bytes)>,
         nat_slot_guard: NatSessionSlotGuard,
         default_resolved: SocketAddr,
         metrics: Arc<Metrics>,
+        initial_packets: VecDeque<(SocketAddr, Bytes)>,
     ) -> Self {
         let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
         let (harvest_tx, harvest_rx) = oneshot::channel::<CollectorHarvest>();
         let handle = tokio::spawn(async move {
             let mut queue = ParkedUdpQueue::new();
+            for (from, pkt) in initial_packets {
+                let dropped = queue.push(from, pkt);
+                metrics.record_orphan_udp_dropped(dropped);
+            }
             loop {
                 tokio::select! {
                     biased;
@@ -118,7 +137,6 @@ impl ParkedOwfUdp {
         }
     }
 
-    #[allow(dead_code)] // Wired in OWF resumption phase 3.3.
     pub(crate) async fn into_active(self) -> ActiveOwfUdpState {
         let Self {
             sockets,

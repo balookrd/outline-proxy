@@ -890,7 +890,6 @@ impl Metrics {
 
     /// Counts packets evicted or dropped from a parked OWF UDP session's
     /// bounded buffer (`32 packets / 64 KiB`).
-    #[allow(dead_code)] // Wired in OWF resumption phase 3.3.
     pub(crate) fn record_orphan_udp_dropped(&self, count: u64) {
         if count > 0 {
             self.orphan_udp_dropped_count.fetch_add(count, Ordering::Relaxed);

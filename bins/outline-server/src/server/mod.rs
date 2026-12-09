@@ -86,6 +86,7 @@ pub async fn run(config: Config) -> Result<()> {
     );
 
     let (shutdown_sender, shutdown_signal) = shutdown_channel();
+    built.services.set_shutdown_signal(shutdown_signal.clone());
 
     let shutdown_sender = Arc::new(shutdown_sender);
 

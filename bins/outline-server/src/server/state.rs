@@ -96,6 +96,9 @@ pub(super) struct Services {
     /// the mesh home handler can look up user `fwmark` / `VlessUser` for
     /// `x-outline-home-affinity` brand-new sessions.
     pub(super) routes: std::sync::OnceLock<RoutesSnapshot>,
+    /// Cooperative process shutdown signal, populated once at server startup
+    /// so active OWF relays can park live sessions on graceful shutdown/drain.
+    shutdown: std::sync::OnceLock<super::shutdown::ShutdownSignal>,
 }
 
 impl Services {
@@ -181,7 +184,19 @@ impl Services {
             xhttp_registry: XhttpRegistry::with_limits(xhttp_limits),
             owf_h1_registry: OwfH1Registry::with_limits(xhttp_limits),
             routes: std::sync::OnceLock::new(),
+            shutdown: std::sync::OnceLock::new(),
         }
+    }
+
+    pub(crate) fn set_shutdown_signal(&self, signal: super::shutdown::ShutdownSignal) {
+        let _ = self.shutdown.set(signal);
+    }
+
+    pub(crate) fn shutdown_signal(&self) -> super::shutdown::ShutdownSignal {
+        self.shutdown
+            .get()
+            .cloned()
+            .unwrap_or_else(super::shutdown::ShutdownSignal::never)
     }
 }
 
