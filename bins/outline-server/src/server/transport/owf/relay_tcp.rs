@@ -52,7 +52,6 @@ use crate::server::{
 };
 
 const TCP_READ_BUF_SIZE: usize = 16_384;
-const MAX_PARK_DRAIN_BYTES: usize = 1024 * 1024;
 
 pub(in crate::server) enum OwfUplinkSource {
     H1(Arc<OwfH1Session>),
@@ -129,6 +128,13 @@ impl OwfDownlinkSink {
             self.send_bytes(rec.freeze()).await?;
         }
         Ok(())
+    }
+
+    pub(in crate::server) async fn wait_closed(&self) {
+        match self {
+            Self::H1 { tx, .. } | Self::H2(tx) => tx.closed().await,
+            Self::H3 { .. } => std::future::pending().await,
+        }
     }
 
     pub(in crate::server) async fn finish(self) {
@@ -293,6 +299,7 @@ struct InitialOpen {
 
 enum InitialOpenError {
     SilentEof,
+    ResetAfterOpen(OwfOpenMode),
     UnsupportedVersion,
     ProtocolError,
 }
@@ -347,7 +354,7 @@ async fn read_initial_open(
                 client_fin = true;
                 // Keep decoding `uplink_buf` in `AfterFin` phase so trailing invalid frames fail.
             },
-            Ok(Some(OwfFrame::Reset(_))) => return Err(InitialOpenError::SilentEof),
+            Ok(Some(OwfFrame::Reset(_))) => return Err(InitialOpenError::ResetAfterOpen(mode)),
             Ok(Some(_)) | Err(_) => return Err(InitialOpenError::ProtocolError),
             Ok(None) => break,
         }
@@ -388,6 +395,13 @@ pub(in crate::server) async fn run_owf_session(
     } = match read_initial_open(&mut uplink, &mut uplink_buf, &mut decoder).await {
         Ok(open) => open,
         Err(InitialOpenError::SilentEof) => {
+            sink.finish().await;
+            return;
+        },
+        Err(InitialOpenError::ResetAfterOpen(open_mode)) => {
+            if let OwfOpenMode::Resume { session_id, .. } = open_mode {
+                services.orphan_registry.remove_if_owned(session_id, &user.id);
+            }
             sink.finish().await;
             return;
         },
@@ -759,6 +773,7 @@ async fn run_owf_tcp_fresh(
         downlink_ring.push(data);
     }
 
+    let reservation = active_session_id.map(|id| services.orphan_registry.reserve_park(id));
     if let Err(open_ok_sent) = send_open_ok_with_optional_data(
         &mut sink,
         &mut shaper,
@@ -768,12 +783,11 @@ async fn run_owf_tcp_fresh(
     .await
     {
         if open_ok_sent
-            && !tcp_eof
-            && let Some(id) = active_session_id
+            && !(client_fin && tcp_eof)
+            && let Some(res) = reservation
         {
-            park_owf_tcp(
-                &services,
-                id,
+            park_owf_tcp_with_reservation(
+                res,
                 false,
                 sink,
                 tcp_read,
@@ -781,6 +795,7 @@ async fn run_owf_tcp_fresh(
                 up_acked,
                 downlink_ring,
                 client_fin,
+                tcp_eof,
                 target_host,
                 Arc::clone(&user.id),
                 user_counters,
@@ -789,9 +804,11 @@ async fn run_owf_tcp_fresh(
             .await;
             return;
         }
+        drop(reservation);
         sink.finish().await;
         return;
     }
+    drop(reservation);
 
     run_owf_tcp_post_open_ok(
         uplink,
@@ -895,30 +912,13 @@ async fn run_owf_tcp_resume(
     };
 
     let tcp_ctx = &services.tcp_server;
-    let tcp_out_counter = parked.user_counters.tcp_out(AppProtocol::Owf, protocol);
-    let mut read_buf = vec![0u8; TCP_READ_BUF_SIZE];
-    let mut tcp_eof = false;
-    let mut upstream_read_err = false;
-    let mut drained = 0usize;
-    while drained < MAX_PARK_DRAIN_BYTES {
-        match parked.read_half.try_read(&mut read_buf) {
-            Ok(0) => {
-                tcp_eof = true;
-                break;
-            },
-            Ok(n) => {
-                drained += n;
-                tcp_out_counter.increment(n as u64);
-                parked.downlink_ring.push(&read_buf[..n]);
-            },
-            Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => break,
-            Err(_) => {
-                upstream_read_err = true;
-                break;
-            },
-        }
-    }
+    let read_buf = vec![0u8; TCP_READ_BUF_SIZE];
+    let tcp_eof = parked.server_fin_sent;
 
+    // Never pre-drain `parked.read_half` into `downlink_ring` before `replay_from`:
+    // bytes that arrived while parked remain safely buffered in the kernel SO_RCVBUF
+    // under TCP flow control and stream out right after replay without overflowing
+    // the 64 KiB replay ring into a false `ResumeTruncated`.
     let replay_bytes: Bytes = match parked.downlink_ring.replay_from(down_acked) {
         ReplayOutcome::Available(vec) => Bytes::from(vec),
         outcome @ (ReplayOutcome::Truncated | ReplayOutcome::OffsetAhead) => {
@@ -957,23 +957,16 @@ async fn run_owf_tcp_resume(
         dgram_ok: false,
     };
     let mut shaper = new_server_shaper(protocol);
-    let reservation = (!upstream_read_err)
-        .then_some(next_session_id)
-        .flatten()
-        .map(|id| services.orphan_registry.reserve_park(id));
+    let reservation = next_session_id.map(|id| services.orphan_registry.reserve_park(id));
 
     // 0 ms hold: emit OPEN_OK + replay DATA + PAD immediately.
     if let Err(open_ok_sent) =
         send_open_ok_with_optional_data(&mut sink, &mut shaper, &open_ok, &replay_bytes).await
     {
-        if upstream_read_err {
-            drop(reservation);
-            drop(parked);
-            sink.finish().await;
-            return;
-        }
         if open_ok_sent {
-            if let Some(res) = reservation {
+            if !(parked.client_fin_received && tcp_eof)
+                && let Some(res) = reservation
+            {
                 park_owf_tcp_with_reservation(
                     res,
                     false,
@@ -983,6 +976,7 @@ async fn run_owf_tcp_resume(
                     parked.up_acked,
                     parked.downlink_ring,
                     parked.client_fin_received,
+                    tcp_eof,
                     parked.target_host,
                     parked.owner,
                     parked.user_counters,
@@ -991,6 +985,7 @@ async fn run_owf_tcp_resume(
                 .await;
                 return;
             }
+            drop(reservation);
         } else {
             drop(reservation);
             // Client never received OPEN_OK / next_session_id: re-park under the original
@@ -1005,6 +1000,7 @@ async fn run_owf_tcp_resume(
                 parked.up_acked,
                 parked.downlink_ring,
                 parked.client_fin_received,
+                tcp_eof,
                 parked.target_host,
                 parked.owner,
                 parked.user_counters,
@@ -1017,12 +1013,6 @@ async fn run_owf_tcp_resume(
         return;
     }
     drop(reservation);
-
-    if upstream_read_err {
-        drop(parked);
-        send_reset_and_finish(sink, OwfResetCode::UpstreamReset).await;
-        return;
-    }
 
     run_owf_tcp_post_open_ok(
         uplink,
@@ -1065,6 +1055,7 @@ async fn park_owf_tcp_with_reservation(
     up_acked: u64,
     downlink_ring: DownlinkRing,
     client_fin_received: bool,
+    server_fin_sent: bool,
     target_host: Arc<str>,
     owner: Arc<str>,
     user_counters: Arc<PerUserCounters>,
@@ -1081,6 +1072,7 @@ async fn park_owf_tcp_with_reservation(
         up_acked,
         downlink_ring,
         client_fin_received,
+        server_fin_sent,
         target_host,
         owner,
         user_counters,
@@ -1102,6 +1094,7 @@ async fn park_owf_tcp(
     up_acked: u64,
     downlink_ring: DownlinkRing,
     client_fin_received: bool,
+    server_fin_sent: bool,
     target_host: Arc<str>,
     owner: Arc<str>,
     user_counters: Arc<PerUserCounters>,
@@ -1117,6 +1110,7 @@ async fn park_owf_tcp(
         up_acked,
         downlink_ring,
         client_fin_received,
+        server_fin_sent,
         target_host,
         owner,
         user_counters,
@@ -1178,6 +1172,7 @@ async fn run_owf_tcp_post_open_ok(
                     up_acked,
                     downlink_ring,
                     client_fin_received,
+                    true,
                     target_host,
                     Arc::clone(&user.id),
                     user_counters,
@@ -1302,6 +1297,9 @@ async fn run_owf_tcp_post_open_ok(
             _ = shutdown.cancelled() => {
                 break TcpRelayExit::ServerShutdown;
             }
+            _ = sink.wait_closed() => {
+                break TcpRelayExit::CarrierBroken;
+            }
             _ = wait_tcp_preempt(&mut live_guard) => {
                 break TcpRelayExit::CarrierBroken;
             }
@@ -1322,7 +1320,9 @@ async fn run_owf_tcp_post_open_ok(
         },
         TcpRelayExit::CarrierBroken | TcpRelayExit::ServerShutdown => {
             let is_shutdown = matches!(exit, TcpRelayExit::ServerShutdown);
-            if !server_fin_sent && let Some(guard) = live_guard.take() {
+            if !(client_fin_received && server_fin_sent)
+                && let Some(guard) = live_guard.take()
+            {
                 let res = guard.retire_for_park();
                 park_owf_tcp_with_reservation(
                     res,
@@ -1333,6 +1333,7 @@ async fn run_owf_tcp_post_open_ok(
                     up_acked,
                     downlink_ring,
                     client_fin_received,
+                    server_fin_sent,
                     target_host,
                     Arc::clone(&user.id),
                     user_counters,

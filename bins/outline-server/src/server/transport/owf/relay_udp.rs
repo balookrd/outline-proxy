@@ -388,6 +388,17 @@ pub(super) async fn run_owf_udp_session(
     initial_udps: Vec<(Option<TargetAddr>, Bytes)>,
     client_fin: bool,
 ) {
+    let dgram_capable = match &mode {
+        OwfUdpMode::Fresh { dgram_capable, .. } | OwfUdpMode::Resume { dgram_capable, .. } => {
+            *dgram_capable
+        },
+    };
+    if dgram_capable && protocol != Protocol::XhttpH3 {
+        drop(datagram_route);
+        send_reset_and_finish(sink, OwfResetCode::ProtocolError).await;
+        return;
+    }
+
     let route_id = match &mode {
         OwfUdpMode::Fresh { home_affinity, .. } => *home_affinity,
         OwfUdpMode::Resume { session_id, .. } => Some(*session_id),
@@ -744,6 +755,7 @@ pub(super) async fn run_owf_udp_session(
     let idle_timeout = udp_ctx.nat_table.idle_timeout();
     let mut last_activity = Instant::now();
     let mut shutdown = services.shutdown_signal();
+    let mut pending_packet: Option<(SocketAddr, Bytes)> = None;
 
     let exit = loop {
         let idle_deadline = last_activity + idle_timeout;
@@ -758,7 +770,7 @@ pub(super) async fn run_owf_udp_session(
                     h3_route.as_ref(),
                     default_resolved,
                     from,
-                    payload,
+                    payload.clone(),
                     udp_ctx,
                     udp_out_counter,
                     &mut dgram_encode_buf,
@@ -767,6 +779,7 @@ pub(super) async fn run_owf_udp_session(
                 .await
                 .is_err()
                 {
+                    pending_packet = Some((from, payload));
                     break UdpRelayExit::CarrierBroken;
                 }
             }
@@ -891,6 +904,9 @@ pub(super) async fn run_owf_udp_session(
             _ = shutdown.cancelled() => {
                 break UdpRelayExit::ServerShutdown;
             }
+            _ = sink.wait_closed() => {
+                break UdpRelayExit::CarrierBroken;
+            }
             _ = wait_udp_preempt(&mut live_guard) => {
                 break UdpRelayExit::CarrierBroken;
             }
@@ -924,7 +940,7 @@ pub(super) async fn run_owf_udp_session(
                     rx_upstream,
                     nat_slot_guard,
                     default_resolved,
-                    VecDeque::new(),
+                    pending_packet.into_iter().collect(),
                     Arc::clone(&udp_ctx.metrics),
                 )
                 .await;

@@ -535,7 +535,7 @@ impl OwfStreamDecoder {
                         ));
                     },
                 }
-                let open_ok = decode_open_ok(&body)?;
+                let open_ok = decode_open_ok(&body, self.stream_is_udp)?;
                 self.phase = DecoderPhase::AfterOpen;
                 Ok(Some(OwfFrame::OpenOk(open_ok)))
             },
@@ -681,7 +681,7 @@ fn decode_open(body: &[u8]) -> Result<OwfOpenMode, OwfDecodeError> {
     Ok(mode)
 }
 
-fn decode_open_ok(body: &[u8]) -> Result<OwfOpenOk, OwfDecodeError> {
+fn decode_open_ok(body: &[u8], stream_is_udp: Option<bool>) -> Result<OwfOpenOk, OwfDecodeError> {
     if body.len() < 2 {
         return Err(OwfDecodeError::ProtocolViolation("truncated OPEN_OK header"));
     }
@@ -703,8 +703,18 @@ fn decode_open_ok(body: &[u8]) -> Result<OwfOpenOk, OwfDecodeError> {
     };
     let resume_hit = if flags & OPEN_OK_FLAG_RESUME_HIT != 0 {
         if pos == body.len() {
+            if stream_is_udp == Some(false) {
+                return Err(OwfDecodeError::ProtocolViolation(
+                    "OPEN_OK UDP RESUME_HIT on TCP stream",
+                ));
+            }
             Some(OwfResumeHit::Udp)
         } else {
+            if stream_is_udp == Some(true) {
+                return Err(OwfDecodeError::ProtocolViolation(
+                    "OPEN_OK TCP RESUME_HIT on UDP stream",
+                ));
+            }
             let (up_acked, c1) = decode_varint(&body[pos..])
                 .ok_or(OwfDecodeError::ProtocolViolation("truncated OPEN_OK up_acked"))?;
             pos += c1;

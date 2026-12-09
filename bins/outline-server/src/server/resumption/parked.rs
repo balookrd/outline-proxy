@@ -231,6 +231,7 @@ pub(crate) struct ParkedOwfTcp {
     pub(crate) up_acked: u64,
     pub(crate) downlink_ring: DownlinkRing,
     pub(crate) client_fin_received: bool,
+    pub(crate) server_fin_sent: bool,
     pub(crate) target_host: Arc<str>,
     pub(crate) owner: Arc<str>,
     pub(crate) user_counters: Arc<PerUserCounters>,

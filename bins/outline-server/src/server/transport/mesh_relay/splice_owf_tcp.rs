@@ -25,7 +25,10 @@ use crate::server::cluster::mesh::{
     write_fresh_target_frame, write_optional_session_id,
 };
 use crate::server::constants::{WS_PONG_DEADLINE_MULTIPLIER, ws_keepalive_interval};
-use crate::server::resumption::{Parked, ParkedOwfTcp, SessionId, downlink_ring::DownlinkRing};
+use crate::server::resumption::{
+    LiveOwfGuard, ParkReservation, ParkShape, Parked, ParkedOwfTcp, SessionId,
+    downlink_ring::DownlinkRing,
+};
 use crate::server::state::Services;
 use crate::server::transport::owf::relay_tcp::{
     OwfDownlinkSink, OwfUplinkSource, draw_owf_pad_len, new_server_shaper, send_downlink_data,
@@ -52,12 +55,20 @@ pub(super) async fn write_owf_mesh_frame(
     }
 }
 
-pub(super) async fn read_resume_open_ok_ack(recv: &mut quinn::RecvStream) -> bool {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ResumeOpenOkAck {
+    Delivered,
+    NotDelivered,
+    TruncatedByEdge,
+}
+
+pub(super) async fn read_resume_open_ok_ack(recv: &mut quinn::RecvStream) -> ResumeOpenOkAck {
     let mut ack = [0u8; 1];
-    matches!(
-        tokio::time::timeout(USER_FRAME_WAIT, recv.read_exact(&mut ack)).await,
-        Ok(Ok(())) if ack[0] == 1
-    )
+    match tokio::time::timeout(USER_FRAME_WAIT, recv.read_exact(&mut ack)).await {
+        Ok(Ok(())) if ack[0] == 1 => ResumeOpenOkAck::Delivered,
+        Ok(Ok(())) if ack[0] == 2 => ResumeOpenOkAck::TruncatedByEdge,
+        _ => ResumeOpenOkAck::NotDelivered,
+    }
 }
 
 pub(super) struct OwfTcpHomeArgs {
@@ -84,31 +95,38 @@ enum HomeTcpExit {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn park_owf_tcp_on_home(
-    services: &Services,
-    id: SessionId,
+fn park_owf_tcp_on_home_with_reservation(
+    reservation: ParkReservation<'_>,
     read_half: OwnedReadHalf,
     write_half: OwnedWriteHalf,
     up_acked: u64,
     downlink_ring: DownlinkRing,
     client_fin_received: bool,
+    server_fin_sent: bool,
     target_host: Arc<str>,
     owner: Arc<str>,
     user_counters: Arc<PerUserCounters>,
     upstream_guard: TcpUpstreamGuard,
 ) {
-    let reservation = services.orphan_registry.reserve_park(id);
     reservation.commit(Parked::OwfTcp(ParkedOwfTcp {
         read_half,
         write_half,
         up_acked,
         downlink_ring,
         client_fin_received,
+        server_fin_sent,
         target_host,
         owner,
         user_counters,
         upstream_guard,
     }));
+}
+
+async fn wait_home_tcp_preempt(guard: &mut Option<LiveOwfGuard<'_>>) {
+    match guard.as_mut() {
+        Some(g) => g.preempted().await,
+        None => std::future::pending().await,
+    }
 }
 
 pub(super) async fn splice_owf_tcp_home(
@@ -132,6 +150,12 @@ pub(super) async fn splice_owf_tcp_home(
         upstream_guard,
     } = args;
 
+    let mut live_guard = park_id.map(|id| {
+        services
+            .orphan_registry
+            .register_live_owf(id, Arc::clone(&owner), ParkShape::OwfTcp)
+    });
+
     let up_bytes = cluster.metrics.mesh_bytes_counter("home", "up", "tcp");
     let down_bytes = cluster.metrics.mesh_bytes_counter("home", "down", "tcp");
     let budget = cluster.relay_budget;
@@ -143,18 +167,20 @@ pub(super) async fn splice_owf_tcp_home(
                 .metrics
                 .record_mesh_relay_outcome("hit", CloseIntent::CarrierEnded.metric_label());
             let _ = send.finish();
-            if let Some(id) = park_id
+            if !client_fin_received
                 && services.orphan_registry.enabled()
                 && downlink_ring.capacity_bytes() >= OWF_MIN_PARK_RING_BYTES
+                && let Some(guard) = live_guard.take()
             {
-                park_owf_tcp_on_home(
-                    services,
-                    id,
+                let res = guard.retire_for_park();
+                park_owf_tcp_on_home_with_reservation(
+                    res,
                     read_half,
                     write_half,
                     up_acked,
                     downlink_ring,
                     client_fin_received,
+                    true,
                     target_host,
                     owner,
                     user_counters,
@@ -165,6 +191,7 @@ pub(super) async fn splice_owf_tcp_home(
         }
         server_fin_sent = true;
         if client_fin_received {
+            drop(live_guard);
             cluster
                 .metrics
                 .record_mesh_relay_outcome("hit", CloseIntent::ClientDone.metric_label());
@@ -176,7 +203,6 @@ pub(super) async fn splice_owf_tcp_home(
 
     let idle_timeout = ws_keepalive_interval().saturating_mul(WS_PONG_DEADLINE_MULTIPLIER);
     let mut idle_deadline = Instant::now() + idle_timeout;
-    let mut uplink_closed = false;
     let mut shutdown = services.shutdown_signal();
     let mut mesh_buf = BytesMut::new();
     let mut decoder = OwfStreamDecoder::new_after_open(false);
@@ -214,7 +240,7 @@ pub(super) async fn splice_owf_tcp_home(
                     },
                 }
             }
-            chunk_res = recv.read_chunk(MESH_HOME_SPLICE_CHUNK, true), if !uplink_closed => {
+            chunk_res = recv.read_chunk(MESH_HOME_SPLICE_CHUNK, true) => {
                 match chunk_res {
                     Ok(Some(chunk)) => {
                         mesh_buf.extend_from_slice(&chunk.bytes);
@@ -265,15 +291,12 @@ pub(super) async fn splice_owf_tcp_home(
                             break ex;
                         }
                     },
-                    Ok(None) => {
-                        if client_fin_received {
-                            uplink_closed = true;
-                        } else {
-                            // Edge carrier broke without OwfFrame::Fin -> park on home.
-                            break HomeTcpExit::CarrierBroken;
-                        }
+                    Ok(None) | Err(_) => {
+                        // The edge keeps `mesh_send` open after forwarding `OwfFrame::Fin` and
+                        // only finishes `mesh_send` on relay exit / carrier drop, so a mesh recv
+                        // EOF before mutual FIN always means the edge carrier died.
+                        break HomeTcpExit::CarrierBroken;
                     },
-                    Err(_) => break HomeTcpExit::CarrierBroken,
                 }
             }
             _ = tokio::time::sleep_until(idle_deadline), if client_fin_received || server_fin_sent => {
@@ -283,11 +306,15 @@ pub(super) async fn splice_owf_tcp_home(
             _ = shutdown.cancelled() => {
                 break HomeTcpExit::ServerShutdown;
             }
+            _ = wait_home_tcp_preempt(&mut live_guard) => {
+                break HomeTcpExit::CarrierBroken;
+            }
         }
     };
 
     match exit {
         HomeTcpExit::CleanMutualFin => {
+            drop(live_guard);
             cluster
                 .metrics
                 .record_mesh_relay_outcome("hit", CloseIntent::ClientDone.metric_label());
@@ -295,6 +322,7 @@ pub(super) async fn splice_owf_tcp_home(
             let _ = write_half.shutdown().await;
         },
         HomeTcpExit::AbortedOrReset => {
+            drop(live_guard);
             cluster
                 .metrics
                 .record_mesh_relay_outcome("hit", CloseIntent::ClientDone.metric_label());
@@ -309,30 +337,32 @@ pub(super) async fn splice_owf_tcp_home(
                 .metrics
                 .record_mesh_relay_outcome("hit", CloseIntent::CarrierEnded.metric_label());
             let _ = send.finish();
-            if let Some(id) = park_id
-                && !server_fin_sent
+            if !(client_fin_received && server_fin_sent)
                 && services.orphan_registry.enabled()
                 && downlink_ring.capacity_bytes() >= OWF_MIN_PARK_RING_BYTES
+                && let Some(guard) = live_guard.take()
             {
                 debug!(
                     user = %owner,
                     target = %target_host,
                     "parking relayed OWF tcp upstream on home after edge carrier ended",
                 );
-                park_owf_tcp_on_home(
-                    services,
-                    id,
+                let res = guard.retire_for_park();
+                park_owf_tcp_on_home_with_reservation(
+                    res,
                     read_half,
                     write_half,
                     up_acked,
                     downlink_ring,
                     client_fin_received,
+                    server_fin_sent,
                     target_host,
                     owner,
                     user_counters,
                     upstream_guard,
                 );
             } else {
+                drop(live_guard);
                 let _ = write_half.shutdown().await;
             }
         },
@@ -661,13 +691,13 @@ pub(in crate::server) async fn relay_owf_tcp_resume_via_mesh(
         };
 
     let Ok(replay_len_usize) = usize::try_from(replay_len) else {
-        let _ = mesh_send.write_all(&[0u8]).await;
+        let _ = mesh_send.write_all(&[2u8]).await;
         let _ = mesh_send.finish();
         send_open_error_and_finish(sink, OwfOpenStatus::ResumeTruncated).await;
         return;
     };
     if replay_len_usize > MAX_MESH_REPLAY_BYTES {
-        let _ = mesh_send.write_all(&[0u8]).await;
+        let _ = mesh_send.write_all(&[2u8]).await;
         let _ = mesh_send.finish();
         send_open_error_and_finish(sink, OwfOpenStatus::ResumeTruncated).await;
         return;
@@ -807,15 +837,18 @@ async fn run_owf_tcp_edge_loop(args: OwfTcpEdgeLoopArgs) {
         }
     }
 
+    let idle_timeout = ws_keepalive_interval().saturating_mul(WS_PONG_DEADLINE_MULTIPLIER);
+    let mut idle_deadline = Instant::now() + idle_timeout;
     let mut uplink_closed = false;
     let mut shutdown = services.shutdown_signal();
 
     let exit = loop {
         let mut pre_exit = None;
-        while !server_fin_sent {
+        loop {
             match mesh_decoder.decode(&mut mesh_buf) {
                 Ok(Some(OwfFrame::Pad(_))) => continue,
                 Ok(Some(OwfFrame::Data(d))) => {
+                    idle_deadline = Instant::now() + idle_timeout;
                     tcp_out_counter.increment(d.len() as u64);
                     if send_downlink_data(&mut sink, &mut shaper, &d).await.is_err() {
                         pre_exit = Some(EdgeTcpExit::CarrierBroken);
@@ -833,6 +866,7 @@ async fn run_owf_tcp_edge_loop(args: OwfTcpEdgeLoopArgs) {
                         break;
                     }
                     server_fin_sent = true;
+                    idle_deadline = Instant::now() + idle_timeout;
                     if client_fin_received {
                         pre_exit = Some(EdgeTcpExit::CleanMutualFin);
                         break;
@@ -856,12 +890,19 @@ async fn run_owf_tcp_edge_loop(args: OwfTcpEdgeLoopArgs) {
         }
 
         tokio::select! {
-            chunk_res = mesh_recv.read_chunk(MESH_HOME_SPLICE_CHUNK, true), if !server_fin_sent => {
+            chunk_res = mesh_recv.read_chunk(MESH_HOME_SPLICE_CHUNK, true) => {
                 match chunk_res {
                     Ok(Some(chunk)) => mesh_buf.extend_from_slice(&chunk.bytes),
-                    // Clean EOF without OwfFrame::Reset (e.g. home ShutdownSignal/GOAWAY)
-                    // closes the client carrier without OwfFrame::Reset so the client can resume.
-                    Ok(None) => break EdgeTcpExit::CarrierBroken,
+                    // If `server_fin_sent` is already true, home finished the stream after
+                    // mutual FIN (e.g. `client_fin_received` was preserved on home from a
+                    // prior carrier); otherwise home closed cleanly on ShutdownSignal/GOAWAY
+                    // without OwfFrame::Reset so the client can resume.
+                    Ok(None) => {
+                        if server_fin_sent && mesh_buf.is_empty() {
+                            break EdgeTcpExit::CleanMutualFin;
+                        }
+                        break EdgeTcpExit::CarrierBroken;
+                    },
                     Err(_) => {
                         let _ = send_reset_bytes(&mut sink, OwfResetCode::UpstreamReset).await;
                         break EdgeTcpExit::RemoteReset;
@@ -889,6 +930,7 @@ async fn run_owf_tcp_edge_loop(args: OwfTcpEdgeLoopArgs) {
                                         loop_exit = Some(EdgeTcpExit::RemoteReset);
                                         break;
                                     }
+                                    idle_deadline = Instant::now() + idle_timeout;
                                     tcp_in_counter.increment(len);
                                 },
                                 Ok(Some(OwfFrame::Fin)) => {
@@ -898,6 +940,7 @@ async fn run_owf_tcp_edge_loop(args: OwfTcpEdgeLoopArgs) {
                                         break;
                                     }
                                     client_fin_received = true;
+                                    idle_deadline = Instant::now() + idle_timeout;
                                     if server_fin_sent {
                                         loop_exit = Some(EdgeTcpExit::CleanMutualFin);
                                         break;
@@ -930,6 +973,14 @@ async fn run_owf_tcp_edge_loop(args: OwfTcpEdgeLoopArgs) {
                     },
                     Some(Err(())) => break EdgeTcpExit::CarrierBroken,
                 }
+            }
+            _ = tokio::time::sleep_until(idle_deadline), if client_fin_received || server_fin_sent => {
+                let _ = write_owf_mesh_frame(&mut mesh_send, &OwfFrame::Reset(OwfResetCode::Abort), budget).await;
+                let _ = send_reset_bytes(&mut sink, OwfResetCode::Abort).await;
+                break EdgeTcpExit::Aborted;
+            }
+            _ = sink.wait_closed() => {
+                break EdgeTcpExit::CarrierBroken;
             }
             _ = shutdown.cancelled() => {
                 break EdgeTcpExit::CarrierBroken;

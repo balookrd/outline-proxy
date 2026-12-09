@@ -3,7 +3,7 @@
 
 use super::CLOSE_NONE;
 use super::splice_owf_tcp::{
-    OwfTcpHomeArgs, read_resume_open_ok_ack, splice_owf_tcp_home, write_owf_mesh_frame,
+    OwfTcpHomeArgs, ResumeOpenOkAck, read_resume_open_ok_ack, splice_owf_tcp_home,
 };
 use super::splice_owf_udp::{OwfUdpHomeArgs, splice_owf_udp_home};
 use super::splice_tcp::splice_plaintext_tcp;
@@ -624,9 +624,6 @@ async fn serve_owf_resume(
     cluster: &ClusterCtx,
     services: &Services,
 ) -> Result<()> {
-    const OWF_HOME_DRAIN_BUF_SIZE: usize = 16_384;
-    const OWF_HOME_MAX_PARK_DRAIN_BYTES: usize = 1024 * 1024;
-
     let registry = &services.orphan_registry;
     let want_shape = match header.framing {
         MeshFraming::Tcp => ParkShape::OwfTcp,
@@ -701,29 +698,8 @@ async fn serve_owf_resume(
     };
 
     match (want_shape, parked) {
-        (ParkShape::OwfTcp, Parked::OwfTcp(mut parked)) => {
-            let mut read_buf = vec![0u8; OWF_HOME_DRAIN_BUF_SIZE];
-            let mut tcp_eof = false;
-            let mut upstream_read_err = false;
-            let mut drained = 0usize;
-            while drained < OWF_HOME_MAX_PARK_DRAIN_BYTES {
-                match parked.read_half.try_read(&mut read_buf) {
-                    Ok(0) => {
-                        tcp_eof = true;
-                        break;
-                    },
-                    Ok(n) => {
-                        drained += n;
-                        parked.downlink_ring.push(&read_buf[..n]);
-                    },
-                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
-                    Err(_) => {
-                        upstream_read_err = true;
-                        break;
-                    },
-                }
-            }
-
+        (ParkShape::OwfTcp, Parked::OwfTcp(parked)) => {
+            let tcp_eof = parked.server_fin_sent;
             let replay_bytes = match parked.downlink_ring.replay_from(header.client_down_acked) {
                 ReplayOutcome::Available(bytes) => bytes,
                 outcome @ (ReplayOutcome::Truncated | ReplayOutcome::OffsetAhead) => {
@@ -760,34 +736,35 @@ async fn serve_owf_resume(
                 || (!replay_bytes.is_empty() && stream.send.write_all(&replay_bytes).await.is_err())
             {
                 cluster.metrics.record_mesh_relay_outcome("hit", CLOSE_NONE);
-                if !upstream_read_err && registry.enabled() {
+                if registry.enabled() {
                     registry.park(session_id, Parked::OwfTcp(parked));
                 }
                 let _ = stream.send.finish();
                 return Ok(());
             }
-
-            if !read_resume_open_ok_ack(&mut stream.recv).await {
-                cluster.metrics.record_mesh_relay_outcome("hit", CLOSE_NONE);
-                if !upstream_read_err && registry.enabled() {
-                    registry.park(session_id, Parked::OwfTcp(parked));
-                }
-                let _ = stream.send.finish();
-                return Ok(());
+            if !replay_bytes.is_empty() {
+                cluster
+                    .metrics
+                    .mesh_bytes_counter("home", "down", "tcp")
+                    .increment(replay_bytes.len() as u64);
             }
 
-            if upstream_read_err {
-                cluster.metrics.record_mesh_relay_outcome("hit", CLOSE_NONE);
-                let _ = write_owf_mesh_frame(
-                    &mut stream.send,
-                    &outline_wire::owf::OwfFrame::Reset(
-                        outline_wire::owf::OwfResetCode::UpstreamReset,
-                    ),
-                    cluster.relay_budget,
-                )
-                .await;
-                let _ = stream.send.finish();
-                return Ok(());
+            match read_resume_open_ok_ack(&mut stream.recv).await {
+                ResumeOpenOkAck::Delivered => {},
+                ResumeOpenOkAck::NotDelivered => {
+                    cluster.metrics.record_mesh_relay_outcome("hit", CLOSE_NONE);
+                    if registry.enabled() {
+                        registry.park(session_id, Parked::OwfTcp(parked));
+                    }
+                    let _ = stream.send.finish();
+                    return Ok(());
+                },
+                ResumeOpenOkAck::TruncatedByEdge => {
+                    cluster.metrics.record_mesh_relay_outcome("miss", CLOSE_NONE);
+                    drop(parked);
+                    let _ = stream.send.finish();
+                    return Ok(());
+                },
             }
 
             let _relay_active = cluster.metrics.open_mesh_relay();
@@ -971,6 +948,7 @@ async fn serve_home_affinity_fresh(
                 let tcp_stream = match tcp_res {
                     Ok(Ok(s)) => s,
                     Ok(Err(err)) => {
+                        cluster.metrics.record_mesh_relay_outcome("error", CLOSE_NONE);
                         let status = map_connect_error(&err);
                         let _ = write_owf_mesh_reply(
                             &mut stream.send,
@@ -981,6 +959,7 @@ async fn serve_home_affinity_fresh(
                         return Ok(());
                     },
                     Err(_) => {
+                        cluster.metrics.record_mesh_relay_outcome("error", CLOSE_NONE);
                         let _ = write_owf_mesh_reply(
                             &mut stream.send,
                             &OwfMeshReply::OpenStatus(
@@ -996,6 +975,7 @@ async fn serve_home_affinity_fresh(
                     .await
                     .is_err()
                 {
+                    cluster.metrics.record_mesh_relay_outcome("error", CLOSE_NONE);
                     return Ok(());
                 }
                 let (read_half, write_half) = tcp_stream.into_split();
@@ -1036,6 +1016,7 @@ async fn serve_home_affinity_fresh(
                 let Some(nat_slot_guard) =
                     udp_ctx.nat_table.try_reserve_session_slot(&owner, &udp_ctx.metrics)
                 else {
+                    cluster.metrics.record_mesh_relay_outcome("error", CLOSE_NONE);
                     let _ = write_owf_mesh_reply(
                         &mut stream.send,
                         &OwfMeshReply::Reset(outline_wire::owf::OwfResetCode::ResourceLimit),
@@ -1057,6 +1038,7 @@ async fn serve_home_affinity_fresh(
                 let default_resolved = match resolve_res {
                     Ok(Ok(addr)) => addr,
                     Ok(Err(err)) => {
+                        cluster.metrics.record_mesh_relay_outcome("error", CLOSE_NONE);
                         let status = map_connect_error(&err);
                         let _ = write_owf_mesh_reply(
                             &mut stream.send,
@@ -1067,6 +1049,7 @@ async fn serve_home_affinity_fresh(
                         return Ok(());
                     },
                     Err(_) => {
+                        cluster.metrics.record_mesh_relay_outcome("error", CLOSE_NONE);
                         let _ = write_owf_mesh_reply(
                             &mut stream.send,
                             &OwfMeshReply::OpenStatus(
@@ -1086,6 +1069,7 @@ async fn serve_home_affinity_fresh(
                     services.tcp_server.outbound_ipv6.clone(),
                 );
                 if sockets.get_or_bind(default_resolved).is_err() {
+                    cluster.metrics.record_mesh_relay_outcome("error", CLOSE_NONE);
                     let _ = write_owf_mesh_reply(
                         &mut stream.send,
                         &OwfMeshReply::OpenStatus(
@@ -1100,6 +1084,7 @@ async fn serve_home_affinity_fresh(
                     .await
                     .is_err()
                 {
+                    cluster.metrics.record_mesh_relay_outcome("error", CLOSE_NONE);
                     return Ok(());
                 }
                 let _relay_active = cluster.metrics.open_mesh_relay();

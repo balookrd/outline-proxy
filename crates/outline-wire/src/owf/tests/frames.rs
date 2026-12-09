@@ -174,8 +174,12 @@ proptest! {
         let decoded = decode_with_chunks(&mut dec, &wire, &chunk_sizes).unwrap();
         prop_assert_eq!(decoded, frames_c2s_tcp);
 
+        let mut open_ok_tcp = open_ok.clone();
+        if matches!(open_ok_tcp.resume_hit, Some(OwfResumeHit::Udp)) {
+            open_ok_tcp.resume_hit = Some(OwfResumeHit::Tcp { up_acked: 0, replay_len: 0 });
+        }
         let frames_s2c_tcp = vec![
-            OwfFrame::OpenOk(open_ok.clone()),
+            OwfFrame::OpenOk(open_ok_tcp),
             data_frame,
             pad_frame.clone(),
             OwfFrame::Fin,
@@ -223,8 +227,12 @@ proptest! {
         let decoded = decode_with_chunks(&mut dec, &wire, &chunk_sizes).unwrap();
         prop_assert_eq!(decoded, frames_c2s_udp);
 
+        let mut open_ok_udp = open_ok;
+        if matches!(open_ok_udp.resume_hit, Some(OwfResumeHit::Tcp { .. })) {
+            open_ok_udp.resume_hit = Some(OwfResumeHit::Udp);
+        }
         let frames_s2c_udp = vec![
-            OwfFrame::OpenOk(open_ok),
+            OwfFrame::OpenOk(open_ok_udp),
             udp_frame,
             pad_frame,
             OwfFrame::Fin,
@@ -564,4 +572,39 @@ fn pack_h2_frames_splits_max_sized_udp_frame_within_h2_data_payload_max() {
     }
     assert!(buf.is_empty());
     assert_eq!(decoded, vec![frame]);
+}
+
+#[test]
+fn response_decoder_rejects_resume_hit_mismatching_stream_is_udp() {
+    let mut udp_hit_buf = BytesMut::new();
+    encode_frame_into(
+        &OwfFrame::OpenOk(OwfOpenOk {
+            status: OwfOpenStatus::Ok,
+            issued_session: None,
+            resume_hit: Some(OwfResumeHit::Udp),
+            dgram_ok: false,
+        }),
+        &mut udp_hit_buf,
+    );
+    let mut tcp_dec = OwfStreamDecoder::new_for_response(false);
+    assert!(matches!(
+        tcp_dec.decode(&mut udp_hit_buf),
+        Err(OwfDecodeError::ProtocolViolation(_))
+    ));
+
+    let mut tcp_hit_buf = BytesMut::new();
+    encode_frame_into(
+        &OwfFrame::OpenOk(OwfOpenOk {
+            status: OwfOpenStatus::Ok,
+            issued_session: None,
+            resume_hit: Some(OwfResumeHit::Tcp { up_acked: 10, replay_len: 0 }),
+            dgram_ok: false,
+        }),
+        &mut tcp_hit_buf,
+    );
+    let mut udp_dec = OwfStreamDecoder::new_for_response(true);
+    assert!(matches!(
+        udp_dec.decode(&mut tcp_hit_buf),
+        Err(OwfDecodeError::ProtocolViolation(_))
+    ));
 }
