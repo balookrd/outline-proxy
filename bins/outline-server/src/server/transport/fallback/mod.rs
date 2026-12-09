@@ -12,8 +12,8 @@
 //!   HTTP/2 (selected via ALPN). Driven by `apply_to_h1`.
 //! - [`h3_stream`] — HTTP/3 listener integration, called from the
 //!   per-stream handler in `server::h3::http`. Driven by
-//!   `apply_to_h3`. Buffers the request body up-front; streams the
-//!   response body chunk-by-chunk back over QUIC.
+//!   `apply_to_h3`. Streams both the request body (bounded at 256 KiB)
+//!   and the response body chunk-by-chunk over QUIC.
 
 mod h1_axum;
 mod h3_stream;

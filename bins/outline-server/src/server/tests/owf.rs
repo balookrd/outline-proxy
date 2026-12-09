@@ -1415,3 +1415,159 @@ fn map_connect_error_maps_socket_timeout_to_connect_timeout() {
         OwfOpenStatus::ConnectTimeout
     );
 }
+
+#[tokio::test]
+async fn owf_bidirectional_idle_session_survives_past_half_close_idle_window() -> Result<()> {
+    use super::super::transport::{OwfDownlinkSink, OwfUplinkSource, OwfUser, run_owf_session};
+    use outline_wire::owf::OwfResetCode;
+
+    let target_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let target_addr = target_listener.local_addr()?;
+    let (target_accepted_tx, target_accepted_rx) = tokio::sync::oneshot::channel::<TcpStream>();
+    let _target_srv = tokio::spawn(async move {
+        if let Ok((sock, _)) = target_listener.accept().await {
+            let _ = target_accepted_tx.send(sock);
+        }
+    });
+
+    let addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
+    let secret = test_owf_secret();
+    let mut config = sample_config(addr);
+    config.endpoints.push(owf_endpoint(OWF_PATH));
+    config.users = vec![owf_user("alice", &secret)];
+    let (_routes, services, _auth) = build_test_state(
+        &config,
+        Metrics::new(&config),
+        NatTable::new(Duration::from_secs(300)),
+        DnsCache::new(Duration::from_secs(30)),
+        false,
+        config.http_root_realm.clone(),
+    );
+    let user = OwfUser::from_entry(&config.users[0])?.expect("owf user");
+
+    let (uplink_tx, mut uplink_rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(16);
+    let uplink_stream = futures_util::stream::poll_fn(move |cx| uplink_rx.poll_recv(cx));
+    let uplink =
+        OwfUplinkSource::H2(axum::body::Body::from_stream(uplink_stream).into_data_stream());
+    let (downlink_tx, mut downlink_rx) = mpsc::channel::<Bytes>(16);
+    let sink = OwfDownlinkSink::H2(downlink_tx);
+
+    let session_task = tokio::spawn(run_owf_session(
+        uplink,
+        sink,
+        services,
+        user,
+        "127.0.0.1:40000".parse().unwrap(),
+        true,
+    ));
+
+    let mut initial = BytesMut::new();
+    encode_frame_into(
+        &OwfFrame::Open(OwfOpenMode::Fresh {
+            is_udp: false,
+            resume_capable: false,
+            dgram_capable: false,
+            target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, target_addr.port()),
+            home_affinity: None,
+        }),
+        &mut initial,
+    );
+    encode_frame_into(&OwfFrame::Data(Bytes::from_static(b"ping")), &mut initial);
+    uplink_tx.send(Ok(initial.freeze())).await.unwrap();
+
+    let mut target_sock = tokio::time::timeout(Duration::from_secs(2), target_accepted_rx)
+        .await
+        .expect("target accept")
+        .expect("target sock");
+    let mut buf = [0u8; 32];
+    let n = tokio::time::timeout(Duration::from_secs(2), target_sock.read(&mut buf))
+        .await
+        .expect("target read")
+        .expect("target read io");
+    assert_eq!(&buf[..n], b"ping");
+
+    // Drain OPEN_OK(Ok).
+    let mut decoder = OwfStreamDecoder::new();
+    let mut dec_buf = BytesMut::new();
+    let mut got_open_ok = false;
+    while !got_open_ok {
+        let chunk = tokio::time::timeout(Duration::from_secs(3), downlink_rx.recv())
+            .await
+            .expect("open_ok wait")
+            .expect("downlink open");
+        dec_buf.extend_from_slice(&chunk);
+        while let Some(frame) = decoder.decode(&mut dec_buf)? {
+            if let OwfFrame::OpenOk(ok) = frame {
+                assert_eq!(ok.status, OwfOpenStatus::Ok);
+                got_open_ok = true;
+            }
+        }
+    }
+
+    // Advance virtual clock past the 180s idle window while the client stream is STILL OPEN.
+    tokio::time::pause();
+    for _ in 0..20 {
+        tokio::time::advance(Duration::from_secs(10)).await;
+        tokio::task::yield_now().await;
+    }
+    if let Ok(extra) = downlink_rx.try_recv() {
+        dec_buf.extend_from_slice(&extra);
+        while let Some(frame) = decoder.decode(&mut dec_buf)? {
+            assert!(
+                !matches!(frame, OwfFrame::Reset(_)),
+                "open bidirectional idle session must NOT be reset, got {frame:?}"
+            );
+        }
+    }
+    assert!(
+        !session_task.is_finished(),
+        "open bidirectional idle session must remain alive past half-close idle window"
+    );
+    tokio::time::resume();
+
+    // Verify the session still forwards data after the long idle pause.
+    let mut second = BytesMut::new();
+    encode_frame_into(&OwfFrame::Data(Bytes::from_static(b"still-alive")), &mut second);
+    uplink_tx.send(Ok(second.freeze())).await.unwrap();
+    let n = tokio::time::timeout(Duration::from_secs(2), target_sock.read(&mut buf))
+        .await
+        .expect("target read still-alive")
+        .expect("target read io");
+    assert_eq!(&buf[..n], b"still-alive");
+
+    // Now send client FIN (half-close) while keeping the silent target open.
+    let mut fin = BytesMut::new();
+    encode_frame_into(&OwfFrame::Fin, &mut fin);
+    uplink_tx.send(Ok(fin.freeze())).await.unwrap();
+    let eof = tokio::time::timeout(Duration::from_secs(2), target_sock.read(&mut buf))
+        .await
+        .expect("target EOF after client FIN")
+        .expect("target read io");
+    assert_eq!(eof, 0, "server must shutdown target write half on OwfFrame::Fin");
+
+    // Advance virtual clock past the half-close idle timeout: now the silent target MUST be aborted.
+    tokio::time::pause();
+    for _ in 0..20 {
+        tokio::time::advance(Duration::from_secs(10)).await;
+        tokio::task::yield_now().await;
+    }
+    tokio::time::resume();
+
+    let mut saw_abort = false;
+    while let Some(chunk) = tokio::time::timeout(Duration::from_secs(2), downlink_rx.recv())
+        .await
+        .expect("downlink wait after half-close timeout")
+    {
+        dec_buf.extend_from_slice(&chunk);
+        while let Some(frame) = decoder.decode(&mut dec_buf)? {
+            if matches!(frame, OwfFrame::Reset(OwfResetCode::Abort)) {
+                saw_abort = true;
+            }
+        }
+    }
+    assert!(saw_abort, "half-closed session with silent target must emit Reset(Abort)");
+
+    drop(uplink_tx);
+    let _ = tokio::time::timeout(Duration::from_secs(2), session_task).await;
+    Ok(())
+}

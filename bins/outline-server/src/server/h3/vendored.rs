@@ -33,6 +33,13 @@ pub(in crate::server) type H3RequestStream<S = h3_quinn::BidiStream<Bytes>> =
 pub(in crate::server) type H3SendStream = h3_quinn::SendStream<Bytes>;
 pub(in crate::server) type H3RecvStream = h3_quinn::RecvStream;
 
+/// Splits an HTTP/3 request stream into independent send and receive halves.
+pub(in crate::server) fn split_h3_request_stream(
+    stream: H3RequestStream,
+) -> (H3RequestStream<H3SendStream>, H3RequestStream<H3RecvStream>) {
+    stream.split()
+}
+
 pub(in crate::server) use sockudo_ws::{
     Config as H3WebSocketConfig, Error as H3WsError,
     ExtendedConnectRequest as H3ExtendedConnectRequest, Http3 as H3Transport, Message as H3Message,

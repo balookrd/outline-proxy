@@ -597,7 +597,15 @@ async fn spawn_h2c_echo_upstream(
                     let response_headers = response_headers.clone();
                     async move {
                         let (parts, body) = req.into_parts();
-                        let body_bytes = body.collect().await.unwrap().to_bytes();
+                        let Ok(collected) = body.collect().await else {
+                            return Ok::<_, std::convert::Infallible>(
+                                axum::http::Response::builder()
+                                    .status(StatusCode::BAD_REQUEST)
+                                    .body(Full::new(Bytes::new()))
+                                    .unwrap(),
+                            );
+                        };
+                        let body_bytes = collected.to_bytes();
                         if let Some(tx) = tx.lock().await.take() {
                             let _ = tx.send(CapturedRequest {
                                 method: parts.method.clone(),
@@ -1081,5 +1089,151 @@ async fn h1_stream_one_xhttp_requests_are_answered_like_unknown_paths() -> Resul
 
     server.abort();
     let _ = server.await;
+    Ok(())
+}
+
+async fn spawn_h2c_body_mirror_upstream() -> Result<(SocketAddr, oneshot::Receiver<CapturedRequest>)>
+{
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let addr = listener.local_addr()?;
+    let (tx, rx) = oneshot::channel::<CapturedRequest>();
+    let tx = Arc::new(tokio::sync::Mutex::new(Some(tx)));
+
+    tokio::spawn(async move {
+        loop {
+            let (stream, _) = match listener.accept().await {
+                Ok(pair) => pair,
+                Err(_) => return,
+            };
+            let tx = Arc::clone(&tx);
+            tokio::spawn(async move {
+                let svc = service_fn(move |req: axum::http::Request<hyper::body::Incoming>| {
+                    let tx = Arc::clone(&tx);
+                    async move {
+                        let (parts, body) = req.into_parts();
+                        let Ok(collected) = body.collect().await else {
+                            return Ok::<_, std::convert::Infallible>(
+                                axum::http::Response::builder()
+                                    .status(StatusCode::BAD_REQUEST)
+                                    .body(Full::new(Bytes::new()))
+                                    .unwrap(),
+                            );
+                        };
+                        let body_bytes = collected.to_bytes();
+                        if let Some(tx) = tx.lock().await.take() {
+                            let _ = tx.send(CapturedRequest {
+                                method: parts.method.clone(),
+                                uri: parts.uri.to_string(),
+                                headers: parts.headers.clone(),
+                                body: body_bytes.clone(),
+                            });
+                        }
+                        Ok::<_, std::convert::Infallible>(
+                            axum::http::Response::builder()
+                                .status(StatusCode::OK)
+                                .header(header::CONTENT_TYPE, "application/octet-stream")
+                                .body(Full::new(body_bytes))
+                                .unwrap(),
+                        )
+                    }
+                });
+                let _ = h2_server::Builder::new(TokioExecutor::new())
+                    .serve_connection(TokioIo::new(stream), svc)
+                    .await;
+            });
+        }
+    });
+
+    Ok((addr, rx))
+}
+
+#[tokio::test]
+async fn h3_fallback_streams_delayed_post_body_with_content_length_in_full() -> Result<()> {
+    use sockudo_ws::{
+        Config as H3WsConfig, Http3 as H3Transport, WebSocketServer as H3WebSocketServer,
+    };
+
+    let (upstream_addr, rx) = spawn_h2c_body_mirror_upstream().await?;
+
+    let server_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+    let (tls_config, cert_der) = test_h3_server_tls()?;
+    let server =
+        H3WebSocketServer::<H3Transport>::bind(server_addr, tls_config, H3WsConfig::default())
+            .await?;
+    let addr = server.local_addr()?;
+
+    let config = sample_config(addr);
+    let metrics = Metrics::new(&config);
+    let nat_table = NatTable::new(std::time::Duration::from_secs(300));
+    let dns_cache = DnsCache::new(std::time::Duration::from_secs(30));
+    let (routes, services, auth) = build_test_state(
+        &config,
+        metrics,
+        nat_table,
+        dns_cache,
+        false,
+        config.http_root_realm.clone(),
+    );
+
+    let h3_fallback = fallback_ctx_for_h3(upstream_addr, addr, BackendProto::H2);
+    let server_task = tokio::spawn(async move {
+        serve_h3_server(
+            server,
+            H3ServeCtx {
+                udp_datagrams: true,
+                routes,
+                services,
+                auth,
+                alpn: std::sync::Arc::from(vec![H3Alpn::H3].into_boxed_slice()),
+                http_fallback: Some(h3_fallback),
+                cluster: None,
+                max_connections_per_ip: None,
+            },
+            ShutdownSignal::never(),
+        )
+        .await
+    });
+
+    let mut endpoint = quinn::Endpoint::client(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))?;
+    endpoint.set_default_client_config(test_h3_client_config(cert_der)?);
+    let connection = endpoint.connect(addr, "localhost")?.await?;
+    let (mut driver, mut send_request) =
+        h3::client::new(h3_quinn::Connection::new(connection)).await?;
+    let driver_task =
+        tokio::spawn(async move { std::future::poll_fn(|cx| driver.poll_close(cx)).await });
+
+    let payload = b"0123456789abcdef0123456789abcdef";
+    let request = axum::http::Request::builder()
+        .method(Method::POST)
+        .uri(format!("https://localhost:{}/submit", addr.port()))
+        .version(axum::http::Version::HTTP_3)
+        .header(header::CONTENT_LENGTH, payload.len().to_string())
+        .body(())?;
+    let mut stream = send_request.send_request(request).await?;
+    // Delay longer than the old 50 ms FALLBACK_BODY_IDLE_TIMEOUT.
+    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+    stream.send_data(Bytes::from_static(payload)).await?;
+    stream.finish().await?;
+
+    let response = stream.recv_response().await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut body = Vec::new();
+    while let Some(mut chunk) = stream.recv_data().await? {
+        while chunk.has_remaining() {
+            let slice = chunk.chunk();
+            body.extend_from_slice(slice);
+            let len = slice.len();
+            chunk.advance(len);
+        }
+    }
+    assert_eq!(body.as_slice(), payload, "echoed body must match full 32 bytes");
+
+    let captured = rx.await?;
+    assert_eq!(captured.body.as_ref(), payload, "upstream must receive full 32 bytes");
+
+    driver_task.abort();
+    server_task.abort();
+    let _ = driver_task.await;
+    let _ = server_task.await;
     Ok(())
 }
