@@ -28,6 +28,7 @@ pub(super) struct FirstChunkCtx<'a> {
     pub uplinks: &'a UplinkManager,
     pub initial_attempt_timeout: Duration,
     pub upstream_response_timeout: Duration,
+    pub supports_unacked_data_replay: bool,
 }
 
 /// Drives the uplink-read / client-forward select until a chunk0 outcome is
@@ -99,11 +100,15 @@ pub(super) async fn await_first_upstream_chunk(
                         // as proof that the uplink is healthy yet.  A broken
                         // uplink can still accept writes and then reset or
                         // stall before producing the first response byte.
-                        if replay.push(&rbuf[..n]) {
-                            // Overflow just triggered — promote to the full
-                            // response window immediately so the deadline
-                            // reflects the new timeout before we reset it.
-                            attempt_timeout = ctx.upstream_response_timeout;
+                        let was_empty = replay.is_empty();
+                        if replay.push(&rbuf[..n])
+                            || (was_empty && !ctx.supports_unacked_data_replay)
+                        {
+                            // Overflow or first client chunk on a non-replayable
+                            // transport disables further chunk-0 failover, so promote
+                            // to the full upstream response window (keeping any
+                            // active transport floor such as OWF's 15s OPEN_OK budget).
+                            attempt_timeout = attempt_timeout.max(ctx.upstream_response_timeout);
                         }
                         // Treat the deadline as "no response after the last
                         // request activity", not "no response since the

@@ -116,7 +116,10 @@ pub(super) async fn try_uplinks(
         // though the upstream was simply taking longer than 10 s to produce
         // its first byte.
         let initial_attempt_timeout = if can_failover {
-            chunk0_attempt_timeout
+            match active.min_chunk0_attempt_timeout() {
+                Some(floor) => chunk0_attempt_timeout.max(floor),
+                None => chunk0_attempt_timeout,
+            }
         } else {
             timeouts.upstream_response
         };
@@ -125,6 +128,7 @@ pub(super) async fn try_uplinks(
             uplinks,
             initial_attempt_timeout,
             upstream_response_timeout: timeouts.upstream_response,
+            supports_unacked_data_replay: active.supports_unacked_data_replay(),
         };
         let attempt = await_first_upstream_chunk(
             &chunk_ctx,
@@ -175,6 +179,37 @@ pub(super) async fn try_uplinks(
                 return Ok(None);
             },
             Err(e) => {
+                if outline_transport::is_target_connect_rejected(&e)
+                    || outline_transport::is_owf_config_rejected(&e)
+                {
+                    return Err(e);
+                }
+
+                if !active.supports_unacked_data_replay() && !replay.is_empty() {
+                    let error_text = format!("{e:#}");
+                    let attempted_uplinks = outline_uplink::deduplicate_attempted_uplink_names(
+                        deferred_failures.iter().map(|f| f.uplink.as_ref()),
+                        &active.name,
+                    );
+                    warn!(
+                        uplink = %active.name,
+                        attempted_uplinks = ?attempted_uplinks,
+                        target = %target,
+                        error = %error_text,
+                        "TCP chunk-0 failure after client payload sent on non-replayable transport; aborting without failover"
+                    );
+                    attribute_terminal_chunk0_failure(
+                        uplinks,
+                        active,
+                        &e,
+                        &deferred_failures,
+                        &attempted_uplinks,
+                        &error_text,
+                    )
+                    .await;
+                    return Err(e);
+                }
+
                 let mut chunk0_error = e;
 
                 // ── Warm-standby stale-socket retry ─────────────────────────

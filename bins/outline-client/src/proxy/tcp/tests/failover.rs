@@ -180,13 +180,13 @@ async fn mid_session_retry_dial_ignores_the_cap_the_carrier_death_installed() {
         UplinkManager::new_for_test("main", vec![uplink.clone()], probe_disabled(), lb()).unwrap();
     let candidate = UplinkCandidate { index: 0, uplink: uplink.into() };
 
-    // The carrier death that triggers the retry caps this uplink h3 -> h2.
+    // The carrier death that triggers the retry caps this uplink h3 -> h1.
     let error = h3_connection_collapse();
     uplinks.note_advanced_mode_dial_failure(0, TransportKind::Tcp, &error);
     assert_eq!(
         uplinks.effective_tcp_mode(0).await,
-        TransportMode::WsH2,
-        "precondition: the runtime failure must have capped the uplink to h2 — \
+        TransportMode::WsH1,
+        "precondition: the runtime failure must have capped the uplink to h1 — \
          without an active cap this test proves nothing"
     );
 

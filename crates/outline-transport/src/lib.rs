@@ -132,6 +132,16 @@ impl fmt::Display for TargetConnectRejected {
 
 impl std::error::Error for TargetConnectRejected {}
 
+/// Returns `true` if `err` carries [`TargetConnectRejected`] in its chain.
+pub fn is_target_connect_rejected(err: &anyhow::Error) -> bool {
+    find_typed::<TargetConnectRejected>(err).is_some()
+}
+
+/// Returns `true` if `err` carries [`OwfConfigRejected`] in its chain.
+pub fn is_owf_config_rejected(err: &anyhow::Error) -> bool {
+    find_typed::<OwfConfigRejected>(err).is_some()
+}
+
 /// Typed marker for the high-level operation that produced a transport error.
 /// Placed as an `anyhow` context layer at the failure site so classifiers can
 /// identify the operation via `downcast_ref` rather than grepping the
