@@ -751,4 +751,11 @@ impl UdpSessionTransport {
             Self::Owf(t) => t.close().await,
         }
     }
+
+    pub async fn retire_for_migration(&self) -> Result<()> {
+        match self {
+            Self::Owf(t) => t.retire_for_migration().await,
+            Self::Ss(_) | Self::Vless(_) => self.close().await,
+        }
+    }
 }

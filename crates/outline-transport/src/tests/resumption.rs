@@ -190,3 +190,42 @@ fn apply_resume_request_headers_emits_home_affinity_only_when_resume_request_abs
     );
     assert!(headers.get(HOME_AFFINITY_HEADER).is_none());
 }
+
+#[test]
+fn private_udp_resume_store_isolates_owf_entries_and_reports_holds_any_id() {
+    use socks5_proto::TargetAddr;
+    use std::net::Ipv4Addr;
+
+    let store_a = UdpResumeStore::private();
+    let store_b = UdpResumeStore::private();
+    let key = "cluster:main#owf-udp";
+
+    assert_eq!(store_a.holds_any_id(), Some(false));
+    assert_eq!(store_b.holds_any_id(), Some(false));
+    assert!(store_a.owf().load_owf_udp(key).is_none());
+    assert!(store_b.owf().load_owf_udp(key).is_none());
+
+    let entry_a = OwfUdpResumeEntry {
+        session_id: SessionId::from_bytes([0x11; 16]),
+        default_target: TargetAddr::IpV4(Ipv4Addr::new(1, 1, 1, 1), 53),
+    };
+    let entry_b = OwfUdpResumeEntry {
+        session_id: SessionId::from_bytes([0x22; 16]),
+        default_target: TargetAddr::Domain("dns.google".into(), 53),
+    };
+
+    store_a.owf().store_owf_udp(key, entry_a.clone());
+    assert_eq!(store_a.holds_any_id(), Some(true));
+    assert_eq!(store_b.holds_any_id(), Some(false));
+    assert_eq!(store_a.owf().load_owf_udp(key), Some(entry_a));
+    assert!(store_b.owf().load_owf_udp(key).is_none());
+
+    store_b.owf().store_owf_udp(key, entry_b.clone());
+    assert_eq!(store_b.holds_any_id(), Some(true));
+    assert_eq!(store_b.owf().load_owf_udp(key), Some(entry_b));
+
+    store_a.owf().forget_owf_udp(key);
+    assert_eq!(store_a.holds_any_id(), Some(false));
+    assert!(store_a.owf().load_owf_udp(key).is_none());
+    assert_eq!(store_b.holds_any_id(), Some(true));
+}

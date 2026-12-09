@@ -253,7 +253,7 @@ pub(super) async fn reconcile_global_udp_transport(
         .intent
         .migrates_live_flows(uplinks.shared_resume());
     if migrating {
-        close_udp_transport(Arc::clone(&previous_transport), "global_switch_retire").await;
+        retire_udp_transport(Arc::clone(&previous_transport), "global_switch_retire").await;
     }
 
     // Reconcile only runs in strict (active_passive) scopes — it early-returns
@@ -313,6 +313,16 @@ async fn close_udp_transport(transport: Arc<UdpSessionTransport>, reason: &'stat
             reason,
             error = %format!("{error:#}"),
             "failed to close SOCKS5 UDP transport"
+        );
+    }
+}
+
+async fn retire_udp_transport(transport: Arc<UdpSessionTransport>, reason: &'static str) {
+    if let Err(error) = transport.retire_for_migration().await {
+        debug!(
+            reason,
+            error = %format!("{error:#}"),
+            "failed to retire SOCKS5 UDP transport for migration"
         );
     }
 }

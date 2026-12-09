@@ -1157,6 +1157,8 @@ async fn owf_udp_eager_connect_defers_open_until_first_packet_or_aborts_cleanly(
         home_affinity: None,
         on_session_id_fn: None,
         uplink_binding: None,
+        resume_store: crate::UdpResumeStore::default(),
+        resume_key: None,
     })
     .await
     .expect("eager connect succeeds");

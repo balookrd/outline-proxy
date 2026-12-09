@@ -491,6 +491,8 @@ async fn run_dns_probe_once(
                             home_affinity: None,
                             on_session_id_fn: None,
                             uplink_binding: None,
+                            resume_store: outline_transport::UdpResumeStore::default(),
+                            resume_key: None,
                         })
                         .await
                         .with_context(|| TransportOperation::Connect {

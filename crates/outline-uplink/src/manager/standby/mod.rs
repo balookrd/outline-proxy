@@ -846,64 +846,9 @@ impl UplinkManager {
         let binding =
             || UplinkConnectionBinding::new(self.inner.group_name.as_str(), "udp", spec.name);
         if spec.transport == UplinkTransport::Owf {
-            let owf_url = spec.owf_url.ok_or_else(|| {
-                anyhow!(
-                    "owf dial URL is not configured for uplink {} wire {}",
-                    spec.name,
-                    spec.wire
-                )
-            })?;
-            let secret = spec.owf_secret.ok_or_else(|| {
-                anyhow!("uplink {} wire {} is OWF but has no owf_secret", spec.name, spec.wire)
-            })?;
-            let auth_key = outline_wire::owf::OwfAuthKey::derive(secret);
-            let mode = self.effective_udp_mode_for_wire(candidate.index, spec.wire).await;
-            let started = Instant::now();
-            let connected = Box::pin(crate::dial::dial_in_wire_scope(
-                &candidate.uplink,
-                spec.fingerprint_profile,
-                outline_transport::owf::connect_owf_udp(
-                    outline_transport::owf::OwfUdpDialOptions {
-                        cache,
-                        url: owf_url,
-                        mode,
-                        source: outline_transport::owf::DialSource::Traffic,
-                        network: spec.dial_network(),
-                        auth_key: &auth_key,
-                        cookie_name: spec.owf_cookie_name,
-                        cookie_cache: Some(outline_transport::owf::global_cookie_cache()),
-                        resume_capable: false,
-                        home_affinity: None,
-                        on_session_id_fn: None,
-                        uplink_binding: Some(binding()),
-                    },
-                ),
-            ))
-            .await
-            .with_context(|| TransportOperation::Connect { target: format!("to {}", owf_url) })?;
-            let latency = started.elapsed();
-            self.register_carrier_loss_probe(
-                candidate.index,
-                spec.wire,
-                TransportKind::Udp,
-                connected.loss_probe,
-            );
-            if let Some(requested) = connected.downgraded_from {
-                self.note_silent_transport_fallback_for_wire(
-                    candidate.index,
-                    TransportKind::Udp,
-                    spec.wire,
-                    requested,
-                );
-            }
-            self.report_connection_latency_for_wire(
-                candidate.index,
-                TransportKind::Udp,
-                spec.wire,
-                latency,
-            )
-            .await;
-            return Ok(UdpSessionTransport::Owf(connected.transport));
+            return self
+                .connect_owf_udp_on_wire(candidate, &spec, resume_store, binding())
+                .await;
         }
 
         if spec.transport == UplinkTransport::Vless {
@@ -1158,6 +1103,81 @@ impl UplinkManager {
             );
         }
         Ok(UdpSessionTransport::Ss(transport.with_uplink_binding(binding())))
+    }
+
+    async fn connect_owf_udp_on_wire(
+        &self,
+        candidate: &UplinkCandidate,
+        spec: &crate::WireSpec<'_>,
+        resume_store: &outline_transport::UdpResumeStore,
+        binding: outline_transport::UplinkConnectionBinding,
+    ) -> Result<UdpSessionTransport> {
+        let cache = self.inner.dns_cache.as_ref();
+        let owf_url = spec.owf_url.ok_or_else(|| {
+            anyhow!("owf dial URL is not configured for uplink {} wire {}", spec.name, spec.wire)
+        })?;
+        let secret = spec.owf_secret.ok_or_else(|| {
+            anyhow!("uplink {} wire {} is OWF but has no owf_secret", spec.name, spec.wire)
+        })?;
+        let auth_key = outline_wire::owf::OwfAuthKey::derive(secret);
+        let mode = self.effective_udp_mode_for_wire(candidate.index, spec.wire).await;
+        let resume_key = if self.shared_resume() {
+            format!("cluster:{}#owf-udp", self.group_name())
+        } else {
+            format!("uplink:{}#owf-udp", candidate.uplink.name)
+        };
+        let (home_affinity, epoch) = self.current_home_affinity_with_epoch();
+        let mgr = self.clone();
+        let candidate_idx = candidate.index;
+        let on_session_id_fn = Arc::new(move |sent_affinity, id| {
+            mgr.record_issued_session_id_for_uplink(candidate_idx, sent_affinity, epoch, id);
+        });
+        let started = Instant::now();
+        let connected = Box::pin(crate::dial::dial_in_wire_scope(
+            &candidate.uplink,
+            spec.fingerprint_profile,
+            outline_transport::owf::connect_owf_udp(outline_transport::owf::OwfUdpDialOptions {
+                cache,
+                url: owf_url,
+                mode,
+                source: outline_transport::owf::DialSource::Traffic,
+                network: spec.dial_network(),
+                auth_key: &auth_key,
+                cookie_name: spec.owf_cookie_name,
+                cookie_cache: Some(outline_transport::owf::global_cookie_cache()),
+                resume_capable: true,
+                home_affinity,
+                on_session_id_fn: Some(on_session_id_fn),
+                uplink_binding: Some(binding),
+                resume_store: resume_store.clone(),
+                resume_key: Some(resume_key),
+            }),
+        ))
+        .await
+        .with_context(|| TransportOperation::Connect { target: format!("to {}", owf_url) })?;
+        let latency = started.elapsed();
+        self.register_carrier_loss_probe(
+            candidate.index,
+            spec.wire,
+            TransportKind::Udp,
+            connected.loss_probe,
+        );
+        if let Some(requested) = connected.downgraded_from {
+            self.note_silent_transport_fallback_for_wire(
+                candidate.index,
+                TransportKind::Udp,
+                spec.wire,
+                requested,
+            );
+        }
+        self.report_connection_latency_for_wire(
+            candidate.index,
+            TransportKind::Udp,
+            spec.wire,
+            latency,
+        )
+        .await;
+        Ok(UdpSessionTransport::Owf(connected.transport))
     }
 
     pub(crate) async fn refill_all_standby(&self) {

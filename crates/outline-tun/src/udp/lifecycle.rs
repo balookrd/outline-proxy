@@ -652,11 +652,11 @@ impl TunUdpEngine {
 
         // Retire, in this order. See the ordering note above.
         *reader = None;
-        if let Err(error) = transport.close().await {
+        if let Err(error) = transport.retire_for_migration().await {
             debug!(
                 flow_id,
                 error = %format!("{error:#}"),
-                "closing the old TUN UDP carrier before a soft-switch redial failed"
+                "retiring the old TUN UDP carrier before a soft-switch redial failed"
             );
         }
 
