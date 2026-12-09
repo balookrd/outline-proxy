@@ -122,10 +122,8 @@ pub(crate) enum ParkShape {
     /// as one bundle.
     VlessMux,
     /// An OWF TCP stream park ([`Parked::OwfTcp`]).
-    #[allow(dead_code)] // Wired in OWF resumption phase 3.2.
     OwfTcp,
     /// An OWF multi-target UDP park ([`Parked::OwfUdp`]).
-    #[allow(dead_code)] // Wired in OWF resumption phase 3.3.
     OwfUdp,
 }
 
@@ -345,7 +343,6 @@ impl OrphanRegistry {
 
     /// Effective per-session downlink replay ring capacity for OWF TCP sessions.
     /// Enforces a 64 KiB floor whenever resumption is enabled.
-    #[allow(dead_code)] // Wired in OWF resumption phase 3.2.
     pub(crate) fn effective_owf_downlink_buffer_bytes(&self) -> usize {
         if self.enabled() {
             self.config.downlink_buffer_bytes.max(65_536)
@@ -525,7 +522,6 @@ impl OrphanRegistry {
 
     /// Removes a parked session on explicit client RESET only when owned by
     /// `authenticated_user`. Returns `true` if an entry was removed.
-    #[allow(dead_code)] // Wired in OWF resumption phases 3.2-3.3.
     pub(crate) fn remove_if_owned(&self, id: SessionId, authenticated_user: &str) -> bool {
         if !self.enabled() {
             return false;
@@ -709,6 +705,14 @@ impl OrphanRegistry {
 pub(crate) struct ParkReservation<'a> {
     registry: &'a OrphanRegistry,
     id: SessionId,
+}
+
+impl ParkReservation<'_> {
+    /// Commits `parked` under the reserved `SessionId`, then drops the reservation
+    /// guard so concurrent waiters wake up and find the committed entry in `by_id`.
+    pub(crate) fn commit(self, parked: Parked) {
+        self.registry.park(self.id, parked);
+    }
 }
 
 impl Drop for ParkReservation<'_> {

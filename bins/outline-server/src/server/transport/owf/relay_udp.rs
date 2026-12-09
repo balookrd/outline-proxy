@@ -1,23 +1,25 @@
 //! OWF multi-target UDP relay over HTTP/3 `DATAGRAM` (RFC 9297) and stream `0x06 UDP` frames.
 
-use std::{net::SocketAddr, sync::Arc};
+use std::{collections::VecDeque, net::SocketAddr, sync::Arc};
 
 use bytes::{Bytes, BytesMut};
+use metrics::Counter;
 use outline_net::task::AbortOnDrop;
 use outline_wire::TargetAddr;
 use outline_wire::owf::{
     H2_DATA_PAYLOAD_MAX, MAX_FRAME_LEN, OwfFrame, OwfFrameEncoder, OwfOpenOk, OwfOpenStatus,
-    OwfResetCode, OwfStreamDecoder, decode_owf_h3_datagram_body, encode_owf_h3_datagram,
-    udp_frame_body_len,
+    OwfResetCode, OwfResumeHit, OwfStreamDecoder, decode_owf_h3_datagram_body,
+    encode_owf_h3_datagram, udp_frame_body_len,
 };
 use tokio::{net::UdpSocket, sync::mpsc, time::Instant};
 use tracing::debug;
 
+use super::super::UdpServerCtx;
 use super::super::carrier_padding::owf_padding_range;
 use super::super::h3_datagram::{H3DatagramRoute, XHTTP_H3_CARRIER};
 use super::relay_tcp::{
     OwfDownlinkSink, OwfUplinkSource, draw_owf_pad_len, map_connect_error, send_fin_and_finish,
-    send_open_error_and_finish, send_reset_and_finish,
+    send_open_error_and_finish, send_reset_and_finish, send_reset_bytes,
 };
 use super::{OWF_CONNECT_BUDGET, OwfUser};
 use crate::{
@@ -25,7 +27,13 @@ use crate::{
     metrics::{AppProtocol, Protocol},
     outbound::OutboundIpv6,
     server::{
-        connect::resolve_udp_target, nat::bind_nat_udp_socket, scratch::UdpRecvBuf, state::Services,
+        connect::resolve_udp_target,
+        nat::{NatSessionSlotGuard, bind_nat_udp_socket},
+        resumption::{
+            ActiveOwfUdpState, ParkQuery, ParkShape, Parked, ParkedOwfUdp, ResumeOutcome, SessionId,
+        },
+        scratch::UdpRecvBuf,
+        state::Services,
     },
 };
 
@@ -171,6 +179,139 @@ async fn send_stream_udp_frame(
     sink.send_records(records).await
 }
 
+pub(super) enum OwfUdpMode {
+    Fresh {
+        target: TargetAddr,
+        resume_capable: bool,
+        dgram_capable: bool,
+    },
+    Resume {
+        session_id: SessionId,
+        dgram_capable: bool,
+    },
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn send_downlink_udp_packet(
+    sink: &mut OwfDownlinkSink,
+    h3_route: Option<&H3DatagramRoute>,
+    default_resolved: SocketAddr,
+    from: SocketAddr,
+    payload: Bytes,
+    udp_ctx: &UdpServerCtx,
+    udp_out_counter: &Counter,
+    dgram_encode_buf: &mut Vec<u8>,
+    dgram_pad_range: (usize, usize),
+) -> Result<(), ()> {
+    let payload_len = payload.len() as u64;
+    let target_opt = (from != default_resolved).then(|| TargetAddr::from(from));
+
+    if let Some(route) = h3_route {
+        let max_dgram = route.connection.max_datagram_size().unwrap_or(0);
+        dgram_encode_buf.clear();
+        let sent_via_dgram = if max_dgram > 0
+            && encode_owf_h3_datagram(
+                route.quarter_stream_id,
+                target_opt.as_ref(),
+                &payload,
+                dgram_pad_range,
+                max_dgram,
+                dgram_encode_buf,
+            )
+            .is_ok()
+        {
+            match route
+                .connection
+                .send_datagram(Bytes::copy_from_slice(dgram_encode_buf))
+            {
+                Ok(()) => {
+                    udp_ctx.metrics.record_udp_h3_datagram(
+                        "down",
+                        XHTTP_H3_CARRIER,
+                        OWF_PROTO_LABEL,
+                    );
+                    true
+                },
+                Err(err) => {
+                    let reason = match err {
+                        quinn::SendDatagramError::TooLarge => "too_large",
+                        _ => "send_failed",
+                    };
+                    udp_ctx.metrics.record_udp_h3_datagram_fallback(
+                        "down",
+                        XHTTP_H3_CARRIER,
+                        OWF_PROTO_LABEL,
+                        reason,
+                    );
+                    false
+                },
+            }
+        } else {
+            udp_ctx.metrics.record_udp_h3_datagram_fallback(
+                "down",
+                XHTTP_H3_CARRIER,
+                OWF_PROTO_LABEL,
+                "too_large",
+            );
+            false
+        };
+        if sent_via_dgram {
+            udp_out_counter.increment(payload_len);
+            return Ok(());
+        }
+    }
+
+    send_stream_udp_frame(sink, target_opt, payload).await?;
+    udp_out_counter.increment(payload_len);
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn park_owf_udp(
+    services: &Services,
+    id: SessionId,
+    is_shutdown: bool,
+    sink: &mut OwfDownlinkSink,
+    sockets: UdpSocketPair,
+    rx_upstream: mpsc::Receiver<(SocketAddr, Bytes)>,
+    nat_slot_guard: NatSessionSlotGuard,
+    default_resolved: SocketAddr,
+    initial_packets: VecDeque<(SocketAddr, Bytes)>,
+) {
+    let reservation = services.orphan_registry.reserve_park(id);
+    if is_shutdown {
+        let placeholder = OwfDownlinkSink::H2(mpsc::channel(1).0);
+        let real_sink = std::mem::replace(sink, placeholder);
+        real_sink.finish().await;
+    }
+    let parked = if initial_packets.is_empty() {
+        ParkedOwfUdp::spawn_parked(
+            sockets,
+            rx_upstream,
+            nat_slot_guard,
+            default_resolved,
+            Arc::clone(&services.udp_server.metrics),
+        )
+    } else {
+        ParkedOwfUdp::spawn_parked_with_initial(
+            sockets,
+            rx_upstream,
+            nat_slot_guard,
+            default_resolved,
+            Arc::clone(&services.udp_server.metrics),
+            initial_packets,
+        )
+    };
+    reservation.commit(Parked::OwfUdp(parked));
+}
+
+enum UdpRelayExit {
+    CleanFinOrIdle,
+    AbortedOrReset { send_protocol_error: bool },
+    CarrierBroken,
+    ServerShutdown,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn run_owf_udp_session(
     mut uplink: OwfUplinkSource,
@@ -179,8 +320,7 @@ pub(super) async fn run_owf_udp_session(
     user: OwfUser,
     peer_addr: SocketAddr,
     protocol: Protocol,
-    default_target: TargetAddr,
-    dgram_capable: bool,
+    mode: OwfUdpMode,
     datagram_route: Option<H3DatagramRoute>,
     mut decoder: OwfStreamDecoder,
     mut uplink_buf: BytesMut,
@@ -190,96 +330,242 @@ pub(super) async fn run_owf_udp_session(
     let udp_ctx = &services.udp_server;
     let tcp_ctx = &services.tcp_server;
 
-    let Some(_nat_slot) = udp_ctx.nat_table.try_reserve_session_slot(&user.id, &udp_ctx.metrics)
-    else {
-        debug!(
-            user = user.log_label_for_peer(peer_addr.ip()),
-            "owf udp session rejected: NAT slot limit reached"
-        );
-        send_reset_and_finish(sink, OwfResetCode::ResourceLimit).await;
-        return;
-    };
+    let (
+        mut sockets,
+        mut rx_upstream,
+        nat_slot_guard,
+        default_resolved,
+        mut h3_route,
+        active_session_id,
+        mut queued_packets,
+    ) = match mode {
+        OwfUdpMode::Fresh {
+            target: default_target,
+            resume_capable,
+            dgram_capable,
+        } => {
+            let Some(nat_slot) =
+                udp_ctx.nat_table.try_reserve_session_slot(&user.id, &udp_ctx.metrics)
+            else {
+                debug!(
+                    user = user.log_label_for_peer(peer_addr.ip()),
+                    "owf udp session rejected: NAT slot limit reached"
+                );
+                send_reset_and_finish(sink, OwfResetCode::ResourceLimit).await;
+                return;
+            };
 
-    let default_resolved = match tokio::time::timeout(
-        OWF_CONNECT_BUDGET,
-        resolve_udp_target(
-            &udp_ctx.dns_cache,
-            &default_target,
-            udp_ctx.prefer_ipv4_upstream,
-            &udp_ctx.outbound_filter,
-        ),
-    )
-    .await
-    {
-        Ok(Ok(addr)) => addr,
-        Ok(Err(err)) => {
-            let status = map_connect_error(&err);
-            debug!(
-                user = user.log_label_for_peer(peer_addr.ip()),
-                %default_target,
-                ?status,
-                ?err,
-                "owf udp default target resolve failed"
+            let default_resolved = match tokio::time::timeout(
+                OWF_CONNECT_BUDGET,
+                resolve_udp_target(
+                    &udp_ctx.dns_cache,
+                    &default_target,
+                    udp_ctx.prefer_ipv4_upstream,
+                    &udp_ctx.outbound_filter,
+                ),
+            )
+            .await
+            {
+                Ok(Ok(addr)) => addr,
+                Ok(Err(err)) => {
+                    let status = map_connect_error(&err);
+                    debug!(
+                        user = user.log_label_for_peer(peer_addr.ip()),
+                        %default_target,
+                        ?status,
+                        ?err,
+                        "owf udp default target resolve failed"
+                    );
+                    send_open_error_and_finish(sink, status).await;
+                    return;
+                },
+                Err(_) => {
+                    debug!(
+                        user = user.log_label_for_peer(peer_addr.ip()),
+                        %default_target,
+                        "owf udp default target resolve timed out"
+                    );
+                    send_open_error_and_finish(sink, OwfOpenStatus::ConnectTimeout).await;
+                    return;
+                },
+            };
+
+            let (tx_upstream, rx_upstream) =
+                mpsc::channel::<(SocketAddr, Bytes)>(udp_ctx.ws_data_channel_capacity);
+            let mut sockets = UdpSocketPair {
+                v4: None,
+                v6: None,
+                tx_upstream,
+                fwmark: user.fwmark,
+                outbound_ipv6: tcp_ctx.outbound_ipv6.clone(),
+            };
+            if let Err(err) = sockets.get_or_bind(default_resolved) {
+                debug!(
+                    user = user.log_label_for_peer(peer_addr.ip()),
+                    %default_resolved,
+                    %err,
+                    "owf udp primary socket bind failed"
+                );
+                send_open_error_and_finish(sink, OwfOpenStatus::TargetDeniedOrUnreachable).await;
+                return;
+            }
+
+            let h3_route = if dgram_capable { datagram_route } else { None };
+            let dgram_ok = h3_route.is_some();
+            if dgram_capable {
+                udp_ctx.metrics.record_udp_h3_datagram_session(
+                    XHTTP_H3_CARRIER,
+                    if dgram_ok { "negotiated" } else { "declined" },
+                );
+            }
+
+            let active_session_id = if resume_capable && services.orphan_registry.enabled() {
+                services.orphan_registry.mint_session_id()
+            } else {
+                None
+            };
+
+            let open_ok = OwfFrame::OpenOk(OwfOpenOk {
+                status: OwfOpenStatus::Ok,
+                issued_session: active_session_id,
+                resume_hit: None,
+                dgram_ok,
+            });
+            let init_records = OwfFrameEncoder::pack_h2_frames(
+                &[open_ok],
+                H2_DATA_PAYLOAD_MAX,
+                draw_owf_pad_len(),
             );
-            send_open_error_and_finish(sink, status).await;
-            return;
+            if sink.send_records(init_records).await.is_err() {
+                sink.finish().await;
+                return;
+            }
+
+            (
+                sockets,
+                rx_upstream,
+                nat_slot,
+                default_resolved,
+                h3_route,
+                active_session_id,
+                VecDeque::new(),
+            )
         },
-        Err(_) => {
-            debug!(
-                user = user.log_label_for_peer(peer_addr.ip()),
-                %default_target,
-                "owf udp default target resolve timed out"
+        OwfUdpMode::Resume { session_id, dgram_capable } => {
+            let outcome = services
+                .orphan_registry
+                .take_for_resume_matching(session_id, &user.id, ParkQuery::Exact(ParkShape::OwfUdp))
+                .await;
+            let parked = match outcome {
+                ResumeOutcome::Hit(Parked::OwfUdp(p)) => p,
+                ResumeOutcome::Hit(_) | ResumeOutcome::Miss(_) => {
+                    send_open_error_and_finish(sink, OwfOpenStatus::ResumeMiss).await;
+                    return;
+                },
+            };
+
+            let ActiveOwfUdpState {
+                queued_packets,
+                rx_upstream,
+                sockets,
+                nat_slot_guard,
+                default_resolved,
+            } = parked.into_active().await;
+
+            let h3_route = if dgram_capable { datagram_route } else { None };
+            let dgram_ok = h3_route.is_some();
+            if dgram_capable {
+                udp_ctx.metrics.record_udp_h3_datagram_session(
+                    XHTTP_H3_CARRIER,
+                    if dgram_ok { "negotiated" } else { "declined" },
+                );
+            }
+
+            let active_session_id = services.orphan_registry.mint_session_id();
+            let open_ok = OwfFrame::OpenOk(OwfOpenOk {
+                status: OwfOpenStatus::Ok,
+                issued_session: active_session_id,
+                resume_hit: Some(OwfResumeHit::Udp),
+                dgram_ok,
+            });
+            let init_records = OwfFrameEncoder::pack_h2_frames(
+                &[open_ok],
+                H2_DATA_PAYLOAD_MAX,
+                draw_owf_pad_len(),
             );
-            send_open_error_and_finish(sink, OwfOpenStatus::ConnectTimeout).await;
-            return;
+            // 0 ms hold: send OPEN_OK(RESUME_HIT) immediately.
+            if sink.send_records(init_records).await.is_err() {
+                if let Some(id) = active_session_id {
+                    park_owf_udp(
+                        &services,
+                        id,
+                        false,
+                        &mut sink,
+                        sockets,
+                        rx_upstream,
+                        nat_slot_guard,
+                        default_resolved,
+                        queued_packets,
+                    )
+                    .await;
+                }
+                sink.finish().await;
+                return;
+            }
+
+            (
+                sockets,
+                rx_upstream,
+                nat_slot_guard,
+                default_resolved,
+                h3_route,
+                active_session_id,
+                queued_packets,
+            )
         },
     };
 
-    let (tx_upstream, mut rx_upstream) =
-        mpsc::channel::<(SocketAddr, Bytes)>(udp_ctx.ws_data_channel_capacity);
-    let mut sockets = UdpSocketPair {
-        v4: None,
-        v6: None,
-        tx_upstream,
-        fwmark: user.fwmark,
-        outbound_ipv6: tcp_ctx.outbound_ipv6.clone(),
-    };
-    if let Err(err) = sockets.get_or_bind(default_resolved) {
-        debug!(
-            user = user.log_label_for_peer(peer_addr.ip()),
-            %default_resolved,
-            %err,
-            "owf udp primary socket bind failed"
-        );
-        send_open_error_and_finish(sink, OwfOpenStatus::TargetDeniedOrUnreachable).await;
-        return;
-    }
-
-    let mut h3_route = if dgram_capable { datagram_route } else { None };
     let dgram_ok = h3_route.is_some();
-    if dgram_capable {
-        udp_ctx.metrics.record_udp_h3_datagram_session(
-            XHTTP_H3_CARRIER,
-            if dgram_ok { "negotiated" } else { "declined" },
-        );
-    }
-
-    let open_ok = OwfFrame::OpenOk(OwfOpenOk {
-        status: OwfOpenStatus::Ok,
-        issued_session: None,
-        resume_hit: None,
-        dgram_ok,
-    });
-    let init_records =
-        OwfFrameEncoder::pack_h2_frames(&[open_ok], H2_DATA_PAYLOAD_MAX, draw_owf_pad_len());
-    if sink.send_records(init_records).await.is_err() {
-        sink.finish().await;
-        return;
-    }
-
     let user_counters = udp_ctx.metrics.user_counters(&user.id);
     let udp_in_counter = user_counters.udp_in(AppProtocol::Owf, protocol);
     let udp_out_counter = user_counters.udp_out(AppProtocol::Owf, protocol);
+    let mut dgram_encode_buf = Vec::with_capacity(1500);
+    let dgram_pad_range = owf_dgram_pad_range();
+
+    while let Some((from, payload)) = queued_packets.pop_front() {
+        if send_downlink_udp_packet(
+            &mut sink,
+            h3_route.as_ref(),
+            default_resolved,
+            from,
+            payload.clone(),
+            udp_ctx,
+            udp_out_counter,
+            &mut dgram_encode_buf,
+            dgram_pad_range,
+        )
+        .await
+        .is_err()
+        {
+            queued_packets.push_front((from, payload));
+            if let Some(id) = active_session_id {
+                park_owf_udp(
+                    &services,
+                    id,
+                    false,
+                    &mut sink,
+                    sockets,
+                    rx_upstream,
+                    nat_slot_guard,
+                    default_resolved,
+                    queued_packets,
+                )
+                .await;
+            }
+            sink.finish().await;
+            return;
+        }
+    }
 
     for (target, payload) in initial_udps {
         let len = payload.len();
@@ -303,75 +589,31 @@ pub(super) async fn run_owf_udp_session(
 
     let idle_timeout = udp_ctx.nat_table.idle_timeout();
     let mut last_activity = Instant::now();
-    let mut dgram_encode_buf = Vec::with_capacity(1500);
-    let dgram_pad_range = owf_dgram_pad_range();
+    let mut shutdown = services.shutdown_signal();
 
-    loop {
+    let exit = loop {
         let idle_deadline = last_activity + idle_timeout;
         tokio::select! {
             pkt_opt = rx_upstream.recv() => {
                 let Some((from, payload)) = pkt_opt else {
-                    send_fin_and_finish(sink).await;
-                    return;
+                    break UdpRelayExit::CleanFinOrIdle;
                 };
                 last_activity = Instant::now();
-                udp_out_counter.increment(payload.len() as u64);
-                let target_opt = (from != default_resolved).then(|| TargetAddr::from(from));
-
-                if let Some(route) = h3_route.as_ref() {
-                    let max_dgram = route.connection.max_datagram_size().unwrap_or(0);
-                    dgram_encode_buf.clear();
-                    let sent_via_dgram = if max_dgram > 0
-                        && encode_owf_h3_datagram(
-                            route.quarter_stream_id,
-                            target_opt.as_ref(),
-                            &payload,
-                            dgram_pad_range,
-                            max_dgram,
-                            &mut dgram_encode_buf,
-                        )
-                        .is_ok()
-                    {
-                        match route.connection.send_datagram(Bytes::copy_from_slice(&dgram_encode_buf)) {
-                            Ok(()) => {
-                                udp_ctx.metrics.record_udp_h3_datagram(
-                                    "down",
-                                    XHTTP_H3_CARRIER,
-                                    OWF_PROTO_LABEL,
-                                );
-                                true
-                            },
-                            Err(err) => {
-                                let reason = match err {
-                                    quinn::SendDatagramError::TooLarge => "too_large",
-                                    _ => "send_failed",
-                                };
-                                udp_ctx.metrics.record_udp_h3_datagram_fallback(
-                                    "down",
-                                    XHTTP_H3_CARRIER,
-                                    OWF_PROTO_LABEL,
-                                    reason,
-                                );
-                                false
-                            },
-                        }
-                    } else {
-                        udp_ctx.metrics.record_udp_h3_datagram_fallback(
-                            "down",
-                            XHTTP_H3_CARRIER,
-                            OWF_PROTO_LABEL,
-                            "too_large",
-                        );
-                        false
-                    };
-                    if sent_via_dgram {
-                        continue;
-                    }
-                }
-
-                if send_stream_udp_frame(&mut sink, target_opt, payload).await.is_err() {
-                    sink.finish().await;
-                    return;
+                if send_downlink_udp_packet(
+                    &mut sink,
+                    h3_route.as_ref(),
+                    default_resolved,
+                    from,
+                    payload,
+                    udp_ctx,
+                    udp_out_counter,
+                    &mut dgram_encode_buf,
+                    dgram_pad_range,
+                )
+                .await
+                .is_err()
+                {
+                    break UdpRelayExit::CarrierBroken;
                 }
             }
             dgram_opt = recv_h3_datagram(&mut h3_route), if h3_route.is_some() => {
@@ -413,6 +655,7 @@ pub(super) async fn run_owf_udp_session(
                 match chunk_opt {
                     Some(Ok(bytes)) => {
                         uplink_buf.extend_from_slice(&bytes);
+                        let mut loop_exit = None;
                         loop {
                             match decoder.decode(&mut uplink_buf) {
                                 Ok(Some(OwfFrame::Pad(_))) => continue,
@@ -446,39 +689,91 @@ pub(super) async fn run_owf_udp_session(
                                             Ok(Some(OwfFrame::Pad(_))) => continue,
                                             Ok(None) => break,
                                             Ok(Some(OwfFrame::Reset(_))) => {
-                                                sink.finish().await;
-                                                return;
+                                                loop_exit = Some(UdpRelayExit::AbortedOrReset {
+                                                    send_protocol_error: false,
+                                                });
+                                                break;
                                             },
                                             Ok(Some(_)) | Err(_) => {
-                                                send_reset_and_finish(sink, OwfResetCode::ProtocolError).await;
-                                                return;
+                                                loop_exit = Some(UdpRelayExit::AbortedOrReset {
+                                                    send_protocol_error: true,
+                                                });
+                                                break;
                                             },
                                         }
                                     }
-                                    send_fin_and_finish(sink).await;
-                                    return;
+                                    if loop_exit.is_none() {
+                                        loop_exit = Some(UdpRelayExit::CleanFinOrIdle);
+                                    }
+                                    break;
                                 },
                                 Ok(Some(OwfFrame::Reset(_))) => {
-                                    sink.finish().await;
-                                    return;
+                                    loop_exit = Some(UdpRelayExit::AbortedOrReset {
+                                        send_protocol_error: false,
+                                    });
+                                    break;
                                 },
                                 Ok(Some(_)) | Err(_) => {
-                                    send_reset_and_finish(sink, OwfResetCode::ProtocolError).await;
-                                    return;
+                                    loop_exit = Some(UdpRelayExit::AbortedOrReset {
+                                        send_protocol_error: true,
+                                    });
+                                    break;
                                 },
                                 Ok(None) => break,
                             }
                         }
+                        if let Some(ex) = loop_exit {
+                            break ex;
+                        }
                     },
                     Some(Err(())) | None => {
-                        return;
+                        break UdpRelayExit::CarrierBroken;
                     },
                 }
             }
             _ = tokio::time::sleep_until(idle_deadline) => {
-                send_fin_and_finish(sink).await;
-                return;
+                break UdpRelayExit::CleanFinOrIdle;
+            }
+            _ = shutdown.cancelled() => {
+                break UdpRelayExit::ServerShutdown;
             }
         }
+    };
+
+    match exit {
+        UdpRelayExit::CleanFinOrIdle => {
+            send_fin_and_finish(sink).await;
+        },
+        UdpRelayExit::AbortedOrReset { send_protocol_error } => {
+            if send_protocol_error {
+                let _ = send_reset_bytes(&mut sink, OwfResetCode::ProtocolError).await;
+            }
+            if let Some(id) = active_session_id {
+                services.orphan_registry.remove_if_owned(id, &user.id);
+            }
+            sink.finish().await;
+        },
+        UdpRelayExit::CarrierBroken | UdpRelayExit::ServerShutdown => {
+            let is_shutdown = matches!(exit, UdpRelayExit::ServerShutdown);
+            if let Some(id) = active_session_id {
+                park_owf_udp(
+                    &services,
+                    id,
+                    is_shutdown,
+                    &mut sink,
+                    sockets,
+                    rx_upstream,
+                    nat_slot_guard,
+                    default_resolved,
+                    VecDeque::new(),
+                )
+                .await;
+                if !is_shutdown {
+                    sink.finish().await;
+                }
+            } else {
+                sink.finish().await;
+            }
+        },
     }
 }

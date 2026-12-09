@@ -37,9 +37,7 @@ pub(crate) enum Parked {
     VlessUdpSingle(ParkedVlessUdpSingle),
     VlessMux(ParkedVlessMux),
     SsUdpStream(ParkedSsUdpStream),
-    #[allow(dead_code)] // Wired in OWF resumption phase 3.2.
     OwfTcp(ParkedOwfTcp),
-    #[allow(dead_code)] // Wired in OWF resumption phase 3.3.
     OwfUdp(ParkedOwfUdp),
 }
 
@@ -227,7 +225,6 @@ pub(crate) struct ParkedSsUdpStream {
 }
 
 /// Upstream TCP relay state preserved for OWF cross-carrier resumption.
-#[allow(dead_code)] // Wired in OWF resumption phase 3.2.
 pub(crate) struct ParkedOwfTcp {
     pub(crate) read_half: OwnedReadHalf,
     pub(crate) write_half: OwnedWriteHalf,
