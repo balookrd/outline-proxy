@@ -114,7 +114,8 @@ impl OwfCookieCache {
 
         let mut nonce = [0u8; 8];
         rand::rng().fill(&mut nonce);
-        let ts_sec = u32::try_from(now_unix_sec)
+        let bucket_ts_sec = (now_unix_sec / COOKIE_ROTATE_BUCKET_SECS) * COOKIE_ROTATE_BUCKET_SECS;
+        let ts_sec = u32::try_from(bucket_ts_sec)
             .context("current unix timestamp exceeds u32 OWF cookie range")?;
         let token = encode_cookie_token(auth_key, nonce, ts_sec, &key.authority, &key.base_path);
         let header = HeaderValue::from_str(&format!("{cookie_name}={token}"))

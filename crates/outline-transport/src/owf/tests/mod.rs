@@ -67,6 +67,21 @@ fn cookie_cache_reuses_identical_header_within_120s_bucket_and_rotates_on_next_b
     assert!(cache.len() <= 64, "cookie cache must be bounded to 64 entries");
 }
 
+#[test]
+fn cookie_cache_quantizes_timestamp_to_120s_bucket_floor() {
+    let cache = OwfCookieCache::new();
+    let auth_key = test_auth_key();
+    let now_unix_sec = 1_700_000_095u64;
+    let expected_ts = ((now_unix_sec / 120) * 120) as u32;
+
+    let (hdr, nonce) = cache
+        .get_or_insert_with_now(&auth_key, "Example.COM", "/xh", "sid", now_unix_sec)
+        .expect("cookie");
+    let expected_token =
+        outline_wire::owf::encode_cookie_token(&auth_key, nonce, expected_ts, "Example.COM", "/xh");
+    assert_eq!(hdr.to_str().unwrap(), format!("sid={expected_token}"));
+}
+
 #[tokio::test]
 async fn fallback_200_ok_html_empty_or_0x01_blob_aborts_before_sending_open_and_skips_h2_fallback()
 {
