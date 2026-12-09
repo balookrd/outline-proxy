@@ -620,6 +620,13 @@ impl OwfTcpWriter {
 
     /// Closes the uplink stream for migration without sending `OwfFrame::Fin`
     /// (`0x04`) so the server parks the session instead of tearing it down.
+    ///
+    /// For HTTP/2 (`WriterSink::H2`), dropping `frame_tx` only releases the
+    /// writer half of the request-body channel; the paired [`OwfTcpReader`]
+    /// holds the other clone of `frame_tx` (for example, to send `OwfFrame::Reset`
+    /// on protocol errors). For an immediate `END_STREAM` on the HTTP/2 request
+    /// stream, the caller must therefore also finish or drop the paired
+    /// [`OwfTcpReader`].
     pub async fn retire_for_migration(&mut self) -> Result<()> {
         if self.finished {
             return Ok(());
@@ -916,12 +923,6 @@ impl OwfTcpReader {
                     self.open_ok_received = true;
                     match open_ok.status {
                         OwfOpenStatus::Ok => {
-                            if let Some(id) = open_ok.issued_session {
-                                let _ = self.issued_session.set(id);
-                                if let Some(cb) = &self.on_session_id {
-                                    cb(id);
-                                }
-                            }
                             if self.expect_resume_hit {
                                 if self.is_udp {
                                     let Some(OwfResumeHit::Udp) = open_ok.resume_hit else {
@@ -945,6 +946,12 @@ impl OwfTcpReader {
                                         up_acked,
                                         remaining_replay,
                                     });
+                                }
+                            }
+                            if let Some(id) = open_ok.issued_session {
+                                let _ = self.issued_session.set(id);
+                                if let Some(cb) = &self.on_session_id {
+                                    cb(id);
                                 }
                             }
                             return Ok(open_ok);
@@ -1172,7 +1179,8 @@ impl OwfTcpReader {
                 Ok(None) => match self.recv_raw_chunk().await? {
                     Some(chunk) => self.read_buf.extend_from_slice(&chunk),
                     None => {
-                        bail!("OWF UDP response stream ended before FIN");
+                        return Err(anyhow!("OWF UDP response stream ended before FIN")
+                            .context(OwfCarrierBroken));
                     },
                 },
                 Err(err) => {

@@ -1121,11 +1121,7 @@ impl UplinkManager {
         })?;
         let auth_key = outline_wire::owf::OwfAuthKey::derive(secret);
         let mode = self.effective_udp_mode_for_wire(candidate.index, spec.wire).await;
-        let resume_key = if self.shared_resume() {
-            format!("cluster:{}#owf-udp", self.group_name())
-        } else {
-            format!("uplink:{}#owf-udp", candidate.uplink.name)
-        };
+        let resume_key = self.owf_udp_resume_key(&candidate.uplink.name);
         let (home_affinity, epoch) = self.current_home_affinity_with_epoch();
         let mgr = self.clone();
         let candidate_idx = candidate.index;

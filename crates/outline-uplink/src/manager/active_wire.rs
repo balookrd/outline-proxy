@@ -112,6 +112,14 @@ impl UplinkManager {
         self.resume_scope(uplink_name).to_string()
     }
 
+    /// OWF multi-target UDP resume-cache key for `uplink_name`:
+    /// `cluster:<group>#owf-udp` when `shared_resume` is enabled, else
+    /// `uplink:<uplink_name>#owf-udp`.
+    pub fn owf_udp_resume_key(&self, uplink_name: &str) -> String {
+        let prefix = if self.shared_resume() { "cluster" } else { "uplink" };
+        resume_cache_key(&format!("{prefix}:{}", self.resume_scope(uplink_name)), "owf-udp")
+    }
+
     /// Read the currently-active wire index for `uplink_index` on `transport`.
     /// Performs an inline pin-expiry check: if the auto-failback pin has
     /// expired, the pin is cleared so the state machine is free to advance

@@ -31,6 +31,25 @@ use super::{
     ip_to_target,
 };
 
+pub(super) fn target_wire_carried_resume_id(
+    manager: &UplinkManager,
+    candidate: &UplinkCandidate,
+    wire: u8,
+    resume_store: &outline_transport::UdpResumeStore,
+) -> bool {
+    match outline_uplink::WireSpec::of(&candidate.uplink, wire).map(|spec| spec.transport) {
+        Some(outline_uplink::UplinkTransport::Ss) => {
+            let key = manager.resume_cache_key_for(&candidate.uplink.name, "udp");
+            resume_store.ss().get(&key).is_some()
+        },
+        Some(outline_uplink::UplinkTransport::Owf) => {
+            let key = manager.owf_udp_resume_key(&candidate.uplink.name);
+            resume_store.owf().load_owf_udp(&key).is_some()
+        },
+        _ => resume_store.holds_any_id().unwrap_or(false),
+    }
+}
+
 /// Everything [`TunUdpEngine::migrate_udp_flow`] needs to move a live flow onto
 /// another uplink. The `&mut` fields are the uplink task's own carrier state:
 /// the migration replaces them in place so the drain loop carries straight on
@@ -695,22 +714,13 @@ impl TunUdpEngine {
         };
         // Did this flow hold an id usable on the target wire? A carrier the
         // server issued nothing for (resumption off server-side), or a
-        // cross-protocol VLESS→SS switch where the SS `<scope>#udp` slot is
-        // empty and `acquire_udp_on_wire` falls back to the warm-standby pool,
-        // still migrates — the flow survives the switch, it just comes back on
-        // a fresh source port — so "migrated" and "migrated blind" must not
-        // share a counter. For SS targets, checking the exact SS key aligns
+        // cross-protocol switch where the target `<scope>#udp` / `<scope>#owf-udp`
+        // slot is empty, still migrates — the flow survives the switch, it just
+        // comes back on a fresh source port — so "migrated" and "migrated blind"
+        // must not share a counter. Checking the exact SS/OWF key aligns
         // `soft_switch_migrated` with whether `acquire_udp_on_wire` actually
-        // bypassed the pool and presented `X-Outline-Resume`.
-        let carried_an_id = match outline_uplink::WireSpec::of(&candidate.uplink, wire)
-            .map(|spec| spec.transport)
-        {
-            Some(outline_uplink::UplinkTransport::Ss) => {
-                let key = manager.resume_cache_key_for(&candidate.uplink.name, "udp");
-                resume_store.ss().get(&key).is_some()
-            },
-            _ => resume_store.holds_any_id().unwrap_or(false),
-        };
+        // presents the stored resume id for the target uplink.
+        let carried_an_id = target_wire_carried_resume_id(manager, &candidate, wire, resume_store);
         let connected = manager
             .acquire_udp_on_wire(&candidate, wire, "tun_udp", resume_store)
             .await;

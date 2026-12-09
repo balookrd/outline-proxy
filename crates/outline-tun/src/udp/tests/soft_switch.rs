@@ -489,6 +489,15 @@ fn build_test_cluster_udp_manager_with_configs(
     configs: Vec<UplinkConfig>,
     warm_standby_udp: usize,
 ) -> UplinkManager {
+    build_test_udp_manager_with_configs(group, configs, warm_standby_udp, true)
+}
+
+fn build_test_udp_manager_with_configs(
+    group: &str,
+    configs: Vec<UplinkConfig>,
+    warm_standby_udp: usize,
+    shared_resume: bool,
+) -> UplinkManager {
     let probe = ProbeConfig {
         interval: Duration::from_secs(30),
         timeout: Duration::from_secs(5),
@@ -509,7 +518,7 @@ fn build_test_cluster_udp_manager_with_configs(
     let lb = LoadBalancingConfig {
         mode: LoadBalancingMode::ActivePassive,
         routing_scope: RoutingScope::Global,
-        shared_resume: true,
+        shared_resume,
         single_exit: false,
         sticky_ttl: Duration::from_secs(300),
         hysteresis: Duration::from_millis(50),
@@ -770,8 +779,24 @@ async fn owf_udp_soft_switch_retire_for_migration_and_resume_store_work_end_to_e
         .expect("UdpSessionTransport::Owf::retire_for_migration");
 
     // Verify `acquire_udp_on_wire` handles UplinkTransport::Owf with `UdpResumeStore`.
-    let owf_uplink = UplinkConfig {
-        name: "owf-udp".to_string(),
+    let owf_uplink = test_owf_uplink_config("owf-udp");
+    let manager = build_test_cluster_udp_manager_with_configs("test", vec![owf_uplink.clone()], 0);
+    let candidate = outline_uplink::UplinkCandidate { index: 0, uplink: owf_uplink.into() };
+    let err = manager
+        .acquire_udp_on_wire(&candidate, 0, "tun_udp", &store)
+        .await
+        .err()
+        .expect("dial to closed port must fail");
+    let msg = format!("{err:#}");
+    assert!(
+        !msg.contains("no udp dial URL"),
+        "UplinkTransport::Owf must enter OWF UDP dial branch: {msg}"
+    );
+}
+
+fn test_owf_uplink_config(name: &str) -> UplinkConfig {
+    UplinkConfig {
+        name: name.to_string(),
         transport: UplinkTransport::Owf,
         tcp_ws_url: None,
         tcp_xhttp_url: None,
@@ -804,17 +829,57 @@ async fn owf_udp_soft_switch_retire_for_migration_and_resume_store_work_end_to_e
         carrier_downgrade: true,
         padding: None,
         shuffle_timer: None,
+    }
+}
+
+#[test]
+fn owf_udp_carried_an_id_uses_per_uplink_key_when_shared_resume_is_false() {
+    use outline_transport::{OwfUdpResumeEntry, SessionId, UdpResumeStore};
+    use socks5_proto::TargetAddr;
+
+    let up_a = test_owf_uplink_config("owf-a");
+    let up_b = test_owf_uplink_config("owf-b");
+    let manager =
+        build_test_udp_manager_with_configs("grp", vec![up_a.clone(), up_b.clone()], 0, false);
+    let cand_a = outline_uplink::UplinkCandidate { index: 0, uplink: up_a.clone().into() };
+    let cand_b = outline_uplink::UplinkCandidate { index: 1, uplink: up_b.clone().into() };
+
+    assert_eq!(manager.owf_udp_resume_key("owf-a"), "uplink:owf-a#owf-udp");
+    assert_eq!(manager.owf_udp_resume_key("owf-b"), "uplink:owf-b#owf-udp");
+
+    let store = UdpResumeStore::private();
+    let entry = OwfUdpResumeEntry {
+        session_id: SessionId::from_bytes([0xAA; 16]),
+        default_target: TargetAddr::IpV4(Ipv4Addr::new(8, 8, 8, 8), 53),
     };
-    let manager = build_test_cluster_udp_manager_with_configs("test", vec![owf_uplink.clone()], 0);
-    let candidate = outline_uplink::UplinkCandidate { index: 0, uplink: owf_uplink.into() };
-    let err = manager
-        .acquire_udp_on_wire(&candidate, 0, "tun_udp", &store)
-        .await
-        .err()
-        .expect("dial to closed port must fail");
-    let msg = format!("{err:#}");
+    store
+        .owf()
+        .store_owf_udp(manager.owf_udp_resume_key("owf-a"), entry.clone());
+
     assert!(
-        !msg.contains("no udp dial URL"),
-        "UplinkTransport::Owf must enter OWF UDP dial branch: {msg}"
+        crate::udp::lifecycle::target_wire_carried_resume_id(&manager, &cand_a, 0, &store),
+        "target uplink with its own OWF UDP resume entry must report carried_an_id = true"
+    );
+    assert!(
+        !crate::udp::lifecycle::target_wire_carried_resume_id(&manager, &cand_b, 0, &store),
+        "other OWF uplink without an entry under !shared_resume() must report carried_an_id = false"
+    );
+
+    // With shared_resume = true, both uplinks share `cluster:<group>#owf-udp`.
+    let shared_mgr = build_test_udp_manager_with_configs("grp", vec![up_a, up_b], 0, true);
+    assert_eq!(shared_mgr.owf_udp_resume_key("owf-a"), "cluster:grp#owf-udp");
+    assert_eq!(shared_mgr.owf_udp_resume_key("owf-b"), "cluster:grp#owf-udp");
+    let shared_store = UdpResumeStore::private();
+    shared_store
+        .owf()
+        .store_owf_udp(shared_mgr.owf_udp_resume_key("owf-a"), entry);
+    assert!(
+        crate::udp::lifecycle::target_wire_carried_resume_id(
+            &shared_mgr,
+            &cand_b,
+            0,
+            &shared_store
+        ),
+        "shared_resume = true must share the OWF UDP resume key across uplinks"
     );
 }
