@@ -133,6 +133,22 @@ impl UplinkManager {
         group_candidates_by_transport(candidates)
     }
 
+    async fn failover_candidates_for_transport(
+        &self,
+        transport: TransportKind,
+        target: Option<&TargetAddr>,
+        failed_active_index: usize,
+        client: Option<&str>,
+    ) -> Vec<UplinkCandidate> {
+        let candidates = if self.strict_active_uplink_for(transport) {
+            self.strict_transport_candidates(transport, target, Some(failed_active_index), false)
+                .await
+        } else {
+            self.ordered_candidates(transport, target, client).await
+        };
+        group_candidates_by_transport(candidates)
+    }
+
     pub async fn tcp_failover_candidates(
         &self,
         target: &TargetAddr,
@@ -149,19 +165,50 @@ impl UplinkManager {
         failed_active_index: usize,
         client: Option<&str>,
     ) -> Vec<UplinkCandidate> {
-        let candidates = if self.strict_active_uplink_for(TransportKind::Tcp) {
-            self.strict_transport_candidates(
-                TransportKind::Tcp,
-                Some(target),
-                Some(failed_active_index),
-                false,
-            )
-            .await
-        } else {
-            self.ordered_candidates(TransportKind::Tcp, Some(target), client)
-                .await
+        self.failover_candidates_for_transport(
+            TransportKind::Tcp,
+            Some(target),
+            failed_active_index,
+            client,
+        )
+        .await
+    }
+
+    /// Client-aware failover candidates for UDP runtime recovery.
+    pub async fn udp_failover_candidates_for(
+        &self,
+        target: Option<&TargetAddr>,
+        failed_active_index: usize,
+        client: Option<&str>,
+    ) -> Vec<UplinkCandidate> {
+        self.failover_candidates_for_transport(
+            TransportKind::Udp,
+            target,
+            failed_active_index,
+            client,
+        )
+        .await
+    }
+
+    /// Returns `true` when `index` is currently marked unhealthy or cooling down
+    /// for `transport`. Used by per-association reconciliation to avoid snapping
+    /// a rescued flow back onto a primary uplink whose failure has not yet been
+    /// reflected in the global active slot.
+    pub fn is_transport_unhealthy_or_in_cooldown(
+        &self,
+        index: usize,
+        transport: TransportKind,
+    ) -> bool {
+        if index >= self.inner.statuses.len() {
+            return false;
+        }
+        let status = self.inner.read_status(index);
+        let entry = match transport {
+            TransportKind::Tcp => &status.tcp,
+            TransportKind::Udp => &status.udp,
         };
-        group_candidates_by_transport(candidates)
+        let now = Instant::now();
+        entry.healthy == Some(false) || entry.cooldown_until.is_some_and(|until| until > now)
     }
 
     pub fn strict_global_active_uplink(&self) -> bool {

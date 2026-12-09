@@ -38,7 +38,10 @@ use crate::find_typed;
 use crate::request_headers::{CarrierSlots, HttpVersion, RequestKind, browser_headers};
 use crate::resumption::SessionId;
 use crate::xhttp::authority_for;
-use crate::{OwfConfigRejected, TargetConnectRejected, TransportOperation, xhttp_mode_cache};
+use crate::{
+    OwfCarrierBroken, OwfConfigRejected, TargetConnectRejected, TransportOperation,
+    xhttp_mode_cache,
+};
 
 use super::cookie_cache::{OwfCookieCache, global_cookie_cache};
 use super::h2_pool::{OwfH2Body, PooledH2Session, PooledOwfH2Carrier};
@@ -392,7 +395,10 @@ impl OwfTcpWriter {
         };
         let h1_guard = Arc::clone(h1_guard);
         for post_bytes in posts {
-            h1_guard.send_post(post_bytes, false).await?;
+            h1_guard
+                .send_post(post_bytes, false)
+                .await
+                .context(OwfCarrierBroken)?;
         }
         Ok(())
     }
@@ -436,7 +442,7 @@ impl OwfTcpWriter {
             frame_tx
                 .send(Ok(Frame::data(rec.freeze())))
                 .await
-                .map_err(|_| anyhow!("OWF H2 request body closed"))?;
+                .map_err(|_| anyhow!("OWF H2 request body closed").context(OwfCarrierBroken))?;
         }
         Ok(())
     }
@@ -477,7 +483,9 @@ impl OwfTcpWriter {
         {
             let _ = crate::h3::vendored::finish_send_side_without_grease(send_half).await;
             *guard = None;
-            return Err(anyhow!(err)).context("OWF H3 send_data failed");
+            return Err(anyhow!(err))
+                .context("OWF H3 send_data failed")
+                .context(OwfCarrierBroken);
         }
         Ok(())
     }
@@ -868,7 +876,9 @@ impl OwfTcpReader {
                         }
                     },
                     Some(Err(err)) => {
-                        return Err(anyhow!(err)).context("OWF H2 response body failed");
+                        return Err(anyhow!(err))
+                            .context("OWF H2 response body failed")
+                            .context(OwfCarrierBroken);
                     },
                     None => return Ok(None),
                 }
@@ -884,7 +894,9 @@ impl OwfTcpReader {
                     },
                     Ok(None) => return Ok(None),
                     Err(err) => {
-                        return Err(anyhow!(err)).context("OWF H3 response recv_data failed");
+                        return Err(anyhow!(err))
+                            .context("OWF H3 response recv_data failed")
+                            .context(OwfCarrierBroken);
                     },
                 }
             },
@@ -1209,7 +1221,8 @@ impl OwfTcpReader {
                         self.read_buf.extend_from_slice(&chunk);
                     },
                     None => {
-                        bail!("OWF response stream ended before FIN");
+                        return Err(anyhow!("OWF response stream ended before FIN")
+                            .context(OwfCarrierBroken));
                     },
                 },
                 Err(err) => {

@@ -120,3 +120,14 @@ fn string_fallback_still_works_for_external_websocket_strings() {
     // But IS a runtime failure (no typed markers filtering it out)
     assert!(is_upstream_runtime_failure(&error));
 }
+
+#[test]
+fn owf_carrier_broken_with_tls_close_notify_is_upstream_runtime_failure() {
+    use outline_transport::OwfCarrierBroken;
+    let error = anyhow!(
+        "OWF H2 response body failed: error reading a body from connection: peer closed connection without sending TLS close_notify"
+    )
+    .context(OwfCarrierBroken);
+    assert!(!is_ws_closed(&error));
+    assert!(is_upstream_runtime_failure(&error));
+}

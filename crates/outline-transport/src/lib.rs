@@ -116,6 +116,24 @@ impl fmt::Display for OwfConfigRejected {
 
 impl std::error::Error for OwfConfigRejected {}
 
+/// Typed marker placed in an `anyhow` error chain when an OWF carrier stream
+/// breaks mid-session without an explicit `OwfFrame::Fin` or `OwfFrame::Reset`.
+///
+/// Prevents legacy WebSocket close-string heuristics (such as
+/// `"peer closed connection without sending tls close_notify"` or `"h3_no_error"`)
+/// from misclassifying an interrupted OWF carrier as a graceful end-of-stream so
+/// mid-session resume and carrier fallback engage cleanly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OwfCarrierBroken;
+
+impl fmt::Display for OwfCarrierBroken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("OWF carrier stream interrupted before FIN")
+    }
+}
+
+impl std::error::Error for OwfCarrierBroken {}
+
 /// Typed marker placed in an `anyhow` error chain when an OWF server returns
 /// `OPEN_OK` with `status != OwfOpenStatus::Ok`.
 ///
