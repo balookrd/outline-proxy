@@ -509,3 +509,85 @@ async fn a_migrating_reconcile_with_warm_standby_udp_bypasses_pool_and_presents_
 
     server.abort();
 }
+
+#[tokio::test]
+async fn failover_udp_transport_switches_to_backup_when_global_probe_enabled_and_primary_tcp_still_healthy()
+ {
+    // Spawn server-a with an explicit shutdown handle so it accepts the initial
+    // UDP connection and then stops listening (returning ConnectionRefused on redial).
+    let listener_a = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let addr_a = listener_a.local_addr().unwrap();
+    let (stop_a_tx, mut stop_a_rx) = tokio::sync::oneshot::channel::<()>();
+    let server_a = tokio::spawn(async move {
+        let mut live = Vec::new();
+        loop {
+            tokio::select! {
+                _ = &mut stop_a_rx => break,
+                accepted = listener_a.accept() => {
+                    let Ok((stream, _)) = accepted else { break };
+                    if let Ok(ws) = accept_async(stream).await {
+                        live.push(ws);
+                    }
+                }
+            }
+        }
+    });
+
+    let url_a = Url::parse(&format!("ws://{addr_a}/udp-a")).unwrap();
+    let (url_b, dials_b, server_b) = spawn_ws_server().await;
+
+    let probe_enabled = ProbeConfig {
+        ws: WsProbeConfig { enabled: true },
+        min_failures: 1,
+        ..probe_disabled()
+    };
+    let manager = outline_uplink::UplinkManager::new_for_test(
+        "global-probe-udp-failover",
+        vec![strict_uplink("up-a", &url_a), strict_uplink("up-b", &url_b)],
+        probe_enabled,
+        strict_global_lb(),
+    )
+    .unwrap();
+    manager.set_active_uplink_by_name("up-a", None, false).await.unwrap();
+
+    let store = UdpResumeStore::private();
+    let initial = select_udp_transport(&manager, None, None, &store).await.unwrap();
+    assert_eq!(initial.index, 0);
+    let active = ArcSwap::from_pointee(initial);
+
+    // Tear down server-a listener so any UDP redial against up-a gets ConnectionRefused,
+    // while up-a's TCP probe state has not flipped to unhealthy yet.
+    let _ = stop_a_tx.send(());
+    let _ = server_a.await;
+
+    let replacement = failover_udp_transport(
+        &manager,
+        &active,
+        None,
+        None,
+        0,
+        anyhow::anyhow!("udp carrier dropped"),
+        &store,
+    )
+    .await
+    .expect(
+        "failover_udp_transport must switch to healthy backup up-b even before TCP probe fails",
+    );
+
+    assert_eq!(replacement.index, 1);
+    assert_eq!(active.load().index, 1);
+    assert!(dials_b.load(Ordering::SeqCst) >= 1);
+
+    // Reconcile while up-a is still in UDP runtime cooldown / unhealthy must NOT snap back
+    // to dead up-a.
+    reconcile_global_udp_transport(&manager, &active, None, &store)
+        .await
+        .expect("reconcile after UDP failover must keep backup active while primary UDP is down");
+    assert_eq!(
+        active.load().index,
+        1,
+        "reconcile must not bounce back to primary while primary UDP is in cooldown/unhealthy"
+    );
+
+    server_b.abort();
+}

@@ -486,6 +486,7 @@ pub(super) async fn run_relay(
     // skips runtime-failure reporting (the close is policy-driven, not a
     // transport failure) and force-closes the client socket with RST.
     let mut force_rst_reason: Option<&'static str> = None;
+    let mut failure_already_reported = false;
 
     loop {
         // Idle-watcher activity channel: each data task signals a token
@@ -658,29 +659,71 @@ pub(super) async fn run_relay(
                 )
                 .await
                 {
-                    Ok(result) => result,
-                    Err(retry_err) => {
-                        warn!(
-                            uplink = %active_name,
-                            error = %format!("{retry_err:#}"),
-                            "mid-session retry failed; propagating original transport error"
+                    Ok(result) => {
+                        metrics::record_mid_session_retry(
+                            "tcp",
+                            uplinks.group_name(),
+                            &active_name,
+                            "success",
                         );
-                        final_result = Err(err);
-                        break;
+                        debug!(
+                            uplink = %active_name,
+                            v2_replay_bytes = result.1.as_ref().map(Vec::len),
+                            "mid-session retry succeeded; resuming relay on fresh transport"
+                        );
+                        result
+                    },
+                    Err(retry_err) => {
+                        if let Some((new_candidate, connected, downlink_replay)) =
+                            try_cross_uplink_failover_retry(
+                                &uplinks,
+                                lb_snapshot.shared_resume,
+                                strict_active,
+                                strict_global,
+                                active_index,
+                                &active_name,
+                                current_wire_index,
+                                &target,
+                                ring.as_deref(),
+                                consume_timeout,
+                                symmetric_replay_enabled,
+                                symmetric_replay_max_bytes,
+                                client_acked_now,
+                                overflow_policy,
+                                current_session_id,
+                                &err,
+                                &retry_err,
+                            )
+                            .await
+                        {
+                            active_index = new_candidate.index;
+                            active_name = Arc::from(new_candidate.uplink.name.as_str());
+                            candidate = new_candidate;
+                            metrics::record_mid_session_retry(
+                                "tcp",
+                                uplinks.group_name(),
+                                &active_name,
+                                "success",
+                            );
+                            debug!(
+                                uplink = %active_name,
+                                v2_replay_bytes = downlink_replay.as_ref().map(Vec::len),
+                                "cross-uplink mid-session failover succeeded; resuming relay on fresh transport"
+                            );
+                            (connected, downlink_replay)
+                        } else {
+                            failure_already_reported = lb_snapshot.shared_resume;
+                            warn!(
+                                uplink = %active_name,
+                                error = %format!("{retry_err:#}"),
+                                "mid-session retry failed; propagating original transport error"
+                            );
+                            final_result = Err(err);
+                            break;
+                        }
                     },
                 };
 
-                metrics::record_mid_session_retry(
-                    "tcp",
-                    uplinks.group_name(),
-                    &active_name,
-                    "success",
-                );
-                debug!(
-                    uplink = %active_name,
-                    v2_replay_bytes = downlink_replay.as_ref().map(Vec::len),
-                    "mid-session retry succeeded; resuming relay on fresh transport"
-                );
                 (connected, downlink_replay)
             },
         };
@@ -727,7 +770,7 @@ pub(super) async fn run_relay(
         return final_result;
     }
 
-    if let Err(ref err) = final_result {
+    if !failure_already_reported && let Err(ref err) = final_result {
         report_relay_failure(&uplinks, active_index, current_wire_index, err).await;
     }
     final_result
@@ -820,6 +863,147 @@ fn force_client_rst(
     drop(stream);
 }
 
+enum MigrationCandidateCheck {
+    Ready(outline_uplink::UplinkCandidate),
+    NoCandidate,
+    UnsupportedTransport,
+}
+
+fn select_migration_candidate(
+    candidates: Vec<outline_uplink::UplinkCandidate>,
+    target_index: Option<usize>,
+    exclude_index: usize,
+) -> MigrationCandidateCheck {
+    let found = match target_index {
+        Some(idx) => candidates.into_iter().find(|c| c.index == idx),
+        None => candidates
+            .into_iter()
+            .find(|c| c.index != exclude_index && supports_mid_session_retry(c.uplink.transport)),
+    };
+    let Some(candidate) = found else {
+        return MigrationCandidateCheck::NoCandidate;
+    };
+    if !supports_mid_session_retry(candidate.uplink.transport) {
+        return MigrationCandidateCheck::UnsupportedTransport;
+    }
+    MigrationCandidateCheck::Ready(candidate)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn try_cross_uplink_redial(
+    uplinks: &UplinkManager,
+    current_name: &Arc<str>,
+    new_candidate: outline_uplink::UplinkCandidate,
+    target: &TargetAddr,
+    ring: Option<&Mutex<ClientUpstreamRingBuffer>>,
+    consume_timeout: Duration,
+    symmetric_replay_enabled: bool,
+    symmetric_replay_max_bytes: usize,
+    client_acked_offset: u64,
+    overflow_policy: OverflowPolicy,
+    session_id: Option<outline_transport::SessionId>,
+) -> anyhow::Result<(outline_uplink::UplinkCandidate, ConnectedTcpUplink, Option<Vec<u8>>)> {
+    let new_name: Arc<str> = Arc::from(new_candidate.uplink.name.as_str());
+    let (connected, downlink_replay) = try_mid_session_retry(
+        uplinks,
+        &new_name,
+        &new_candidate,
+        target,
+        ring,
+        consume_timeout,
+        symmetric_replay_enabled,
+        symmetric_replay_max_bytes,
+        client_acked_offset,
+        overflow_policy,
+        session_id,
+    )
+    .await?;
+    // The session moved from one uplink to another — record it as a
+    // failover so the dashboard's from→to panel reflects the migration.
+    metrics::record_failover("tcp", uplinks.group_name(), current_name, &new_name);
+    Ok((new_candidate, connected, downlink_replay))
+}
+
+/// Attempts to migrate a live cluster session (`shared_resume`) to an
+/// alternative uplink when same-uplink mid-session retry fails (for example,
+/// because the active ingress was severed faster than the probe cycle).
+#[allow(clippy::too_many_arguments)]
+async fn try_cross_uplink_failover_retry(
+    uplinks: &UplinkManager,
+    shared_resume: bool,
+    strict_active: bool,
+    strict_global: bool,
+    current_index: usize,
+    current_name: &Arc<str>,
+    current_wire_index: u8,
+    target: &TargetAddr,
+    ring: Option<&Mutex<ClientUpstreamRingBuffer>>,
+    consume_timeout: Duration,
+    symmetric_replay_enabled: bool,
+    symmetric_replay_max_bytes: usize,
+    client_acked_offset: u64,
+    overflow_policy: OverflowPolicy,
+    session_id: Option<outline_transport::SessionId>,
+    original_err: &anyhow::Error,
+    retry_err: &anyhow::Error,
+) -> Option<(outline_uplink::UplinkCandidate, ConnectedTcpUplink, Option<Vec<u8>>)> {
+    if !shared_resume {
+        return None;
+    }
+    let report_err = if crate::error_class::is_upstream_runtime_failure(retry_err) {
+        retry_err
+    } else {
+        original_err
+    };
+    report_relay_failure(uplinks, current_index, current_wire_index, report_err).await;
+
+    // `tcp_candidates` re-evaluates strict active failover immediately after the
+    // failure update and publishes the updated `ActiveUplinksSnapshot`.
+    let candidates = uplinks.tcp_candidates(target).await;
+    let target_index = if strict_active {
+        let idx = uplinks.active_uplinks_snapshot().tcp_for(strict_global)?;
+        if idx == current_index {
+            return None;
+        }
+        Some(idx)
+    } else {
+        None
+    };
+
+    let MigrationCandidateCheck::Ready(new_candidate) =
+        select_migration_candidate(candidates, target_index, current_index)
+    else {
+        return None;
+    };
+    let new_name_log = new_candidate.uplink.name.clone();
+    match try_cross_uplink_redial(
+        uplinks,
+        current_name,
+        new_candidate,
+        target,
+        ring,
+        consume_timeout,
+        symmetric_replay_enabled,
+        symmetric_replay_max_bytes,
+        client_acked_offset,
+        overflow_policy,
+        session_id,
+    )
+    .await
+    {
+        Ok(res) => Some(res),
+        Err(error) => {
+            warn!(
+                from = %current_name,
+                to = %new_name_log,
+                error = %format!("{error:#}"),
+                "cross-uplink mid-session failover redial failed"
+            );
+            None
+        },
+    }
+}
+
 /// Attempts to migrate a strict-mode-aborted session to the group's new active
 /// uplink on an operator *soft* switch, instead of tearing it down with RST.
 ///
@@ -877,31 +1061,27 @@ async fn try_soft_switch_migrate(
         metrics::record_soft_switch(uplinks.group_name(), "same_uplink");
         return None;
     }
-    // Resolve the candidate the manager just made active. `tcp_candidates`
-    // returns the group's dial-ordered candidates; pick the one at `new_index`.
-    let Some(new_candidate) = uplinks
-        .tcp_candidates(target)
-        .await
-        .into_iter()
-        .find(|c| c.index == new_index)
-    else {
-        metrics::record_soft_switch(uplinks.group_name(), "no_candidate");
-        return None;
+    let candidates = uplinks.tcp_candidates(target).await;
+    let new_candidate = match select_migration_candidate(candidates, Some(new_index), current_index)
+    {
+        MigrationCandidateCheck::Ready(c) => c,
+        MigrationCandidateCheck::NoCandidate => {
+            metrics::record_soft_switch(uplinks.group_name(), "no_candidate");
+            return None;
+        },
+        MigrationCandidateCheck::UnsupportedTransport => {
+            metrics::record_soft_switch(uplinks.group_name(), "not_ws_family");
+            return None;
+        },
     };
-    // Resume-based migration works on WS-family and OWF uplinks; a direct-socket
-    // active cannot present the group resume id.
-    if !supports_mid_session_retry(new_candidate.uplink.transport) {
-        metrics::record_soft_switch(uplinks.group_name(), "not_ws_family");
-        return None;
-    }
     // Retire the live carrier before redialling so an OWF server parks the
     // upstream session without tearing it down via `OwfFrame::Fin`.
     let _ = old_writer.lock().await.retire_for_migration().await;
-    let new_name: Arc<str> = Arc::from(new_candidate.uplink.name.as_str());
-    match try_mid_session_retry(
+    let new_name_log = new_candidate.uplink.name.clone();
+    match try_cross_uplink_redial(
         uplinks,
-        &new_name,
-        &new_candidate,
+        current_name,
+        new_candidate,
         target,
         ring,
         consume_timeout,
@@ -913,20 +1093,15 @@ async fn try_soft_switch_migrate(
     )
     .await
     {
-        Ok((connected, downlink_replay)) => {
-            // The session moved from one uplink to another — record it as a
-            // failover so the dashboard's from→to panel reflects the migration,
-            // and as a cluster soft-switch so the migration is separable from an
-            // ordinary health failover.
-            metrics::record_failover("tcp", uplinks.group_name(), current_name, &new_name);
+        Ok(res) => {
             metrics::record_soft_switch(uplinks.group_name(), "migrated");
-            Some((new_candidate, connected, downlink_replay))
+            Some(res)
         },
         Err(error) => {
             metrics::record_soft_switch(uplinks.group_name(), "redial_failed");
             warn!(
                 from = %current_name,
-                to = %new_name,
+                to = %new_name_log,
                 error = %format!("{error:#}"),
                 "soft-switch migration redial failed; falling back to RST teardown"
             );

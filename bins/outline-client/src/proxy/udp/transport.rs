@@ -98,23 +98,45 @@ pub(super) async fn select_udp_transport(
     client: Option<&str>,
     resume_store: &UdpResumeStore,
 ) -> Result<ActiveUdpTransport> {
-    let mut last_error = None;
     let strict_transport = uplinks.strict_active_uplink_for(TransportKind::Udp);
     let mut candidates = uplinks.udp_candidates_for(target, client).await;
     if strict_transport {
         candidates.truncate(1);
     }
+    select_udp_transport_from(uplinks, candidates, target, client, resume_store, false).await
+}
+
+async fn select_udp_transport_from(
+    uplinks: &UplinkManager,
+    candidates: Vec<UplinkCandidate>,
+    target: Option<&TargetAddr>,
+    client: Option<&str>,
+    resume_store: &UdpResumeStore,
+    is_runtime_failover: bool,
+) -> Result<ActiveUdpTransport> {
+    let mut last_error = None;
     for candidate in candidates {
         match acquire_udp_with_fallbacks(uplinks, &candidate, resume_store).await {
             Ok(transport) => {
-                uplinks
-                    .confirm_selected_uplink_for(
-                        TransportKind::Udp,
-                        target,
-                        client,
-                        candidate.index,
-                    )
-                    .await;
+                if is_runtime_failover {
+                    uplinks
+                        .confirm_runtime_failover_uplink_for(
+                            TransportKind::Udp,
+                            target,
+                            client,
+                            candidate.index,
+                        )
+                        .await;
+                } else {
+                    uplinks
+                        .confirm_selected_uplink_for(
+                            TransportKind::Udp,
+                            target,
+                            client,
+                            candidate.index,
+                        )
+                        .await;
+                }
                 // Install the carrier control-signal handler so a server
                 // downstream-throttle notice on this UDP carrier penalises the
                 // uplink and migrates traffic away. No-op unless the client
@@ -171,7 +193,14 @@ pub(super) async fn failover_udp_transport(
     uplinks
         .report_runtime_failure(failed_index, TransportKind::Udp, &error)
         .await;
-    let replacement = select_udp_transport(uplinks, target, client, resume_store).await?;
+    let mut candidates = uplinks
+        .udp_failover_candidates_for(target, failed_index, client)
+        .await;
+    // Try healthy/alternative uplinks before retrying the just-failed uplink as
+    // a last resort.
+    candidates.sort_by_key(|candidate| candidate.index == failed_index);
+    let replacement =
+        select_udp_transport_from(uplinks, candidates, target, client, resume_store, true).await?;
     if let Some(previous_transport) =
         replace_active_udp_transport_if_current(active_transport, failed_index, replacement.clone())
     {
@@ -222,7 +251,12 @@ pub(super) async fn reconcile_global_udp_transport(
     }
 
     let current_active = uplinks.active_uplink_index_for_transport(TransportKind::Udp).await;
-    if current_active == Some(selected) || current_active.is_none() {
+    let Some(current_idx) = current_active else {
+        return Ok(());
+    };
+    if current_idx == selected
+        || uplinks.is_transport_unhealthy_or_in_cooldown(current_idx, TransportKind::Udp)
+    {
         return Ok(());
     }
 

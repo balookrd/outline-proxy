@@ -3,7 +3,8 @@ use socks5_proto::Socks5Error;
 
 use crate::client_io::ClientIo;
 use outline_transport::{
-    WsClosed, contains_any, find_typed, is_transport_level_disconnect, lower_error,
+    OwfCarrierBroken, WsClosed, contains_any, find_typed, is_transport_level_disconnect,
+    lower_error,
 };
 
 /// Return true if the error originated from a client-side read operation.
@@ -48,6 +49,9 @@ pub(crate) fn is_client_write_disconnect(error: &Error) -> bool {
 }
 
 pub(crate) fn is_ws_closed(error: &Error) -> bool {
+    if find_typed::<OwfCarrierBroken>(error).is_some() {
+        return false;
+    }
     // Prefer typed downcast; fall back to external-library strings.
     find_typed::<WsClosed>(error).is_some()
         || contains_any(&lower_error(error), EXTERNAL_WS_CLOSE_STRINGS)

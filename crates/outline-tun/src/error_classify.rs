@@ -1,7 +1,7 @@
 use anyhow::Error;
 use outline_transport::{
-    TransportOperation, WsClosed, contains_any, find_typed, is_transport_level_disconnect,
-    lower_error,
+    OwfCarrierBroken, TransportOperation, WsClosed, contains_any, find_typed,
+    is_transport_level_disconnect, lower_error,
 };
 
 use crate::udp::AllUdpUplinksFailed;
@@ -12,6 +12,9 @@ const EXTERNAL_WS_CLOSE_STRINGS: &[&str] = &[
 ];
 
 pub(crate) fn is_ws_closed(error: &Error) -> bool {
+    if find_typed::<OwfCarrierBroken>(error).is_some() {
+        return false;
+    }
     find_typed::<WsClosed>(error).is_some()
         || is_transport_level_disconnect(error)
         || contains_any(&lower_error(error), EXTERNAL_WS_CLOSE_STRINGS)
