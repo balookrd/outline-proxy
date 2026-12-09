@@ -439,6 +439,8 @@ async fn open_active_owf_udp(
         cookie_cache: options.cookie_cache,
         resume_capable: options.resume_capable,
         home_affinity: options.home_affinity,
+        resume: None,
+        on_session_id: None,
     })
     .await?;
 

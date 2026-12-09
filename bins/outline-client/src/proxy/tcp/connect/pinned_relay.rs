@@ -12,7 +12,7 @@ use tracing::{debug, warn};
 
 use outline_metrics as metrics;
 use outline_net::{RelayReadBuf, STREAM_INITIAL_READ_CAPACITY};
-use outline_transport::{TcpReader, TcpWriter};
+use outline_transport::{SessionId, TcpReader, TcpWriter};
 use shadowsocks_crypto::SHADOWSOCKS_MAX_PAYLOAD;
 
 use outline_uplink::{OverflowPolicy, TransportKind, UplinkManager, UplinkTransport};
@@ -22,6 +22,10 @@ use super::super::session::{DriveExit, IdleGuard, UplinkOutcome, drive_tcp_sessi
 use crate::client_io::ClientIo;
 use crate::proxy::TcpTimeouts;
 use outline_transport::uplink_replay::{ClientUpstreamRingBuffer, ReplayError};
+
+fn supports_mid_session_retry(transport: UplinkTransport) -> bool {
+    matches!(transport, UplinkTransport::Ss | UplinkTransport::Vless | UplinkTransport::Owf)
+}
 
 enum UplinkIo {
     Readable,
@@ -38,9 +42,9 @@ enum UplinkIo {
 async fn await_readable_or_keepalive(
     client_read: &OwnedReadHalf,
     keepalive_interval: Option<Duration>,
-    writer: &mut TcpWriter,
+    writer: &Mutex<TcpWriter>,
 ) -> Result<UplinkIo> {
-    if writer.has_pending_open() {
+    if writer.lock().await.has_pending_open() {
         tokio::select! {
             ready = client_read.readable() => {
                 ready.map_err(ClientIo::ReadFailed)?;
@@ -48,6 +52,8 @@ async fn await_readable_or_keepalive(
             }
             _ = tokio::time::sleep(Duration::from_millis(50)) => {
                 writer
+                    .lock()
+                    .await
                     .flush_pending_open()
                     .await
                     .context("OWF pending OPEN flush failed")?;
@@ -63,6 +69,8 @@ async fn await_readable_or_keepalive(
             }
             _ = tokio::time::sleep(outline_transport::jittered(interval)) => {
                 writer
+                    .lock()
+                    .await
                     .send_keepalive()
                     .await
                     .context("upstream TCP keepalive failed")?;
@@ -83,7 +91,7 @@ struct UplinkPump {
     name: Arc<str>,
     client_read: Arc<Mutex<OwnedReadHalf>>,
     ring: Option<Arc<Mutex<ClientUpstreamRingBuffer>>>,
-    writer: TcpWriter,
+    writer: Arc<Mutex<TcpWriter>>,
     activity: tokio::sync::mpsc::Sender<()>,
     keepalive_interval: Option<Duration>,
     overflow_policy: OverflowPolicy,
@@ -91,7 +99,7 @@ struct UplinkPump {
 }
 
 impl UplinkPump {
-    async fn run(mut self) -> Result<UplinkOutcome> {
+    async fn run(self) -> Result<UplinkOutcome> {
         let mut chunks_sent: u64 = 0;
         // The pinned relay keeps a fixed uplink for the whole leg, so
         // resolve the uplink byte counter once instead of per chunk.
@@ -120,7 +128,7 @@ impl UplinkPump {
                     .park(await_readable_or_keepalive(
                         &cr_guard,
                         self.keepalive_interval,
-                        &mut self.writer,
+                        &self.writer,
                     ))
                     .await?
                 {
@@ -143,12 +151,13 @@ impl UplinkPump {
                 // banner, HTTP response after request body) and
                 // tearing the upstream down eagerly would truncate
                 // them.
+                let supports_half_close = self.writer.lock().await.supports_half_close();
                 debug!(
                     uplink = %self.name,
-                    transport_supports_tcp_half_close = self.writer.supports_half_close(),
+                    transport_supports_tcp_half_close = supports_half_close,
                     "client closed SOCKS TCP session; initiating upstream half-close and awaiting downlink"
                 );
-                self.writer.close().await?;
+                self.writer.lock().await.close().await?;
                 break;
             }
             up_bytes.add(read);
@@ -206,7 +215,7 @@ impl UplinkPump {
                     }
                 }
             }
-            self.writer.send_chunk(read_buf.filled()).await?;
+            self.writer.lock().await.send_chunk(read_buf.filled()).await?;
             let _ = self.activity.try_send(());
             chunks_sent += 1;
             if chunks_sent == 1 {
@@ -237,6 +246,7 @@ struct DownlinkPump {
     active_index: usize,
     client_write: Arc<Mutex<OwnedWriteHalf>>,
     client_acked_offset: Arc<std::sync::atomic::AtomicU64>,
+    session_id: Arc<Mutex<Option<SessionId>>>,
     reader: TcpReader,
     first_chunk: Option<Vec<u8>>,
     activity: tokio::sync::mpsc::Sender<()>,
@@ -275,8 +285,17 @@ impl DownlinkPump {
         };
 
         let mut chunks_forwarded: u64 = already_forwarded;
+        let mut session_id_captured = false;
         loop {
-            let chunk = match self.reader.read_chunk().await {
+            let read_res = self.reader.read_chunk().await;
+            if !session_id_captured && let Some(sid) = self.reader.issued_session_id() {
+                let mut guard = self.session_id.lock().await;
+                if guard.is_none() {
+                    *guard = Some(sid);
+                }
+                session_id_captured = true;
+            }
+            let chunk = match read_res {
                 Ok(chunk) => chunk,
                 Err(_err) if self.reader.closed_cleanly() => {
                     if chunks_forwarded == 0 {
@@ -354,6 +373,7 @@ pub(super) async fn run_relay(
     client_read: OwnedReadHalf,
     client_write: OwnedWriteHalf,
     timeouts: &TcpTimeouts,
+    seeded_ring: Option<ClientUpstreamRingBuffer>,
 ) -> Result<()> {
     // Once chunk-0 failover completed and we received the first upstream
     // bytes, this SOCKS TCP session is pinned to the uplink that completed
@@ -399,11 +419,13 @@ pub(super) async fn run_relay(
     // budget while keeping the buffer warm.
     let retry_eligible = buffer_cap > 0
         && configured_budget > 0
-        && matches!(candidate.uplink.transport, UplinkTransport::Ss | UplinkTransport::Vless,);
+        && supports_mid_session_retry(candidate.uplink.transport);
     let mut budget: u8 = if retry_eligible { configured_budget } else { 0 };
 
-    let ring: Option<Arc<Mutex<ClientUpstreamRingBuffer>>> =
-        retry_eligible.then(|| Arc::new(Mutex::new(ClientUpstreamRingBuffer::new(buffer_cap))));
+    let ring: Option<Arc<Mutex<ClientUpstreamRingBuffer>>> = retry_eligible.then(|| {
+        let initial = seeded_ring.unwrap_or_else(|| ClientUpstreamRingBuffer::new(buffer_cap));
+        Arc::new(Mutex::new(initial))
+    });
 
     // The client halves are wrapped only so the post-loop tail can reclaim them
     // (`Arc::try_unwrap` + `into_inner` in `force_client_rst`) after the data
@@ -449,7 +471,8 @@ pub(super) async fn run_relay(
     // parked under the id, so presenting an id minted for another session would
     // silently splice this session onto that session's destination. Refreshed
     // after every successful redial — the server mints a new id on the hit.
-    let mut session_id = active.session_id;
+    let session_id = Arc::new(Mutex::new(active.session_id));
+    let mut shared_owf_sid = reader.shared_issued_session();
     // The first chunk is what chunk-0 failover already received from the
     // upstream — it must be flushed downstream before we start reading
     // from the new SS reader. Iteration 0 owns it; subsequent iterations
@@ -476,12 +499,13 @@ pub(super) async fn run_relay(
         let activity_for_downlink = activity_tx.clone();
         drop(activity_tx);
 
+        let writer_arc = Arc::new(Mutex::new(writer));
         let uplink = UplinkPump {
             uplinks: uplinks.clone(),
             name: Arc::clone(&active_name),
             client_read: Arc::clone(&client_read),
             ring: ring.clone(),
-            writer,
+            writer: Arc::clone(&writer_arc),
             activity: activity_for_uplink,
             keepalive_interval,
             overflow_policy,
@@ -495,6 +519,7 @@ pub(super) async fn run_relay(
             active_index,
             client_write: Arc::clone(&client_write),
             client_acked_offset: Arc::clone(&client_acked_offset),
+            session_id: Arc::clone(&session_id),
             reader,
             first_chunk: first_chunk_for_iter.take(),
             activity: activity_for_downlink,
@@ -523,12 +548,17 @@ pub(super) async fn run_relay(
         )
         .await;
 
+        let current_session_id = (*session_id.lock().await)
+            .or_else(|| shared_owf_sid.as_ref().and_then(|c| c.get().copied()));
+
         // After `drive_tcp_session_tasks` returns, both spawned tasks
         // have either completed or been aborted; their captured locals
-        // (writer, reader) are dropped. To restart the relay we need
-        // a fresh transport from `redial_for_mid_session_retry`.
+        // are dropped (except `writer_arc`, retained so soft-switch migration
+        // can retire an OWF stream without sending `OwfFrame::Fin`). To restart
+        // the relay we need a fresh transport from `redial_for_mid_session_retry`.
         let (connected, downlink_replay) = match result {
             Ok(DriveExit::Normal) => {
+                drop(writer_arc);
                 final_result = Ok(());
                 break;
             },
@@ -537,14 +567,12 @@ pub(super) async fn run_relay(
                 // off this session. When the move was an operator *soft* switch
                 // on a cluster group (`shared_resume`), migrate the live session
                 // to the new active uplink via group resume instead of tearing
-                // it down: redial the new edge with the shared `X-Outline-Resume`
-                // id, replay the uplink tail (and v2 downlink suffix) exactly as
-                // a mid-session retry does, and continue the relay on the fresh
-                // transport. The server re-attaches the parked upstream (the
-                // park-before-resume barrier makes that redial race-free).
+                // it down: retire the live carrier without FIN, redial the new
+                // edge with the session's own resume id, replay both directions,
+                // and continue the relay on the fresh transport.
                 let client_acked_now =
                     client_acked_offset.load(std::sync::atomic::Ordering::Relaxed);
-                if let Some((new_candidate, connected, downlink_replay)) = try_soft_switch_migrate(
+                let migrated = try_soft_switch_migrate(
                     &uplinks,
                     strict_global,
                     lb_snapshot.shared_resume,
@@ -558,10 +586,12 @@ pub(super) async fn run_relay(
                     symmetric_replay_max_bytes,
                     client_acked_now,
                     overflow_policy,
-                    session_id,
+                    current_session_id,
+                    &writer_arc,
                 )
-                .await
-                {
+                .await;
+                drop(writer_arc);
+                if let Some((new_candidate, connected, downlink_replay)) = migrated {
                     debug!(
                         from = %active_name,
                         to = %new_candidate.uplink.name,
@@ -586,6 +616,7 @@ pub(super) async fn run_relay(
                 }
             },
             Err(err) => {
+                drop(writer_arc);
                 let retriable = budget > 0
                     && retry_eligible
                     && crate::error_class::is_upstream_runtime_failure(&err);
@@ -623,7 +654,7 @@ pub(super) async fn run_relay(
                     symmetric_replay_max_bytes,
                     client_acked_now,
                     overflow_policy,
-                    session_id,
+                    current_session_id,
                 )
                 .await
                 {
@@ -669,7 +700,9 @@ pub(super) async fn run_relay(
         // The redial (resume hit, fresh session, or the new edge after a soft
         // switch) minted a new id for this session; a further redial must
         // present *that* one, not the retired one.
-        session_id = new_session_id;
+        let resolved_new_sid = new_session_id.or_else(|| reader.issued_session_id());
+        *session_id.lock().await = resolved_new_sid;
+        shared_owf_sid = reader.shared_issued_session();
         // v2 replay payload (when the server emitted one) becomes the next
         // iteration's `first_chunk_for_iter` so the downlink task flushes it
         // to the SOCKS5 client BEFORE pulling fresh upstream bytes — this is
@@ -820,6 +853,7 @@ async fn try_soft_switch_migrate(
     client_acked_offset: u64,
     overflow_policy: OverflowPolicy,
     session_id: Option<outline_transport::SessionId>,
+    old_writer: &Mutex<TcpWriter>,
 ) -> Option<(outline_uplink::UplinkCandidate, ConnectedTcpUplink, Option<Vec<u8>>)> {
     // Byte-exact migration needs the mid-session-retry ring (for the uplink
     // replay) and a shared cluster resume id; without both, RST is the honest
@@ -854,12 +888,15 @@ async fn try_soft_switch_migrate(
         metrics::record_soft_switch(uplinks.group_name(), "no_candidate");
         return None;
     };
-    // Resume-based migration only works on WS-family uplinks (SS-WS / VLESS-WS);
-    // a direct-socket active cannot present the group resume id.
-    if !matches!(new_candidate.uplink.transport, UplinkTransport::Ss | UplinkTransport::Vless) {
+    // Resume-based migration works on WS-family and OWF uplinks; a direct-socket
+    // active cannot present the group resume id.
+    if !supports_mid_session_retry(new_candidate.uplink.transport) {
         metrics::record_soft_switch(uplinks.group_name(), "not_ws_family");
         return None;
     }
+    // Retire the live carrier before redialling so an OWF server parks the
+    // upstream session without tearing it down via `OwfFrame::Fin`.
+    let _ = old_writer.lock().await.retire_for_migration().await;
     let new_name: Arc<str> = Arc::from(new_candidate.uplink.name.as_str());
     match try_mid_session_retry(
         uplinks,
@@ -1006,6 +1043,31 @@ async fn try_mid_session_retry(
         },
     };
 
+    let is_owf = matches!(connected.reader, TcpReader::Owf(_));
+
+    // OWF receives `OPEN_OK(RESUME_HIT)` + downlink replay frames before the
+    // client may emit uplink replay `DATA`, and closes the stream on
+    // `ResumeTruncated` — so consume downlink replay BEFORE sending the ring
+    // tail. SS/VLESS keeps its existing order (uplink replay first, then v2
+    // downlink replay).
+    let downlink_replay_payload = if is_owf {
+        Some(
+            consume_downlink_replay_step(
+                &mut connected.reader,
+                group_name,
+                active_name,
+                consume_timeout,
+                symmetric_replay_max_bytes,
+                client_acked_offset,
+                overflow_policy,
+                true,
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
+
     let replay_bytes = match ring {
         Some(r) => {
             let r_guard = r.lock().await;
@@ -1049,53 +1111,82 @@ async fn try_mid_session_retry(
         return Err(e.context("mid-session retry: replay send failed"));
     }
 
-    // v2 Symmetric Downlink Replay: when the server echoed v2 on the
-    // resume hit, drive the v2 frame consume here AFTER the v1
-    // consume has parked the up_acked offset. Returns the replay
-    // payload (or `None` when v2 was not negotiated / collapsed to
-    // off / overflow_policy = soft on truncation).
-    let downlink_replay_payload = match connected
-        .reader
+    let downlink_replay_payload = match downlink_replay_payload {
+        Some(payload) => payload,
+        None => {
+            consume_downlink_replay_step(
+                &mut connected.reader,
+                group_name,
+                active_name,
+                consume_timeout,
+                symmetric_replay_max_bytes,
+                client_acked_offset,
+                overflow_policy,
+                false,
+            )
+            .await?
+        },
+    };
+    if connected.session_id.is_none() {
+        connected.session_id = connected.reader.issued_session_id();
+    }
+    let _ = symmetric_replay_enabled; // currently informational; gated on echo
+
+    Ok((connected, downlink_replay_payload))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn consume_downlink_replay_step(
+    reader: &mut TcpReader,
+    group_name: &str,
+    active_name: &Arc<str>,
+    consume_timeout: Duration,
+    symmetric_replay_max_bytes: usize,
+    client_acked_offset: u64,
+    overflow_policy: OverflowPolicy,
+    close_on_truncated: bool,
+) -> Result<Option<Vec<u8>>> {
+    match reader
         .consume_downlink_replay_with_timeout(consume_timeout, symmetric_replay_max_bytes)
         .await
     {
-        Ok(None) => None,
+        Ok(None) => Ok(None),
         Ok(Some(outline_transport::downlink_replay::DownlinkReplayOutcome::Replay(payload))) => {
             metrics::add_bytes("tcp", "downlink_replay", group_name, active_name, payload.len());
-            if payload.is_empty() { None } else { Some(payload) }
+            Ok(if payload.is_empty() { None } else { Some(payload) })
         },
         Ok(Some(outline_transport::downlink_replay::DownlinkReplayOutcome::Truncated)) => {
             metrics::record_mid_session_retry("tcp", group_name, active_name, "downlink_truncated");
             match overflow_policy {
-                OverflowPolicy::Hard => {
-                    return Err(anyhow!(
-                        "mid-session retry: server signalled REPLAY_TRUNCATED on v2 \
-                         downlink replay; tcp_mid_session_retry_overflow_policy = \"hard\" \
-                         drops the session"
-                    ));
-                },
+                OverflowPolicy::Hard => Err(anyhow!(
+                    "mid-session retry: server signalled REPLAY_TRUNCATED on v2 \
+                     downlink replay; tcp_mid_session_retry_overflow_policy = \"hard\" \
+                     drops the session"
+                )),
                 OverflowPolicy::Soft => {
                     warn!(
                         uplink = %active_name,
                         client_acked_offset,
                         "v2 downlink replay truncated by server ring; downstream stream has \
-                         an irrecoverable gap, continuing under overflow_policy = soft"
+                         an irrecoverable gap"
                     );
-                    None
+                    if close_on_truncated {
+                        return Err(anyhow!(
+                            "mid-session retry: server closed OWF stream with ResumeTruncated"
+                        ));
+                    }
+                    Ok(None)
                 },
             }
         },
         Err(e) => {
             metrics::record_mid_session_retry("tcp", group_name, active_name, "failed_redial");
-            return Err(e.context(
+            Err(e.context(
                 "mid-session retry: server negotiated v2 Symmetric Downlink Replay but did \
                  not emit a valid frame within the timeout",
-            ));
+            ))
         },
-    };
-    let _ = symmetric_replay_enabled; // currently informational; gated on echo
-
-    Ok((connected, downlink_replay_payload))
+    }
 }
 
 /// Sends the buffered uplink tail through the freshly-redialed writer.

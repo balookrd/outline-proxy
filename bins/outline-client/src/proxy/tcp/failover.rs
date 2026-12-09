@@ -531,11 +531,43 @@ async fn redial_for_mid_session_retry_inner(
     // This session's own Session ID, presented as `X-Outline-Resume`.
     resume_request: Option<SessionId>,
 ) -> Result<ConnectedTcpUplink> {
+    let spec = match wire_index {
+        0 => WireSpec::from_uplink(&candidate.uplink),
+        w => WireSpec::of(&candidate.uplink, w).ok_or_else(|| {
+            anyhow!("mid-session retry: uplink {} has no wire {wire_index}", candidate.uplink.name)
+        })?,
+    };
+    if spec.transport == UplinkTransport::Owf {
+        let Some(session_id) = resume_request else {
+            bail!("OWF mid-session retry requires a server-issued SessionId");
+        };
+        record_tcp_resume_lookup(uplinks, resume_request);
+        let (writer, reader) = uplinks
+            .connect_owf_tcp_migrate_on_wire(candidate, wire_index, session_id, client_acked_offset)
+            .await?;
+        let binding = tcp_binding(uplinks, spec.name);
+        let lifetime = UpstreamTransportGuard::new_with_uplink("socks_tcp_retry", "tcp", binding);
+        let writer = match writer {
+            TcpWriter::Owf(w) => TcpWriter::Owf(w.with_lifetime(Arc::clone(&lifetime))),
+            other => other,
+        };
+        let reader = match reader {
+            TcpReader::Owf(r) => TcpReader::Owf(r.with_lifetime(lifetime)),
+            other => other,
+        };
+        return Ok(ConnectedTcpUplink {
+            writer,
+            reader,
+            source: TcpUplinkSource::FreshDial,
+            wire_index,
+            session_id: None,
+        });
+    }
     if wire_index == 0 {
         if !matches!(candidate.uplink.transport, UplinkTransport::Ss | UplinkTransport::Vless,) {
             bail!(
-                "mid-session retry redial only supports WS-family uplinks (SS-WS or \
-                 VLESS-WS); uplink {} primary uses transport {:?}",
+                "mid-session retry redial only supports WS-family or OWF uplinks; uplink {} \
+                 primary uses transport {:?}",
                 candidate.uplink.name,
                 candidate.uplink.transport,
             );

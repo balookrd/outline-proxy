@@ -95,6 +95,13 @@ impl UpstreamWriter {
             Self::Direct(w) => w.shutdown().await.context("direct TCP shutdown failed"),
         }
     }
+
+    pub(in crate::tcp) async fn retire_for_migration(&mut self) -> Result<()> {
+        match self {
+            Self::TunneledOwf(w) => w.retire_for_migration().await,
+            _ => self.close().await,
+        }
+    }
 }
 
 /// The flow's upstream write half, plus the epoch of the carrier it belongs to.

@@ -227,9 +227,25 @@ async fn redial_tcp_uplink_for_migration_inner(
             )
         })?,
     };
+    if spec.transport == UplinkTransport::Owf {
+        let (writer, reader) = uplinks
+            .connect_owf_tcp_migrate_on_wire(candidate, wire, resume_request, client_acked_offset)
+            .await?;
+        let binding = tun_tcp_binding(uplinks, spec.name);
+        let lifetime = UpstreamTransportGuard::new_with_uplink("tun_tcp_migrate", "tcp", binding);
+        let writer = match writer {
+            TcpWriter::Owf(w) => TcpWriter::Owf(w.with_lifetime(Arc::clone(&lifetime))),
+            other => other,
+        };
+        let reader = match reader {
+            TcpReader::Owf(r) => TcpReader::Owf(r.with_lifetime(lifetime)),
+            other => other,
+        };
+        return Ok((writer, reader, None));
+    }
     if !spec.is_ws_family() {
         bail!(
-            "carrier migration needs a WS-family wire (SS-WS or VLESS-WS); uplink {} wire {} \
+            "carrier migration needs a WS-family or OWF wire; uplink {} wire {} \
              uses transport {:?}",
             spec.name,
             wire,

@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -14,8 +14,8 @@ use hyper::client::conn::http2;
 use outline_wire::early_shape::{EarlyShaper, ShapeDirection};
 use outline_wire::owf::{
     AcceptMarkerCheck, H2_DATA_PAYLOAD_MAX, MAX_FRAME_LEN, OwfAuthKey, OwfFrame, OwfFrameEncoder,
-    OwfOpenMode, OwfOpenOk, OwfOpenStatus, OwfResetCode, OwfStreamDecoder, compute_accept_tag,
-    encode_frame_into, udp_frame_body_len, verify_accept_marker_prefix,
+    OwfOpenMode, OwfOpenOk, OwfOpenStatus, OwfResetCode, OwfResumeHit, OwfStreamDecoder,
+    compute_accept_tag, encode_frame_into, udp_frame_body_len, verify_accept_marker_prefix,
 };
 use rand::RngExt;
 use socks5_proto::TargetAddr;
@@ -33,6 +33,7 @@ use crate::dial_plan::DialNetworkOptions;
 use crate::dial_timeouts::fresh_connect_timeout;
 use crate::dns::resolve_host_with_preference;
 use crate::dns_cache::DnsCache;
+use crate::downlink_replay::DownlinkReplayOutcome;
 use crate::find_typed;
 use crate::request_headers::{CarrierSlots, HttpVersion, RequestKind, browser_headers};
 use crate::resumption::SessionId;
@@ -72,6 +73,8 @@ pub struct OwfDialOptions<'a> {
     pub cookie_cache: Option<&'a OwfCookieCache>,
     pub resume_capable: bool,
     pub home_affinity: Option<SessionId>,
+    pub resume: Option<(SessionId, u64)>,
+    pub on_session_id: Option<Arc<dyn Fn(SessionId) + Send + Sync>>,
 }
 
 #[cfg(feature = "h3")]
@@ -129,6 +132,21 @@ struct H3StreamLifetime {
     send_half: tokio::sync::Mutex<Option<Box<H3SendHalf>>>,
 }
 
+#[cfg(feature = "h3")]
+impl H3StreamLifetime {
+    async fn finish_send_without_fin(&self) -> Result<()> {
+        let mut guard = self.send_half.lock().await;
+        let Some(mut send_half) = guard.take() else {
+            return Ok(());
+        };
+        if let Err(err) = send_half.finish().await {
+            let _ = crate::h3::vendored::finish_send_side_without_grease(&mut send_half).await;
+            return Err(anyhow!(err)).context("OWF H3 finish without FIN failed");
+        }
+        Ok(())
+    }
+}
+
 enum ReaderSource {
     H1 {
         body: hyper::body::Incoming,
@@ -153,6 +171,41 @@ enum ReaderSource {
     },
 }
 
+pub(super) struct OwfOpenInit {
+    pub(super) target: TargetAddr,
+    pub(super) resume_capable: bool,
+    pub(super) home_affinity: Option<SessionId>,
+    pub(super) resume: Option<(SessionId, u64)>,
+    pub(super) is_udp: bool,
+    pub(super) dgram_capable: bool,
+}
+
+impl OwfOpenInit {
+    fn into_frame(self) -> OwfFrame {
+        match self.resume {
+            Some((session_id, down_acked)) => OwfFrame::Open(OwfOpenMode::Resume {
+                is_udp: self.is_udp,
+                dgram_capable: self.dgram_capable,
+                session_id,
+                down_acked,
+            }),
+            None => OwfFrame::Open(OwfOpenMode::Fresh {
+                is_udp: self.is_udp,
+                resume_capable: self.resume_capable,
+                dgram_capable: self.dgram_capable,
+                target: self.target,
+                home_affinity: self.home_affinity,
+            }),
+        }
+    }
+}
+
+pub(super) struct OwfReaderResumeInit {
+    pub(super) issued_session: Arc<OnceLock<SessionId>>,
+    pub(super) on_session_id: Option<Arc<dyn Fn(SessionId) + Send + Sync>>,
+    pub(super) expect_resume_hit: bool,
+}
+
 /// Client-side OWF TCP uplink writer.
 ///
 /// Unconditionally applies `0..=256` B random `PAD` frames and (on H2)
@@ -164,83 +217,68 @@ pub struct OwfTcpWriter {
     shaper: Option<EarlyShaper>,
     kind: WriterKind,
     finished: bool,
+    issued_session: Arc<OnceLock<SessionId>>,
     _lifetime: Option<Arc<crate::UpstreamTransportGuard>>,
 }
 
 impl OwfTcpWriter {
-    pub(super) fn new_h1(
-        h1_guard: Arc<super::h1::OwfH1FlowLifetime>,
-        target: TargetAddr,
-        resume_capable: bool,
-        home_affinity: Option<SessionId>,
-        is_udp: bool,
+    fn from_parts(
+        sink: WriterSink,
+        kind: WriterKind,
+        shaper: Option<EarlyShaper>,
+        open: OwfOpenInit,
+        issued_session: Arc<OnceLock<SessionId>>,
     ) -> Self {
         Self {
-            sink: Some(WriterSink::H1 { h1_guard }),
-            pending_open: Some(OwfFrame::Open(OwfOpenMode::Fresh {
-                is_udp,
-                resume_capable,
-                dgram_capable: false,
-                target,
-                home_affinity,
-            })),
-            shaper: None,
-            kind: WriterKind::H1,
+            sink: Some(sink),
+            pending_open: Some(open.into_frame()),
+            shaper,
+            kind,
             finished: false,
+            issued_session,
             _lifetime: None,
         }
+    }
+
+    pub(super) fn new_h1(
+        h1_guard: Arc<super::h1::OwfH1FlowLifetime>,
+        open: OwfOpenInit,
+        issued_session: Arc<OnceLock<SessionId>>,
+    ) -> Self {
+        Self::from_parts(WriterSink::H1 { h1_guard }, WriterKind::H1, None, open, issued_session)
     }
 
     fn new_h2(
         frame_tx: H2BodyFrameTx,
         h2_session: Arc<PooledH2Session>,
-        target: TargetAddr,
-        resume_capable: bool,
-        home_affinity: Option<SessionId>,
-        is_udp: bool,
+        open: OwfOpenInit,
+        issued_session: Arc<OnceLock<SessionId>>,
     ) -> Self {
-        let shaper = (!is_udp).then(|| {
+        let shaper = (!open.is_udp).then(|| {
             EarlyShaper::new(ShapeDirection::ClientToServer, true, &mut draw_in(&mut rand::rng()))
         });
-        Self {
-            sink: Some(WriterSink::H2 { frame_tx, _h2_session: h2_session }),
-            pending_open: Some(OwfFrame::Open(OwfOpenMode::Fresh {
-                is_udp,
-                resume_capable,
-                dgram_capable: false,
-                target,
-                home_affinity,
-            })),
+        Self::from_parts(
+            WriterSink::H2 { frame_tx, _h2_session: h2_session },
+            WriterKind::H2,
             shaper,
-            kind: WriterKind::H2,
-            finished: false,
-            _lifetime: None,
-        }
+            open,
+            issued_session,
+        )
     }
 
     #[cfg(feature = "h3")]
     fn new_h3(
         h3_guard: Arc<H3StreamLifetime>,
-        target: TargetAddr,
-        resume_capable: bool,
-        home_affinity: Option<SessionId>,
-        is_udp: bool,
-        dgram_capable: bool,
+        open: OwfOpenInit,
+        issued_session: Arc<OnceLock<SessionId>>,
     ) -> Self {
-        Self {
-            sink: Some(WriterSink::H3 { h3_guard }),
-            pending_open: Some(OwfFrame::Open(OwfOpenMode::Fresh {
-                is_udp,
-                resume_capable,
-                dgram_capable,
-                target,
-                home_affinity,
-            })),
-            shaper: None,
-            kind: WriterKind::H3,
-            finished: false,
-            _lifetime: None,
-        }
+        Self::from_parts(WriterSink::H3 { h3_guard }, WriterKind::H3, None, open, issued_session)
+    }
+
+    /// Returns the server-issued `SessionId` once `OPEN_OK` has been parsed by
+    /// the paired reader.
+    pub fn issued_session_id(&self) -> Option<SessionId> {
+        self.issued_session.get().copied()
     }
 
     /// Attach an [`UpstreamTransportGuard`] so transport-lifetime metrics stay
@@ -297,6 +335,11 @@ impl OwfTcpWriter {
     pub async fn send_chunk(&mut self, payload: &[u8]) -> Result<()> {
         if self.finished {
             bail!("OWF writer already closed");
+        }
+        if matches!(self.pending_open, Some(OwfFrame::Open(OwfOpenMode::Resume { .. })))
+            && !payload.is_empty()
+        {
+            bail!("OWF resume stream must flush OPEN and await OPEN_OK before sending DATA");
         }
         let open_frame = self.pending_open.take();
         if open_frame.is_none() && payload.is_empty() {
@@ -566,6 +609,37 @@ impl OwfTcpWriter {
             None => Ok(()),
         }
     }
+
+    /// Closes the uplink stream for migration without sending `OwfFrame::Fin`
+    /// (`0x04`) so the server parks the session instead of tearing it down.
+    pub async fn retire_for_migration(&mut self) -> Result<()> {
+        if self.finished {
+            return Ok(());
+        }
+        self.finished = true;
+        self.pending_open = None;
+        match self.sink.take() {
+            Some(WriterSink::H1 { h1_guard }) => {
+                h1_guard.abort_for_migration();
+                Ok(())
+            },
+            Some(WriterSink::H2 { frame_tx, .. }) => {
+                drop(frame_tx);
+                Ok(())
+            },
+            #[cfg(feature = "h3")]
+            Some(WriterSink::H3 { h3_guard }) => h3_guard.finish_send_without_fin().await,
+            None => Ok(()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum OwfClientResumeState {
+    Hit { up_acked: u64, remaining_replay: usize },
+    ReplayConsumed { up_acked: u64 },
+    Truncated,
+    TruncatedConsumed,
 }
 
 /// Client-side OWF TCP downlink reader.
@@ -576,6 +650,10 @@ pub struct OwfTcpReader {
     pending_data: VecDeque<Bytes>,
     open_ok_received: bool,
     eof: bool,
+    issued_session: Arc<OnceLock<SessionId>>,
+    on_session_id: Option<Arc<dyn Fn(SessionId) + Send + Sync>>,
+    expect_resume_hit: bool,
+    resume_hit_state: Option<OwfClientResumeState>,
     _lifetime: Option<Arc<crate::UpstreamTransportGuard>>,
 }
 
@@ -585,6 +663,28 @@ impl OwfTcpReader {
         self.eof
     }
 
+    /// Returns the `SessionId` issued by the server in `OPEN_OK`, if any.
+    pub fn issued_session_id(&self) -> Option<SessionId> {
+        self.issued_session.get().copied()
+    }
+
+    /// Returns a shared handle to the server-issued `SessionId` cell.
+    pub fn shared_issued_session(&self) -> Arc<OnceLock<SessionId>> {
+        Arc::clone(&self.issued_session)
+    }
+
+    /// Returns the server-reported `up_acked` offset from `OPEN_OK(RESUME_HIT)`.
+    pub fn upstream_acked_offset(&self) -> Option<u64> {
+        match self.resume_hit_state {
+            Some(
+                OwfClientResumeState::Hit { up_acked, .. }
+                | OwfClientResumeState::ReplayConsumed { up_acked },
+            ) => Some(up_acked),
+            Some(OwfClientResumeState::Truncated | OwfClientResumeState::TruncatedConsumed)
+            | None => None,
+        }
+    }
+
     /// Attach an [`UpstreamTransportGuard`] so transport-lifetime metrics stay
     /// active until this reader is dropped.
     pub fn with_lifetime(mut self, lifetime: Arc<crate::UpstreamTransportGuard>) -> Self {
@@ -592,21 +692,40 @@ impl OwfTcpReader {
         self
     }
 
-    pub(super) fn new_h1(
-        body: hyper::body::Incoming,
-        h1_guard: Arc<super::h1::OwfH1FlowLifetime>,
+    fn from_source(
+        source: ReaderSource,
         read_buf: BytesMut,
         is_udp: bool,
+        resume: OwfReaderResumeInit,
     ) -> Self {
         Self {
-            source: ReaderSource::H1 { body, h1_guard, aborted: false },
+            source,
             decoder: OwfStreamDecoder::new_for_response(is_udp),
             read_buf,
             pending_data: VecDeque::new(),
             open_ok_received: false,
             eof: false,
+            issued_session: resume.issued_session,
+            on_session_id: resume.on_session_id,
+            expect_resume_hit: resume.expect_resume_hit,
+            resume_hit_state: None,
             _lifetime: None,
         }
+    }
+
+    pub(super) fn new_h1(
+        body: hyper::body::Incoming,
+        h1_guard: Arc<super::h1::OwfH1FlowLifetime>,
+        read_buf: BytesMut,
+        is_udp: bool,
+        resume: OwfReaderResumeInit,
+    ) -> Self {
+        Self::from_source(
+            ReaderSource::H1 { body, h1_guard, aborted: false },
+            read_buf,
+            is_udp,
+            resume,
+        )
     }
 
     fn new_h2(
@@ -616,22 +735,20 @@ impl OwfTcpReader {
         h2_session: Arc<PooledH2Session>,
         read_buf: BytesMut,
         is_udp: bool,
+        resume: OwfReaderResumeInit,
     ) -> Self {
-        Self {
-            source: ReaderSource::H2 {
+        Self::from_source(
+            ReaderSource::H2 {
                 body,
                 frame_tx,
                 abort_tx,
                 _h2_session: h2_session,
                 aborted: false,
             },
-            decoder: OwfStreamDecoder::new_for_response(is_udp),
             read_buf,
-            pending_data: VecDeque::new(),
-            open_ok_received: false,
-            eof: false,
-            _lifetime: None,
-        }
+            is_udp,
+            resume,
+        )
     }
 
     #[cfg(feature = "h3")]
@@ -643,16 +760,14 @@ impl OwfTcpReader {
         h3_guard: Arc<H3StreamLifetime>,
         read_buf: BytesMut,
         is_udp: bool,
+        resume: OwfReaderResumeInit,
     ) -> Self {
-        Self {
-            source: ReaderSource::H3 { recv_half, h3_guard, aborted: false },
-            decoder: OwfStreamDecoder::new_for_response(is_udp),
+        Self::from_source(
+            ReaderSource::H3 { recv_half, h3_guard, aborted: false },
             read_buf,
-            pending_data: VecDeque::new(),
-            open_ok_received: false,
-            eof: false,
-            _lifetime: None,
-        }
+            is_udp,
+            resume,
+        )
     }
 
     async fn abort_stream_with_reset(&mut self, code: OwfResetCode) {
@@ -775,18 +890,50 @@ impl OwfTcpReader {
     }
 
     async fn wait_for_open_ok(&mut self) -> Result<OwfOpenOk> {
-        let deadline = Instant::now() + OPEN_OK_TIMEOUT;
+        self.wait_for_open_ok_with_deadline(Instant::now() + OPEN_OK_TIMEOUT)
+            .await
+    }
+
+    async fn wait_for_open_ok_with_deadline(&mut self, deadline: Instant) -> Result<OwfOpenOk> {
         loop {
             match self.decoder.decode(&mut self.read_buf) {
                 Ok(Some(OwfFrame::Pad(_))) => continue,
                 Ok(Some(OwfFrame::OpenOk(open_ok))) => {
                     self.open_ok_received = true;
-                    if open_ok.status != OwfOpenStatus::Ok {
-                        self.abort_stream_no_reset().await;
-                        return Err(anyhow!("OWF OPEN_OK rejected: {:?}", open_ok.status)
-                            .context(TargetConnectRejected(open_ok.status)));
+                    match open_ok.status {
+                        OwfOpenStatus::Ok => {
+                            if let Some(id) = open_ok.issued_session {
+                                let _ = self.issued_session.set(id);
+                                if let Some(cb) = &self.on_session_id {
+                                    cb(id);
+                                }
+                            }
+                            if self.expect_resume_hit {
+                                let Some(OwfResumeHit::Tcp { up_acked, replay_len }) =
+                                    open_ok.resume_hit
+                                else {
+                                    self.abort_stream_no_reset().await;
+                                    bail!(
+                                        "OWF server returned OPEN_OK without TCP RESUME_HIT on a resume dial"
+                                    );
+                                };
+                                let remaining_replay = usize::try_from(replay_len)
+                                    .context("OWF replay_len exceeds usize")?;
+                                self.resume_hit_state =
+                                    Some(OwfClientResumeState::Hit { up_acked, remaining_replay });
+                            }
+                            return Ok(open_ok);
+                        },
+                        OwfOpenStatus::ResumeTruncated if self.expect_resume_hit => {
+                            self.resume_hit_state = Some(OwfClientResumeState::Truncated);
+                            return Ok(open_ok);
+                        },
+                        other => {
+                            self.abort_stream_no_reset().await;
+                            return Err(anyhow!("OWF OPEN_OK rejected: {:?}", other)
+                                .context(TargetConnectRejected(other)));
+                        },
                     }
-                    return Ok(open_ok);
                 },
                 Ok(Some(OwfFrame::Reset(code))) => {
                     self.abort_stream_no_reset().await;
@@ -823,6 +970,118 @@ impl OwfTcpReader {
                 },
             }
         }
+    }
+
+    /// Awaits `OPEN_OK` on a resume dial (bounded by `budget`) and returns the
+    /// server-reported `up_acked` byte offset. Returns `Ok(None)` on non-resume
+    /// streams, and `Ok(Some(0))` on `ResumeTruncated` so the caller proceeds to
+    /// [`Self::consume_downlink_replay_with_timeout`] and surfaces `Truncated`.
+    pub async fn consume_ack_prefix_with_timeout(
+        &mut self,
+        budget: Duration,
+    ) -> Result<Option<u64>> {
+        if !self.expect_resume_hit {
+            return Ok(None);
+        }
+        if !self.open_ok_received {
+            let deadline = Instant::now() + budget.min(OPEN_OK_TIMEOUT);
+            self.wait_for_open_ok_with_deadline(deadline).await?;
+        }
+        match self.resume_hit_state {
+            Some(
+                OwfClientResumeState::Hit { up_acked, .. }
+                | OwfClientResumeState::ReplayConsumed { up_acked },
+            ) => Ok(Some(up_acked)),
+            Some(OwfClientResumeState::Truncated | OwfClientResumeState::TruncatedConsumed) => {
+                Ok(Some(0))
+            },
+            None => Ok(None),
+        }
+    }
+
+    /// Reads the `replay_len` downlink replay bytes promised by `OPEN_OK(RESUME_HIT)`
+    /// (bounded by `budget` and capped at `max_bytes`). Any trailing bytes inside
+    /// a `DATA` frame beyond `replay_len` are pushed onto the front of
+    /// `pending_data` so [`Self::read_chunk`] delivers them next in exact order.
+    pub async fn consume_downlink_replay_with_timeout(
+        &mut self,
+        budget: Duration,
+        max_bytes: usize,
+    ) -> Result<Option<DownlinkReplayOutcome>> {
+        if !self.expect_resume_hit {
+            return Ok(None);
+        }
+        let deadline = Instant::now() + budget;
+        if !self.open_ok_received {
+            let open_deadline = deadline.min(Instant::now() + OPEN_OK_TIMEOUT);
+            self.wait_for_open_ok_with_deadline(open_deadline).await?;
+        }
+        let (up_acked, mut remaining) = match self.resume_hit_state {
+            Some(OwfClientResumeState::Hit { up_acked, remaining_replay }) => {
+                (up_acked, remaining_replay)
+            },
+            Some(OwfClientResumeState::Truncated) => {
+                self.resume_hit_state = Some(OwfClientResumeState::TruncatedConsumed);
+                return Ok(Some(DownlinkReplayOutcome::Truncated));
+            },
+            Some(
+                OwfClientResumeState::ReplayConsumed { .. }
+                | OwfClientResumeState::TruncatedConsumed,
+            )
+            | None => return Ok(None),
+        };
+        if remaining > max_bytes {
+            self.abort_stream_no_reset().await;
+            bail!("OWF downlink replay length {remaining} exceeds cap {max_bytes}");
+        }
+        let mut out = Vec::with_capacity(remaining);
+        while remaining > 0 {
+            match self.decoder.decode(&mut self.read_buf) {
+                Ok(Some(OwfFrame::Pad(_))) => continue,
+                Ok(Some(OwfFrame::Data(chunk))) => {
+                    if chunk.len() <= remaining {
+                        out.extend_from_slice(&chunk);
+                        remaining -= chunk.len();
+                    } else {
+                        out.extend_from_slice(&chunk[..remaining]);
+                        self.pending_data.push_front(chunk.slice(remaining..));
+                        remaining = 0;
+                    }
+                },
+                Ok(Some(OwfFrame::Fin)) => {
+                    self.abort_stream_with_reset(OwfResetCode::ProtocolError).await;
+                    bail!("OWF downlink replay interrupted by FIN ({remaining} bytes remaining)");
+                },
+                Ok(Some(OwfFrame::Reset(code))) => {
+                    bail!(
+                        "OWF downlink replay interrupted by RESET({code:?}) ({remaining} bytes remaining)"
+                    );
+                },
+                Ok(Some(_other)) => {
+                    self.abort_stream_with_reset(OwfResetCode::ProtocolError).await;
+                    bail!("OWF protocol violation: unexpected frame during downlink replay");
+                },
+                Ok(None) => match timeout_at(deadline, self.recv_raw_chunk()).await {
+                    Ok(Ok(Some(chunk))) => {
+                        self.read_buf.extend_from_slice(&chunk);
+                    },
+                    Ok(Ok(None)) => {
+                        bail!("OWF downlink replay ended with EOF ({remaining} bytes remaining)");
+                    },
+                    Ok(Err(err)) => return Err(err),
+                    Err(_elapsed) => {
+                        self.abort_stream_with_reset(OwfResetCode::Abort).await;
+                        bail!("OWF downlink replay timed out after {} ms", budget.as_millis());
+                    },
+                },
+                Err(err) => {
+                    self.abort_stream_with_reset(OwfResetCode::ProtocolError).await;
+                    return Err(anyhow!(err)).context("OWF decode failed during downlink replay");
+                },
+            }
+        }
+        self.resume_hit_state = Some(OwfClientResumeState::ReplayConsumed { up_acked });
+        Ok(Some(DownlinkReplayOutcome::Replay(out)))
     }
 
     pub(super) async fn read_open_ok_udp(&mut self) -> Result<OwfOpenOk> {
@@ -1150,6 +1409,8 @@ async fn connect_owf_h3(
         let web_origin = parsed.web_origin.clone();
         let cookie_header = cookie_header.clone();
         let url = options.url.clone();
+        let resume = options.resume;
+        let on_session_id = options.on_session_id.clone();
         async move {
             let mut req = Request::builder()
                 .method(Method::POST)
@@ -1244,15 +1505,30 @@ async fn connect_owf_h3(
                 _carrier: carrier.carrier,
                 send_half: tokio::sync::Mutex::new(Some(Box::new(send_half))),
             });
+            let issued_session = Arc::new(OnceLock::new());
             let writer = OwfTcpWriter::new_h3(
                 Arc::clone(&h3_guard),
-                target,
-                resume_capable,
-                home_affinity,
-                is_udp,
-                dgram_capable,
+                OwfOpenInit {
+                    target,
+                    resume_capable,
+                    home_affinity,
+                    resume,
+                    is_udp,
+                    dgram_capable,
+                },
+                Arc::clone(&issued_session),
             );
-            let reader = OwfTcpReader::new_h3(recv_half, h3_guard, read_buf, is_udp);
+            let reader = OwfTcpReader::new_h3(
+                recv_half,
+                h3_guard,
+                read_buf,
+                is_udp,
+                OwfReaderResumeInit {
+                    issued_session,
+                    on_session_id,
+                    expect_resume_hit: resume.is_some(),
+                },
+            );
             Ok(ConnectedOwfTcp {
                 writer,
                 reader,
@@ -1383,6 +1659,8 @@ async fn connect_owf_h2(
         let web_origin = parsed.web_origin.clone();
         let cookie_header = cookie_header.clone();
         let url = options.url.clone();
+        let resume = options.resume;
+        let on_session_id = options.on_session_id.clone();
         async move {
             let (frame_tx, frame_rx) =
                 mpsc::channel::<Result<Frame<Bytes>, std::io::Error>>(CARRIER_QUEUE_SLOTS);
@@ -1479,16 +1757,33 @@ async fn connect_owf_h2(
                 }
             }
 
+            let issued_session = Arc::new(OnceLock::new());
             let writer = OwfTcpWriter::new_h2(
                 frame_tx.clone(),
                 Arc::clone(&carrier._session),
-                target,
-                resume_capable,
-                home_affinity,
-                is_udp,
+                OwfOpenInit {
+                    target,
+                    resume_capable,
+                    home_affinity,
+                    resume,
+                    is_udp,
+                    dgram_capable: false,
+                },
+                Arc::clone(&issued_session),
             );
-            let reader =
-                OwfTcpReader::new_h2(body, frame_tx, abort_tx, carrier._session, read_buf, is_udp);
+            let reader = OwfTcpReader::new_h2(
+                body,
+                frame_tx,
+                abort_tx,
+                carrier._session,
+                read_buf,
+                is_udp,
+                OwfReaderResumeInit {
+                    issued_session,
+                    on_session_id,
+                    expect_resume_hit: resume.is_some(),
+                },
+            );
             Ok(ConnectedOwfTcp {
                 writer,
                 reader,

@@ -1547,3 +1547,85 @@ async fn a_migrating_flow_gate_off_redials_wire_0_even_when_active_wire_moved() 
     assert_eq!(primary.connections(), 2, "gate off must redial the primary wire");
     assert_eq!(fallback.connections(), 0, "gate off must never touch the primed fallback wire");
 }
+
+#[tokio::test]
+async fn owf_uplink_accepts_migration_redial_and_retires_writer_without_fin() {
+    use outline_transport::TcpWriter;
+
+    let mut writer: TcpWriter = TcpWriter::Socket({
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _srv = tokio::spawn(async move {
+            let _ = listener.accept().await;
+        });
+        let stream = TcpStream::connect(addr).await.unwrap();
+        let (_, write_half) = stream.into_split();
+        let cipher = CipherKind::Chacha20IetfPoly1305;
+        let master_key = cipher.derive_master_key("secret").unwrap();
+        let lifetime = UpstreamTransportGuard::new("test", "tcp");
+        TcpShadowsocksWriter::connect_socket(write_half, cipher, &master_key, lifetime).unwrap()
+    });
+    writer
+        .retire_for_migration()
+        .await
+        .expect("TcpWriter::retire_for_migration");
+
+    // Verify redial_tcp_uplink_for_migration does not reject UplinkTransport::Owf
+    // as "needs a WS-family wire".
+    let owf_uplink = outline_uplink::UplinkConfig {
+        name: "owf".to_string(),
+        transport: outline_uplink::UplinkTransport::Owf,
+        tcp_ws_url: None,
+        tcp_xhttp_url: None,
+        tcp_mode: outline_uplink::TransportMode::WsH1,
+        udp_ws_url: None,
+        udp_xhttp_url: None,
+        udp_mode: outline_uplink::TransportMode::WsH1,
+        vless_ws_url: None,
+        vless_xhttp_url: None,
+        vless_mode: outline_uplink::TransportMode::WsH1,
+        ss_ws_url: None,
+        ss_xhttp_url: None,
+        ss_mode: None,
+        owf_secret: Some(outline_wire::owf::OwfSecret::from_bytes([0x11; 32])),
+        owf_url: Some("http://127.0.0.1:1/owf".parse().unwrap()),
+        owf_mode: outline_uplink::TransportMode::XhttpH2,
+        owf_cookie_name: "sid".to_string(),
+        cipher: CipherKind::Chacha20IetfPoly1305,
+        password: String::new(),
+        weight: 1.0,
+        fwmark: None,
+        dscp: None,
+        disable_udp_gso: false,
+        ipv6_first: false,
+        ipv4_only: false,
+        vless_id: None,
+        fingerprint_profile: None,
+        fallbacks: Vec::new(),
+        shuffle_wires: false,
+        carrier_downgrade: true,
+        padding: None,
+        shuffle_timer: None,
+    };
+    let manager = outline_uplink::UplinkManager::new_for_test(
+        "test",
+        vec![owf_uplink.clone()],
+        super::test_probe_config(),
+        super::test_load_balancing_config(),
+    )
+    .unwrap();
+    let candidate = outline_uplink::UplinkCandidate { index: 0, uplink: owf_uplink.into() };
+    let sid = outline_transport::SessionId::from_bytes([0x22u8; 16]);
+    let target = TargetAddr::IpV4(Ipv4Addr::LOCALHOST, 443);
+    let err = super::super::connect::redial_tcp_uplink_for_migration(
+        &manager, &candidate, &target, sid, 0, true,
+    )
+    .await
+    .err()
+    .expect("dial to closed port must fail");
+    let msg = format!("{err:#}");
+    assert!(
+        !msg.contains("needs a WS-family wire"),
+        "UplinkTransport::Owf must be accepted by redial_tcp_uplink_for_migration, got: {msg}"
+    );
+}

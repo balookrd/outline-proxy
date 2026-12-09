@@ -198,7 +198,7 @@ impl TunTcpEngine {
         // the old transport is dropped with the session's relay tasks before
         // `try_soft_switch_migrate` dials.
         if let MigrationTrigger::SoftSwitch { retire, .. } = trigger {
-            let _ = plan.carrier.lock().await.writer.close().await;
+            let _ = plan.carrier.lock().await.writer.retire_for_migration().await;
             drop(retire);
         }
 
@@ -557,7 +557,8 @@ impl TunTcpEngine {
                      reproduced ({error:?}); tearing down rather than resuming with a gap"
                 )
             })?;
-            state.resume.commit_migration(issued_session_id);
+            let next_session_id = issued_session_id.or_else(|| reader.issued_session_id());
+            state.resume.commit_migration(next_session_id);
             // A soft switch re-dialled a *different* uplink, so from here the
             // flow belongs to that one: its gauges must move to the new series
             // (unwound against the old name first, exactly as the initial

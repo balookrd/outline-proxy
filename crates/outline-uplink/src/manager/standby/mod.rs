@@ -257,13 +257,69 @@ impl UplinkManager {
             .await
     }
 
-    /// Dial `wire` on `candidate` using OWF (TCP-only in Phase 1a).
+    /// Dial `wire` on `candidate` using OWF (fresh TCP session).
     pub async fn connect_owf_tcp_on_wire(
         &self,
         candidate: &UplinkCandidate,
         wire: u8,
         target: &socks5_proto::TargetAddr,
     ) -> Result<(outline_transport::owf::OwfTcpWriter, outline_transport::owf::OwfTcpReader)> {
+        let (home_affinity, epoch) = self.current_home_affinity_with_epoch();
+        let connected = self
+            .connect_owf_tcp_on_wire_inner(
+                candidate,
+                wire,
+                target,
+                false,
+                home_affinity,
+                epoch,
+                None,
+            )
+            .await?;
+        Ok((connected.writer, connected.reader))
+    }
+
+    /// Dial `wire` on `candidate` using OWF for a mid-session / soft-switch
+    /// migration (`OwfOpenMode::Resume` with `HAS_RESUME == 1`), flushing
+    /// `[PAD] + OPEN + [PAD]` without `DATA` before returning.
+    pub async fn connect_owf_tcp_migrate_on_wire(
+        &self,
+        candidate: &UplinkCandidate,
+        wire: u8,
+        session_id: outline_transport::SessionId,
+        client_acked_offset: u64,
+    ) -> Result<(outline_transport::TcpWriter, outline_transport::TcpReader)> {
+        let (_affinity, epoch) = self.current_home_affinity_with_epoch();
+        let placeholder_target = socks5_proto::TargetAddr::IpV4(std::net::Ipv4Addr::UNSPECIFIED, 0);
+        let mut connected = self
+            .connect_owf_tcp_on_wire_inner(
+                candidate,
+                wire,
+                &placeholder_target,
+                true,
+                None,
+                epoch,
+                Some((session_id, client_acked_offset)),
+            )
+            .await?;
+        connected.writer.flush_pending_open().await?;
+        Ok((
+            outline_transport::TcpWriter::Owf(connected.writer),
+            outline_transport::TcpReader::Owf(connected.reader),
+        ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn connect_owf_tcp_on_wire_inner(
+        &self,
+        candidate: &UplinkCandidate,
+        wire: u8,
+        target: &socks5_proto::TargetAddr,
+        bypass_mode_downgrade: bool,
+        home_affinity: Option<outline_transport::SessionId>,
+        epoch: u64,
+        resume: Option<(outline_transport::SessionId, u64)>,
+    ) -> Result<outline_transport::owf::ConnectedOwfTcp> {
         let cache = self.inner.dns_cache.as_ref();
         let spec = crate::WireSpec::of(&candidate.uplink, wire)
             .ok_or_else(|| anyhow!("uplink {} has no wire {wire}", candidate.uplink.name))?;
@@ -277,9 +333,14 @@ impl UplinkManager {
             .owf_secret
             .ok_or_else(|| anyhow!("uplink {} wire {wire} missing owf_secret", spec.name))?;
         let auth_key = outline_wire::owf::OwfAuthKey::derive(secret);
-        let mode = self.tcp_dial_mode_for(candidate, &spec, false).await;
+        let mode = self.tcp_dial_mode_for(candidate, &spec, bypass_mode_downgrade).await;
+        let mgr = self.clone();
+        let candidate_idx = candidate.index;
+        let on_session_id = Arc::new(move |id: outline_transport::SessionId| {
+            mgr.record_issued_session_id_for_uplink(candidate_idx, home_affinity, epoch, Some(id));
+        });
         let started = Instant::now();
-        let connected = Box::pin(crate::dial::dial_in_wire_scope(
+        let mut connected = Box::pin(crate::dial::dial_in_wire_scope(
             &candidate.uplink,
             spec.fingerprint_profile,
             outline_transport::owf::connect_owf_tcp(outline_transport::owf::OwfDialOptions {
@@ -292,8 +353,10 @@ impl UplinkManager {
                 auth_key: &auth_key,
                 cookie_name: spec.owf_cookie_name,
                 cookie_cache: Some(outline_transport::owf::global_cookie_cache()),
-                resume_capable: false,
-                home_affinity: None,
+                resume_capable: true,
+                home_affinity,
+                resume,
+                on_session_id: Some(on_session_id),
             }),
         ))
         .await
@@ -303,7 +366,7 @@ impl UplinkManager {
             candidate.index,
             spec.wire,
             TransportKind::Tcp,
-            connected.loss_probe,
+            connected.loss_probe.take(),
         );
         if let Some(requested) = connected.downgraded_from {
             self.extend_mode_downgrade_for_wire(
@@ -320,7 +383,7 @@ impl UplinkManager {
             latency,
         )
         .await;
-        Ok((connected.writer, connected.reader))
+        Ok(connected)
     }
 
     /// Dial `wire` on `candidate` as a fresh session, bypassing the warm pool.
