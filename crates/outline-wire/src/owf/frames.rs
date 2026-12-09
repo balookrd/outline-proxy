@@ -64,7 +64,7 @@ pub enum OwfOpenStatus {
 }
 
 impl OwfOpenStatus {
-    fn from_byte(b: u8) -> Option<Self> {
+    pub fn from_byte(b: u8) -> Option<Self> {
         match b {
             0x00 => Some(Self::Ok),
             0x01 => Some(Self::ConnectRefused),
@@ -106,7 +106,7 @@ pub enum OwfResetCode {
 }
 
 impl OwfResetCode {
-    fn from_byte(b: u8) -> Option<Self> {
+    pub fn from_byte(b: u8) -> Option<Self> {
         match b {
             0x00 => Some(Self::Abort),
             0x01 => Some(Self::ProtocolError),
@@ -450,6 +450,15 @@ impl OwfStreamDecoder {
     pub const fn new_for_response(is_udp: bool) -> Self {
         Self {
             phase: DecoderPhase::BeforeOpen { pre_open_pad_bytes: 0 },
+            stream_is_udp: Some(is_udp),
+        }
+    }
+
+    /// Creates a decoder already in the `AfterOpen` phase for pre-opened mesh streams
+    /// carrying raw post-OPEN OWF frames (`Data`, `Fin`, `Reset`, `Udp`) without an `OPEN` header.
+    pub const fn new_after_open(is_udp: bool) -> Self {
+        Self {
+            phase: DecoderPhase::AfterOpen,
             stream_is_udp: Some(is_udp),
         }
     }

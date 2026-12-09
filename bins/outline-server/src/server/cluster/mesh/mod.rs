@@ -23,8 +23,9 @@ pub(in crate::server) use endpoint::{
 };
 pub(in crate::server) use frame::{
     CloseIntent, CloseReason, FreshSessionKind, MeshFraming, MeshProtocol, MeshShape, OpenHeader,
-    UPSTREAM_ACK_FRAME_LEN, UpstreamAckFrame, UserFrame, read_fresh_target_frame,
-    write_fresh_target_frame,
+    OwfMeshReply, UPSTREAM_ACK_FRAME_LEN, UpstreamAckFrame, UserFrame, read_fresh_target_frame,
+    read_optional_session_id, read_owf_mesh_reply, write_fresh_target_frame,
+    write_optional_session_id, write_owf_mesh_reply,
 };
 // Wider than the rest: config validation refuses a clustered user name that
 // could never fit a `UserFrame`, and reads the bound from here.

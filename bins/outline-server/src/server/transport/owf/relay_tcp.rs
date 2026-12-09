@@ -23,6 +23,11 @@ use tracing::debug;
 
 use super::super::carrier_padding::owf_padding_range;
 use super::super::h3_datagram::H3DatagramRoute;
+use super::super::mesh_relay::{
+    OwfTcpEdgeFreshArgs, OwfTcpEdgeResumeArgs, open_edge_relay, relay_owf_tcp_fresh_via_mesh,
+    relay_owf_tcp_resume_via_mesh,
+};
+use super::super::resume_headers::EdgeResumeAdvert;
 use super::h1_packet_up::OwfH1Session;
 use super::relay_udp::{OwfUdpMode, run_owf_udp_session};
 use super::{
@@ -31,6 +36,10 @@ use super::{
 };
 use crate::metrics::{AppProtocol, PerUserCounters, Protocol, TcpUpstreamGuard};
 use crate::server::{
+    cluster::{
+        RouteDecision, decide,
+        mesh::{MeshFraming, MeshProtocol},
+    },
     connect::connect_tcp_target,
     constants::{WS_PONG_DEADLINE_MULTIPLIER, ws_keepalive_interval},
     h3::vendored::{H3RecvStream, H3RequestStream, H3SendStream, finish_send_side_without_grease},
@@ -51,7 +60,7 @@ pub(in crate::server) enum OwfUplinkSource {
 }
 
 impl OwfUplinkSource {
-    pub(super) async fn next_chunk(&mut self) -> Option<Result<Bytes, ()>> {
+    pub(in crate::server) async fn next_chunk(&mut self) -> Option<Result<Bytes, ()>> {
         match self {
             Self::H1(session) => session.next_uplink_chunk().await,
             Self::H2(stream) => match stream.next().await {
@@ -91,7 +100,7 @@ impl OwfDownlinkSink {
         }
     }
 
-    pub(super) async fn send_bytes(&mut self, data: Bytes) -> Result<(), ()> {
+    pub(in crate::server) async fn send_bytes(&mut self, data: Bytes) -> Result<(), ()> {
         if data.is_empty() {
             return Ok(());
         }
@@ -111,14 +120,17 @@ impl OwfDownlinkSink {
         }
     }
 
-    pub(super) async fn send_records(&mut self, records: Vec<BytesMut>) -> Result<(), ()> {
+    pub(in crate::server) async fn send_records(
+        &mut self,
+        records: Vec<BytesMut>,
+    ) -> Result<(), ()> {
         for rec in records {
             self.send_bytes(rec.freeze()).await?;
         }
         Ok(())
     }
 
-    pub(super) async fn finish(self) {
+    pub(in crate::server) async fn finish(self) {
         match self {
             Self::H1 { tx, .. } => drop(tx),
             Self::H2(tx) => drop(tx),
@@ -133,7 +145,7 @@ impl OwfDownlinkSink {
     }
 }
 
-pub(super) fn draw_owf_pad_len() -> usize {
+pub(in crate::server) fn draw_owf_pad_len() -> usize {
     let (min_b, max_b) = owf_padding_range();
     let min_u = usize::from(min_b);
     let max_u = usize::from(max_b).max(min_u);
@@ -160,7 +172,10 @@ pub(in crate::server) fn map_connect_error(err: &anyhow::Error) -> OwfOpenStatus
     }
 }
 
-pub(super) async fn send_open_error_and_finish(mut sink: OwfDownlinkSink, status: OwfOpenStatus) {
+pub(in crate::server) async fn send_open_error_and_finish(
+    mut sink: OwfDownlinkSink,
+    status: OwfOpenStatus,
+) {
     let pad_len = rand::rng().random_range(40..=160usize);
     let open_ok = OwfFrame::OpenOk(OwfOpenOk {
         status,
@@ -173,7 +188,7 @@ pub(super) async fn send_open_error_and_finish(mut sink: OwfDownlinkSink, status
     sink.finish().await;
 }
 
-pub(super) async fn send_reset_bytes(
+pub(in crate::server) async fn send_reset_bytes(
     sink: &mut OwfDownlinkSink,
     code: OwfResetCode,
 ) -> Result<(), ()> {
@@ -182,18 +197,21 @@ pub(super) async fn send_reset_bytes(
     sink.send_bytes(out.freeze()).await
 }
 
-pub(super) async fn send_reset_and_finish(mut sink: OwfDownlinkSink, code: OwfResetCode) {
+pub(in crate::server) async fn send_reset_and_finish(
+    mut sink: OwfDownlinkSink,
+    code: OwfResetCode,
+) {
     let _ = send_reset_bytes(&mut sink, code).await;
     sink.finish().await;
 }
 
-pub(super) async fn send_fin_and_finish(mut sink: OwfDownlinkSink) {
+pub(in crate::server) async fn send_fin_and_finish(mut sink: OwfDownlinkSink) {
     let records = OwfFrameEncoder::pack_h2_record(Some(&OwfFrame::Fin), &[], draw_owf_pad_len());
     let _ = sink.send_records(records).await;
     sink.finish().await;
 }
 
-fn new_server_shaper(protocol: Protocol) -> Option<EarlyShaper> {
+pub(in crate::server) fn new_server_shaper(protocol: Protocol) -> Option<EarlyShaper> {
     matches!(protocol, Protocol::XhttpH2 | Protocol::XhttpH1).then(|| {
         EarlyShaper::new(ShapeDirection::ServerToClient, false, &mut draw_in(&mut rand::rng()))
     })
@@ -213,7 +231,7 @@ async fn send_records_tracked(
     Ok(())
 }
 
-async fn send_open_ok_with_optional_data(
+pub(in crate::server) async fn send_open_ok_with_optional_data(
     sink: &mut OwfDownlinkSink,
     shaper: &mut Option<EarlyShaper>,
     open_ok: &OwfOpenOk,
@@ -244,7 +262,7 @@ async fn send_open_ok_with_optional_data(
     }
 }
 
-async fn send_downlink_data(
+pub(in crate::server) async fn send_downlink_data(
     sink: &mut OwfDownlinkSink,
     shaper: &mut Option<EarlyShaper>,
     data: &[u8],
@@ -388,7 +406,7 @@ pub(in crate::server) async fn run_owf_session(
             resume_capable,
             dgram_capable,
             target,
-            ..
+            home_affinity,
         } => {
             run_owf_udp_session(
                 uplink,
@@ -397,7 +415,12 @@ pub(in crate::server) async fn run_owf_session(
                 user,
                 peer_addr,
                 protocol,
-                OwfUdpMode::Fresh { target, resume_capable, dgram_capable },
+                OwfUdpMode::Fresh {
+                    target,
+                    resume_capable,
+                    dgram_capable,
+                    home_affinity,
+                },
                 datagram_route,
                 decoder,
                 uplink_buf,
@@ -434,6 +457,7 @@ pub(in crate::server) async fn run_owf_session(
                 sink,
                 services,
                 user,
+                peer_addr,
                 protocol,
                 session_id,
                 down_acked,
@@ -445,7 +469,11 @@ pub(in crate::server) async fn run_owf_session(
             .await;
         },
         OwfOpenMode::Fresh {
-            is_udp: false, resume_capable, target, ..
+            is_udp: false,
+            resume_capable,
+            target,
+            home_affinity,
+            ..
         } => {
             drop(datagram_route);
             run_owf_tcp_fresh(
@@ -457,6 +485,7 @@ pub(in crate::server) async fn run_owf_session(
                 protocol,
                 target,
                 resume_capable,
+                home_affinity,
                 decoder,
                 uplink_buf,
                 initial_data,
@@ -469,19 +498,76 @@ pub(in crate::server) async fn run_owf_session(
 
 #[allow(clippy::too_many_arguments)]
 async fn run_owf_tcp_fresh(
-    mut uplink: OwfUplinkSource,
-    mut sink: OwfDownlinkSink,
+    uplink: OwfUplinkSource,
+    sink: OwfDownlinkSink,
     services: Arc<Services>,
     user: OwfUser,
     peer_addr: SocketAddr,
     protocol: Protocol,
     target: TargetAddr,
     resume_capable: bool,
-    mut decoder: OwfStreamDecoder,
-    mut uplink_buf: BytesMut,
+    home_affinity: Option<SessionId>,
+    decoder: OwfStreamDecoder,
+    uplink_buf: BytesMut,
     initial_data: Vec<Bytes>,
-    mut client_fin: bool,
+    client_fin: bool,
 ) {
+    if let Some(affinity) = home_affinity
+        && let Some(cluster) = services.cluster().cloned()
+        && let RouteDecision::Relay(shard) =
+            decide(services.orphan_registry.cluster_identity(), Some(affinity))
+    {
+        let advert = EdgeResumeAdvert {
+            session_id: affinity,
+            resume_capable,
+            ack_prefix: false,
+            symmetric_replay: false,
+            down_acked: 0,
+            home_affinity: true,
+        };
+        if let Some((pooled, _)) = open_edge_relay(
+            &cluster,
+            shard,
+            &advert,
+            MeshFraming::Tcp,
+            MeshProtocol::Owf,
+            peer_addr,
+        )
+        .await
+        {
+            let issued_session = if resume_capable {
+                services.orphan_registry.mint_session_id_for_shard(shard)
+            } else {
+                None
+            };
+            relay_owf_tcp_fresh_via_mesh(
+                pooled,
+                &cluster,
+                OwfTcpEdgeFreshArgs {
+                    uplink,
+                    sink,
+                    services,
+                    user,
+                    protocol,
+                    target,
+                    issued_session,
+                    decoder,
+                    uplink_buf,
+                    initial_data,
+                    client_fin,
+                },
+            )
+            .await;
+            return;
+        }
+        debug!(
+            shard = shard.get(),
+            "home_affinity OWF TCP relay unavailable; falling back locally"
+        );
+    }
+
+    let (mut uplink, mut sink, mut decoder, mut uplink_buf, mut client_fin) =
+        (uplink, sink, decoder, uplink_buf, client_fin);
     let tcp_ctx = &services.tcp_server;
     let target_host: Arc<str> = Arc::from(target.to_string());
     let connect_started = Instant::now();
@@ -736,6 +822,7 @@ async fn run_owf_tcp_resume(
     mut sink: OwfDownlinkSink,
     services: Arc<Services>,
     user: OwfUser,
+    peer_addr: SocketAddr,
     protocol: Protocol,
     session_id: SessionId,
     down_acked: u64,
@@ -746,6 +833,51 @@ async fn run_owf_tcp_resume(
 ) {
     if !initial_data.is_empty() {
         send_reset_and_finish(sink, OwfResetCode::ProtocolError).await;
+        return;
+    }
+
+    if let Some(cluster) = services.cluster().cloned()
+        && let RouteDecision::Relay(shard) =
+            decide(services.orphan_registry.cluster_identity(), Some(session_id))
+    {
+        let advert = EdgeResumeAdvert {
+            session_id,
+            resume_capable: true,
+            ack_prefix: false,
+            symmetric_replay: false,
+            down_acked,
+            home_affinity: false,
+        };
+        if let Some((pooled, _)) = open_edge_relay(
+            &cluster,
+            shard,
+            &advert,
+            MeshFraming::Tcp,
+            MeshProtocol::Owf,
+            peer_addr,
+        )
+        .await
+        {
+            let next_session_id = services.orphan_registry.mint_session_id_for_shard(shard);
+            relay_owf_tcp_resume_via_mesh(
+                pooled,
+                &cluster,
+                OwfTcpEdgeResumeArgs {
+                    uplink,
+                    sink,
+                    services,
+                    user,
+                    protocol,
+                    next_session_id,
+                    decoder,
+                    uplink_buf,
+                    client_fin,
+                },
+            )
+            .await;
+        } else {
+            send_open_error_and_finish(sink, OwfOpenStatus::ResumeMiss).await;
+        }
         return;
     }
 

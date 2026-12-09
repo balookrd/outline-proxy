@@ -2,6 +2,10 @@
 //! the park it resumes.
 
 use super::CLOSE_NONE;
+use super::splice_owf_tcp::{
+    OwfTcpHomeArgs, read_resume_open_ok_ack, splice_owf_tcp_home, write_owf_mesh_frame,
+};
+use super::splice_owf_udp::{OwfUdpHomeArgs, splice_owf_udp_home};
 use super::splice_tcp::splice_plaintext_tcp;
 use super::splice_udp::splice_plaintext_udp;
 use super::splice_vless_mux::splice_plaintext_vless_mux;
@@ -9,6 +13,7 @@ use super::splice_vless_udp::splice_plaintext_vless_udp;
 use crate::server::cluster::ClusterCtx;
 use crate::server::cluster::mesh::AcceptRelayError;
 use crate::server::cluster::mesh::CloseReason;
+use crate::server::cluster::mesh::FreshSessionKind;
 use crate::server::cluster::mesh::MAX_USER_LEN;
 use crate::server::cluster::mesh::MESH_HANDSHAKE_TIMEOUT;
 use crate::server::cluster::mesh::MeshFraming;
@@ -16,9 +21,13 @@ use crate::server::cluster::mesh::MeshProtocol;
 use crate::server::cluster::mesh::MeshShape;
 use crate::server::cluster::mesh::MeshStream;
 use crate::server::cluster::mesh::OpenHeader;
+use crate::server::cluster::mesh::OwfMeshReply;
 use crate::server::cluster::mesh::UserFrame;
 use crate::server::cluster::mesh::accept_relay;
+use crate::server::cluster::mesh::read_optional_session_id;
 use crate::server::cluster::mesh::write_open_ack;
+use crate::server::cluster::mesh::write_owf_mesh_reply;
+use crate::server::resumption::ActiveOwfUdpState;
 use crate::server::resumption::ParkProbe;
 use crate::server::resumption::ParkQuery;
 use crate::server::resumption::ParkShape;
@@ -30,8 +39,12 @@ use crate::server::resumption::ParkedVlessUdpSingle;
 use crate::server::resumption::ResumeMiss;
 use crate::server::resumption::ResumeOutcome;
 use crate::server::resumption::SessionId;
+use crate::server::resumption::downlink_ring::{DownlinkRing, ReplayOutcome};
 use crate::server::shutdown::ShutdownSignal;
 use crate::server::state::Services;
+use crate::server::transport::owf::OWF_CONNECT_BUDGET;
+use crate::server::transport::owf::relay_tcp::map_connect_error;
+use crate::server::transport::owf::relay_udp::UdpSocketPair;
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::bail;
@@ -186,9 +199,8 @@ pub(super) fn mesh_shape(shape: ParkShape) -> MeshShape {
         ParkShape::Datagram => MeshShape::Datagram,
         ParkShape::VlessUdpSingle => MeshShape::VlessUdpSingle,
         ParkShape::VlessMux => MeshShape::VlessMux,
-        ParkShape::OwfTcp | ParkShape::OwfUdp => {
-            unreachable!("mesh park_query does not admit OWF shapes")
-        },
+        ParkShape::OwfTcp => MeshShape::OwfTcp,
+        ParkShape::OwfUdp => MeshShape::OwfUdp,
     }
 }
 
@@ -208,6 +220,8 @@ pub(super) fn park_query(header: &OpenHeader) -> Option<ParkQuery> {
         (MeshFraming::Udp, MeshProtocol::Ss) => Some(ParkQuery::Exact(ParkShape::Datagram)),
         (MeshFraming::Tcp, MeshProtocol::Vless) => Some(ParkQuery::AnyVless),
         (MeshFraming::Udp, MeshProtocol::Vless) => None,
+        (MeshFraming::Tcp, MeshProtocol::Owf) => Some(ParkQuery::Exact(ParkShape::OwfTcp)),
+        (MeshFraming::Udp, MeshProtocol::Owf) => Some(ParkQuery::Exact(ParkShape::OwfUdp)),
     }
 }
 
@@ -236,6 +250,9 @@ pub(super) async fn serve_relayed(
     let session_id = SessionId::from_bytes(header.session_id);
     if header.home_affinity {
         return serve_home_affinity_fresh(header, stream, session_id, cluster, services).await;
+    }
+    if header.protocol == MeshProtocol::Owf {
+        return serve_owf_resume(header, stream, session_id, cluster, services).await;
     }
     let registry = &services.orphan_registry;
     let Some(query) = park_query(&header) else {
@@ -590,6 +607,291 @@ fn find_vless_user(services: &Services, user: &str) -> Option<crate::protocol::v
     alias_match
 }
 
+fn find_owf_user_fwmark(services: &Services, user: &str) -> Option<u32> {
+    let routes = services.routes.get()?.load_full();
+    for route in routes.owf.values() {
+        if let Some(u) = route.users.iter().find(|u| u.id.as_ref() == user) {
+            return u.fwmark;
+        }
+    }
+    None
+}
+
+async fn serve_owf_resume(
+    header: OpenHeader,
+    mut stream: MeshStream,
+    session_id: SessionId,
+    cluster: &ClusterCtx,
+    services: &Services,
+) -> Result<()> {
+    const OWF_HOME_DRAIN_BUF_SIZE: usize = 16_384;
+    const OWF_HOME_MAX_PARK_DRAIN_BYTES: usize = 1024 * 1024;
+
+    let registry = &services.orphan_registry;
+    let want_shape = match header.framing {
+        MeshFraming::Tcp => ParkShape::OwfTcp,
+        MeshFraming::Udp => ParkShape::OwfUdp,
+    };
+    let query = ParkQuery::Exact(want_shape);
+    match registry.probe_park(session_id, query) {
+        ParkProbe::Splicable(_) => {},
+        ParkProbe::Missing => {
+            cluster.metrics.record_mesh_relay_rejected("no_session");
+            cluster.metrics.record_mesh_relay_outcome("miss", CLOSE_NONE);
+            debug!("no parked OWF session for relayed resume id; refusing relay");
+            refuse_relay(stream, CloseReason::NoSession);
+            return Ok(());
+        },
+        ParkProbe::OtherShape => {
+            cluster.metrics.record_mesh_relay_rejected("park_shape");
+            cluster.metrics.record_mesh_relay_outcome("miss", CLOSE_NONE);
+            debug!("parked session under relayed OWF resume id has another shape; refusing relay");
+            refuse_relay(stream, CloseReason::NoSession);
+            return Ok(());
+        },
+    }
+
+    if let Err(error) =
+        write_open_ack(&mut stream.send, header.committed_shape(), mesh_shape(want_shape)).await
+    {
+        cluster.metrics.record_mesh_relay_outcome("error", CLOSE_NONE);
+        return Err(error);
+    }
+
+    let user = match tokio::time::timeout(USER_FRAME_WAIT, read_user_frame(&mut stream.recv)).await
+    {
+        Ok(Ok(user)) => user,
+        Ok(Err(_)) | Err(_) => {
+            cluster.metrics.record_mesh_relay_rejected("bad_setup");
+            cluster.metrics.record_mesh_relay_outcome("error", CLOSE_NONE);
+            refuse_relay(stream, CloseReason::Abort);
+            return Ok(());
+        },
+    };
+    let next_session_id =
+        match tokio::time::timeout(USER_FRAME_WAIT, read_optional_session_id(&mut stream.recv))
+            .await
+        {
+            Ok(Ok(opt)) => opt.map(SessionId::from_bytes),
+            Ok(Err(_)) | Err(_) => {
+                cluster.metrics.record_mesh_relay_rejected("bad_setup");
+                cluster.metrics.record_mesh_relay_outcome("error", CLOSE_NONE);
+                refuse_relay(stream, CloseReason::Abort);
+                return Ok(());
+            },
+        };
+
+    match registry.probe_park(session_id, query) {
+        ParkProbe::Splicable(_) => {},
+        ParkProbe::Missing | ParkProbe::OtherShape => {
+            cluster.metrics.record_mesh_relay_rejected("no_session");
+            cluster.metrics.record_mesh_relay_outcome("miss", CLOSE_NONE);
+            let _ = write_owf_mesh_reply(
+                &mut stream.send,
+                &OwfMeshReply::OpenStatus(outline_wire::owf::OwfOpenStatus::ResumeMiss),
+            )
+            .await;
+            let _ = stream.send.finish();
+            return Ok(());
+        },
+    }
+
+    let parked = match registry.take_for_resume_matching(session_id, &user.user, query).await {
+        ResumeOutcome::Hit(parked) => parked,
+        ResumeOutcome::Miss(miss) => {
+            let reason = match miss {
+                ResumeMiss::OwnerMismatch => "unknown_user",
+                _ => "no_session",
+            };
+            cluster.metrics.record_mesh_relay_rejected(reason);
+            cluster.metrics.record_mesh_relay_outcome("miss", CLOSE_NONE);
+            let _ = write_owf_mesh_reply(
+                &mut stream.send,
+                &OwfMeshReply::OpenStatus(outline_wire::owf::OwfOpenStatus::ResumeMiss),
+            )
+            .await;
+            let _ = stream.send.finish();
+            return Ok(());
+        },
+    };
+
+    match (want_shape, parked) {
+        (ParkShape::OwfTcp, Parked::OwfTcp(mut parked)) => {
+            let mut read_buf = vec![0u8; OWF_HOME_DRAIN_BUF_SIZE];
+            let mut tcp_eof = false;
+            let mut upstream_read_err = false;
+            let mut drained = 0usize;
+            while drained < OWF_HOME_MAX_PARK_DRAIN_BYTES {
+                match parked.read_half.try_read(&mut read_buf) {
+                    Ok(0) => {
+                        tcp_eof = true;
+                        break;
+                    },
+                    Ok(n) => {
+                        drained += n;
+                        parked.downlink_ring.push(&read_buf[..n]);
+                    },
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                    Err(_) => {
+                        upstream_read_err = true;
+                        break;
+                    },
+                }
+            }
+
+            let replay_bytes = match parked.downlink_ring.replay_from(header.client_down_acked) {
+                ReplayOutcome::Available(bytes) => bytes,
+                outcome @ (ReplayOutcome::Truncated | ReplayOutcome::OffsetAhead) => {
+                    let reason = match outcome {
+                        ReplayOutcome::Truncated => "evicted",
+                        ReplayOutcome::OffsetAhead => "offset_ahead",
+                        ReplayOutcome::Available(_) => unreachable!(),
+                    };
+                    cluster
+                        .metrics
+                        .record_orphan_downlink_replay_truncated("owf", reason, "mesh");
+                    cluster.metrics.record_mesh_relay_outcome("miss", CLOSE_NONE);
+                    drop(parked);
+                    let _ = write_owf_mesh_reply(
+                        &mut stream.send,
+                        &OwfMeshReply::OpenStatus(
+                            outline_wire::owf::OwfOpenStatus::ResumeTruncated,
+                        ),
+                    )
+                    .await;
+                    let _ = stream.send.finish();
+                    return Ok(());
+                },
+            };
+            cluster
+                .metrics
+                .record_orphan_downlink_replay_bytes("owf", replay_bytes.len() as u64);
+
+            let reply = OwfMeshReply::ResumeTcpHit {
+                up_acked: parked.up_acked,
+                replay_len: replay_bytes.len() as u64,
+            };
+            if write_owf_mesh_reply(&mut stream.send, &reply).await.is_err()
+                || (!replay_bytes.is_empty() && stream.send.write_all(&replay_bytes).await.is_err())
+            {
+                cluster.metrics.record_mesh_relay_outcome("hit", CLOSE_NONE);
+                if !upstream_read_err && registry.enabled() {
+                    registry.park(session_id, Parked::OwfTcp(parked));
+                }
+                let _ = stream.send.finish();
+                return Ok(());
+            }
+
+            if !read_resume_open_ok_ack(&mut stream.recv).await {
+                cluster.metrics.record_mesh_relay_outcome("hit", CLOSE_NONE);
+                if !upstream_read_err && registry.enabled() {
+                    registry.park(session_id, Parked::OwfTcp(parked));
+                }
+                let _ = stream.send.finish();
+                return Ok(());
+            }
+
+            if upstream_read_err {
+                cluster.metrics.record_mesh_relay_outcome("hit", CLOSE_NONE);
+                let _ = write_owf_mesh_frame(
+                    &mut stream.send,
+                    &outline_wire::owf::OwfFrame::Reset(
+                        outline_wire::owf::OwfResetCode::UpstreamReset,
+                    ),
+                    cluster.relay_budget,
+                )
+                .await;
+                let _ = stream.send.finish();
+                return Ok(());
+            }
+
+            let _relay_active = cluster.metrics.open_mesh_relay();
+            splice_owf_tcp_home(
+                OwfTcpHomeArgs {
+                    send: stream.send,
+                    recv: stream.recv,
+                    park_id: next_session_id,
+                    read_half: parked.read_half,
+                    write_half: parked.write_half,
+                    up_acked: parked.up_acked,
+                    downlink_ring: parked.downlink_ring,
+                    client_fin_received: parked.client_fin_received,
+                    tcp_eof,
+                    target_host: parked.target_host,
+                    owner: parked.owner,
+                    user_counters: parked.user_counters,
+                    upstream_guard: parked.upstream_guard,
+                },
+                cluster,
+                services,
+            )
+            .await
+        },
+        (ParkShape::OwfUdp, Parked::OwfUdp(parked)) => {
+            let ActiveOwfUdpState {
+                queued_packets,
+                rx_upstream,
+                sockets,
+                nat_slot_guard,
+                default_resolved,
+            } = parked.into_active().await;
+            if write_owf_mesh_reply(&mut stream.send, &OwfMeshReply::ResumeUdpHit)
+                .await
+                .is_err()
+            {
+                cluster.metrics.record_mesh_relay_outcome("hit", CLOSE_NONE);
+                if registry.enabled() {
+                    let reparked =
+                        crate::server::resumption::ParkedOwfUdp::spawn_parked_with_initial(
+                            sockets,
+                            rx_upstream,
+                            nat_slot_guard,
+                            default_resolved,
+                            Arc::clone(&services.udp_server.metrics),
+                            queued_packets,
+                        );
+                    registry.park(session_id, Parked::OwfUdp(reparked));
+                }
+                let _ = stream.send.finish();
+                return Ok(());
+            }
+            let _relay_active = cluster.metrics.open_mesh_relay();
+            splice_owf_udp_home(
+                OwfUdpHomeArgs {
+                    send: stream.send,
+                    recv: stream.recv,
+                    park_id: next_session_id,
+                    original_id: Some(session_id),
+                    owner: Arc::from(user.user.as_str()),
+                    sockets,
+                    rx_upstream,
+                    nat_slot_guard,
+                    default_resolved,
+                    queued_packets,
+                    is_resume: true,
+                },
+                cluster,
+                services,
+            )
+            .await
+        },
+        (_, other) => {
+            cluster.metrics.record_mesh_relay_rejected("framing_mismatch");
+            cluster.metrics.record_mesh_relay_outcome("miss", CLOSE_NONE);
+            if registry.enabled() {
+                registry.park(session_id, other);
+            }
+            let _ = write_owf_mesh_reply(
+                &mut stream.send,
+                &OwfMeshReply::OpenStatus(outline_wire::owf::OwfOpenStatus::ResumeMiss),
+            )
+            .await;
+            let _ = stream.send.finish();
+            Ok(())
+        },
+    }
+}
+
 async fn serve_home_affinity_fresh(
     header: OpenHeader,
     mut stream: MeshStream,
@@ -653,13 +955,204 @@ async fn serve_home_affinity_fresh(
 
     let owner: Arc<str> = Arc::from(user.user.as_str());
     let user_counters = services.tcp_server.metrics.user_counters(&owner);
+    if header.protocol == MeshProtocol::Owf {
+        let issued_session_id =
+            match tokio::time::timeout(USER_FRAME_WAIT, read_optional_session_id(&mut stream.recv))
+                .await
+            {
+                Ok(Ok(opt)) => opt.map(SessionId::from_bytes),
+                Ok(Err(_)) | Err(_) => {
+                    cluster.metrics.record_mesh_relay_rejected("bad_setup");
+                    cluster.metrics.record_mesh_relay_outcome("error", CLOSE_NONE);
+                    refuse_relay(stream, CloseReason::Abort);
+                    return Ok(());
+                },
+            };
+        let fwmark = find_owf_user_fwmark(services, &user.user);
+        match fresh_kind {
+            FreshSessionKind::OwfTcp(target) => {
+                let tcp_res = tokio::time::timeout(
+                    OWF_CONNECT_BUDGET,
+                    crate::server::connect::connect_tcp_target(
+                        &services.tcp_server.dns_cache,
+                        &target,
+                        fwmark,
+                        services.tcp_server.prefer_ipv4_upstream,
+                        services.tcp_server.outbound_ipv6.as_deref(),
+                        &services.tcp_server.outbound_filter,
+                    ),
+                )
+                .await;
+                let tcp_stream = match tcp_res {
+                    Ok(Ok(s)) => s,
+                    Ok(Err(err)) => {
+                        let status = map_connect_error(&err);
+                        let _ = write_owf_mesh_reply(
+                            &mut stream.send,
+                            &OwfMeshReply::OpenStatus(status),
+                        )
+                        .await;
+                        let _ = stream.send.finish();
+                        return Ok(());
+                    },
+                    Err(_) => {
+                        let _ = write_owf_mesh_reply(
+                            &mut stream.send,
+                            &OwfMeshReply::OpenStatus(
+                                outline_wire::owf::OwfOpenStatus::ConnectTimeout,
+                            ),
+                        )
+                        .await;
+                        let _ = stream.send.finish();
+                        return Ok(());
+                    },
+                };
+                if write_owf_mesh_reply(&mut stream.send, &OwfMeshReply::FreshOk)
+                    .await
+                    .is_err()
+                {
+                    return Ok(());
+                }
+                let (read_half, write_half) = tcp_stream.into_split();
+                let downlink_ring = DownlinkRing::new(if issued_session_id.is_some() {
+                    registry.effective_owf_downlink_buffer_bytes()
+                } else {
+                    0
+                });
+                let upstream_guard = services.tcp_server.metrics.open_tcp_upstream_connection(
+                    Arc::clone(&owner),
+                    crate::metrics::Protocol::Http3,
+                    crate::metrics::AppProtocol::Owf,
+                );
+                let _relay_active = cluster.metrics.open_mesh_relay();
+                return splice_owf_tcp_home(
+                    OwfTcpHomeArgs {
+                        send: stream.send,
+                        recv: stream.recv,
+                        park_id: issued_session_id,
+                        read_half,
+                        write_half,
+                        up_acked: 0,
+                        downlink_ring,
+                        client_fin_received: false,
+                        tcp_eof: false,
+                        target_host: Arc::from(target.to_string()),
+                        owner,
+                        user_counters,
+                        upstream_guard,
+                    },
+                    cluster,
+                    services,
+                )
+                .await;
+            },
+            FreshSessionKind::OwfUdp(default_target) => {
+                let udp_ctx = &services.udp_server;
+                let Some(nat_slot_guard) =
+                    udp_ctx.nat_table.try_reserve_session_slot(&owner, &udp_ctx.metrics)
+                else {
+                    let _ = write_owf_mesh_reply(
+                        &mut stream.send,
+                        &OwfMeshReply::Reset(outline_wire::owf::OwfResetCode::ResourceLimit),
+                    )
+                    .await;
+                    let _ = stream.send.finish();
+                    return Ok(());
+                };
+                let resolve_res = tokio::time::timeout(
+                    OWF_CONNECT_BUDGET,
+                    crate::server::connect::resolve_udp_target(
+                        &udp_ctx.dns_cache,
+                        &default_target,
+                        udp_ctx.prefer_ipv4_upstream,
+                        &udp_ctx.outbound_filter,
+                    ),
+                )
+                .await;
+                let default_resolved = match resolve_res {
+                    Ok(Ok(addr)) => addr,
+                    Ok(Err(err)) => {
+                        let status = map_connect_error(&err);
+                        let _ = write_owf_mesh_reply(
+                            &mut stream.send,
+                            &OwfMeshReply::OpenStatus(status),
+                        )
+                        .await;
+                        let _ = stream.send.finish();
+                        return Ok(());
+                    },
+                    Err(_) => {
+                        let _ = write_owf_mesh_reply(
+                            &mut stream.send,
+                            &OwfMeshReply::OpenStatus(
+                                outline_wire::owf::OwfOpenStatus::ConnectTimeout,
+                            ),
+                        )
+                        .await;
+                        let _ = stream.send.finish();
+                        return Ok(());
+                    },
+                };
+                let (tx_upstream, rx_upstream) =
+                    tokio::sync::mpsc::channel(udp_ctx.ws_data_channel_capacity);
+                let mut sockets = UdpSocketPair::new_empty(
+                    tx_upstream,
+                    fwmark,
+                    services.tcp_server.outbound_ipv6.clone(),
+                );
+                if sockets.get_or_bind(default_resolved).is_err() {
+                    let _ = write_owf_mesh_reply(
+                        &mut stream.send,
+                        &OwfMeshReply::OpenStatus(
+                            outline_wire::owf::OwfOpenStatus::TargetDeniedOrUnreachable,
+                        ),
+                    )
+                    .await;
+                    let _ = stream.send.finish();
+                    return Ok(());
+                }
+                if write_owf_mesh_reply(&mut stream.send, &OwfMeshReply::FreshOk)
+                    .await
+                    .is_err()
+                {
+                    return Ok(());
+                }
+                let _relay_active = cluster.metrics.open_mesh_relay();
+                return splice_owf_udp_home(
+                    OwfUdpHomeArgs {
+                        send: stream.send,
+                        recv: stream.recv,
+                        park_id: issued_session_id,
+                        original_id: None,
+                        owner,
+                        sockets,
+                        rx_upstream,
+                        nat_slot_guard,
+                        default_resolved,
+                        queued_packets: std::collections::VecDeque::new(),
+                        is_resume: false,
+                    },
+                    cluster,
+                    services,
+                )
+                .await;
+            },
+            _ => {
+                cluster.metrics.record_mesh_relay_rejected("bad_setup");
+                cluster.metrics.record_mesh_relay_outcome("error", CLOSE_NONE);
+                refuse_relay(stream, CloseReason::Abort);
+                return Ok(());
+            },
+        }
+    }
     let vless_user = match header.protocol {
         MeshProtocol::Vless => find_vless_user(services, &user.user),
-        MeshProtocol::Ss => None,
+        MeshProtocol::Ss | MeshProtocol::Owf => None,
     };
     let fwmark = match header.protocol {
         MeshProtocol::Ss => find_ss_user_fwmark(services, &user.user),
         MeshProtocol::Vless => vless_user.as_ref().and_then(|u| u.fwmark()),
+        MeshProtocol::Owf => unreachable!("handled above"),
     };
 
     match fresh_kind {
@@ -685,7 +1178,7 @@ async fn serve_home_affinity_fresh(
             let (upstream_reader, upstream_writer) = tcp_stream.into_split();
             let app_proto = match header.protocol {
                 MeshProtocol::Ss => crate::metrics::AppProtocol::Shadowsocks,
-                MeshProtocol::Vless => crate::metrics::AppProtocol::Vless,
+                MeshProtocol::Vless | MeshProtocol::Owf => crate::metrics::AppProtocol::Vless,
             };
             let parked = ParkedTcp {
                 upstream_writer,
@@ -694,7 +1187,9 @@ async fn serve_home_affinity_fresh(
                 owner: Arc::clone(&owner),
                 protocol: match header.protocol {
                     MeshProtocol::Ss => crate::server::resumption::ParkedProtocol::Ss,
-                    MeshProtocol::Vless => crate::server::resumption::ParkedProtocol::Vless,
+                    MeshProtocol::Vless | MeshProtocol::Owf => {
+                        crate::server::resumption::ParkedProtocol::Vless
+                    },
                 },
                 user_counters,
                 upstream_guard: services.tcp_server.metrics.open_tcp_upstream_connection(
@@ -807,6 +1302,13 @@ async fn serve_home_affinity_fresh(
             };
             let _relay_active = cluster.metrics.open_mesh_relay();
             splice_plaintext_vless_mux(stream, parked, &header, session_id, cluster, services).await
+        },
+        crate::server::cluster::mesh::FreshSessionKind::OwfTcp(_)
+        | crate::server::cluster::mesh::FreshSessionKind::OwfUdp(_) => {
+            cluster.metrics.record_mesh_relay_rejected("bad_setup");
+            cluster.metrics.record_mesh_relay_outcome("error", CLOSE_NONE);
+            refuse_relay(stream, CloseReason::Abort);
+            Ok(())
         },
     }
 }

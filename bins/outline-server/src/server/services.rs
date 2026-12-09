@@ -262,6 +262,9 @@ pub(super) fn build(config: &Arc<Config>) -> Result<Built> {
         .as_ref()
         .map(|c| super::cluster::ClusterCtx::build(c, metrics.clone()))
         .transpose()?;
+    if let Some(ref c) = cluster {
+        services.set_cluster(Arc::clone(c));
+    }
     Ok(Built {
         users,
         tcp_routes,

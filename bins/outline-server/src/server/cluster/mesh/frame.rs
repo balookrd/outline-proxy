@@ -233,6 +233,10 @@ pub(in crate::server) enum MeshShape {
     /// A VLESS-mux bundle (`Parked::VlessMux`) — every TCP and UDP
     /// sub-connection multiplexed inside one mux session, spliced as one.
     VlessMux,
+    /// An OWF TCP stream (`Parked::OwfTcp`).
+    OwfTcp,
+    /// An OWF multi-target UDP session (`Parked::OwfUdp`).
+    OwfUdp,
 }
 
 impl MeshShape {
@@ -245,6 +249,8 @@ impl MeshShape {
             MeshShape::Datagram => 2,
             MeshShape::VlessUdpSingle => 3,
             MeshShape::VlessMux => 4,
+            MeshShape::OwfTcp => 5,
+            MeshShape::OwfUdp => 6,
         }
     }
 
@@ -254,6 +260,8 @@ impl MeshShape {
             2 => MeshShape::Datagram,
             3 => MeshShape::VlessUdpSingle,
             4 => MeshShape::VlessMux,
+            5 => MeshShape::OwfTcp,
+            6 => MeshShape::OwfUdp,
             other => bail!("unknown mesh park shape {other}"),
         })
     }
@@ -272,6 +280,8 @@ impl MeshShape {
             // and every mux frame is self-delimiting — including the datagram
             // ones. See the module doc's "How a mux body crosses".
             MeshShape::VlessMux => Some(MeshFraming::Tcp),
+            MeshShape::OwfTcp => Some(MeshFraming::Tcp),
+            MeshShape::OwfUdp => Some(MeshFraming::Udp),
         }
     }
 
@@ -283,6 +293,8 @@ impl MeshShape {
             MeshShape::Datagram => "datagram",
             MeshShape::VlessUdpSingle => "vless_udp",
             MeshShape::VlessMux => "vless_mux",
+            MeshShape::OwfTcp => "owf_tcp",
+            MeshShape::OwfUdp => "owf_udp",
         }
     }
 }
@@ -400,6 +412,8 @@ const FLAG_VLESS: u8 = 0x10;
 /// When set, this mesh stream opens a brand-new session on the home node
 /// (Exit Affinity) rather than claiming an existing parked session.
 const FLAG_HOME_AFFINITY: u8 = 0x20;
+/// The edge terminated OWF (`Outline Wire Format`) for this stream.
+const FLAG_OWF: u8 = 0x40;
 
 /// Second-phase frame: the user the edge authenticated, sent after the home's
 /// setup ack.
@@ -466,6 +480,7 @@ pub(in crate::server) enum MeshFraming {
 pub(in crate::server) enum MeshProtocol {
     Ss,
     Vless,
+    Owf,
 }
 
 impl MeshProtocol {
@@ -476,6 +491,7 @@ impl MeshProtocol {
         match self {
             MeshProtocol::Ss => "ss",
             MeshProtocol::Vless => "vless",
+            MeshProtocol::Owf => "owf",
         }
     }
 }
@@ -553,6 +569,10 @@ impl OpenHeader {
                 MeshFraming::Udp => MeshShape::Datagram,
             }),
             MeshProtocol::Vless => None,
+            MeshProtocol::Owf => Some(match self.framing {
+                MeshFraming::Tcp => MeshShape::OwfTcp,
+                MeshFraming::Udp => MeshShape::OwfUdp,
+            }),
         }
     }
 
@@ -560,7 +580,7 @@ impl OpenHeader {
     /// `version(1) | framing(1) | flags(1) | down_acked(8) | session_id(16) |
     ///  [peer_addr]`, where peer_addr (present iff the flag is set) is
     /// `family(1: 4|6) | addr(4|16) | port(2)`. The protocol rides
-    /// [`FLAG_VLESS`] in the flag byte rather than taking a field of its own.
+    /// [`FLAG_VLESS`] / [`FLAG_OWF`] in the flag byte rather than taking a field of its own.
     pub(in crate::server) fn encode(&self) -> Vec<u8> {
         let mut flags = 0u8;
         if self.resume_capable {
@@ -575,8 +595,10 @@ impl OpenHeader {
         if self.peer_addr.is_some() {
             flags |= FLAG_HAS_PEER_ADDR;
         }
-        if self.protocol == MeshProtocol::Vless {
-            flags |= FLAG_VLESS;
+        match self.protocol {
+            MeshProtocol::Ss => {},
+            MeshProtocol::Vless => flags |= FLAG_VLESS,
+            MeshProtocol::Owf => flags |= FLAG_OWF,
         }
         if self.home_affinity {
             flags |= FLAG_HOME_AFFINITY;
@@ -616,6 +638,11 @@ impl OpenHeader {
         }
         let framing = MeshFraming::from_u8(r.u8()?)?;
         let flags = r.u8()?;
+        let is_vless = flags & FLAG_VLESS != 0;
+        let is_owf = flags & FLAG_OWF != 0;
+        if is_vless && is_owf {
+            bail!("mesh OPEN header sets both FLAG_VLESS and FLAG_OWF");
+        }
         let client_down_acked = r.u64()?;
         let session_id = r.array16()?;
         let peer_addr = if flags & FLAG_HAS_PEER_ADDR != 0 {
@@ -632,7 +659,9 @@ impl OpenHeader {
             framing,
             // A cleared bit is Shadowsocks, which is also what a peer built
             // before the flag existed can only have been relaying.
-            protocol: if flags & FLAG_VLESS != 0 {
+            protocol: if is_owf {
+                MeshProtocol::Owf
+            } else if is_vless {
                 MeshProtocol::Vless
             } else {
                 MeshProtocol::Ss
@@ -660,39 +689,40 @@ pub(in crate::server) enum FreshSessionKind {
     VlessUdp(outline_wire::TargetAddr),
     /// Multiplexed VLESS-Mux (XUDP) session.
     VlessMux,
+    /// OWF TCP session to `target`.
+    OwfTcp(outline_wire::TargetAddr),
+    /// OWF multi-target UDP session with default `target`.
+    OwfUdp(outline_wire::TargetAddr),
 }
 
 const FRESH_KIND_TCP: u8 = 1;
 const FRESH_KIND_SS_UDP: u8 = 2;
 const FRESH_KIND_VLESS_UDP: u8 = 3;
 const FRESH_KIND_VLESS_MUX: u8 = 4;
+const FRESH_KIND_OWF_TCP: u8 = 5;
+const FRESH_KIND_OWF_UDP: u8 = 6;
 const MAX_FRESH_TARGET_BYTES: usize = 512;
+
+fn encode_fresh_target(tag: u8, target: &outline_wire::TargetAddr) -> Result<Vec<u8>> {
+    let wire = target.to_wire_bytes()?;
+    let len = u16::try_from(wire.len())
+        .map_err(|_| anyhow::anyhow!("fresh target wire bytes too large"))?;
+    let mut out = Vec::with_capacity(3 + wire.len());
+    out.push(tag);
+    out.extend_from_slice(&len.to_be_bytes());
+    out.extend_from_slice(&wire);
+    Ok(out)
+}
 
 impl FreshSessionKind {
     pub(in crate::server) fn encode(&self) -> Result<Vec<u8>> {
         match self {
-            FreshSessionKind::Tcp(target) => {
-                let wire = target.to_wire_bytes()?;
-                let len = u16::try_from(wire.len())
-                    .map_err(|_| anyhow::anyhow!("fresh target wire bytes too large"))?;
-                let mut out = Vec::with_capacity(3 + wire.len());
-                out.push(FRESH_KIND_TCP);
-                out.extend_from_slice(&len.to_be_bytes());
-                out.extend_from_slice(&wire);
-                Ok(out)
-            },
+            FreshSessionKind::Tcp(target) => encode_fresh_target(FRESH_KIND_TCP, target),
             FreshSessionKind::SsUdp => Ok(vec![FRESH_KIND_SS_UDP]),
-            FreshSessionKind::VlessUdp(target) => {
-                let wire = target.to_wire_bytes()?;
-                let len = u16::try_from(wire.len())
-                    .map_err(|_| anyhow::anyhow!("fresh target wire bytes too large"))?;
-                let mut out = Vec::with_capacity(3 + wire.len());
-                out.push(FRESH_KIND_VLESS_UDP);
-                out.extend_from_slice(&len.to_be_bytes());
-                out.extend_from_slice(&wire);
-                Ok(out)
-            },
+            FreshSessionKind::VlessUdp(target) => encode_fresh_target(FRESH_KIND_VLESS_UDP, target),
             FreshSessionKind::VlessMux => Ok(vec![FRESH_KIND_VLESS_MUX]),
+            FreshSessionKind::OwfTcp(target) => encode_fresh_target(FRESH_KIND_OWF_TCP, target),
+            FreshSessionKind::OwfUdp(target) => encode_fresh_target(FRESH_KIND_OWF_UDP, target),
         }
     }
 }
@@ -719,7 +749,7 @@ where
     let mut tag = [0u8; 1];
     reader.read_exact(&mut tag).await?;
     match tag[0] {
-        FRESH_KIND_TCP | FRESH_KIND_VLESS_UDP => {
+        FRESH_KIND_TCP | FRESH_KIND_VLESS_UDP | FRESH_KIND_OWF_TCP | FRESH_KIND_OWF_UDP => {
             let mut len_buf = [0u8; 2];
             reader.read_exact(&mut len_buf).await?;
             let len = u16::from_be_bytes(len_buf) as usize;
@@ -732,15 +762,136 @@ where
             if consumed != len {
                 bail!("trailing bytes in fresh target frame: consumed {consumed} of {len}");
             }
-            if tag[0] == FRESH_KIND_TCP {
-                Ok(FreshSessionKind::Tcp(target))
-            } else {
-                Ok(FreshSessionKind::VlessUdp(target))
+            match tag[0] {
+                FRESH_KIND_TCP => Ok(FreshSessionKind::Tcp(target)),
+                FRESH_KIND_VLESS_UDP => Ok(FreshSessionKind::VlessUdp(target)),
+                FRESH_KIND_OWF_TCP => Ok(FreshSessionKind::OwfTcp(target)),
+                FRESH_KIND_OWF_UDP => Ok(FreshSessionKind::OwfUdp(target)),
+                _ => unreachable!(),
             }
         },
         FRESH_KIND_SS_UDP => Ok(FreshSessionKind::SsUdp),
         FRESH_KIND_VLESS_MUX => Ok(FreshSessionKind::VlessMux),
         other => bail!("unknown fresh session kind tag {other}"),
+    }
+}
+
+/// Phase-2 home→edge reply for [`MeshProtocol::Owf`] sessions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::server) enum OwfMeshReply {
+    FreshOk,
+    ResumeTcpHit { up_acked: u64, replay_len: u64 },
+    ResumeUdpHit,
+    OpenStatus(outline_wire::owf::OwfOpenStatus),
+    Reset(outline_wire::owf::OwfResetCode),
+}
+
+const OWF_REPLY_FRESH_OK: u8 = 0x00;
+const OWF_REPLY_RESUME_TCP_HIT: u8 = 0x01;
+const OWF_REPLY_RESUME_UDP_HIT: u8 = 0x02;
+const OWF_REPLY_OPEN_STATUS: u8 = 0x03;
+const OWF_REPLY_RESET: u8 = 0x04;
+
+pub(in crate::server) async fn write_owf_mesh_reply<W>(
+    writer: &mut W,
+    reply: &OwfMeshReply,
+) -> Result<()>
+where
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    use tokio::io::AsyncWriteExt;
+    match reply {
+        OwfMeshReply::FreshOk => writer.write_all(&[OWF_REPLY_FRESH_OK]).await?,
+        OwfMeshReply::ResumeTcpHit { up_acked, replay_len } => {
+            let mut buf = [0u8; 17];
+            buf[0] = OWF_REPLY_RESUME_TCP_HIT;
+            buf[1..9].copy_from_slice(&up_acked.to_be_bytes());
+            buf[9..17].copy_from_slice(&replay_len.to_be_bytes());
+            writer.write_all(&buf).await?;
+        },
+        OwfMeshReply::ResumeUdpHit => writer.write_all(&[OWF_REPLY_RESUME_UDP_HIT]).await?,
+        OwfMeshReply::OpenStatus(status) => {
+            writer.write_all(&[OWF_REPLY_OPEN_STATUS, *status as u8]).await?;
+        },
+        OwfMeshReply::Reset(code) => {
+            writer.write_all(&[OWF_REPLY_RESET, *code as u8]).await?;
+        },
+    }
+    Ok(())
+}
+
+pub(in crate::server) async fn read_owf_mesh_reply<R>(reader: &mut R) -> Result<OwfMeshReply>
+where
+    R: tokio::io::AsyncRead + Unpin,
+{
+    use tokio::io::AsyncReadExt;
+    let mut tag = [0u8; 1];
+    reader.read_exact(&mut tag).await?;
+    match tag[0] {
+        OWF_REPLY_FRESH_OK => Ok(OwfMeshReply::FreshOk),
+        OWF_REPLY_RESUME_TCP_HIT => {
+            let mut body = [0u8; 16];
+            reader.read_exact(&mut body).await?;
+            let up_acked = u64::from_be_bytes(body[0..8].try_into().expect("8 bytes"));
+            let replay_len = u64::from_be_bytes(body[8..16].try_into().expect("8 bytes"));
+            Ok(OwfMeshReply::ResumeTcpHit { up_acked, replay_len })
+        },
+        OWF_REPLY_RESUME_UDP_HIT => Ok(OwfMeshReply::ResumeUdpHit),
+        OWF_REPLY_OPEN_STATUS => {
+            let mut code = [0u8; 1];
+            reader.read_exact(&mut code).await?;
+            let status = outline_wire::owf::OwfOpenStatus::from_byte(code[0])
+                .ok_or_else(|| anyhow::anyhow!("unknown OWF open status byte {:#x}", code[0]))?;
+            Ok(OwfMeshReply::OpenStatus(status))
+        },
+        OWF_REPLY_RESET => {
+            let mut code = [0u8; 1];
+            reader.read_exact(&mut code).await?;
+            let reset = outline_wire::owf::OwfResetCode::from_byte(code[0])
+                .ok_or_else(|| anyhow::anyhow!("unknown OWF reset code byte {:#x}", code[0]))?;
+            Ok(OwfMeshReply::Reset(reset))
+        },
+        other => bail!("unknown OWF mesh reply tag {other:#x}"),
+    }
+}
+
+pub(in crate::server) async fn write_optional_session_id<W>(
+    writer: &mut W,
+    session_id: Option<&[u8; 16]>,
+) -> Result<()>
+where
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    use tokio::io::AsyncWriteExt;
+    match session_id {
+        None => writer.write_all(&[0u8]).await?,
+        Some(bytes) => {
+            let mut buf = [0u8; 17];
+            buf[0] = 1;
+            buf[1..17].copy_from_slice(bytes);
+            writer.write_all(&buf).await?;
+        },
+    }
+    Ok(())
+}
+
+pub(in crate::server) async fn read_optional_session_id<R>(
+    reader: &mut R,
+) -> Result<Option<[u8; 16]>>
+where
+    R: tokio::io::AsyncRead + Unpin,
+{
+    use tokio::io::AsyncReadExt;
+    let mut flag = [0u8; 1];
+    reader.read_exact(&mut flag).await?;
+    match flag[0] {
+        0 => Ok(None),
+        1 => {
+            let mut bytes = [0u8; 16];
+            reader.read_exact(&mut bytes).await?;
+            Ok(Some(bytes))
+        },
+        other => bail!("invalid optional session id flag {other:#x}"),
     }
 }
 
