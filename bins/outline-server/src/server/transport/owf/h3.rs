@@ -12,6 +12,7 @@ use super::auth::{
     verify_request_cookie,
 };
 use super::relay_tcp::{OwfDownlinkSink, OwfUplinkSource, run_owf_session};
+use crate::metrics::Protocol;
 use crate::server::h3::{H3ConnectionCtx, http::h3_http_response, vendored::H3RequestStream};
 
 async fn reject_to_h3_fallback(
@@ -87,7 +88,7 @@ pub(in crate::server) async fn owf_h3_handle(
     let sink = OwfDownlinkSink::h3(send_half);
     let services = Arc::clone(&ctx.services);
     tokio::spawn(async move {
-        run_owf_session(uplink, sink, services, user, peer_addr, false).await;
+        run_owf_session(uplink, sink, services, user, peer_addr, Protocol::XhttpH3).await;
     });
 
     Ok(())

@@ -1458,7 +1458,7 @@ async fn owf_bidirectional_idle_session_survives_past_half_close_idle_window() -
         services,
         user,
         "127.0.0.1:40000".parse().unwrap(),
-        true,
+        crate::metrics::Protocol::XhttpH2,
     ));
 
     let mut initial = BytesMut::new();
@@ -1569,5 +1569,386 @@ async fn owf_bidirectional_idle_session_survives_past_half_close_idle_window() -
 
     drop(uplink_tx);
     let _ = tokio::time::timeout(Duration::from_secs(2), session_task).await;
+    Ok(())
+}
+
+#[test]
+fn owf_config_rejects_root_or_trailing_slash_path() {
+    let addr: SocketAddr = "127.0.0.1:8080".parse().unwrap();
+    let secret = test_owf_secret();
+
+    for bad_path in ["/", "/api/", "/api/v1/sync/"] {
+        let mut cfg = sample_config(addr);
+        cfg.users = vec![owf_user("alice", &secret)];
+        cfg.endpoints.push(owf_endpoint(bad_path));
+        assert!(
+            cfg.validate().is_err(),
+            "OWF endpoint path {bad_path:?} must be rejected by config validation"
+        );
+    }
+
+    let mut ok_cfg = sample_config(addr);
+    ok_cfg.users = vec![owf_user("alice", &secret)];
+    ok_cfg.endpoints.push(owf_endpoint("/api/v1/sync"));
+    assert!(ok_cfg.validate().is_ok());
+}
+
+#[tokio::test]
+async fn owf_h1_packet_up_roundtrip_and_half_close() -> Result<()> {
+    let echo_addr = spawn_echo_target(true).await?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let addr = listener.local_addr()?;
+    let secret = test_owf_secret();
+    let auth_key = OwfAuthKey::derive(&secret);
+
+    let mut config = sample_config(addr);
+    config.endpoints.push(owf_endpoint(OWF_PATH));
+    config.users = vec![owf_user("alice", &secret)];
+    let (routes, services, auth) = build_test_state(
+        &config,
+        Metrics::new(&config),
+        NatTable::new(Duration::from_secs(300)),
+        DnsCache::new(Duration::from_secs(30)),
+        false,
+        config.http_root_realm.clone(),
+    );
+    let app = build_app(routes, services, auth, None, None);
+    let server =
+        tokio::spawn(async move { serve_listener(listener, app, ShutdownSignal::never()).await });
+
+    let authority = format!("localhost:{}", addr.port());
+    let stream_id = "owfH1Stream0001";
+    let get_nonce = [0x61u8; 8];
+    let get_cookie = format!(
+        "sid={}",
+        encode_cookie_token(&auth_key, get_nonce, now_unix_sec() as u32, &authority, OWF_PATH)
+    );
+
+    let h1_stream = TcpStream::connect(addr).await?;
+    let (mut get_sender, get_conn) =
+        hyper::client::conn::http1::handshake(TokioIo::new(h1_stream)).await?;
+    let get_conn_task = tokio::spawn(async move {
+        let _ = get_conn.await;
+    });
+
+    let get_req = hyper::Request::builder()
+        .method(Method::GET)
+        .uri(format!("{OWF_PATH}/{stream_id}"))
+        .header(header::HOST, &authority)
+        .header(header::COOKIE, &get_cookie)
+        .body(Empty::<Bytes>::new())?;
+    let mut get_resp = get_sender.send_request(get_req).await?;
+    assert_eq!(get_resp.status(), StatusCode::OK);
+    assert_eq!(
+        get_resp.headers().get(header::SERVER).and_then(|v| v.to_str().ok()),
+        Some("Caddy")
+    );
+    assert_eq!(
+        get_resp
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("application/octet-stream")
+    );
+    assert!(!get_resp.headers().contains_key("x-padding"));
+
+    // Verify accept_tag on GET before sending POST /0.
+    let expected_tag = compute_accept_tag(&auth_key, &get_nonce);
+    let mut dec_buf = BytesMut::new();
+    let mut marker_verified = false;
+    while !marker_verified {
+        let frame = get_resp.frame().await.expect("GET accept marker chunk")?;
+        if let Ok(data) = frame.into_data() {
+            dec_buf.extend_from_slice(&data);
+            match verify_accept_marker_prefix(&dec_buf, &expected_tag) {
+                AcceptMarkerCheck::NeedMore => continue,
+                AcceptMarkerCheck::Verified { consumed } => {
+                    let _ = dec_buf.split_to(consumed);
+                    marker_verified = true;
+                },
+                AcceptMarkerCheck::Rejected => panic!("accept marker rejected on H1 GET"),
+            }
+        }
+    }
+
+    let post_client = Client::builder(TokioExecutor::new()).build_http::<Full<Bytes>>();
+    let post_cookie = format!(
+        "sid={}",
+        encode_cookie_token(&auth_key, [0x62u8; 8], now_unix_sec() as u32, &authority, OWF_PATH)
+    );
+
+    let mut post0_buf = BytesMut::new();
+    encode_frame_into(
+        &OwfFrame::Open(OwfOpenMode::Fresh {
+            is_udp: false,
+            resume_capable: false,
+            dgram_capable: false,
+            target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, echo_addr.port()),
+            home_affinity: None,
+        }),
+        &mut post0_buf,
+    );
+    encode_frame_into(&OwfFrame::Data(Bytes::from_static(b"hello-owf-h1")), &mut post0_buf);
+    encode_frame_into(&OwfFrame::Pad(12), &mut post0_buf);
+
+    let post0_req = hyper::Request::builder()
+        .method(Method::POST)
+        .uri(format!("http://{authority}{OWF_PATH}/{stream_id}/0"))
+        .header(header::HOST, &authority)
+        .header(header::COOKIE, &post_cookie)
+        .body(Full::new(post0_buf.freeze()))?;
+    let post0_resp = post_client.request(post0_req).await?;
+    assert_eq!(post0_resp.status(), StatusCode::OK);
+    assert_eq!(
+        post0_resp
+            .headers()
+            .get(header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok()),
+        Some("0")
+    );
+    assert!(!post0_resp.headers().contains_key("x-padding"));
+    let post0_body = post0_resp.into_body().collect().await?.to_bytes();
+    assert!(post0_body.is_empty());
+
+    let mut decoder = OwfStreamDecoder::new();
+    let mut got_open_ok = false;
+    let mut echo_payload = Vec::new();
+    let mut got_fin = false;
+    let mut fin_sent = false;
+
+    while !got_fin {
+        while let Some(frame) = decoder.decode(&mut dec_buf)? {
+            match frame {
+                OwfFrame::OpenOk(ok) => {
+                    assert_eq!(ok.status, OwfOpenStatus::Ok);
+                    got_open_ok = true;
+                },
+                OwfFrame::Data(d) => {
+                    echo_payload.extend_from_slice(&d);
+                    if !fin_sent && echo_payload == b"hello-owf-h1" {
+                        let mut fin_buf = BytesMut::new();
+                        encode_frame_into(&OwfFrame::Fin, &mut fin_buf);
+                        encode_frame_into(&OwfFrame::Pad(8), &mut fin_buf);
+                        let post1_req = hyper::Request::builder()
+                            .method(Method::POST)
+                            .uri(format!("http://{authority}{OWF_PATH}/{stream_id}/1"))
+                            .header(header::HOST, &authority)
+                            .header(header::COOKIE, &post_cookie)
+                            .body(Full::new(fin_buf.freeze()))?;
+                        let post1_resp = post_client.request(post1_req).await?;
+                        assert_eq!(post1_resp.status(), StatusCode::OK);
+                        assert_eq!(
+                            post1_resp
+                                .headers()
+                                .get(header::CONTENT_LENGTH)
+                                .and_then(|v| v.to_str().ok()),
+                            Some("0")
+                        );
+                        fin_sent = true;
+                    }
+                },
+                OwfFrame::Pad(_) => {},
+                OwfFrame::Fin => {
+                    got_fin = true;
+                    break;
+                },
+                other => panic!("unexpected frame on H1 GET: {other:?}"),
+            }
+        }
+        if got_fin {
+            break;
+        }
+        match get_resp.frame().await {
+            Some(Ok(frame)) => {
+                if let Ok(d) = frame.into_data() {
+                    dec_buf.extend_from_slice(&d);
+                }
+            },
+            Some(Err(e)) => return Err(e.into()),
+            None => break,
+        }
+    }
+
+    assert!(got_open_ok);
+    assert!(got_fin);
+    assert_eq!(echo_payload, b"hello-owf-h1::tail");
+
+    drop(get_resp);
+    drop(get_sender);
+    get_conn_task.abort();
+    server.abort();
+    let _ = server.await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn owf_h1_rejects_post_before_get_wrong_user_duplicate_get_and_bad_seq_via_fallback()
+-> Result<()> {
+    let cover_h1_addr = spawn_cover_site_h1().await?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let addr = listener.local_addr()?;
+
+    let alice_secret = OwfSecret::from_bytes([0x42; 32]);
+    let alice_key = OwfAuthKey::derive(&alice_secret);
+    let bob_secret = OwfSecret::from_bytes([0x99; 32]);
+    let bob_key = OwfAuthKey::derive(&bob_secret);
+
+    let mut config = sample_config(addr);
+    config.endpoints.push(owf_endpoint(OWF_PATH));
+    config.users = vec![owf_user("alice", &alice_secret), owf_user("bob", &bob_secret)];
+    let (routes, services, auth) = build_test_state(
+        &config,
+        Metrics::new(&config),
+        NatTable::new(Duration::from_secs(300)),
+        DnsCache::new(Duration::from_secs(30)),
+        false,
+        config.http_root_realm.clone(),
+    );
+    let fb_h1 = fallback_ctx(cover_h1_addr, addr, BackendProto::H1);
+    let app = build_app(routes, services, auth, Some(fb_h1), None);
+    let server =
+        tokio::spawn(async move { serve_listener(listener, app, ShutdownSignal::never()).await });
+
+    let authority = format!("localhost:{}", addr.port());
+    let now = now_unix_sec() as u32;
+    let alice_cookie =
+        format!("sid={}", encode_cookie_token(&alice_key, [0x71; 8], now, &authority, OWF_PATH));
+    let bob_cookie =
+        format!("sid={}", encode_cookie_token(&bob_key, [0x72; 8], now, &authority, OWF_PATH));
+
+    let baseline_h1 = h1_send_probe(addr, Method::GET, "/unknown-path", None).await?;
+    assert_eq!(baseline_h1.status, StatusCode::NOT_FOUND);
+    assert_eq!(baseline_h1.body.as_ref(), b"<html>404 cover</html>");
+    let baseline_h2 = h2_send_probe(addr, Method::GET, "/unknown-path", None).await?;
+
+    // 1. POST /0 before GET (even with valid alice cookie) -> cover fallback.
+    let stream_id = "owfH1Probe0001";
+    let pre_get_post = h1_send_probe(
+        addr,
+        Method::POST,
+        &format!("{OWF_PATH}/{stream_id}/0"),
+        Some(&alice_cookie),
+    )
+    .await?;
+    assert_eq!(pre_get_post, baseline_h1, "POST before GET must match cover site");
+
+    // 2. Open live GET as alice, then probe with wrong user, duplicate GET, bad seq, bad id, H2 GET.
+    let h1_stream = TcpStream::connect(addr).await?;
+    let (mut get_sender, get_conn) =
+        hyper::client::conn::http1::handshake(TokioIo::new(h1_stream)).await?;
+    let get_conn_task = tokio::spawn(async move {
+        let _ = get_conn.await;
+    });
+    let get_req = hyper::Request::builder()
+        .method(Method::GET)
+        .uri(format!("{OWF_PATH}/{stream_id}"))
+        .header(header::HOST, &authority)
+        .header(header::COOKIE, &alice_cookie)
+        .body(Empty::<Bytes>::new())?;
+    let mut get_resp = get_sender.send_request(get_req).await?;
+    assert_eq!(get_resp.status(), StatusCode::OK);
+    let _marker = get_resp.frame().await.expect("GET accept marker")?;
+
+    let wrong_user_post =
+        h1_send_probe(addr, Method::POST, &format!("{OWF_PATH}/{stream_id}/0"), Some(&bob_cookie))
+            .await?;
+    assert_eq!(wrong_user_post, baseline_h1, "POST from wrong user must match cover site");
+
+    let dup_get =
+        h1_send_probe(addr, Method::GET, &format!("{OWF_PATH}/{stream_id}"), Some(&alice_cookie))
+            .await?;
+    assert_eq!(dup_get, baseline_h1, "duplicate GET must match cover site");
+
+    let bad_seq_post = h1_send_probe(
+        addr,
+        Method::POST,
+        &format!("{OWF_PATH}/{stream_id}/abc"),
+        Some(&alice_cookie),
+    )
+    .await?;
+    assert_eq!(bad_seq_post, baseline_h1, "non-numeric seq POST must match cover site");
+
+    let bad_id_post =
+        h1_send_probe(addr, Method::POST, &format!("{OWF_PATH}/bad!id/0"), Some(&alice_cookie))
+            .await?;
+    assert_eq!(bad_id_post, baseline_h1, "invalid stream_id POST must match cover site");
+
+    let h2_get =
+        h2_send_probe(addr, Method::GET, &format!("{OWF_PATH}/{stream_id}"), Some(&alice_cookie))
+            .await?;
+    assert_eq!(h2_get, baseline_h2, "GET over HTTP/2 must match cover site");
+
+    drop(get_resp);
+    drop(get_sender);
+    get_conn_task.abort();
+    server.abort();
+    let _ = server.await;
+
+    // 3. GET <base>/<stream_id> over HTTP/3 -> cover fallback.
+    let cover_h2_addr = spawn_cover_site_h2c().await?;
+    let h3_bind = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+    let (tls_config, cert_der) = test_h3_server_tls()?;
+    let h3_server =
+        H3WebSocketServer::<H3Transport>::bind(h3_bind, tls_config, H3WsConfig::default()).await?;
+    let h3_addr = h3_server.local_addr()?;
+
+    let mut h3_cfg = sample_config(h3_addr);
+    h3_cfg.endpoints.push(owf_endpoint(OWF_PATH));
+    h3_cfg.users = vec![owf_user("alice", &alice_secret)];
+    let (h3_routes, h3_services, h3_auth) = build_test_state(
+        &h3_cfg,
+        Metrics::new(&h3_cfg),
+        NatTable::new(Duration::from_secs(300)),
+        DnsCache::new(Duration::from_secs(30)),
+        false,
+        h3_cfg.http_root_realm.clone(),
+    );
+    let fb_h3 = fallback_ctx(cover_h2_addr, h3_addr, BackendProto::H2);
+    let h3_task = tokio::spawn(async move {
+        serve_h3_server(
+            h3_server,
+            H3ServeCtx {
+                udp_datagrams: true,
+                routes: h3_routes,
+                services: h3_services,
+                auth: h3_auth,
+                alpn: Arc::from(vec![H3Alpn::H3].into_boxed_slice()),
+                http_fallback: Some(fb_h3),
+                cluster: None,
+                max_connections_per_ip: None,
+            },
+            ShutdownSignal::never(),
+        )
+        .await
+    });
+
+    let mut endpoint = quinn::Endpoint::client(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))?;
+    endpoint.set_default_client_config(test_h3_client_config(cert_der)?);
+    let conn = endpoint.connect(h3_addr, "localhost")?.await?;
+    let (mut driver, mut send_req) = h3::client::new(h3_quinn::Connection::new(conn)).await?;
+    let driver_task =
+        tokio::spawn(async move { std::future::poll_fn(|cx| driver.poll_close(cx)).await });
+
+    let base = format!("https://localhost:{}", h3_addr.port());
+    let h3_authority = format!("localhost:{}", h3_addr.port());
+    let h3_cookie = format!(
+        "sid={}",
+        encode_cookie_token(&alice_key, [0x73; 8], now, &h3_authority, OWF_PATH)
+    );
+    let baseline_h3 =
+        h3_send_probe(&mut send_req, Method::GET, &format!("{base}/unknown-path"), None).await?;
+    let h3_get = h3_send_probe(
+        &mut send_req,
+        Method::GET,
+        &format!("{base}{OWF_PATH}/{stream_id}"),
+        Some(&h3_cookie),
+    )
+    .await?;
+    assert_eq!(h3_get, baseline_h3, "GET <base>/<stream_id> over HTTP/3 must match cover site");
+
+    drop(send_req);
+    driver_task.abort();
+    h3_task.abort();
+    let _ = h3_task.await;
     Ok(())
 }

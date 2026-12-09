@@ -39,11 +39,11 @@ use super::super::{
     shutdown::ShutdownSignal,
     state::{AppState, AuthPolicy, RoutesSnapshot, Services},
     transport::{
-        HttpFallbackContext, XhttpAppProtocol, XhttpAxumState, combined_websocket_upgrade,
-        http_fallback_handler, metrics_handler, not_found_handler, owf_h2_handler,
-        root_http_auth_handler, sni_fallback, tcp_websocket_upgrade, udp_websocket_upgrade,
-        vless_websocket_upgrade, xhttp_handler, xhttp_handler_no_session,
-        xhttp_handler_with_path_seq,
+        HttpFallbackContext, OwfAxumState, XhttpAppProtocol, XhttpAxumState,
+        combined_websocket_upgrade, http_fallback_handler, metrics_handler, not_found_handler,
+        owf_h1_get_handler, owf_h1_post_handler, owf_h2_handler, root_http_auth_handler,
+        sni_fallback, tcp_websocket_upgrade, udp_websocket_upgrade, vless_websocket_upgrade,
+        xhttp_handler, xhttp_handler_no_session, xhttp_handler_with_path_seq,
     },
 };
 use super::cert_reload::{spawn_cert_reloader, tcp_cert_paths};
@@ -93,7 +93,8 @@ pub(in crate::server) fn build_app(
     for path in snap.vless.keys() {
         router = router.route(path, any(vless_websocket_upgrade));
     }
-    for path in snap.owf.keys() {
+    let owf_bases: Vec<String> = snap.owf.keys().cloned().collect();
+    for path in &owf_bases {
         router = router.route(path, any(owf_h2_handler));
     }
     // One base path serves exactly one protocol; tag each so the merged loop
@@ -188,6 +189,20 @@ pub(in crate::server) fn build_app(
             .route(&route_id_seq, any(xhttp_handler_with_path_seq))
             .with_state(xhttp_state);
         app = app.merge(xhttp_router);
+    }
+    for base in owf_bases {
+        let owf_state = OwfAxumState {
+            base_path: Arc::from(base.as_str()),
+            registry: Arc::clone(&services.owf_h1_registry),
+            parent: state.clone(),
+        };
+        let route_id = format!("{base}/{{stream_id}}");
+        let route_id_seq = format!("{base}/{{stream_id}}/{{seq}}");
+        let owf_h1_router = Router::new()
+            .route(&route_id, any(owf_h1_get_handler))
+            .route(&route_id_seq, any(owf_h1_post_handler))
+            .with_state(owf_state);
+        app = app.merge(owf_h1_router);
     }
     app.layer(axum::middleware::map_response(apply_caddy_server_header))
 }
