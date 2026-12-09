@@ -22,6 +22,7 @@ use std::sync::Arc;
 
 use parking_lot::Mutex;
 
+use outline_transport::owf::OwfUdpTransport;
 use outline_transport::{UdpWsTransport, VlessUdpWsTransport};
 
 use crate::config::TransportMode;
@@ -50,12 +51,30 @@ pub(crate) enum WarmUdpProbe {
         transport: UdpWsTransport,
         mode: TransportMode,
     },
+    Owf {
+        transport: Box<OwfUdpTransport>,
+        mode: TransportMode,
+    },
 }
 
 impl WarmUdpProbe {
     fn mode(&self) -> TransportMode {
         match self {
-            Self::Vless { mode, .. } | Self::Ws { mode, .. } => *mode,
+            Self::Vless { mode, .. } | Self::Ws { mode, .. } | Self::Owf { mode, .. } => *mode,
+        }
+    }
+
+    pub(crate) async fn close(self) {
+        match self {
+            Self::Vless { transport, .. } => {
+                let _ = transport.close().await;
+            },
+            Self::Ws { transport, .. } => {
+                let _ = transport.close().await;
+            },
+            Self::Owf { transport, .. } => {
+                let _ = transport.close().await;
+            },
         }
     }
 }
@@ -161,7 +180,30 @@ pub(crate) async fn keepalive_tick(
                 None
             }
         },
+        WarmUdpProbe::Owf { transport, mode } => {
+            let ok = owf_round_trip(&transport, ss_payload, query).await;
+            if ok {
+                let rtt = started.elapsed();
+                put_back(slot, WarmUdpProbe::Owf { transport, mode });
+                Some(rtt)
+            } else {
+                let _ = transport.close().await;
+                None
+            }
+        },
     }
+}
+
+async fn owf_round_trip(transport: &OwfUdpTransport, ss_payload: &[u8], query: &[u8]) -> bool {
+    use crate::config::TargetAddr;
+    async {
+        transport.send_packet(ss_payload).await.ok()?;
+        let response = transport.read_packet().await.ok()?;
+        let (_, consumed) = TargetAddr::from_wire_bytes(&response).ok()?;
+        validate_dns_response_inline(&response[consumed..], query)
+    }
+    .await
+    .is_some()
 }
 
 async fn vless_round_trip(transport: &VlessUdpWsTransport, query: &[u8]) -> bool {

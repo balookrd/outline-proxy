@@ -13,7 +13,9 @@ use tokio::sync::Semaphore;
 use tokio::time::{Instant, timeout, timeout_at};
 use tracing::debug;
 
+use outline_transport::owf::{DialSource, OwfUdpTransport, global_cookie_cache};
 use outline_transport::{DnsCache, TransportOperation, UdpWsTransport, VlessUdpWsTransport};
+use outline_wire::owf::OwfAuthKey;
 
 use crate::config::{
     DnsProbeConfig, SsPathKind, TargetAddr, TransportMode, UplinkConfig, UplinkTransport,
@@ -95,7 +97,7 @@ pub(crate) fn stalled(budget: Duration, phase: Phase) -> anyhow::Error {
 /// failure attached, rather than as the caller's bare timeout.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn run_dns_probe(
-    cache: &DnsCache,
+    cache: &Arc<DnsCache>,
     group: &str,
     uplink: &UplinkConfig,
     probe: &DnsProbeConfig,
@@ -174,7 +176,7 @@ pub(super) async fn run_dns_probe(
 /// stashed back into the slot.
 #[allow(clippy::too_many_arguments)]
 async fn run_dns_probe_once(
-    cache: &DnsCache,
+    cache: &Arc<DnsCache>,
     group: &str,
     uplink: &UplinkConfig,
     probe: &DnsProbeConfig,
@@ -210,14 +212,11 @@ async fn run_dns_probe_once(
 
             let (transport, downgraded_from, dialed_fresh) = match warm_taken {
                 Some(WarmUdpProbe::Ws { transport, .. }) => (transport, None, false),
-                Some(WarmUdpProbe::Vless { transport, .. }) => {
-                    // Wrong variant for this WS branch — should not
-                    // happen (slot is keyed per uplink) but guard rather
-                    // than panic.
+                Some(other) => {
                     *used_warm = true;
-                    let _ = transport.close().await;
+                    other.close().await;
                     return Err(anyhow!(
-                        "warm UDP slot for WS uplink {} held a non-WS transport",
+                        "warm UDP slot for WS uplink {} held a mismatched transport",
                         uplink.name
                     ));
                 },
@@ -342,14 +341,11 @@ async fn run_dns_probe_once(
 
             let (transport, downgraded_from, dialed_fresh) = match warm_taken {
                 Some(WarmUdpProbe::Vless { transport, .. }) => (transport, None, false),
-                Some(WarmUdpProbe::Ws { transport, .. }) => {
-                    // Wrong variant for this VLESS branch — should not
-                    // happen (slot is keyed per uplink) but guard rather
-                    // than panic.
+                Some(other) => {
                     *used_warm = true;
-                    let _ = transport.close().await;
+                    other.close().await;
                     return Err(anyhow!(
-                        "warm UDP slot for VLESS uplink {} held a non-VLESS transport",
+                        "warm UDP slot for VLESS uplink {} held a mismatched transport",
                         uplink.name
                     ));
                 },
@@ -452,7 +448,98 @@ async fn run_dns_probe_once(
             result.map(|ok| (ok, downgraded_from))
         },
         UplinkTransport::Owf => {
-            anyhow::bail!("OWF UDP probe is not implemented yet (scheduled for Phase 2)")
+            let owf_url = uplink
+                .owf_url
+                .as_ref()
+                .ok_or_else(|| anyhow!("uplink {} missing owf_url for DNS probe", uplink.name))?;
+            let secret = uplink.owf_secret.as_ref().ok_or_else(|| {
+                anyhow!("uplink {} missing owf_secret for DNS probe", uplink.name)
+            })?;
+            let auth_key = OwfAuthKey::derive(secret);
+            let mut payload = dns_server.to_wire_bytes()?;
+            payload.extend_from_slice(&query);
+
+            let warm_taken = warm_slot
+                .filter(|_| allow_warm)
+                .and_then(|slot| warm_udp::take_if_matches(slot, effective_udp_mode));
+
+            let downgraded_slot = Arc::new(parking_lot::Mutex::new(None::<TransportMode>));
+            let (transport, dialed_fresh) = match warm_taken {
+                Some(WarmUdpProbe::Owf { transport, .. }) => (*transport, false),
+                Some(other) => {
+                    *used_warm = true;
+                    other.close().await;
+                    return Err(anyhow!(
+                        "warm UDP slot for OWF uplink {} held a mismatched transport",
+                        uplink.name
+                    ));
+                },
+                None => {
+                    let downgraded_capture = Arc::clone(&downgraded_slot);
+                    let t = OwfUdpTransport::new(
+                        Arc::clone(cache),
+                        owf_url.clone(),
+                        effective_udp_mode,
+                        uplink.dial_network(),
+                        auth_key,
+                        uplink.owf_cookie_name.clone(),
+                        Some(global_cookie_cache().clone()),
+                        DialSource::Probe,
+                    )
+                    .with_on_downgrade(Some(Arc::new(move |requested| {
+                        *downgraded_capture.lock() = Some(requested);
+                    })));
+                    (t, true)
+                },
+            };
+            *used_warm = !dialed_fresh;
+
+            let result = async {
+                if dialed_fresh {
+                    let _permit =
+                        dial_limit.acquire_owned().await.expect("probe dial semaphore closed");
+                    phase.set(Phase::Dial);
+                    transport
+                        .send_packet(&payload)
+                        .await
+                        .context("failed to dial and send OWF DNS probe packet")?;
+                } else {
+                    phase.set(Phase::Send);
+                    transport
+                        .send_packet(&payload)
+                        .await
+                        .context("failed to send OWF DNS probe packet")?;
+                }
+                bytes.outgoing(payload.len());
+                phase.set(Phase::Read);
+                let response = transport
+                    .read_packet()
+                    .await
+                    .context("failed to read OWF DNS probe response")?;
+                bytes.incoming(response.len());
+                let (_, consumed) = TargetAddr::from_wire_bytes(&response)
+                    .context("invalid TargetAddr prefix in OWF DNS probe response")?;
+                validate_dns_response(&response[consumed..], &query)?;
+                Ok::<bool, anyhow::Error>(true)
+            }
+            .await;
+
+            let downgraded_from = *downgraded_slot.lock();
+            let keep_warm = result.is_ok() && downgraded_from.is_none() && warm_slot.is_some();
+            if keep_warm {
+                if let Some(slot) = warm_slot {
+                    warm_udp::put_back(
+                        slot,
+                        WarmUdpProbe::Owf {
+                            transport: Box::new(transport),
+                            mode: effective_udp_mode,
+                        },
+                    );
+                }
+            } else {
+                let _ = transport.close().await;
+            }
+            result.map(|ok| (ok, downgraded_from))
         },
     }
 }

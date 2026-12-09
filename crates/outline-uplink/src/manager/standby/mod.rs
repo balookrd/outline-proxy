@@ -782,6 +782,59 @@ impl UplinkManager {
         // attached via `with_uplink_binding`.
         let binding =
             || UplinkConnectionBinding::new(self.inner.group_name.as_str(), "udp", spec.name);
+        if spec.transport == UplinkTransport::Owf {
+            let owf_url = spec.owf_url.ok_or_else(|| {
+                anyhow!(
+                    "owf dial URL is not configured for uplink {} wire {}",
+                    spec.name,
+                    spec.wire
+                )
+            })?;
+            let secret = spec.owf_secret.ok_or_else(|| {
+                anyhow!("uplink {} wire {} is OWF but has no owf_secret", spec.name, spec.wire)
+            })?;
+            let auth_key = outline_wire::owf::OwfAuthKey::derive(secret);
+            let mode = self.effective_udp_mode_for_wire(candidate.index, spec.wire).await;
+            let manager = self.clone();
+            let index = candidate.index;
+            let downgrade_wire = spec.wire;
+            let on_downgrade: outline_transport::VlessUdpDowngradeNotifier =
+                Arc::new(move |requested: outline_transport::TransportMode| {
+                    manager.note_silent_transport_fallback_for_wire(
+                        index,
+                        TransportKind::Udp,
+                        downgrade_wire,
+                        requested,
+                    );
+                });
+            let probe_manager = self.clone();
+            let probe_index = candidate.index;
+            let probe_wire = spec.wire;
+            let on_carrier: outline_transport::VlessUdpCarrierNotifier =
+                Arc::new(move |probe: Option<outline_transport::CarrierLossProbe>| {
+                    probe_manager.register_carrier_loss_probe(
+                        probe_index,
+                        probe_wire,
+                        TransportKind::Udp,
+                        probe,
+                    );
+                });
+            let transport = outline_transport::owf::OwfUdpTransport::new(
+                Arc::clone(&self.inner.dns_cache),
+                owf_url.clone(),
+                mode,
+                spec.dial_network(),
+                auth_key,
+                spec.owf_cookie_name.to_owned(),
+                Some(outline_transport::owf::global_cookie_cache().clone()),
+                outline_transport::owf::DialSource::Traffic,
+            )
+            .with_on_downgrade(Some(on_downgrade))
+            .with_on_carrier(Some(on_carrier))
+            .with_uplink_binding(binding());
+            return Ok(UdpSessionTransport::Owf(transport));
+        }
+
         if spec.transport == UplinkTransport::Vless {
             // VLESS UDP has no warm-standby pool — each destination opens its
             // own session inside the mux on first packet, so there is no

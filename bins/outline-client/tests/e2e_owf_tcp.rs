@@ -647,3 +647,53 @@ fn owf_h2_multiplexes_four_concurrent_128kib_streams() -> Result<(), BoxError> {
     );
     Ok(())
 }
+
+#[test]
+fn owf_h1_packet_up_tcp_streams_roundtrip() -> Result<(), BoxError> {
+    if !e2e_enabled() {
+        skip_notice("owf_h1_packet_up_tcp_streams_roundtrip");
+        return Ok(());
+    }
+
+    let dir = TestDir::new()?;
+    let echo = EchoUpstream::start()?;
+    let fallback = LocalHttpFallback::start()?;
+    let tls = TlsFixture::generate_into(dir.path())?;
+
+    let tcp_addr = reserve_addr()?;
+    let h3_addr = SocketAddr::from(([127, 0, 0, 1], tcp_addr.port()));
+    let server_cfg =
+        render_owf_server_config(tcp_addr, Some(h3_addr), &tls, fallback.addr, OWF_SECRET_A);
+    let server_cfg_path = write_file(dir.path(), "server.toml", &server_cfg)?;
+    let mut server =
+        ServerProcess::start(&server_cfg_path, &dir.path().join("server.log"), tcp_addr)?;
+    server.wait_ready(Duration::from_secs(15))?;
+
+    let socks = reserve_addr()?;
+    let control = reserve_addr()?;
+    let owf_url = format!("https://127.0.0.1:{}{OWF_PATH}", tcp_addr.port());
+    let client_cfg = render_owf_client_config(
+        socks,
+        control,
+        &dir.path().join("c.state.toml"),
+        &owf_url,
+        "xhttp_h1",
+        OWF_SECRET_A,
+    );
+    let client_cfg_path = write_file(dir.path(), "client.toml", &client_cfg)?;
+    let ca = tls.ca_der.to_string_lossy().to_string();
+    let mut client = ProxyProcess::start_with_env(
+        &client_cfg_path,
+        &dir.path().join("client.log"),
+        &[("OUTLINE_WS_TEST_TLS_CA_DER", &ca), ("RUST_LOG", "info")],
+    )?;
+    client
+        .wait_ready(socks.port(), Duration::from_secs(15))
+        .map_err(|e| format!("{e}\nclient log:\n{}", client.logs().unwrap_or_default()))?;
+
+    socks5_echo_roundtrip(socks.port(), echo.tcp_addr(), b"owf-h1-e2e-tcp-payload")?;
+
+    client.stop()?;
+    server.kill()?;
+    Ok(())
+}

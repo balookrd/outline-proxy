@@ -79,7 +79,7 @@ struct PlaneProbe {
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn probe_uplink(
-    cache: &DnsCache,
+    cache: &Arc<DnsCache>,
     group: &str,
     uplink: &UplinkConfig,
     probe: &ProbeConfig,
@@ -336,7 +336,7 @@ async fn run_tcp_probe(
 }
 
 async fn run_udp_probe(
-    cache: &DnsCache,
+    cache: &Arc<DnsCache>,
     group: &str,
     uplink: &UplinkConfig,
     probe: &ProbeConfig,
@@ -364,7 +364,10 @@ async fn run_udp_probe(
     // the measured UDP probe latency for VLESS uplinks once the DNS
     // sub-probe path is cheap (e.g. local dnsmasq cache on the server).
     let ws_warm_elided = probe.ws.enabled
-        && matches!(uplink.transport, UplinkTransport::Vless | UplinkTransport::Ss)
+        && matches!(
+            uplink.transport,
+            UplinkTransport::Vless | UplinkTransport::Ss | UplinkTransport::Owf
+        )
         && warm_udp_slot.as_ref().is_some_and(|slot| {
             use crate::manager::probe::warm_udp::peek_matches;
             peek_matches(slot, effective_udp_mode)
@@ -407,6 +410,16 @@ async fn run_udp_probe(
                     Err(_) => (false, true),
                 }
             },
+        }
+    } else if probe.ws.enabled && uplink.transport == UplinkTransport::Owf && probe.dns.is_none() {
+        let owf_attempt =
+            run_owf_carrier_probe(cache, uplink, effective_udp_mode, Arc::clone(&dial_limit));
+        match run_stage(group, &uplink.name, "udp", "ws", probe.timeout, owf_attempt).await {
+            Ok(marker) => {
+                downgraded_from = downgraded_from.or(marker);
+                (true, true)
+            },
+            Err(_) => (false, true),
         }
     } else {
         (true, false)
