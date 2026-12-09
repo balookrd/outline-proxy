@@ -54,6 +54,8 @@ pub(in crate::server) use fallback::{
 pub(in crate::server) use h3_datagram::{
     H3DatagramRoute, WS_H3_CARRIER, apply_udp_datagram_echo, offers_udp_datagrams,
 };
+#[cfg(test)]
+pub(in crate::server) use owf::{OwfDownlinkSink, OwfUplinkSource, run_owf_session};
 pub(in crate::server) use owf::{OwfRoute, OwfUser, owf_h2_handler, owf_h3_handle};
 pub(in crate::server) use resume_headers::{ResumeContext, edge_route};
 pub(in crate::server) use tcp::{WsTcpRouteCtx, WsTcpServerCtx, handle_tcp_h3_connection};

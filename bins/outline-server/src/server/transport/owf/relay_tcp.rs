@@ -34,7 +34,7 @@ use crate::server::{
 
 const TCP_READ_BUF_SIZE: usize = 16_384;
 
-pub(super) enum OwfUplinkSource {
+pub(in crate::server) enum OwfUplinkSource {
     H2(BodyDataStream),
     H3(H3RequestStream<H3RecvStream>),
 }
@@ -59,7 +59,7 @@ impl OwfUplinkSource {
     }
 }
 
-pub(super) enum OwfDownlinkSink {
+pub(in crate::server) enum OwfDownlinkSink {
     H2(mpsc::Sender<Bytes>),
     H3 {
         send_half: Box<H3RequestStream<H3SendStream>>,
@@ -68,7 +68,7 @@ pub(super) enum OwfDownlinkSink {
 }
 
 impl OwfDownlinkSink {
-    pub(super) fn h3(send_half: H3RequestStream<H3SendStream>) -> Self {
+    pub(in crate::server) fn h3(send_half: H3RequestStream<H3SendStream>) -> Self {
         Self::H3 {
             send_half: Box::new(send_half),
             poisoned: false,
@@ -234,7 +234,7 @@ async fn read_initial_open(
     Ok(InitialOpen { mode, initial_data, client_fin })
 }
 
-pub(super) async fn run_owf_session(
+pub(in crate::server) async fn run_owf_session(
     mut uplink: OwfUplinkSource,
     mut sink: OwfDownlinkSink,
     services: Arc<Services>,
@@ -529,7 +529,6 @@ pub(super) async fn run_owf_session(
             chunk_opt = uplink.next_chunk(), if !client_fin => {
                 match chunk_opt {
                     Some(Ok(bytes)) => {
-                        idle_deadline = Instant::now() + idle_timeout;
                         uplink_buf.extend_from_slice(&bytes);
                         loop {
                             match decoder.decode(&mut uplink_buf) {
@@ -544,6 +543,7 @@ pub(super) async fn run_owf_session(
                                 Ok(Some(OwfFrame::Fin)) => {
                                     let _ = tcp_write.shutdown().await;
                                     client_fin = true;
+                                    idle_deadline = Instant::now() + idle_timeout;
                                 },
                                 Ok(Some(OwfFrame::Reset(_))) => {
                                     sink.finish().await;
@@ -564,7 +564,10 @@ pub(super) async fn run_owf_session(
                     },
                 }
             }
-            _ = tokio::time::sleep_until(idle_deadline) => {
+            // Enforce the application idle deadline only in the half-closed phase
+            // (`client_fin == true`); while the client stream is open, transport
+            // H2 PING / QUIC keep-alive own connection liveness.
+            _ = tokio::time::sleep_until(idle_deadline), if client_fin => {
                 send_reset_and_finish(sink, OwfResetCode::Abort).await;
                 return;
             }

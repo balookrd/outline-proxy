@@ -10,6 +10,8 @@ pub(in crate::server) mod relay_tcp;
 pub(in crate::server) use auth::{OwfRoute, OwfUser};
 pub(in crate::server) use h2_axum::owf_h2_handler;
 pub(in crate::server) use h3::owf_h3_handle;
+#[cfg(test)]
+pub(in crate::server) use relay_tcp::{OwfDownlinkSink, OwfUplinkSource, run_owf_session};
 
 pub(in crate::server) const OPEN_READ_TIMEOUT: Duration = Duration::from_secs(10);
 pub(in crate::server) const OWF_CONNECT_BUDGET: Duration = Duration::from_secs(10);
