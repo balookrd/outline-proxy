@@ -507,6 +507,8 @@ pub(super) struct EndpointPatch {
     #[serde(default)]
     pub kind: Option<EndpointKind>,
     pub padded: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cookie_name: Option<String>,
 }
 
 #[derive(Debug)]
@@ -822,6 +824,14 @@ fn patch_toml_config(original: &str, patch: &ServerConfigPatch) -> Result<String
                             if tbl.get("path").and_then(Item::as_str) == Some(&ep.path) {
                                 tbl.remove("padding");
                                 tbl.insert("padded", Item::Value(ep.padded.into()));
+                                if let Some(cookie_name) = ep
+                                    .cookie_name
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                {
+                                    tbl.insert("cookie_name", Item::Value(cookie_name.into()));
+                                }
                             }
                         }
                     }
@@ -833,6 +843,14 @@ fn patch_toml_config(original: &str, patch: &ServerConfigPatch) -> Result<String
                             {
                                 inline.remove("padding");
                                 inline.insert("padded", Value::from(ep.padded));
+                                if let Some(cookie_name) = ep
+                                    .cookie_name
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                {
+                                    inline.insert("cookie_name", Value::from(cookie_name));
+                                }
                             }
                         }
                     }
@@ -859,6 +877,11 @@ fn replace_endpoints(doc: &mut DocumentMut, endpoints: &[EndpointPatch]) -> Resu
         tbl.insert("path", Item::Value(ep.path.trim().into()));
         tbl.insert("kind", Item::Value(kind_str.into()));
         tbl.insert("padded", Item::Value(ep.padded.into()));
+        if let Some(cookie_name) =
+            ep.cookie_name.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        {
+            tbl.insert("cookie_name", Item::Value(cookie_name.into()));
+        }
         aot.push(tbl);
     }
     if doc.contains_key("endpoint") {

@@ -29,7 +29,9 @@ use super::{
         AuthPolicy, AuthUsersSnapshot, RoutesSnapshot, Services, TransportRoute, UdpServices,
         UserKeySlice, VlessTransportRoute,
     },
-    transport::{HttpFallbackContext, XhttpRegistryLimits, sni_fallback::SniFallbackContext},
+    transport::{
+        HttpFallbackContext, OwfRoute, XhttpRegistryLimits, sni_fallback::SniFallbackContext,
+    },
 };
 use arc_swap::ArcSwap;
 
@@ -41,6 +43,8 @@ pub(super) struct Built {
     pub(super) xhttp_vless_routes: Arc<BTreeMap<String, Arc<VlessTransportRoute>>>,
     pub(super) xhttp_ss_routes: Arc<BTreeMap<String, Arc<TransportRoute>>>,
     pub(super) xhttp_ss_udp_routes: Arc<BTreeMap<String, Arc<TransportRoute>>>,
+    pub(super) owf_routes: Arc<BTreeMap<String, Arc<OwfRoute>>>,
+    pub(super) owf_users_count: usize,
     pub(super) routes: RoutesSnapshot,
     #[cfg_attr(not(feature = "control"), allow(dead_code))]
     pub(super) auth_users: AuthUsersSnapshot,
@@ -90,6 +94,8 @@ pub(super) fn build(config: &Arc<Config>) -> Result<Built> {
     let xhttp_vless_routes = Arc::clone(&registry.xhttp_vless);
     let xhttp_ss_routes = Arc::clone(&registry.xhttp_ss);
     let xhttp_ss_udp_routes = Arc::clone(&registry.xhttp_ss_udp);
+    let owf_routes = Arc::clone(&registry.owf);
+    let owf_users_count = owf_users.len();
 
     // A pool with no endpoint of its kind is silently unreachable. The old
     // per-user "vless_id user has no forward transport" warning this
@@ -264,6 +270,8 @@ pub(super) fn build(config: &Arc<Config>) -> Result<Built> {
         xhttp_vless_routes,
         xhttp_ss_routes,
         xhttp_ss_udp_routes,
+        owf_routes,
+        owf_users_count,
         routes,
         auth_users,
         services,

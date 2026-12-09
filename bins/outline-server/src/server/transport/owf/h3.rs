@@ -1,9 +1,9 @@
 //! HTTP/3 handler for `[[endpoint]] kind = "owf"`.
 
-use std::{net::SocketAddr, sync::Arc};
+use std::{net::SocketAddr, sync::Arc, time::SystemTime};
 
 use anyhow::{Context, Result, anyhow};
-use axum::http::{self, Method, StatusCode, Version};
+use axum::http::{self, HeaderValue, Method, StatusCode, Version, header};
 
 use super::super::h3_fallback_handle;
 use super::OwfRoute;
@@ -69,6 +69,9 @@ pub(in crate::server) async fn owf_h3_handle(
         .body(())
         .map_err(|e| anyhow!("failed to build OWF H3 response: {e}"))?;
     apply_owf_response_headers(response.headers_mut());
+    if let Ok(date_val) = HeaderValue::from_str(&httpdate::fmt_http_date(SystemTime::now())) {
+        response.headers_mut().insert(header::DATE, date_val);
+    }
 
     stream
         .send_response(response)
@@ -81,7 +84,7 @@ pub(in crate::server) async fn owf_h3_handle(
         .context("failed to send OWF H3 accept marker")?;
 
     let uplink = OwfUplinkSource::H3(recv_half);
-    let sink = OwfDownlinkSink::H3(Box::new(send_half));
+    let sink = OwfDownlinkSink::h3(send_half);
     let services = Arc::clone(&ctx.services);
     tokio::spawn(async move {
         run_owf_session(uplink, sink, services, user, peer_addr, false).await;

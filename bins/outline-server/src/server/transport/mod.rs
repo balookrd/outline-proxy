@@ -68,6 +68,8 @@ pub(in crate::server) use xhttp::{
 // Only the integration test in `server/tests/xhttp.rs` names this enum by path;
 // production handlers reach it directly through the `xhttp` module.
 #[cfg(test)]
+pub(in crate::server) use owf::relay_tcp::map_connect_error as map_owf_connect_error;
+#[cfg(test)]
 pub(in crate::server) use xhttp::SessionSlot;
 
 /// Upper bound on a single client→server WebSocket message accepted on the

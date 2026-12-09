@@ -23,7 +23,9 @@ pub(in crate::server::control) fn manager_for(config: Config) -> UserManager {
     let ss_users =
         build_ss_user_pool(&enabled, config.method).expect("test users build an ss pool");
     let vless_users = build_vless_user_pool(&enabled).expect("test users build a vless pool");
-    let registry = build_route_registry_with_owf(&config.endpoints, &ss_users, &vless_users, &[]);
+    let owf_users = build_owf_user_pool(&enabled).expect("test users build an owf pool");
+    let registry =
+        build_route_registry_with_owf(&config.endpoints, &ss_users, &vless_users, &owf_users);
     let routes: RoutesSnapshot = Arc::new(ArcSwap::from_pointee(registry));
     let auth: AuthUsersSnapshot =
         Arc::new(ArcSwap::from_pointee(UserKeySlice(Arc::from(ss_users.into_boxed_slice()))));
@@ -227,6 +229,7 @@ async fn update_patches_only_the_named_user() {
     let patch = UserPatch {
         password: FieldPatch::Set(Some("p-alice-rotated".into())),
         vless_id: FieldPatch::Missing,
+        owf_secret: FieldPatch::Missing,
         method: FieldPatch::Missing,
         fwmark: FieldPatch::Missing,
         aliases: FieldPatch::Missing,
@@ -497,4 +500,91 @@ async fn create_rejects_invalid_owf_secret_and_empty_credentials() {
         .unwrap_err()
         .to_string();
     assert!(err_bad.contains("invalid owf_secret"), "got: {err_bad}");
+}
+
+#[tokio::test]
+async fn cannot_remove_or_disable_last_owf_user_when_owf_endpoint_configured() {
+    let mut config = sample_config("127.0.0.1:0".parse().unwrap());
+    config.endpoints = vec![crate::config::EndpointConfig {
+        path: "/api/v1/sync".into(),
+        kind: crate::config::EndpointKind::Owf,
+        padded: true,
+        cookie_name: outline_wire::owf::DEFAULT_COOKIE_NAME.to_owned(),
+    }];
+    config.users = vec![
+        UserEntry {
+            id: "owf-only".into(),
+            password: None,
+            fwmark: None,
+            method: None,
+            vless_id: None,
+            owf_secret: Some("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into()),
+            enabled: Some(true),
+            aliases: None,
+        },
+        UserEntry {
+            id: "ss-only".into(),
+            password: Some("ss-pass".into()),
+            fwmark: None,
+            method: None,
+            vless_id: None,
+            owf_secret: None,
+            enabled: Some(true),
+            aliases: None,
+        },
+    ];
+    let mgr = manager_for(config);
+
+    let err_del = mgr
+        .delete("owf-only")
+        .await
+        .expect_err("must refuse deleting last enabled OWF user");
+    assert!(err_del.to_string().contains("owf_secret"), "got: {err_del}");
+
+    let err_disable = mgr
+        .set_enabled("owf-only", false)
+        .await
+        .expect_err("must refuse disabling last enabled OWF user");
+    assert!(err_disable.to_string().contains("owf_secret"), "got: {err_disable}");
+
+    let err_clear = mgr
+        .update(
+            "owf-only",
+            UserPatch {
+                password: FieldPatch::Missing,
+                vless_id: FieldPatch::Missing,
+                owf_secret: FieldPatch::Set(None),
+                method: FieldPatch::Missing,
+                fwmark: FieldPatch::Missing,
+                aliases: FieldPatch::Missing,
+                enabled: None,
+            },
+        )
+        .await
+        .expect_err("must refuse clearing owf_secret on last enabled OWF user");
+    assert!(err_clear.to_string().contains("owf_secret"), "got: {err_clear}");
+
+    // Rotating owf_secret on the sole OWF user succeeds and updates owf_secret_fp.
+    let new_secret = outline_wire::owf::OwfSecret::from_bytes([0xBB; 32]).to_base64url();
+    let before_fp = mgr.get("owf-only").await.unwrap().owf_secret_fp.clone();
+    let rotated = mgr
+        .update(
+            "owf-only",
+            UserPatch {
+                password: FieldPatch::Missing,
+                vless_id: FieldPatch::Missing,
+                owf_secret: FieldPatch::Set(Some(new_secret)),
+                method: FieldPatch::Missing,
+                fwmark: FieldPatch::Missing,
+                aliases: FieldPatch::Missing,
+                enabled: None,
+            },
+        )
+        .await
+        .expect("rotating owf_secret succeeds");
+    assert!(rotated.has_owf_secret);
+    assert_ne!(rotated.owf_secret_fp, before_fp);
+
+    // Removing the non-OWF user remains allowed.
+    mgr.delete("ss-only").await.expect("non-OWF user can be removed");
 }

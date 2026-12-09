@@ -85,6 +85,8 @@ pub(super) struct UpdateRequest {
     #[serde(default)]
     pub vless_id: FieldPatch<String>,
     #[serde(default)]
+    pub owf_secret: FieldPatch<String>,
+    #[serde(default)]
     pub method: FieldPatch<CipherKind>,
     #[serde(default)]
     pub fwmark: FieldPatch<u32>,
@@ -99,6 +101,7 @@ impl From<UpdateRequest> for UserPatch {
         Self {
             password: req.password,
             vless_id: req.vless_id,
+            owf_secret: req.owf_secret,
             method: req.method,
             fwmark: req.fwmark,
             enabled: req.enabled,
@@ -400,6 +403,8 @@ pub(super) struct EndpointConfigView {
     pub protocol: String,
     pub transport: String,
     pub padded: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cookie_name: Option<String>,
 }
 
 fn psk_fingerprint_from_b64(raw: &str) -> Option<String> {
@@ -434,7 +439,12 @@ fn cert_entry_to_dto(entry: &crate::config::TlsCertEntry) -> TlsCertDto {
     }
 }
 
-fn endpoint_to_view(path: String, kind: EndpointKind, padded: bool) -> EndpointConfigView {
+fn endpoint_to_view(
+    path: String,
+    kind: EndpointKind,
+    padded: bool,
+    cookie_name: Option<String>,
+) -> EndpointConfigView {
     EndpointConfigView {
         path,
         kind,
@@ -457,6 +467,11 @@ fn endpoint_to_view(path: String, kind: EndpointKind, padded: bool) -> EndpointC
             EndpointKind::Owf => "owf".to_string(),
         },
         padded,
+        cookie_name: kind.is_owf().then(|| {
+            cookie_name
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| outline_wire::owf::DEFAULT_COOKIE_NAME.to_owned())
+        }),
     }
 }
 
@@ -839,14 +854,23 @@ pub(super) async fn get_config(State(state): State<ControlState>) -> axum::respo
 
     let endpoints = if let Some(eps) = disk_file.as_ref().and_then(|f| f.endpoints.as_ref()) {
         eps.iter()
-            .map(|e| endpoint_to_view(e.path.clone(), e.kind, e.padded.unwrap_or(e.kind.is_owf())))
+            .map(|e| {
+                endpoint_to_view(
+                    e.path.clone(),
+                    e.kind,
+                    e.padded.unwrap_or(e.kind.is_owf()),
+                    e.cookie_name.clone(),
+                )
+            })
             .collect()
     } else {
         state
             .manager
             .endpoints()
             .iter()
-            .map(|e| endpoint_to_view(e.path.clone(), e.kind, e.padded))
+            .map(|e| {
+                endpoint_to_view(e.path.clone(), e.kind, e.padded, Some(e.cookie_name.clone()))
+            })
             .collect()
     };
 
@@ -1201,6 +1225,24 @@ pub(super) async fn patch_config(
                     return error_response(
                         StatusCode::BAD_REQUEST,
                         format!("duplicate endpoint path {trimmed:?}"),
+                    );
+                }
+            }
+            if let Some(cookie_name) = ep.cookie_name.as_deref() {
+                let cname = cookie_name.trim();
+                if cname.is_empty() || !crate::config::is_valid_cookie_name(cname) {
+                    return error_response(
+                        StatusCode::BAD_REQUEST,
+                        format!("endpoints[{i}].cookie_name {cookie_name:?} is invalid"),
+                    );
+                }
+                if cname == crate::server::auth::ROOT_HTTP_AUTH_COOKIE_NAME {
+                    return error_response(
+                        StatusCode::BAD_REQUEST,
+                        format!(
+                            "endpoints[{i}].cookie_name must not equal reserved root auth cookie {:?}",
+                            crate::server::auth::ROOT_HTTP_AUTH_COOKIE_NAME
+                        ),
                     );
                 }
             }

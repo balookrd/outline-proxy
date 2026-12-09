@@ -92,6 +92,20 @@ fn update_request_accepts_valid_fields() {
 }
 
 #[test]
+fn update_request_accepts_owf_secret_patch() {
+    let json = r#"
+    {
+        "owf_secret": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+    }
+    "#;
+    let req: UpdateRequest = serde_json::from_str(json).expect("deserialize owf_secret patch");
+    assert_eq!(
+        req.owf_secret,
+        FieldPatch::Set(Some("BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB".to_string()))
+    );
+}
+
+#[test]
 fn server_config_patch_deserializes_extended_fields() {
     let json = r#"
     {

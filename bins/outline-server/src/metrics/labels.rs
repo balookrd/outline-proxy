@@ -30,15 +30,17 @@ impl Transport {
 pub enum AppProtocol {
     Shadowsocks,
     Vless,
+    Owf,
 }
 
 impl AppProtocol {
-    pub const VARIANTS_COUNT: usize = 2;
+    pub const VARIANTS_COUNT: usize = 3;
 
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Shadowsocks => "shadowsocks",
             Self::Vless => "vless",
+            Self::Owf => "owf",
         }
     }
 
@@ -46,13 +48,15 @@ impl AppProtocol {
         match self {
             Self::Shadowsocks => 0,
             Self::Vless => 1,
+            Self::Owf => 2,
         }
     }
 
     pub const fn from_index(index: usize) -> Self {
         match index {
             0 => Self::Shadowsocks,
-            _ => Self::Vless,
+            1 => Self::Vless,
+            _ => Self::Owf,
         }
     }
 }

@@ -34,3 +34,5 @@ pub(crate) use file::{FileConfig, TlsCertSection};
 pub(crate) use loader::parse_and_validate;
 #[cfg_attr(not(feature = "control"), allow(unused_imports))]
 pub use user_entry::OneOrManyCidr;
+#[cfg_attr(not(feature = "control"), allow(unused_imports))]
+pub(crate) use validation::is_valid_cookie_name;
