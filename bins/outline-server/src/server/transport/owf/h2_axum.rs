@@ -68,7 +68,7 @@ pub(in crate::server) async fn owf_h2_handler(
     let sink = OwfDownlinkSink::H2(tx);
     let services = Arc::clone(&state.services);
     tokio::spawn(async move {
-        run_owf_session(uplink, sink, services, user, peer_addr, Protocol::XhttpH2).await;
+        run_owf_session(uplink, sink, services, user, peer_addr, Protocol::XhttpH2, None).await;
     });
 
     response

@@ -515,7 +515,7 @@ pub(in crate::server) async fn owf_h1_get_handler(
     let services = Arc::clone(&state.parent.services);
     tokio::spawn(async move {
         let _permit = relay_permit;
-        run_owf_session(uplink, sink, services, user, peer_addr, Protocol::XhttpH1).await;
+        run_owf_session(uplink, sink, services, user, peer_addr, Protocol::XhttpH1, None).await;
     });
 
     response
