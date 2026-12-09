@@ -549,7 +549,7 @@ downlink_buffer_bytes = 0
 | `orphan_ttl_udp_secs` | `30` | How long UDP and mux parks wait for a resume | Same as above |
 | `orphan_per_user_cap` | `4` | Parked entries per user; the oldest is evicted beyond it | Raise for TUN clients that park many flows at once |
 | `orphan_global_cap` | `10000` | Parked entries in the registry | Lower on memory-constrained hosts, together with `downlink_buffer_bytes` |
-| `downlink_buffer_bytes` | `0` | v2 ring size per TCP session; `0` disables v2 (capability never echoed, no rings allocated) | Set a non-zero value (for example `65536`) when TUN clients need downstream replay |
+| `downlink_buffer_bytes` | `0` | v2 ring size per TCP session; `0` disables v2 (capability never echoed, no rings allocated). When `enabled = true`, `OwfTcp` still keeps `DownlinkRing` at least `65_536` B (`effective_owf_downlink_buffer_bytes`) | Set a non-zero value (for example `65536`) when TUN clients need downstream replay |
 
 ## Metrics
 
@@ -564,7 +564,7 @@ All metrics are exported through the server's Prometheus endpoint.
 | `outline_ss_orphan_evicted_total` | counter | `kind`, `reason` | Evictions: `per_user_cap`, `global_cap`, `ttl_expired`, `client_reset` |
 | `outline_ss_orphan_current` | gauge | `kind` | Parked entries by kind |
 | `outline_ss_orphan_downlink_replay_bytes_total` | counter | `transport` | Bytes replayed downstream on v2 / OWF resume hits |
-| `outline_ss_orphan_downlink_replay_truncated_total` | counter | `transport`, `reason`, `path` | Downlink replays the server could not serve, by `reason`: `no_ring`, `evicted`, `client_ahead` (`offset_ahead` on OWF). `path="direct"`: the client resumed on this node and was sent `REPLAY_TRUNCATED` / `ResumeTruncated`. `path="mesh"`: this node is the home of a session relayed from a cluster edge; on legacy v2 the edge has no flag to pass on, whereas on OWF mesh `ResumeTruncated` is forwarded to the client |
+| `outline_ss_orphan_downlink_replay_truncated_total` | counter | `transport`, `reason`, `path` | Downlink replays the server could not serve, by `reason`: `no_ring`, `evicted`, `client_ahead` (`offset_ahead` on OWF). `path="direct"`: legacy v2 resume on this node sent `REPLAY_TRUNCATED`; `path="xhttp_h3"\|"xhttp_h2"\|"xhttp_h1"`: direct OWF resume on that carrier sent `ResumeTruncated`; `path="mesh"`: this node is the home of a session relayed from a cluster edge (on legacy v2 the edge has no flag to pass on, whereas on OWF mesh `ResumeTruncated` is forwarded to the client) |
 | `outline_ss_orphan_downlink_buf_bytes` | gauge | — | Bytes currently held in the downlink rings of parked TCP and `OwfTcp` sessions |
 | `outline_ss_orphan_udp_dropped_total` | counter | — | Packets evicted or dropped from bounded parked OWF UDP buffers (`32` packets / `64 KiB`) |
 

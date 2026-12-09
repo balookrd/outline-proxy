@@ -549,7 +549,7 @@ downlink_buffer_bytes = 0
 | `orphan_ttl_udp_secs` | `30` | Сколько UDP- и mux-парковки ждут resume | То же |
 | `orphan_per_user_cap` | `4` | Запаркованных записей на пользователя; сверх лимита вытесняется самая старая | Поднять для TUN-клиентов, паркующих много flow одновременно |
 | `orphan_global_cap` | `10000` | Запаркованных записей в реестре | Снизить на хостах с малым объёмом памяти вместе с `downlink_buffer_bytes` |
-| `downlink_buffer_bytes` | `0` | Размер кольца v2 на TCP-сессию; `0` выключает v2 (эхо не отдаётся, кольца не выделяются) | Задать ненулевое значение (например, `65536`), когда TUN-клиентам нужен повтор downstream |
+| `downlink_buffer_bytes` | `0` | Размер кольца v2 на TCP-сессию; `0` выключает v2 (эхо не отдаётся, кольца не выделяются). При `enabled = true` для `OwfTcp` ёмкость `DownlinkRing` всё равно не опускается ниже `65_536` Б (`effective_owf_downlink_buffer_bytes`) | Задать ненулевое значение (например, `65536`), когда TUN-клиентам нужен повтор downstream |
 
 ## Метрики
 
@@ -564,7 +564,7 @@ downlink_buffer_bytes = 0
 | `outline_ss_orphan_evicted_total` | counter | `kind`, `reason` | Вытеснения: `per_user_cap`, `global_cap`, `ttl_expired`, `client_reset` |
 | `outline_ss_orphan_current` | gauge | `kind` | Запаркованных записей по видам |
 | `outline_ss_orphan_downlink_replay_bytes_total` | counter | `transport` | Байт, повторённых в downstream при попаданиях resume с v2 / OWF |
-| `outline_ss_orphan_downlink_replay_truncated_total` | counter | `transport`, `reason`, `path` | Downlink-replay, который сервер не смог отдать, по `reason`: `no_ring`, `evicted`, `client_ahead` (`offset_ahead` на OWF). `path="direct"`: клиент возобновил сессию на этом узле и получил `REPLAY_TRUNCATED` / `ResumeTruncated`. `path="mesh"`: этот узел — home сессии, перенесённой с edge кластера; на legacy v2 у edge нет флага для клиента, тогда как в OWF mesh `ResumeTruncated` передаётся клиенту |
+| `outline_ss_orphan_downlink_replay_truncated_total` | counter | `transport`, `reason`, `path` | Downlink-replay, который сервер не смог отдать, по `reason`: `no_ring`, `evicted`, `client_ahead` (`offset_ahead` на OWF). `path="direct"`: legacy v2 на этом узле отправил `REPLAY_TRUNCATED`; `path="xhttp_h3"\|"xhttp_h2"\|"xhttp_h1"`: прямой OWF на соответствующем носителе отправил `ResumeTruncated`; `path="mesh"`: этот узел — home сессии, перенесённой с edge кластера (на legacy v2 у edge нет флага для клиента, тогда как в OWF mesh `ResumeTruncated` передаётся клиенту) |
 | `outline_ss_orphan_downlink_buf_bytes` | gauge | — | Байт, занятых сейчас в downlink-кольцах запаркованных TCP- и `OwfTcp`-сессий |
 | `outline_ss_orphan_udp_dropped_total` | counter | — | Пакеты, вытесненные или отброшенные из ограниченного буфера запаркованного OWF UDP (`32` пакета / `64 КиБ`) |
 
