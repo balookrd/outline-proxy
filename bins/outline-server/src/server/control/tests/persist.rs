@@ -499,11 +499,13 @@ padding = true
                 path: "/ss-ws".to_string(),
                 kind: None,
                 padded: true,
+                cookie_name: None,
             },
             EndpointPatch {
                 path: "/ss-xh".to_string(),
                 kind: None,
                 padded: false,
+                cookie_name: None,
             },
         ])),
         ..Default::default()
@@ -564,11 +566,13 @@ password = "secret"
                 path: "/ws".to_string(),
                 kind: Some(EndpointKind::WsSs),
                 padded: false,
+                cookie_name: None,
             },
             EndpointPatch {
                 path: "/vless".to_string(),
                 kind: Some(EndpointKind::XhttpVless),
                 padded: true,
+                cookie_name: None,
             },
         ])),
         ..Default::default()
@@ -687,4 +691,35 @@ password = "secret-password"
     let after = std::fs::read_to_string(&path).expect("read after failed patch");
     assert_eq!(after, original);
     let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn patch_toml_config_preserves_owf_cookie_name() {
+    let original = r#"[server]
+listen = "127.0.0.1:443"
+cert_path = "cert.pem"
+key_path = "key.pem"
+
+[server.h3]
+listen = "127.0.0.1:443"
+
+[[users]]
+id = "alice"
+owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+"#;
+
+    let patch = ServerConfigPatch {
+        endpoints: FieldPatch::Set(Some(vec![EndpointPatch {
+            path: "/api/v1/sync".to_string(),
+            kind: Some(EndpointKind::Owf),
+            padded: true,
+            cookie_name: Some("custom_sid".to_string()),
+        }])),
+        ..Default::default()
+    };
+    let out = patch_toml_config(original, &patch).expect("replace with owf endpoint");
+    let parsed = crate::config::parse_and_validate(&out).expect("valid config");
+    assert_eq!(parsed.endpoints.len(), 1);
+    assert_eq!(parsed.endpoints[0].kind, EndpointKind::Owf);
+    assert_eq!(parsed.endpoints[0].cookie_name, "custom_sid");
 }

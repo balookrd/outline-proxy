@@ -288,7 +288,7 @@ impl Config {
     }
 }
 
-fn is_valid_cookie_name(name: &str) -> bool {
+pub(crate) fn is_valid_cookie_name(name: &str) -> bool {
     !name.is_empty()
         && name.bytes().all(|b| {
             b.is_ascii_graphic()

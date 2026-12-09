@@ -67,11 +67,14 @@ pub(super) struct UserView {
     pub aliases: Option<BTreeMap<String, OneOrManyCidr>>,
     pub has_password: bool,
     pub has_vless_id: bool,
+    pub has_owf_secret: bool,
     /// Irreversible BLAKE3 fingerprints of secrets for cluster drift checks.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub password_fp: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vless_id_fp: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owf_secret_fp: Option<String>,
 }
 
 impl From<&UserEntry> for UserView {
@@ -88,6 +91,12 @@ impl From<&UserEntry> for UserView {
                 &[entry.id.as_bytes(), id.as_bytes()],
             )
         });
+        let owf_secret_fp = entry.owf_secret.as_deref().map(|secret| {
+            super::blake3_fingerprint(
+                b"outline-user-owf-fp\0",
+                &[entry.id.as_bytes(), secret.as_bytes()],
+            )
+        });
         Self {
             id: entry.id.clone(),
             enabled: entry.is_enabled(),
@@ -96,8 +105,10 @@ impl From<&UserEntry> for UserView {
             aliases: entry.aliases.clone(),
             has_password: entry.password.is_some(),
             has_vless_id: entry.vless_id.is_some(),
+            has_owf_secret: entry.owf_secret.is_some(),
             password_fp,
             vless_id_fp,
+            owf_secret_fp,
         }
     }
 }
@@ -367,6 +378,11 @@ impl UserManager {
         let ss_users = build_ss_user_pool(&enabled, self.default_method)?;
         let vless_users = build_vless_user_pool(&enabled)?;
         let owf_users = build_owf_user_pool(&enabled)?;
+        if self.endpoints.iter().any(|ep| ep.kind.is_owf()) && owf_users.is_empty() {
+            bail!(
+                "endpoint kind = \"owf\" requires at least one enabled [[users]] entry with owf_secret"
+            );
+        }
         let registry =
             build_route_registry_with_owf(&self.endpoints, &ss_users, &vless_users, &owf_users);
         let auth_keys: Arc<[UserKey]> = Arc::from(ss_users.into_boxed_slice());
@@ -377,6 +393,7 @@ impl UserManager {
 pub(super) struct UserPatch {
     pub password: FieldPatch<String>,
     pub vless_id: FieldPatch<String>,
+    pub owf_secret: FieldPatch<String>,
     pub method: FieldPatch<CipherKind>,
     pub fwmark: FieldPatch<u32>,
     pub aliases: FieldPatch<BTreeMap<String, OneOrManyCidr>>,
@@ -390,6 +407,9 @@ impl UserPatch {
         }
         if let FieldPatch::Set(vless_id) = self.vless_id {
             entry.vless_id = vless_id;
+        }
+        if let FieldPatch::Set(owf_secret) = self.owf_secret {
+            entry.owf_secret = owf_secret;
         }
         if let FieldPatch::Set(method) = self.method {
             entry.method = method;

@@ -111,6 +111,7 @@ pub async fn run(config: Config) -> Result<()> {
     let xhttp_paths = built.xhttp_vless_routes.keys().cloned().collect::<BTreeSet<_>>();
     let xhttp_ss_paths = built.xhttp_ss_routes.keys().cloned().collect::<BTreeSet<_>>();
     let xhttp_ss_udp_paths = built.xhttp_ss_udp_routes.keys().cloned().collect::<BTreeSet<_>>();
+    let owf_paths = built.owf_routes.keys().cloned().collect::<BTreeSet<_>>();
     // Paths that carry both legs on their own (rather than showing up twice,
     // once per leg, across the sets above) — the operator-facing complement
     // of the per-user "tcp=... udp=..." description the endpoint model
@@ -153,9 +154,11 @@ pub async fn run(config: Config) -> Result<()> {
         xhttp_paths = ?xhttp_paths,
         xhttp_ss_paths = ?xhttp_ss_paths,
         xhttp_ss_udp_paths = ?xhttp_ss_udp_paths,
+        owf_paths = ?owf_paths,
         combined_endpoint_paths = ?combined_endpoint_paths,
         method = ?config.method,
         users = built.users.len(),
+        owf_users = built.owf_users_count,
         udp_nat_idle_timeout_secs = config.tuning.udp_nat_idle_timeout_secs,
         prefer_ipv4_upstream = config.prefer_ipv4_upstream,
         outbound_ipv6 = ?built.services.tcp_server.outbound_ipv6.as_deref().map(|o| o.to_string()),
