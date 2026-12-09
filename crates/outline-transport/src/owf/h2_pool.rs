@@ -356,3 +356,15 @@ pub(crate) async fn gc() {
         }
     }
 }
+
+#[cfg(test)]
+pub(crate) async fn cached_tls_families(host: &str, port: u16) -> Vec<TlsFingerprint> {
+    let entries = registry().entries().await;
+    entries
+        .into_iter()
+        .filter(|(k, c)| {
+            k.base.server_name.as_ref() == host && k.base.server_port == port && c.is_open()
+        })
+        .map(|(k, _)| k.tls)
+        .collect()
+}

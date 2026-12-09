@@ -471,7 +471,9 @@ async fn run_owf_carrier_probe(
     dial_limit: Arc<Semaphore>,
 ) -> Result<Option<TransportMode>> {
     use anyhow::anyhow;
-    use outline_transport::owf::{OwfDialOptions, connect_owf_tcp, global_cookie_cache};
+    use outline_transport::owf::{
+        DialSource, OwfDialOptions, connect_owf_tcp, global_cookie_cache,
+    };
     use outline_wire::owf::OwfAuthKey;
 
     let _permit = dial_limit.acquire_owned().await.expect("probe dial semaphore closed");
@@ -491,6 +493,7 @@ async fn run_owf_carrier_probe(
             cache,
             url: owf_url,
             mode: effective_tcp_mode,
+            source: DialSource::Probe,
             network: uplink.dial_network(),
             target,
             auth_key: &auth_key,
