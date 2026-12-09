@@ -30,7 +30,7 @@ use crate::server::outbound_filter::OutboundFilter;
 use crate::server::replay::ReplayStore;
 use crate::server::resumption::{OrphanRegistry, ResumptionConfig, SessionId};
 use crate::server::salt_replay::SaltReplayStore;
-use crate::server::shutdown::ShutdownSignal;
+use crate::server::shutdown::{ShutdownSignal, shutdown_channel};
 use crate::server::state::{Services, UdpServices};
 use crate::server::transport::XhttpRegistryLimits;
 use crate::server::transport::owf::{OwfDownlinkSink, OwfUplinkSource, OwfUser, run_owf_session};
@@ -68,13 +68,25 @@ impl OwfClusterNode {
         peers: HashMap<ShardId, SocketAddr>,
         block_private_ips: bool,
     ) -> Self {
+        Self::new_with_registry(psk, shard_num, peers, block_private_ips, None)
+    }
+
+    fn new_with_registry(
+        psk: &[u8],
+        shard_num: u8,
+        peers: HashMap<ShardId, SocketAddr>,
+        block_private_ips: bool,
+        shared_registry: Option<Arc<OrphanRegistry>>,
+    ) -> Self {
         let shard = ShardId::new(shard_num).unwrap();
         let key = ObfuscationKey::derive_from_psk(psk);
         let metrics = test_metrics();
-        let registry = Arc::new(
-            OrphanRegistry::new(owf_resumption_config(), Arc::clone(&metrics))
-                .with_cluster(key.clone(), shard),
-        );
+        let registry = shared_registry.unwrap_or_else(|| {
+            Arc::new(
+                OrphanRegistry::new(owf_resumption_config(), Arc::clone(&metrics))
+                    .with_cluster(key.clone(), shard),
+            )
+        });
         let endpoint = MeshEndpoint::bind(loopback(), &MeshIdentity::derive(psk).unwrap()).unwrap();
         let cluster = Arc::new(ClusterCtx {
             pool: Arc::new(MeshPeerPool::new(endpoint.clone(), peers, 16)),
@@ -775,4 +787,267 @@ async fn owf_cluster_tcp_reset_and_resume_truncated_behavior() {
     let _ = client3.session_task.await;
 
     let _ = accept_task.await;
+}
+
+#[tokio::test]
+async fn owf_cluster_home_shutdown_parks_without_reset_and_allows_resume() {
+    let psk = b"owf-cluster-home-shutdown-psk";
+    let home = OwfClusterNode::new(psk, 1, HashMap::new(), false);
+    let (home_shutdown_tx, home_shutdown_sig) = shutdown_channel();
+    home.services.set_shutdown_signal(home_shutdown_sig);
+
+    let mut edge_peers = HashMap::new();
+    edge_peers.insert(home.shard, home.mesh_addr());
+    let edge = OwfClusterNode::new(psk, 2, edge_peers, true);
+
+    let target_listener = tokio::net::TcpListener::bind(loopback()).await.unwrap();
+    let target_addr = target_listener.local_addr().unwrap();
+    let accept_task = tokio::spawn(async move {
+        if let Ok((mut sock, _)) = target_listener.accept().await {
+            let mut buf = [0u8; 32];
+            if let Ok(n) = sock.read(&mut buf).await
+                && n > 0
+            {
+                let _ = sock.write_all(&buf[..n]).await;
+            }
+            // Keep target open across shutdown/park until resumed client sends again.
+            if let Ok(n) = sock.read(&mut buf).await
+                && n > 0
+            {
+                let _ = sock.write_all(&buf[..n]).await;
+            }
+        }
+    });
+
+    let alice = owf_test_user("alice", 0x77);
+    let mut client1 = OwfClientHandle::spawn(&edge.services, alice.clone(), 46001, false);
+    let affinity = SessionId::random_with_shard(&mut rand::rng(), &edge.key, home.shard);
+    client1
+        .send_frame(&OwfFrame::Open(OwfOpenMode::Fresh {
+            is_udp: false,
+            resume_capable: true,
+            dgram_capable: false,
+            target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, target_addr.port()),
+            home_affinity: Some(affinity),
+        }))
+        .await;
+    let open_ok1 = client1.expect_open_ok().await;
+    let session_id = open_ok1.issued_session.unwrap();
+    client1.send_frame(&OwfFrame::Data(Bytes::from_static(b"hi"))).await;
+    assert_eq!(&client1.read_data_exact(2).await, b"hi");
+
+    // Trigger ShutdownSignal (GOAWAY) on home while relay is active.
+    home_shutdown_tx.send();
+
+    // Edge must close the client downlink cleanly WITHOUT OwfFrame::Reset!
+    assert_eq!(
+        client1.next_frame().await,
+        None,
+        "home GOAWAY must not emit OwfFrame::Reset to client"
+    );
+    let _ = client1.session_task.await;
+    wait_for_parked_session(&home.registry, session_id).await;
+
+    // Resuming the parked session on a fresh shard-1 home sharing the registry succeeds.
+    let home_restarted = OwfClusterNode::new_with_registry(
+        psk,
+        1,
+        HashMap::new(),
+        false,
+        Some(Arc::clone(&home.registry)),
+    );
+    let mut edge2_peers = HashMap::new();
+    edge2_peers.insert(home_restarted.shard, home_restarted.mesh_addr());
+    let edge2 = OwfClusterNode::new(psk, 2, edge2_peers, true);
+
+    let mut client2 = OwfClientHandle::spawn(&edge2.services, alice, 46002, false);
+    client2
+        .send_frame(&OwfFrame::Open(OwfOpenMode::Resume {
+            is_udp: false,
+            dgram_capable: false,
+            session_id,
+            down_acked: 2,
+        }))
+        .await;
+    let open_ok2 = client2.expect_open_ok().await;
+    assert_eq!(open_ok2.status, OwfOpenStatus::Ok);
+    assert!(matches!(open_ok2.resume_hit, Some(OwfResumeHit::Tcp { .. })));
+
+    client2.send_frame(&OwfFrame::Data(Bytes::from_static(b"ok"))).await;
+    assert_eq!(&client2.read_data_exact(2).await, b"ok");
+    client2.send_frame(&OwfFrame::Fin).await;
+    assert_eq!(client2.next_frame().await, Some(OwfFrame::Fin));
+    let _ = client2.session_task.await;
+    let _ = accept_task.await;
+}
+
+#[tokio::test]
+async fn owf_cluster_udp_first_buffer_open_udp_fin_delivers_response_and_fin() {
+    let psk = b"owf-cluster-udp-oneshot-psk";
+    let home = OwfClusterNode::new(psk, 1, HashMap::new(), false);
+    let mut edge_peers = HashMap::new();
+    edge_peers.insert(home.shard, home.mesh_addr());
+    let edge = OwfClusterNode::new(psk, 2, edge_peers, true);
+
+    let target_sock = tokio::net::UdpSocket::bind(loopback()).await.unwrap();
+    let target_addr = target_sock.local_addr().unwrap();
+
+    let alice = owf_test_user("alice", 0x88);
+
+    // 1. Create UDP session on home and park it with one buffered downlink packet.
+    let mut client1 = OwfClientHandle::spawn(&home.services, alice.clone(), 47001, true);
+    client1
+        .send_frame(&OwfFrame::Open(OwfOpenMode::Fresh {
+            is_udp: true,
+            resume_capable: true,
+            dgram_capable: false,
+            target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, target_addr.port()),
+            home_affinity: None,
+        }))
+        .await;
+    let open_ok1 = client1.expect_open_ok().await;
+    let session_id = open_ok1.issued_session.unwrap();
+    client1
+        .send_frame(&OwfFrame::Udp {
+            target: None,
+            payload: Bytes::from_static(b"init"),
+        })
+        .await;
+    let mut recv_buf = [0u8; 128];
+    let (n, home_src_addr) =
+        tokio::time::timeout(Duration::from_secs(5), target_sock.recv_from(&mut recv_buf))
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(&recv_buf[..n], b"init");
+
+    client1.abort_carrier();
+    wait_for_parked_session(&home.registry, session_id).await;
+    target_sock.send_to(b"echo:buffered", home_src_addr).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(40)).await;
+
+    // 2. Resume via edge sending OPEN + UDP + FIN in the very first buffer and closing uplink.
+    let mut combined = BytesMut::new();
+    encode_frame_into(
+        &OwfFrame::Open(OwfOpenMode::Resume {
+            is_udp: true,
+            dgram_capable: false,
+            session_id,
+            down_acked: 0,
+        }),
+        &mut combined,
+    );
+    encode_frame_into(
+        &OwfFrame::Udp {
+            target: None,
+            payload: Bytes::from_static(b"one-shot"),
+        },
+        &mut combined,
+    );
+    encode_frame_into(&OwfFrame::Fin, &mut combined);
+
+    let client2 = OwfClientHandle::spawn(&edge.services, alice.clone(), 47002, true);
+    let OwfClientHandle {
+        up_tx,
+        mut dn_rx,
+        mut decoder,
+        mut dn_buf,
+        session_task,
+    } = client2;
+    up_tx.send(Ok(combined.freeze())).await.unwrap();
+    drop(up_tx);
+
+    let mut read_next = async || loop {
+        match decoder.decode(&mut dn_buf).expect("valid OWF downlink frame") {
+            Some(OwfFrame::Pad(_)) => continue,
+            Some(frame) => return Some(frame),
+            None => {},
+        }
+        let chunk = tokio::time::timeout(Duration::from_secs(5), dn_rx.recv())
+            .await
+            .expect("timed out waiting for OWF UDP response")?;
+        dn_buf.extend_from_slice(&chunk);
+    };
+
+    match read_next().await {
+        Some(OwfFrame::OpenOk(ok)) => {
+            assert_eq!(ok.status, OwfOpenStatus::Ok);
+            assert_eq!(ok.resume_hit, Some(OwfResumeHit::Udp));
+        },
+        other => panic!("expected OPEN_OK, got {other:?}"),
+    }
+    match read_next().await {
+        Some(OwfFrame::Udp { target: None, payload }) => {
+            assert_eq!(payload.as_ref(), b"echo:buffered");
+        },
+        other => panic!("expected buffered UDP response from home, got {other:?}"),
+    }
+    assert_eq!(read_next().await, Some(OwfFrame::Fin));
+
+    let (n2, src2) =
+        tokio::time::timeout(Duration::from_secs(5), target_sock.recv_from(&mut recv_buf))
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(&recv_buf[..n2], b"one-shot");
+    assert_eq!(src2, home_src_addr);
+    let _ = session_task.await;
+
+    // 3. Also verify Fresh UDP with OPEN + UDP + FIN in the first buffer ends with OwfFrame::Fin.
+    let affinity = SessionId::random_with_shard(&mut rand::rng(), &edge.key, home.shard);
+    let mut fresh_buf = BytesMut::new();
+    encode_frame_into(
+        &OwfFrame::Open(OwfOpenMode::Fresh {
+            is_udp: true,
+            resume_capable: true,
+            dgram_capable: false,
+            target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, target_addr.port()),
+            home_affinity: Some(affinity),
+        }),
+        &mut fresh_buf,
+    );
+    encode_frame_into(
+        &OwfFrame::Udp {
+            target: None,
+            payload: Bytes::from_static(b"fresh-one-shot"),
+        },
+        &mut fresh_buf,
+    );
+    encode_frame_into(&OwfFrame::Fin, &mut fresh_buf);
+
+    let client3 = OwfClientHandle::spawn(&edge.services, alice, 47003, true);
+    let OwfClientHandle {
+        up_tx: up_tx3,
+        dn_rx: mut dn_rx3,
+        decoder: mut dec3,
+        dn_buf: mut dn_buf3,
+        session_task: task3,
+    } = client3;
+    up_tx3.send(Ok(fresh_buf.freeze())).await.unwrap();
+    drop(up_tx3);
+
+    let mut read_next3 = async || loop {
+        match dec3.decode(&mut dn_buf3).expect("valid OWF downlink frame") {
+            Some(OwfFrame::Pad(_)) => continue,
+            Some(frame) => return Some(frame),
+            None => {},
+        }
+        let chunk = tokio::time::timeout(Duration::from_secs(5), dn_rx3.recv())
+            .await
+            .expect("timed out waiting for OWF UDP response")?;
+        dn_buf3.extend_from_slice(&chunk);
+    };
+
+    match read_next3().await {
+        Some(OwfFrame::OpenOk(ok)) => assert_eq!(ok.status, OwfOpenStatus::Ok),
+        other => panic!("expected OPEN_OK, got {other:?}"),
+    }
+    assert_eq!(read_next3().await, Some(OwfFrame::Fin));
+    let (n3, _) =
+        tokio::time::timeout(Duration::from_secs(5), target_sock.recv_from(&mut recv_buf))
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(&recv_buf[..n3], b"fresh-one-shot");
+    let _ = task3.await;
 }

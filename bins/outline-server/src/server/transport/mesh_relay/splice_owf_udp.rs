@@ -268,6 +268,7 @@ pub(super) async fn splice_owf_udp_home(
     let mut last_activity = Instant::now();
     let mut shutdown = services.shutdown_signal();
     let mut mesh_buf = BytesMut::new();
+    let mut pending_packet: Option<(SocketAddr, Bytes)> = None;
 
     let exit = loop {
         let idle_deadline = last_activity + idle_timeout;
@@ -283,6 +284,7 @@ pub(super) async fn splice_owf_udp_home(
                     .await
                     .is_err()
                 {
+                    pending_packet = Some((from, payload));
                     break HomeUdpExit::CarrierBroken;
                 }
                 down_bytes.increment(len);
@@ -321,6 +323,7 @@ pub(super) async fn splice_owf_udp_home(
                                 },
                                 Ok(None) => break,
                                 Err(_) => {
+                                    let _ = write_owf_mesh_udp_control(&mut send, OWF_MESH_UDP_TAG_RESET, budget).await;
                                     loop_exit = Some(HomeUdpExit::AbortedOrReset);
                                     break;
                                 },
@@ -368,6 +371,7 @@ pub(super) async fn splice_owf_udp_home(
                 && services.orphan_registry.enabled()
             {
                 debug!(user = %owner, "parking relayed OWF udp session on home after edge carrier ended");
+                let initial_packets = pending_packet.into_iter().collect();
                 park_owf_udp_on_home(
                     services,
                     id,
@@ -375,7 +379,7 @@ pub(super) async fn splice_owf_udp_home(
                     rx_upstream,
                     nat_slot_guard,
                     default_resolved,
-                    VecDeque::new(),
+                    initial_packets,
                 );
             }
         },
@@ -628,10 +632,13 @@ pub(in crate::server) async fn relay_owf_udp_via_mesh(
             chunk_res = mesh_recv.read_chunk(MESH_HOME_SPLICE_CHUNK, true) => {
                 match chunk_res {
                     Ok(Some(chunk)) => mesh_buf.extend_from_slice(&chunk.bytes),
-                    Ok(None) | Err(_) => break EdgeUdpExit::RemoteReset,
+                    // Clean EOF without RESET tag (e.g. home ShutdownSignal/GOAWAY)
+                    // closes the client carrier without OwfFrame::Reset so the client can resume.
+                    Ok(None) => break EdgeUdpExit::CarrierBroken,
+                    Err(_) => break EdgeUdpExit::RemoteReset,
                 }
             }
-            dgram_opt = recv_h3_datagram(&mut h3_route), if h3_route.is_some() => {
+            dgram_opt = recv_h3_datagram(&mut h3_route), if h3_route.is_some() && !client_fin => {
                 let Some(raw) = dgram_opt else {
                     h3_route = None;
                     continue;
@@ -666,7 +673,7 @@ pub(in crate::server) async fn relay_owf_udp_via_mesh(
                     },
                 }
             }
-            chunk_opt = uplink.next_chunk() => {
+            chunk_opt = uplink.next_chunk(), if !client_fin => {
                 match chunk_opt {
                     Some(Ok(bytes)) => {
                         uplink_buf.extend_from_slice(&bytes);

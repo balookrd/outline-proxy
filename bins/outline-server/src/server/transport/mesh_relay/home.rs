@@ -681,21 +681,6 @@ async fn serve_owf_resume(
             },
         };
 
-    match registry.probe_park(session_id, query) {
-        ParkProbe::Splicable(_) => {},
-        ParkProbe::Missing | ParkProbe::OtherShape => {
-            cluster.metrics.record_mesh_relay_rejected("no_session");
-            cluster.metrics.record_mesh_relay_outcome("miss", CLOSE_NONE);
-            let _ = write_owf_mesh_reply(
-                &mut stream.send,
-                &OwfMeshReply::OpenStatus(outline_wire::owf::OwfOpenStatus::ResumeMiss),
-            )
-            .await;
-            let _ = stream.send.finish();
-            return Ok(());
-        },
-    }
-
     let parked = match registry.take_for_resume_matching(session_id, &user.user, query).await {
         ResumeOutcome::Hit(parked) => parked,
         ResumeOutcome::Miss(miss) => {
@@ -1178,7 +1163,8 @@ async fn serve_home_affinity_fresh(
             let (upstream_reader, upstream_writer) = tcp_stream.into_split();
             let app_proto = match header.protocol {
                 MeshProtocol::Ss => crate::metrics::AppProtocol::Shadowsocks,
-                MeshProtocol::Vless | MeshProtocol::Owf => crate::metrics::AppProtocol::Vless,
+                MeshProtocol::Vless => crate::metrics::AppProtocol::Vless,
+                MeshProtocol::Owf => unreachable!("handled above"),
             };
             let parked = ParkedTcp {
                 upstream_writer,
@@ -1187,9 +1173,8 @@ async fn serve_home_affinity_fresh(
                 owner: Arc::clone(&owner),
                 protocol: match header.protocol {
                     MeshProtocol::Ss => crate::server::resumption::ParkedProtocol::Ss,
-                    MeshProtocol::Vless | MeshProtocol::Owf => {
-                        crate::server::resumption::ParkedProtocol::Vless
-                    },
+                    MeshProtocol::Vless => crate::server::resumption::ParkedProtocol::Vless,
+                    MeshProtocol::Owf => unreachable!("handled above"),
                 },
                 user_counters,
                 upstream_guard: services.tcp_server.metrics.open_tcp_upstream_connection(
