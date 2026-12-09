@@ -11,7 +11,7 @@ use std::{
 use dashmap::DashMap;
 use outline_wire::cluster::{ObfuscationKey, ShardId};
 use parking_lot::Mutex;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 use tracing::{debug, warn};
 
 use crate::metrics::Metrics;
@@ -186,10 +186,23 @@ struct ParkedEntry {
     parked: Parked,
 }
 
+struct LiveOwfEntry {
+    owner: Arc<str>,
+    shape: ParkShape,
+    preempt_tx: watch::Sender<bool>,
+}
+
 /// Process-wide registry of parked sessions.
 pub(crate) struct OrphanRegistry {
     config: ResumptionConfig,
     by_id: DashMap<SessionId, ParkedEntry>,
+    /// Live OWF sessions that have already sent `OPEN_OK` with a minted
+    /// `SessionId` and are not yet parked. If the client loses its carrier
+    /// (for example H3 UDP) and reconnects with an authenticated owner-matched
+    /// `Resume` before the old carrier's idle timeout fires, the server
+    /// preempts the live entry into parking immediately instead of returning
+    /// `ResumeMiss`.
+    live_owf: DashMap<SessionId, LiveOwfEntry>,
     /// Session ids with a park *in flight*: reserved before the parking side
     /// harvests its reader (a step that awaits), and cleared once the entry is
     /// committed to `by_id` or the park is abandoned. A concurrent
@@ -215,6 +228,7 @@ impl OrphanRegistry {
         Self {
             config,
             by_id: DashMap::new(),
+            live_owf: DashMap::new(),
             reservations: DashMap::new(),
             per_user: DashMap::new(),
             cluster: None,
@@ -329,7 +343,38 @@ impl OrphanRegistry {
                 }
             },
             _ if self.reservations.contains_key(&id) => ParkProbe::Splicable(None),
-            _ => ParkProbe::Missing,
+            _ => match self.live_owf.get(&id) {
+                Some(live) => {
+                    if want.admits(live.shape) {
+                        ParkProbe::Splicable(Some(live.shape))
+                    } else {
+                        ParkProbe::OtherShape
+                    }
+                },
+                None => ParkProbe::Missing,
+            },
+        }
+    }
+
+    /// Registers a live OWF session whose `OPEN_OK` (carrying `id`) has been
+    /// sent to the client. Dropped without parking on normal close (`FIN`/`RESET`),
+    /// or converted into a [`ParkReservation`] via [`LiveOwfGuard::retire_for_park`]
+    /// on carrier loss or owner-matched resume preemption.
+    pub(crate) fn register_live_owf(
+        &self,
+        id: SessionId,
+        owner: Arc<str>,
+        shape: ParkShape,
+    ) -> LiveOwfGuard<'_> {
+        let (preempt_tx, preempt_rx) = watch::channel(false);
+        if self.enabled() {
+            self.live_owf.insert(id, LiveOwfEntry { owner, shape, preempt_tx });
+        }
+        LiveOwfGuard {
+            registry: self,
+            id,
+            preempt_rx,
+            retired: false,
         }
     }
 
@@ -497,6 +542,37 @@ impl OrphanRegistry {
         // Fast path: a committed entry is already present.
         if let Some(outcome) = self.try_take_committed(id, authenticated_user, query) {
             return outcome;
+        }
+        // If no park is committed or in flight yet, check whether a live OWF
+        // session still holds this id (e.g. a silent H3 UDP loss where the
+        // server's QUIC idle timer has not fired yet). Enforce owner and shape
+        // BEFORE triggering preemption so an unauthorized/mismatched probe never
+        // disrupts the rightful owner's live flow.
+        if !self.reservations.contains_key(&id)
+            && let Some(live) = self.live_owf.get(&id)
+        {
+            if live.owner.as_ref() != authenticated_user {
+                let rightful_owner = Arc::clone(&live.owner);
+                drop(live);
+                warn!(
+                    attempted_by = %authenticated_user,
+                    rightful_owner = %rightful_owner,
+                    "resume rejected due to owner mismatch (security event)"
+                );
+                self.metrics
+                    .record_orphan_resume_miss(ResumeMiss::OwnerMismatch.metric_reason());
+                return ResumeOutcome::Miss(ResumeMiss::OwnerMismatch);
+            }
+            if !query.admits(live.shape) {
+                drop(live);
+                self.metrics
+                    .record_orphan_resume_miss(ResumeMiss::Unknown.metric_reason());
+                return ResumeOutcome::Miss(ResumeMiss::Unknown);
+            }
+            // Insert the reservation Notify BEFORE firing preempt so the waiter
+            // and the live task's `retire_for_park()` share the same channel.
+            self.reservations.entry(id).or_insert_with(|| Arc::new(Notify::new()));
+            let _ = live.preempt_tx.send(true);
         }
         // No committed entry yet. If a park is in flight for this id, wait for
         // it before declaring a miss — this is the race fix.
@@ -728,6 +804,66 @@ impl Drop for ParkReservation<'_> {
         // an overlapping teardown's guard already cleared the shared slot.
         if let Some((_, notify)) = self.registry.reservations.remove(&self.id) {
             notify.notify_waiters();
+        }
+    }
+}
+
+/// RAII guard representing a live OWF session whose `SessionId` has already
+/// been sent in `OPEN_OK`. Converts atomically into a [`ParkReservation`] on
+/// carrier loss or resume preemption so there is never an unguarded gap between
+/// `live_owf` removal and park commitment.
+#[must_use]
+pub(crate) struct LiveOwfGuard<'a> {
+    registry: &'a OrphanRegistry,
+    id: SessionId,
+    preempt_rx: watch::Receiver<bool>,
+    retired: bool,
+}
+
+impl<'a> LiveOwfGuard<'a> {
+    /// Returns `true` if a matching `Resume` has already requested preemption.
+    #[cfg(test)]
+    pub(crate) fn is_preempted(&self) -> bool {
+        *self.preempt_rx.borrow()
+    }
+
+    /// Resolves once a matching owner-authenticated `Resume` requests preemption.
+    pub(crate) async fn preempted(&mut self) {
+        if *self.preempt_rx.borrow_and_update() {
+            return;
+        }
+        loop {
+            if self.preempt_rx.changed().await.is_err() {
+                if *self.preempt_rx.borrow() {
+                    return;
+                }
+                std::future::pending::<()>().await;
+            }
+            if *self.preempt_rx.borrow_and_update() {
+                return;
+            }
+        }
+    }
+
+    /// Converts this live registration into a [`ParkReservation`] without
+    /// leaving a gap where a concurrent `take_for_resume_matching` could miss.
+    pub(crate) fn retire_for_park(mut self) -> ParkReservation<'a> {
+        self.retired = true;
+        let reservation = self.registry.reserve_park(self.id);
+        self.registry.live_owf.remove(&self.id);
+        reservation
+    }
+}
+
+impl Drop for LiveOwfGuard<'_> {
+    fn drop(&mut self) {
+        if !self.retired {
+            self.registry.live_owf.remove(&self.id);
+            if *self.preempt_rx.borrow()
+                && let Some((_, notify)) = self.registry.reservations.remove(&self.id)
+            {
+                notify.notify_waiters();
+            }
         }
     }
 }

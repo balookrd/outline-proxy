@@ -38,8 +38,8 @@ use crate::{
         connect::resolve_udp_target,
         nat::{NatSessionSlotGuard, bind_nat_udp_socket},
         resumption::{
-            ActiveOwfUdpState, ParkQuery, ParkReservation, ParkShape, Parked, ParkedOwfUdp,
-            ResumeOutcome, SessionId,
+            ActiveOwfUdpState, LiveOwfGuard, ParkQuery, ParkReservation, ParkShape, Parked,
+            ParkedOwfUdp, ResumeOutcome, SessionId,
         },
         scratch::UdpRecvBuf,
         state::Services,
@@ -677,10 +677,12 @@ pub(super) async fn run_owf_udp_session(
     let mut dgram_encode_buf = Vec::with_capacity(1500);
     let dgram_pad_range = owf_dgram_pad_range();
 
-    let drain_reservation = (!queued_packets.is_empty())
-        .then_some(active_session_id)
-        .flatten()
-        .map(|id| services.orphan_registry.reserve_park(id));
+    let mut live_guard = active_session_id.map(|id| {
+        services
+            .orphan_registry
+            .register_live_owf(id, Arc::clone(&user.id), ParkShape::OwfUdp)
+    });
+
     while let Some((from, payload)) = queued_packets.pop_front() {
         if send_downlink_udp_packet(
             &mut sink,
@@ -697,7 +699,8 @@ pub(super) async fn run_owf_udp_session(
         .is_err()
         {
             queued_packets.push_front((from, payload));
-            if let Some(res) = drain_reservation {
+            if let Some(guard) = live_guard.take() {
+                let res = guard.retire_for_park();
                 park_owf_udp_with_reservation(
                     res,
                     false,
@@ -716,7 +719,6 @@ pub(super) async fn run_owf_udp_session(
             return;
         }
     }
-    drop(drain_reservation);
 
     for (target, payload) in initial_udps {
         let len = payload.len();
@@ -734,6 +736,7 @@ pub(super) async fn run_owf_udp_session(
     }
 
     if client_fin {
+        drop(live_guard);
         send_fin_and_finish(sink).await;
         return;
     }
@@ -888,14 +891,19 @@ pub(super) async fn run_owf_udp_session(
             _ = shutdown.cancelled() => {
                 break UdpRelayExit::ServerShutdown;
             }
+            _ = wait_udp_preempt(&mut live_guard) => {
+                break UdpRelayExit::CarrierBroken;
+            }
         }
     };
 
     match exit {
         UdpRelayExit::CleanFinOrIdle => {
+            drop(live_guard);
             send_fin_and_finish(sink).await;
         },
         UdpRelayExit::AbortedOrReset { send_protocol_error } => {
+            drop(live_guard);
             if send_protocol_error {
                 let _ = send_reset_bytes(&mut sink, OwfResetCode::ProtocolError).await;
             }
@@ -906,10 +914,10 @@ pub(super) async fn run_owf_udp_session(
         },
         UdpRelayExit::CarrierBroken | UdpRelayExit::ServerShutdown => {
             let is_shutdown = matches!(exit, UdpRelayExit::ServerShutdown);
-            if let Some(id) = active_session_id {
-                park_owf_udp(
-                    &services,
-                    id,
+            if let Some(guard) = live_guard.take() {
+                let res = guard.retire_for_park();
+                park_owf_udp_with_reservation(
+                    res,
                     is_shutdown,
                     sink,
                     sockets,
@@ -917,11 +925,19 @@ pub(super) async fn run_owf_udp_session(
                     nat_slot_guard,
                     default_resolved,
                     VecDeque::new(),
+                    Arc::clone(&udp_ctx.metrics),
                 )
                 .await;
             } else {
                 sink.finish().await;
             }
         },
+    }
+}
+
+async fn wait_udp_preempt(guard: &mut Option<LiveOwfGuard<'_>>) {
+    match guard.as_mut() {
+        Some(g) => g.preempted().await,
+        None => std::future::pending().await,
     }
 }
