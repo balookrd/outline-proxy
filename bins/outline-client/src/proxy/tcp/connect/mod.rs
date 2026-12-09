@@ -128,7 +128,8 @@ pub async fn serve_tcp_connect(
         send_reply(&mut client, SOCKS_REP_SUCCESS, &bound_addr).await?;
 
         let (mut client_read, mut client_write) = client.into_split();
-        let mut replay = ReplayBufState::new();
+        let retry_buffer_cap = uplinks.load_balancing().tcp_mid_session_retry_buffer_bytes;
+        let mut replay = ReplayBufState::with_retry_cap(retry_buffer_cap);
 
         // ── Chunk-0 failover ─────────────────────────────────────────────────
         let chunk0_params = Chunk0FailoverParams {
@@ -153,9 +154,9 @@ pub async fn serve_tcp_connect(
             None => return Ok(()),
         };
 
-        // Chunk-0 replay buffer is no longer needed; release memory before
-        // the long-lived pinned-relay tasks take over.
-        drop(replay);
+        // Seed the mid-session retry ring with the bytes sent on the winning
+        // chunk-0 attempt so `up_acked` offsets stay aligned with the server.
+        let seeded_ring = replay.into_seeded_ring(retry_buffer_cap);
 
         // ── Pinned bidirectional relay ───────────────────────────────────────
         let target_label: Arc<str> = Arc::from(target.to_string());
@@ -168,6 +169,7 @@ pub async fn serve_tcp_connect(
             client_read,
             client_write,
             &timeouts,
+            Some(seeded_ring),
         )
         .await
     }

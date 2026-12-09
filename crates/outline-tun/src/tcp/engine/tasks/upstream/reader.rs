@@ -61,6 +61,7 @@ impl TunTcpEngine {
                     // through to the RST a hard switch would have given — a
                     // soft switch still converges, it just tries first.
                     ActiveUplinkVerdict::SoftMigrate { target } => {
+                        sync_reader_session_id(&flow, &upstream_reader).await;
                         let (group_name, uplink_name) = key_group_and_uplink(&flow).await;
                         // The old reader goes *into* the migration: unlike a
                         // carrier death, the carrier is still alive here and has
@@ -123,6 +124,11 @@ impl TunTcpEngine {
                             let mut state = flow.lock().await;
                             if matches!(state.status, TcpFlowStatus::Closed) {
                                 return;
+                            }
+                            if state.resume.session_id.is_none()
+                                && let Some(sid) = upstream_reader.issued_session_id()
+                            {
+                                state.resume.session_id = Some(sid);
                             }
                             state.timestamps.last_seen = Instant::now();
                             engine.record_flow_activity(&mut state);
@@ -212,6 +218,7 @@ impl TunTcpEngine {
                         // indicate an uplink problem and are not reported.
                         let carrier_died = !upstream_reader.closed_cleanly();
                         if carrier_died {
+                            sync_reader_session_id(&flow, &upstream_reader).await;
                             let (uplink_index, flow_manager) = {
                                 let state = flow.lock().await;
                                 (state.routing.uplink_index, state.routing.manager.clone())
@@ -293,5 +300,14 @@ impl TunTcpEngine {
                 }
             }
         });
+    }
+}
+
+async fn sync_reader_session_id(flow: &Arc<Mutex<TcpFlowState>>, reader: &TcpReader) {
+    if let Some(sid) = reader.issued_session_id() {
+        let mut state = flow.lock().await;
+        if state.resume.session_id.is_none() {
+            state.resume.session_id = Some(sid);
+        }
     }
 }

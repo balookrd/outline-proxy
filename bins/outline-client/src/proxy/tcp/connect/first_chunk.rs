@@ -64,8 +64,11 @@ pub(super) async fn await_first_upstream_chunk(
             // Chunk 0 is read once per connection; the small `to_vec` keeps this
             // orchestrator on `Vec` while the per-frame downlink read stays the
             // zero-copy `Bytes` from `read_chunk`.
-            return tokio::time::timeout_at(deadline, active.reader.read_chunk())
-                .await
+            let res = tokio::time::timeout_at(deadline, active.reader.read_chunk()).await;
+            if active.session_id.is_none() {
+                active.session_id = active.reader.issued_session_id();
+            }
+            return res
                 .map_err(|_| {
                     anyhow!(
                         "upstream did not respond within {}s (chunk 0)",
@@ -77,6 +80,9 @@ pub(super) async fn await_first_upstream_chunk(
 
         tokio::select! {
             result = active.reader.read_chunk() => {
+                if active.session_id.is_none() {
+                    active.session_id = active.reader.issued_session_id();
+                }
                 return result.map(|chunk| chunk.to_vec());
             }
             n_res = client_read.read(rbuf) => {

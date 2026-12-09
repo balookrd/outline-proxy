@@ -82,6 +82,16 @@ impl TcpWriter {
             Self::Owf(w) => w.finish().await,
         }
     }
+
+    /// Retires the writer for migration without emitting an application-level
+    /// `FIN` frame on OWF carriers so the server parks the session instead of
+    /// closing it. Non-OWF transports fall back to [`Self::close`].
+    pub async fn retire_for_migration(&mut self) -> Result<()> {
+        match self {
+            Self::Owf(w) => w.retire_for_migration().await,
+            _ => self.close().await,
+        }
+    }
 }
 
 /// Owns either a WebSocket, plain-socket Shadowsocks, VLESS, or OWF reader.
@@ -151,6 +161,27 @@ impl TcpReader {
         }
     }
 
+    /// Returns the server-issued `SessionId` parsed from `OPEN_OK` for OWF
+    /// streams, or `None` for other transports / when not issued.
+    pub fn issued_session_id(&self) -> Option<crate::resumption::SessionId> {
+        match self {
+            Self::Owf(r) => r.issued_session_id(),
+            _ => None,
+        }
+    }
+
+    /// Returns a shared handle to the server-issued `SessionId` cell on OWF
+    /// streams so callers can observe it even if a downlink task is aborted
+    /// between `OPEN_OK` and the first `DATA` frame.
+    pub fn shared_issued_session(
+        &self,
+    ) -> Option<std::sync::Arc<std::sync::OnceLock<crate::resumption::SessionId>>> {
+        match self {
+            Self::Owf(r) => Some(r.shared_issued_session()),
+            _ => None,
+        }
+    }
+
     /// Returns the server-reported `up_acked` byte offset parsed from
     /// the v1 Ack-Prefix control frame. `None` for non-negotiating
     /// variants (Socket) and for negotiating variants where the prefix
@@ -159,7 +190,8 @@ impl TcpReader {
         match self {
             Self::Ws(r) => r.upstream_acked_offset(),
             Self::Vless(r) => r.upstream_acked_offset(),
-            Self::Socket(_) | Self::Owf(_) => None,
+            Self::Owf(r) => r.upstream_acked_offset(),
+            Self::Socket(_) => None,
         }
     }
 
@@ -170,7 +202,7 @@ impl TcpReader {
     /// `Ok(None)` on no-op (protocol not negotiated, prefix already
     /// consumed, or the reader is a non-negotiating variant).
     ///
-    /// Forwarded to the WS (SS-WS) and VLESS variants. The Socket
+    /// Forwarded to the WS (SS-WS), VLESS, and OWF variants. The Socket
     /// variant returns `Ok(None)` without touching the network.
     pub async fn consume_ack_prefix_with_timeout(
         &mut self,
@@ -179,7 +211,8 @@ impl TcpReader {
         match self {
             Self::Ws(r) => r.consume_ack_prefix_with_timeout(timeout).await,
             Self::Vless(r) => r.consume_ack_prefix_with_timeout(timeout).await,
-            Self::Socket(_) | Self::Owf(_) => Ok(None),
+            Self::Owf(r) => r.consume_ack_prefix_with_timeout(timeout).await,
+            Self::Socket(_) => Ok(None),
         }
     }
 
@@ -195,7 +228,8 @@ impl TcpReader {
         match self {
             Self::Ws(r) => r.consume_downlink_replay_with_timeout(timeout, max_bytes).await,
             Self::Vless(r) => r.consume_downlink_replay_with_timeout(timeout, max_bytes).await,
-            Self::Socket(_) | Self::Owf(_) => Ok(None),
+            Self::Owf(r) => r.consume_downlink_replay_with_timeout(timeout, max_bytes).await,
+            Self::Socket(_) => Ok(None),
         }
     }
 

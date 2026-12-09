@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock, Weak};
 use std::time::Duration;
 
@@ -27,8 +28,8 @@ use tracing::debug;
 
 use super::cookie_cache::{OwfCookieCache, global_cookie_cache};
 use super::tcp::{
-    ConnectedOwfTcp, OwfDialOptions, OwfTcpReader, OwfTcpWriter, parse_owf_url,
-    warn_config_rejected,
+    ConnectedOwfTcp, OwfDialOptions, OwfOpenInit, OwfReaderResumeInit, OwfTcpReader, OwfTcpWriter,
+    parse_owf_url, warn_config_rejected,
 };
 use crate::dial_timeouts::fresh_connect_timeout;
 use crate::dns::resolve_host_with_preference;
@@ -176,17 +177,24 @@ impl OwfH1UplinkSender {
 
 pub(super) struct OwfH1FlowLifetime {
     _permit: OwnedSemaphorePermit,
-    _down_conn: AbortOnDrop,
-    _up_conn: AbortOnDrop,
+    down_conn: StdMutex<Option<AbortOnDrop>>,
+    up_conn: StdMutex<Option<AbortOnDrop>>,
+    aborted: AtomicBool,
     uplink: Mutex<OwfH1UplinkSender>,
 }
 
 impl OwfH1FlowLifetime {
     pub(super) async fn send_post(&self, payload: Bytes, close_after: bool) -> Result<()> {
+        if self.aborted.load(Ordering::Acquire) {
+            anyhow::bail!("OWF H1 flow retired for migration");
+        }
         self.uplink.lock().await.send_post(payload, close_after).await
     }
 
     pub(super) async fn send_reset_and_close(&self, code: OwfResetCode) {
+        if self.aborted.load(Ordering::Acquire) {
+            return;
+        }
         let mut out = BytesMut::with_capacity(4);
         encode_frame_into(&OwfFrame::Reset(code), &mut out);
         if let Ok(mut guard) = timeout(H1_RESET_TIMEOUT, self.uplink.lock()).await
@@ -194,6 +202,14 @@ impl OwfH1FlowLifetime {
         {
             let _ = timeout(H1_RESET_TIMEOUT, guard.send_post(out.freeze(), true)).await;
         }
+    }
+
+    /// Aborts both H1 GET and POST connections without sending a `POST` with
+    /// `OwfFrame::Fin`, allowing the server to park the session for migration.
+    pub(super) fn abort_for_migration(&self) {
+        self.aborted.store(true, Ordering::Release);
+        self.down_conn.lock().unwrap_or_else(|e| e.into_inner()).take();
+        self.up_conn.lock().unwrap_or_else(|e| e.into_inner()).take();
     }
 }
 
@@ -351,8 +367,9 @@ pub(super) async fn connect_owf_h1_with_kind(
 
         let h1_guard = Arc::new(OwfH1FlowLifetime {
             _permit: permit,
-            _down_conn: down_conn,
-            _up_conn: up_conn,
+            down_conn: StdMutex::new(Some(down_conn)),
+            up_conn: StdMutex::new(Some(up_conn)),
+            aborted: AtomicBool::new(false),
             uplink: Mutex::new(OwfH1UplinkSender {
                 send: up_send,
                 uri_prefix: format!("{}/{}/", parsed.base_path, stream_id),
@@ -368,14 +385,30 @@ pub(super) async fn connect_owf_h1_with_kind(
             }),
         });
 
+        let issued_session = Arc::new(OnceLock::new());
         let writer = OwfTcpWriter::new_h1(
             Arc::clone(&h1_guard),
-            options.target.clone(),
-            options.resume_capable,
-            options.home_affinity,
-            is_udp,
+            OwfOpenInit {
+                target: options.target.clone(),
+                resume_capable: options.resume_capable,
+                home_affinity: options.home_affinity,
+                resume: options.resume,
+                is_udp,
+                dgram_capable: false,
+            },
+            Arc::clone(&issued_session),
         );
-        let reader = OwfTcpReader::new_h1(body, h1_guard, read_buf, is_udp);
+        let reader = OwfTcpReader::new_h1(
+            body,
+            h1_guard,
+            read_buf,
+            is_udp,
+            OwfReaderResumeInit {
+                issued_session,
+                on_session_id: options.on_session_id.clone(),
+                expect_resume_hit: options.resume.is_some(),
+            },
+        );
         Ok(ConnectedOwfTcp {
             writer,
             reader,
