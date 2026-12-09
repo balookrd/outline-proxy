@@ -1,0 +1,625 @@
+use std::net::Ipv4Addr;
+use std::sync::Arc;
+#[cfg(feature = "h3")]
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use bytes::{Bytes, BytesMut};
+use futures_util::StreamExt;
+use http::{Request, Response, StatusCode};
+use http_body_util::{BodyExt, Full, StreamBody};
+use hyper::body::{Frame, Incoming};
+use hyper::server::conn::http1::Builder as H1ServerBuilder;
+use hyper::server::conn::http2::Builder as H2ServerBuilder;
+use hyper::service::service_fn;
+use hyper_util::rt::{TokioExecutor, TokioIo};
+#[cfg(feature = "h3")]
+use outline_wire::h3_datagram::DatagramDemux;
+use outline_wire::owf::{
+    OwfFrame, OwfOpenMode, OwfOpenOk, OwfOpenStatus, OwfStreamDecoder, build_accept_marker_frame,
+    encode_frame_into, verify_cookie_headers,
+};
+#[cfg(feature = "h3")]
+use outline_wire::owf::{decode_owf_h3_datagram_body, encode_owf_h3_datagram};
+use socks5_proto::TargetAddr;
+use tokio::net::TcpListener;
+use tokio::sync::mpsc;
+use url::Url;
+
+use crate::DnsCache;
+use crate::UdpSessionTransport;
+use crate::config::TransportMode;
+use crate::dial_plan::DialNetworkOptions;
+use crate::guards::AbortOnDrop;
+use crate::owf::{DialSource, OwfCookieCache, OwfUdpTransport};
+
+fn socks5_udp_pack(target: &TargetAddr, payload: &[u8]) -> Bytes {
+    let mut out = target.to_wire_bytes().expect("valid TargetAddr");
+    out.extend_from_slice(payload);
+    Bytes::from(out)
+}
+
+fn socks5_udp_unpack(buf: &[u8]) -> (TargetAddr, &[u8]) {
+    let (target, consumed) = TargetAddr::from_wire_bytes(buf).expect("valid TargetAddr prefix");
+    (target, &buf[consumed..])
+}
+
+#[tokio::test]
+async fn owf_udp_close_before_first_send_unblocks_pending_read() {
+    let transport = OwfUdpTransport::new(
+        Arc::new(DnsCache::default()),
+        Url::parse("https://127.0.0.1:443/owf").unwrap(),
+        TransportMode::XhttpH2,
+        DialNetworkOptions::default(),
+        super::test_auth_key(),
+        "sid".to_owned(),
+        None,
+        DialSource::Traffic,
+    );
+    let session = Arc::new(UdpSessionTransport::Owf(transport));
+    let reader_session = Arc::clone(&session);
+    let reader_task = tokio::spawn(async move { reader_session.read_packet().await });
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    session.close().await.expect("close before first send succeeds");
+    let err = tokio::time::timeout(Duration::from_secs(2), reader_task)
+        .await
+        .expect("read_packet unblocked on close")
+        .expect("join")
+        .expect_err("read_packet after close must return Err");
+    assert!(
+        err.chain().any(|e| e.downcast_ref::<crate::WsClosed>().is_some()),
+        "expected WsClosed in error chain, got: {err:#}"
+    );
+    assert!(session.try_read_packet().is_err());
+}
+
+#[tokio::test]
+async fn owf_udp_h2_multi_target_and_omitted_default_addr() {
+    let auth_key = super::test_auth_key();
+    let auth_srv = auth_key.clone();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let base_path = "/owf";
+
+    let target_a = TargetAddr::IpV4(Ipv4Addr::new(1, 1, 1, 1), 53);
+    let target_b = TargetAddr::IpV4(Ipv4Addr::new(8, 8, 8, 8), 53);
+    let expected_a = target_a.clone();
+    let expected_b = target_b.clone();
+
+    let _srv = AbortOnDrop::new(tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.expect("accept");
+        let auth = auth_srv.clone();
+        let target_a = expected_a.clone();
+        let target_b = expected_b.clone();
+        let svc = service_fn(move |req: Request<Incoming>| {
+            let auth = auth.clone();
+            let target_a = target_a.clone();
+            let target_b = target_b.clone();
+            async move {
+                let authority = format!("127.0.0.1:{port}");
+                let now_sec = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs();
+                let (_uid, nonce) = verify_cookie_headers(
+                    req.headers(),
+                    "sid",
+                    &authority,
+                    base_path,
+                    now_sec,
+                    std::iter::once(&auth),
+                )
+                .expect("valid cookie");
+
+                let (down_tx, down_rx) = mpsc::channel::<Bytes>(16);
+                let marker = build_accept_marker_frame(&auth, &nonce, &[0u8; 4]);
+                down_tx.send(marker).await.unwrap();
+
+                let mut body = req.into_body();
+                tokio::spawn(async move {
+                    let mut dec = OwfStreamDecoder::new();
+                    let mut buf = BytesMut::new();
+                    let mut opened = false;
+                    while let Some(frame_res) = body.frame().await {
+                        let Ok(frame) = frame_res else { break };
+                        let Ok(data) = frame.into_data() else { continue };
+                        buf.extend_from_slice(&data);
+                        while let Ok(Some(f)) = dec.decode(&mut buf) {
+                            match f {
+                                OwfFrame::Pad(_) => {},
+                                OwfFrame::Open(OwfOpenMode::Fresh {
+                                    is_udp: true,
+                                    dgram_capable: false,
+                                    target,
+                                    ..
+                                }) => {
+                                    assert_eq!(target, target_a);
+                                    opened = true;
+                                    let mut out = BytesMut::new();
+                                    encode_frame_into(
+                                        &OwfFrame::OpenOk(OwfOpenOk {
+                                            status: OwfOpenStatus::Ok,
+                                            issued_session: None,
+                                            resume_hit: None,
+                                            dgram_ok: false,
+                                        }),
+                                        &mut out,
+                                    );
+                                    down_tx.send(out.freeze()).await.unwrap();
+                                },
+                                OwfFrame::Udp { target, payload } => {
+                                    assert!(opened);
+                                    let mut out = BytesMut::new();
+                                    if payload.as_ref() == b"q1" {
+                                        assert_eq!(target, None);
+                                        encode_frame_into(
+                                            &OwfFrame::Udp {
+                                                target: None,
+                                                payload: Bytes::from_static(b"a1"),
+                                            },
+                                            &mut out,
+                                        );
+                                    } else if payload.as_ref() == b"q2" {
+                                        assert_eq!(target.as_ref(), Some(&target_b));
+                                        encode_frame_into(
+                                            &OwfFrame::Udp {
+                                                target: Some(target_b.clone()),
+                                                payload: Bytes::from_static(b"a2"),
+                                            },
+                                            &mut out,
+                                        );
+                                    } else {
+                                        panic!("unexpected payload: {payload:?}");
+                                    }
+                                    down_tx.send(out.freeze()).await.unwrap();
+                                },
+                                OwfFrame::Fin => {
+                                    let mut out = BytesMut::new();
+                                    encode_frame_into(&OwfFrame::Fin, &mut out);
+                                    let _ = down_tx.send(out.freeze()).await;
+                                    return;
+                                },
+                                other => panic!("unexpected frame: {other:?}"),
+                            }
+                        }
+                    }
+                });
+
+                let body_stream = futures_util::stream::unfold(down_rx, |mut rx| async move {
+                    rx.recv()
+                        .await
+                        .map(|b| (Ok::<_, std::convert::Infallible>(Frame::data(b)), rx))
+                });
+                Ok::<_, std::convert::Infallible>(
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .body(BodyExt::boxed(StreamBody::new(body_stream)))
+                        .unwrap(),
+                )
+            }
+        });
+        let _ = H2ServerBuilder::new(TokioExecutor::new())
+            .serve_connection(TokioIo::new(tcp), svc)
+            .await;
+    }));
+
+    let url = Url::parse(&format!("http://127.0.0.1:{port}{base_path}")).unwrap();
+    let transport = OwfUdpTransport::new(
+        Arc::new(DnsCache::default()),
+        url,
+        TransportMode::XhttpH2,
+        DialNetworkOptions::default(),
+        auth_key,
+        "sid".to_owned(),
+        Some(OwfCookieCache::new()),
+        DialSource::Traffic,
+    );
+    let session = UdpSessionTransport::Owf(transport);
+
+    session
+        .send_packet(&socks5_udp_pack(&target_a, b"q1"))
+        .await
+        .expect("send q1");
+    let pkt1 = tokio::time::timeout(Duration::from_secs(5), session.read_packet())
+        .await
+        .expect("read a1 timeout")
+        .expect("read a1");
+    assert_eq!(socks5_udp_unpack(&pkt1), (target_a.clone(), b"a1".as_slice()));
+
+    session
+        .send_packet(&socks5_udp_pack(&target_b, b"q2"))
+        .await
+        .expect("send q2");
+    let pkt2 = tokio::time::timeout(Duration::from_secs(5), session.read_packet())
+        .await
+        .expect("read a2 timeout")
+        .expect("read a2");
+    assert_eq!(socks5_udp_unpack(&pkt2), (target_b, b"a2".as_slice()));
+
+    session.close().await.expect("close");
+}
+
+#[tokio::test]
+async fn owf_udp_h1_packet_up_multi_target() {
+    let auth_key = super::test_auth_key();
+    let auth_srv = auth_key.clone();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let base_path = "/owf";
+    let authority = format!("127.0.0.1:{port}");
+
+    let target_a = TargetAddr::IpV4(Ipv4Addr::new(9, 9, 9, 9), 53);
+    let target_b = TargetAddr::IpV4(Ipv4Addr::new(8, 8, 4, 4), 53);
+
+    let (down_tx, down_rx) = mpsc::channel::<Bytes>(16);
+    let down_rx_holder = Arc::new(tokio::sync::Mutex::new(Some(down_rx)));
+    let decoder = Arc::new(tokio::sync::Mutex::new(OwfStreamDecoder::new()));
+    let dec_buf = Arc::new(tokio::sync::Mutex::new(BytesMut::new()));
+
+    let auth_clone = auth_srv.clone();
+    let authority_clone = authority.clone();
+    let target_a_clone = target_a.clone();
+    let target_b_clone = target_b.clone();
+
+    let _srv = AbortOnDrop::new(tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else { break };
+            let auth = auth_clone.clone();
+            let authority = authority_clone.clone();
+            let down_tx = down_tx.clone();
+            let down_rx_holder = Arc::clone(&down_rx_holder);
+            let decoder = Arc::clone(&decoder);
+            let dec_buf = Arc::clone(&dec_buf);
+            let target_a = target_a_clone.clone();
+            let target_b = target_b_clone.clone();
+
+            tokio::spawn(async move {
+                let svc = service_fn(move |req: Request<Incoming>| {
+                    let auth = auth.clone();
+                    let authority = authority.clone();
+                    let down_tx = down_tx.clone();
+                    let down_rx_holder = Arc::clone(&down_rx_holder);
+                    let decoder = Arc::clone(&decoder);
+                    let dec_buf = Arc::clone(&dec_buf);
+                    let target_a = target_a.clone();
+                    let target_b = target_b.clone();
+
+                    async move {
+                        let now_sec = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap()
+                            .as_secs();
+                        let (_uid, nonce) = verify_cookie_headers(
+                            req.headers(),
+                            "sid",
+                            &authority,
+                            base_path,
+                            now_sec,
+                            std::iter::once(&auth),
+                        )
+                        .expect("valid H1 cookie");
+
+                        if req.method() == http::Method::GET {
+                            let marker = build_accept_marker_frame(&auth, &nonce, &[0u8; 4]);
+                            let rx = down_rx_holder.lock().await.take().expect("single GET");
+                            let body_stream = futures_util::stream::once(std::future::ready(Ok::<
+                                _,
+                                std::convert::Infallible,
+                            >(
+                                Frame::data(marker),
+                            )))
+                            .chain(futures_util::stream::unfold(rx, |mut rx| async move {
+                                rx.recv().await.map(|b| {
+                                    (Ok::<_, std::convert::Infallible>(Frame::data(b)), rx)
+                                })
+                            }));
+                            return Ok::<_, std::convert::Infallible>(
+                                Response::builder()
+                                    .status(StatusCode::OK)
+                                    .body(BodyExt::boxed(StreamBody::new(body_stream)))
+                                    .unwrap(),
+                            );
+                        }
+
+                        let body_bytes = req.into_body().collect().await.unwrap().to_bytes();
+                        let mut buf = dec_buf.lock().await;
+                        buf.extend_from_slice(&body_bytes);
+                        let mut dec = decoder.lock().await;
+                        while let Ok(Some(frame)) = dec.decode(&mut buf) {
+                            match frame {
+                                OwfFrame::Pad(_) => {},
+                                OwfFrame::Open(OwfOpenMode::Fresh {
+                                    is_udp: true, target, ..
+                                }) => {
+                                    assert_eq!(target, target_a);
+                                    let mut out = BytesMut::new();
+                                    encode_frame_into(
+                                        &OwfFrame::OpenOk(OwfOpenOk {
+                                            status: OwfOpenStatus::Ok,
+                                            issued_session: None,
+                                            resume_hit: None,
+                                            dgram_ok: false,
+                                        }),
+                                        &mut out,
+                                    );
+                                    let _ = down_tx.send(out.freeze()).await;
+                                },
+                                OwfFrame::Udp { target, payload } => {
+                                    let mut out = BytesMut::new();
+                                    if payload.as_ref() == b"h1-q1" {
+                                        assert_eq!(target, None);
+                                        encode_frame_into(
+                                            &OwfFrame::Udp {
+                                                target: None,
+                                                payload: Bytes::from_static(b"h1-a1"),
+                                            },
+                                            &mut out,
+                                        );
+                                    } else if payload.as_ref() == b"h1-q2" {
+                                        assert_eq!(target.as_ref(), Some(&target_b));
+                                        encode_frame_into(
+                                            &OwfFrame::Udp {
+                                                target: Some(target_b.clone()),
+                                                payload: Bytes::from_static(b"h1-a2"),
+                                            },
+                                            &mut out,
+                                        );
+                                    }
+                                    let _ = down_tx.send(out.freeze()).await;
+                                },
+                                OwfFrame::Fin => {
+                                    let mut out = BytesMut::new();
+                                    encode_frame_into(&OwfFrame::Fin, &mut out);
+                                    let _ = down_tx.send(out.freeze()).await;
+                                },
+                                other => panic!("unexpected H1 frame: {other:?}"),
+                            }
+                        }
+
+                        Ok::<_, std::convert::Infallible>(
+                            Response::builder()
+                                .status(StatusCode::OK)
+                                .body(Full::new(Bytes::new()).boxed())
+                                .unwrap(),
+                        )
+                    }
+                });
+                let _ = H1ServerBuilder::new()
+                    .serve_connection(TokioIo::new(stream), svc)
+                    .await;
+            });
+        }
+    }));
+
+    let url = Url::parse(&format!("http://{authority}{base_path}")).unwrap();
+    let transport = OwfUdpTransport::new(
+        Arc::new(DnsCache::default()),
+        url,
+        TransportMode::XhttpH1,
+        DialNetworkOptions::default(),
+        auth_key,
+        "sid".to_owned(),
+        Some(OwfCookieCache::new()),
+        DialSource::Traffic,
+    );
+    let session = UdpSessionTransport::Owf(transport);
+
+    session
+        .send_packet(&socks5_udp_pack(&target_a, b"h1-q1"))
+        .await
+        .expect("h1 send q1");
+    let pkt1 = tokio::time::timeout(Duration::from_secs(5), session.read_packet())
+        .await
+        .expect("h1 a1 timeout")
+        .expect("h1 read a1");
+    assert_eq!(socks5_udp_unpack(&pkt1), (target_a.clone(), b"h1-a1".as_slice()));
+
+    session
+        .send_packet(&socks5_udp_pack(&target_b, b"h1-q2"))
+        .await
+        .expect("h1 send q2");
+    let pkt2 = tokio::time::timeout(Duration::from_secs(5), session.read_packet())
+        .await
+        .expect("h1 a2 timeout")
+        .expect("h1 read a2");
+    assert_eq!(socks5_udp_unpack(&pkt2), (target_b, b"h1-a2".as_slice()));
+
+    session.close().await.expect("h1 close");
+}
+
+#[cfg(feature = "h3")]
+#[tokio::test]
+async fn owf_udp_h3_datagram_and_stream_fallback() {
+    let auth_key = super::test_auth_key();
+    let (cert_der, key_bytes) = crate::tls::shared_test_localhost_identity();
+    let key_der = rustls::pki_types::PrivateKeyDer::Pkcs8(key_bytes.clone().into());
+    let mut tls_cfg = rustls::ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(vec![cert_der.clone()], key_der)
+        .expect("server tls config");
+    tls_cfg.alpn_protocols = vec![b"h3".to_vec()];
+    let quic_tls =
+        quinn::crypto::rustls::QuicServerConfig::try_from(tls_cfg).expect("quinn server tls");
+    let mut srv_cfg = quinn::ServerConfig::with_crypto(Arc::new(quic_tls));
+    let mut tp = quinn::TransportConfig::default();
+    tp.datagram_receive_buffer_size(Some(256 * 1024))
+        .datagram_send_buffer_size(256 * 1024);
+    srv_cfg.transport_config(Arc::new(tp));
+    crate::tls::install_test_tls_root(cert_der.clone());
+
+    let udp = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("udp bind");
+    let port = udp.local_addr().unwrap().port();
+    let endpoint = quinn::Endpoint::new(
+        quinn::EndpointConfig::default(),
+        Some(srv_cfg),
+        udp,
+        Arc::new(quinn::TokioRuntime),
+    )
+    .expect("endpoint");
+
+    let dgram_hits = Arc::new(AtomicUsize::new(0));
+    let stream_udp_hits = Arc::new(AtomicUsize::new(0));
+    let dgram_hits_srv = Arc::clone(&dgram_hits);
+    let stream_udp_hits_srv = Arc::clone(&stream_udp_hits);
+    let auth_srv = auth_key.clone();
+
+    let target_a = TargetAddr::IpV4(Ipv4Addr::new(1, 0, 0, 1), 53);
+    let expected_target = target_a.clone();
+
+    let _srv = AbortOnDrop::new(tokio::spawn(async move {
+        let Some(incoming) = endpoint.accept().await else { return };
+        let conn = incoming.await.expect("quic accept");
+        let demux = DatagramDemux::spawn(conn.clone(), Arc::new(|_| {}));
+        let mut h3_builder = h3::server::builder();
+        h3_builder.enable_datagram(true);
+        let mut h3_conn = h3_builder
+            .build(h3_quinn::Connection::new(conn.clone()))
+            .await
+            .expect("h3 conn");
+        let Some(resolver) = h3_conn.accept().await.expect("h3 accept") else { return };
+        let (req, mut stream) = resolver.resolve_request().await.expect("resolve");
+        let qsid = stream.id().index();
+        let mut reg = demux.register(qsid);
+
+        let now_sec = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let authority = format!("localhost:{port}");
+        let (_uid, nonce) = verify_cookie_headers(
+            req.headers(),
+            "sid",
+            &authority,
+            "/owf",
+            now_sec,
+            std::iter::once(&auth_srv),
+        )
+        .expect("valid H3 cookie");
+
+        let resp = Response::builder()
+            .status(StatusCode::OK)
+            .header(http::header::DATE, "Wed, 21 Oct 2015 07:28:00 GMT")
+            .body(())
+            .unwrap();
+        stream.send_response(resp).await.unwrap();
+        stream
+            .send_data(build_accept_marker_frame(&auth_srv, &nonce, &[0u8; 4]))
+            .await
+            .unwrap();
+
+        let (mut send_half, mut recv_half) = stream.split();
+        let mut dec = OwfStreamDecoder::new();
+        let mut buf = BytesMut::new();
+
+        loop {
+            tokio::select! {
+                dgram_opt = reg.recv() => {
+                    let Some(raw) = dgram_opt else { break };
+                    let dec_dgram = decode_owf_h3_datagram_body(qsid, &raw).expect("valid H3 datagram");
+                    dgram_hits_srv.fetch_add(1, Ordering::SeqCst);
+                    assert_eq!(dec_dgram.target, None);
+                    assert_eq!(dec_dgram.payload.as_ref(), b"via-dgram");
+
+                    let max_dg = conn.max_datagram_size().unwrap_or(1200);
+                    let mut out = Vec::new();
+                    encode_owf_h3_datagram(qsid, None, b"reply-dgram", (0, 0), max_dg, &mut out).unwrap();
+                    conn.send_datagram(Bytes::from(out)).unwrap();
+                }
+                chunk_res = recv_half.recv_data() => {
+                    let Ok(Some(mut chunk)) = chunk_res else { break };
+                    use bytes::Buf;
+                    let len = chunk.remaining();
+                    buf.extend_from_slice(&chunk.copy_to_bytes(len));
+                    while let Ok(Some(frame)) = dec.decode(&mut buf) {
+                        match frame {
+                            OwfFrame::Pad(_) => {},
+                            OwfFrame::Open(OwfOpenMode::Fresh {
+                                is_udp: true,
+                                dgram_capable: true,
+                                target,
+                                ..
+                            }) => {
+                                assert_eq!(target, expected_target);
+                                let mut out = BytesMut::new();
+                                encode_frame_into(
+                                    &OwfFrame::OpenOk(OwfOpenOk {
+                                        status: OwfOpenStatus::Ok,
+                                        issued_session: None,
+                                        resume_hit: None,
+                                        dgram_ok: true,
+                                    }),
+                                    &mut out,
+                                );
+                                send_half.send_data(out.freeze()).await.unwrap();
+                            },
+                            OwfFrame::Udp { target, payload } => {
+                                stream_udp_hits_srv.fetch_add(1, Ordering::SeqCst);
+                                let mut out = BytesMut::new();
+                                encode_frame_into(&OwfFrame::Udp { target, payload }, &mut out);
+                                send_half.send_data(out.freeze()).await.unwrap();
+                            },
+                            OwfFrame::Fin => {
+                                let mut out = BytesMut::new();
+                                encode_frame_into(&OwfFrame::Fin, &mut out);
+                                let _ = send_half.send_data(out.freeze()).await;
+                                let _ = send_half.finish().await;
+                                return;
+                            },
+                            other => panic!("unexpected H3 frame: {other:?}"),
+                        }
+                    }
+                }
+            }
+        }
+    }));
+
+    let url = Url::parse(&format!("https://localhost:{port}/owf")).unwrap();
+    let transport = OwfUdpTransport::new(
+        Arc::new(DnsCache::default()),
+        url,
+        TransportMode::XhttpH3,
+        DialNetworkOptions::default(),
+        auth_key,
+        "sid".to_owned(),
+        Some(OwfCookieCache::new()),
+        DialSource::Traffic,
+    );
+    let session = UdpSessionTransport::Owf(transport);
+
+    // 1. Small packet -> goes via RFC 9297 H3 DATAGRAM (after OPEN handshake completes)
+    session
+        .send_packet(&socks5_udp_pack(&target_a, b"small-init"))
+        .await
+        .expect("send init");
+    let init_reply = tokio::time::timeout(Duration::from_secs(5), session.read_packet())
+        .await
+        .expect("init reply timeout")
+        .expect("init reply");
+    assert_eq!(socks5_udp_unpack(&init_reply), (target_a.clone(), b"small-init".as_slice()));
+
+    session
+        .send_packet(&socks5_udp_pack(&target_a, b"via-dgram"))
+        .await
+        .expect("send via-dgram");
+    let dgram_reply = tokio::time::timeout(Duration::from_secs(5), session.read_packet())
+        .await
+        .expect("dgram reply timeout")
+        .expect("dgram reply");
+    assert_eq!(socks5_udp_unpack(&dgram_reply), (target_a.clone(), b"reply-dgram".as_slice()));
+    assert_eq!(dgram_hits.load(Ordering::SeqCst), 1);
+
+    // 2. Oversized packet (> max_datagram_size) -> falls back to stream 0x06 UDP
+    let big = vec![0x7eu8; 3000];
+    session
+        .send_packet(&socks5_udp_pack(&target_a, &big))
+        .await
+        .expect("send big");
+    let big_reply = tokio::time::timeout(Duration::from_secs(5), session.read_packet())
+        .await
+        .expect("big reply timeout")
+        .expect("big reply");
+    assert_eq!(socks5_udp_unpack(&big_reply), (target_a, big.as_slice()));
+    assert!(stream_udp_hits.load(Ordering::SeqCst) >= 2);
+
+    session.close().await.expect("h3 close");
+}
