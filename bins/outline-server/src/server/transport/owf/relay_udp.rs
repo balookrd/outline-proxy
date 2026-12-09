@@ -10,27 +10,22 @@ use outline_wire::owf::{
     OwfResetCode, OwfStreamDecoder, decode_owf_h3_datagram_body, encode_owf_h3_datagram,
     udp_frame_body_len,
 };
-use rand::RngExt;
 use tokio::{net::UdpSocket, sync::mpsc, time::Instant};
 use tracing::debug;
 
 use super::super::carrier_padding::owf_padding_range;
 use super::super::h3_datagram::{H3DatagramRoute, XHTTP_H3_CARRIER};
-use super::OwfUser;
 use super::relay_tcp::{
     OwfDownlinkSink, OwfUplinkSource, draw_owf_pad_len, map_connect_error, send_fin_and_finish,
     send_open_error_and_finish, send_reset_and_finish,
 };
+use super::{OWF_CONNECT_BUDGET, OwfUser};
 use crate::{
     fwmark::apply_fwmark_if_needed,
     metrics::{AppProtocol, Protocol},
     outbound::OutboundIpv6,
     server::{
-        connect::resolve_udp_target,
-        constants::{WS_PONG_DEADLINE_MULTIPLIER, ws_keepalive_interval},
-        nat::bind_nat_udp_socket,
-        scratch::UdpRecvBuf,
-        state::Services,
+        connect::resolve_udp_target, nat::bind_nat_udp_socket, scratch::UdpRecvBuf, state::Services,
     },
 };
 
@@ -175,21 +170,34 @@ pub(super) async fn run_owf_udp_session(
     mut decoder: OwfStreamDecoder,
     mut uplink_buf: BytesMut,
     initial_udps: Vec<(Option<TargetAddr>, Bytes)>,
-    mut client_fin: bool,
+    client_fin: bool,
 ) {
     let udp_ctx = &services.udp_server;
     let tcp_ctx = &services.tcp_server;
 
-    let default_resolved = match resolve_udp_target(
-        &udp_ctx.dns_cache,
-        &default_target,
-        udp_ctx.prefer_ipv4_upstream,
-        &udp_ctx.outbound_filter,
+    let Some(_nat_slot) = udp_ctx.nat_table.try_reserve_session_slot(&user.id, &udp_ctx.metrics)
+    else {
+        debug!(
+            user = user.log_label_for_peer(peer_addr.ip()),
+            "owf udp session rejected: NAT slot limit reached"
+        );
+        send_reset_and_finish(sink, OwfResetCode::ResourceLimit).await;
+        return;
+    };
+
+    let default_resolved = match tokio::time::timeout(
+        OWF_CONNECT_BUDGET,
+        resolve_udp_target(
+            &udp_ctx.dns_cache,
+            &default_target,
+            udp_ctx.prefer_ipv4_upstream,
+            &udp_ctx.outbound_filter,
+        ),
     )
     .await
     {
-        Ok(addr) => addr,
-        Err(err) => {
+        Ok(Ok(addr)) => addr,
+        Ok(Err(err)) => {
             let status = map_connect_error(&err);
             debug!(
                 user = user.log_label_for_peer(peer_addr.ip()),
@@ -199,6 +207,15 @@ pub(super) async fn run_owf_udp_session(
                 "owf udp default target resolve failed"
             );
             send_open_error_and_finish(sink, status).await;
+            return;
+        },
+        Err(_) => {
+            debug!(
+                user = user.log_label_for_peer(peer_addr.ip()),
+                %default_target,
+                "owf udp default target resolve timed out"
+            );
+            send_open_error_and_finish(sink, OwfOpenStatus::ConnectTimeout).await;
             return;
         },
     };
@@ -264,7 +281,12 @@ pub(super) async fn run_owf_udp_session(
         }
     }
 
-    let idle_timeout = ws_keepalive_interval().saturating_mul(WS_PONG_DEADLINE_MULTIPLIER);
+    if client_fin {
+        send_fin_and_finish(sink).await;
+        return;
+    }
+
+    let idle_timeout = udp_ctx.nat_table.idle_timeout();
     let mut last_activity = Instant::now();
     let mut dgram_encode_buf = Vec::with_capacity(1500);
     let dgram_pad_range = owf_dgram_pad_range();
@@ -372,7 +394,7 @@ pub(super) async fn run_owf_udp_session(
                     },
                 }
             }
-            chunk_opt = uplink.next_chunk(), if !client_fin => {
+            chunk_opt = uplink.next_chunk() => {
                 match chunk_opt {
                     Some(Ok(bytes)) => {
                         uplink_buf.extend_from_slice(&bytes);
@@ -403,7 +425,6 @@ pub(super) async fn run_owf_udp_session(
                                     }
                                 },
                                 Ok(Some(OwfFrame::Fin)) => {
-                                    let _ = &mut client_fin;
                                     // Ensure trailing invalid frames in the same buffer fail before closing.
                                     while !uplink_buf.is_empty() {
                                         match decoder.decode(&mut uplink_buf) {
@@ -440,8 +461,6 @@ pub(super) async fn run_owf_udp_session(
                 }
             }
             _ = tokio::time::sleep_until(idle_deadline) => {
-                // Keep small random pad on server-initiated idle FIN just like TCP close.
-                let _ = rand::rng().random_range(0..=1u8);
                 send_fin_and_finish(sink).await;
                 return;
             }

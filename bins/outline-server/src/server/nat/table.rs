@@ -2,7 +2,7 @@ use std::{
     net::SocketAddr,
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -156,7 +156,24 @@ pub(crate) struct NatTable {
     /// per-user cap costs a shard lookup instead of a full table scan.
     /// A user's counter is removed once it drops to zero.
     per_user: DashMap<Arc<str>, usize>,
+    /// Active multi-target session slots (OWF UDP) that share the same
+    /// process-wide and per-user NAT caps without populating `entries`.
+    reserved_sessions: AtomicUsize,
     outbound_ipv6: Option<Arc<OutboundIpv6>>,
+}
+
+/// RAII guard for a reserved UDP NAT session slot; releases both the global
+/// session counter and the per-user slot when dropped.
+pub(in crate::server) struct NatSessionSlotGuard {
+    table: Arc<NatTable>,
+    user_id: Arc<str>,
+}
+
+impl Drop for NatSessionSlotGuard {
+    fn drop(&mut self) {
+        self.table.reserved_sessions.fetch_sub(1, Ordering::AcqRel);
+        self.table.release_user_slot(&self.user_id);
+    }
 }
 
 impl NatTable {
@@ -176,7 +193,48 @@ impl NatTable {
             idle_timeout,
             limits,
             per_user: DashMap::new(),
+            reserved_sessions: AtomicUsize::new(0),
             outbound_ipv6,
+        })
+    }
+
+    pub(in crate::server) fn idle_timeout(&self) -> Duration {
+        self.idle_timeout
+    }
+
+    /// Reserves a global + per-user NAT slot for a multi-target UDP session
+    /// (OWF UDP) and returns an RAII guard that releases both on drop.
+    pub(in crate::server) fn try_reserve_session_slot(
+        self: &Arc<Self>,
+        user_id: &Arc<str>,
+        metrics: &Metrics,
+    ) -> Option<NatSessionSlotGuard> {
+        let mut cur = self.reserved_sessions.load(Ordering::Acquire);
+        loop {
+            if self.limits.max_entries > 0
+                && self.entries.len().saturating_add(cur) >= self.limits.max_entries
+            {
+                metrics.record_udp_nat_capacity_dropped();
+                return None;
+            }
+            match self.reserved_sessions.compare_exchange_weak(
+                cur,
+                cur + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => break,
+                Err(actual) => cur = actual,
+            }
+        }
+        if !self.reserve_user_slot(user_id) {
+            self.reserved_sessions.fetch_sub(1, Ordering::AcqRel);
+            metrics.record_udp_nat_capacity_dropped();
+            return None;
+        }
+        Some(NatSessionSlotGuard {
+            table: Arc::clone(self),
+            user_id: Arc::clone(user_id),
         })
     }
 
@@ -227,7 +285,13 @@ impl NatTable {
             // a concurrent-creation race is harmless for a protective cap, and
             // `0` disables it. Existing entries are never evicted here, so a
             // full table only drops datagrams to *new* targets.
-            if self.limits.max_entries > 0 && self.entries.len() >= self.limits.max_entries {
+            if self.limits.max_entries > 0
+                && self
+                    .entries
+                    .len()
+                    .saturating_add(self.reserved_sessions.load(Ordering::Acquire))
+                    >= self.limits.max_entries
+            {
                 metrics.record_udp_nat_capacity_dropped();
                 bail!("UDP NAT table at capacity ({} entries)", self.limits.max_entries);
             }

@@ -359,6 +359,7 @@ impl OwfFrameEncoder {
         max_record_bytes: usize,
         pad_len: usize,
     ) -> Vec<BytesMut> {
+        let max_record_bytes = max_record_bytes.max(1);
         let mut records = Vec::new();
         let mut cur = BytesMut::new();
         let mut tmp = BytesMut::new();
@@ -370,7 +371,21 @@ impl OwfFrameEncoder {
                 records.push(cur);
                 cur = BytesMut::new();
             }
-            cur.extend_from_slice(&tmp);
+            if tmp.len() > max_record_bytes {
+                let mut off = 0usize;
+                let mut pieces = even_piece_lens(tmp.len(), max_record_bytes).peekable();
+                while let Some(piece_len) = pieces.next() {
+                    let slice = &tmp[off..off + piece_len];
+                    off += piece_len;
+                    if pieces.peek().is_some() {
+                        records.push(BytesMut::from(slice));
+                    } else {
+                        cur.extend_from_slice(slice);
+                    }
+                }
+            } else {
+                cur.extend_from_slice(&tmp);
+            }
         }
 
         if pad_len > 0 {
@@ -400,7 +415,7 @@ pub fn udp_frame_body_len(target: Option<&TargetAddr>, payload_len: usize) -> us
         Some(TargetAddr::IpV6(..)) => 19,
         Some(TargetAddr::Domain(d, _)) => 1 + 1 + d.len() + 2,
     };
-    1 + addr_len + payload_len
+    1usize.saturating_add(addr_len).saturating_add(payload_len)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

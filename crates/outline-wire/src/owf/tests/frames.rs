@@ -520,3 +520,48 @@ fn udp_frame_body_len_and_pack_h2_frames_respect_limits() {
     assert!(matches!(decoded[0], OwfFrame::Udp { .. }));
     assert!(matches!(decoded[1], OwfFrame::Udp { .. }));
 }
+
+#[test]
+fn pack_h2_frames_splits_max_sized_udp_frame_within_h2_data_payload_max() {
+    // 1 byte addr_flag + 16_380 bytes payload = 16_381 <= MAX_FRAME_LEN (16_383),
+    // but the encoded TLV frame is 16_384 bytes (> H2_DATA_PAYLOAD_MAX = 16_375).
+    let payload = Bytes::from(vec![0xab; 16_380]);
+    let frame = OwfFrame::Udp { target: None, payload: payload.clone() };
+    let records =
+        OwfFrameEncoder::pack_h2_frames(std::slice::from_ref(&frame), H2_DATA_PAYLOAD_MAX, 64);
+    assert!(records.len() >= 2, "oversized TLV must split across >= 2 H2 records");
+    for (idx, rec) in records.iter().enumerate() {
+        assert!(
+            rec.len() <= H2_DATA_PAYLOAD_MAX,
+            "record[{idx}] len {} exceeds H2_DATA_PAYLOAD_MAX {}",
+            rec.len(),
+            H2_DATA_PAYLOAD_MAX
+        );
+    }
+
+    let mut dec = OwfStreamDecoder::new_for_response(true);
+    let mut open_ok_buf = BytesMut::new();
+    encode_frame_into(
+        &OwfFrame::OpenOk(OwfOpenOk {
+            status: OwfOpenStatus::Ok,
+            issued_session: None,
+            resume_hit: None,
+            dgram_ok: false,
+        }),
+        &mut open_ok_buf,
+    );
+    assert!(matches!(dec.decode(&mut open_ok_buf).unwrap(), Some(OwfFrame::OpenOk(_))));
+
+    let mut buf = BytesMut::new();
+    let mut decoded = Vec::new();
+    for rec in records {
+        buf.extend_from_slice(&rec);
+        while let Some(f) = dec.decode(&mut buf).unwrap() {
+            if !matches!(f, OwfFrame::Pad(_)) {
+                decoded.push(f);
+            }
+        }
+    }
+    assert!(buf.is_empty());
+    assert_eq!(decoded, vec![frame]);
+}
