@@ -361,7 +361,7 @@ fn owf_wrong_secret_hits_http_fallback_and_rejects_without_leaking_target_bytes(
         control,
         &dir.path().join("c.state.toml"),
         &owf_url,
-        "xhttp_h2",
+        "xhttp_h3",
         OWF_SECRET_B, // wrong secret
     );
     let client_cfg_path = write_file(dir.path(), "client.toml", &client_cfg)?;
@@ -379,9 +379,10 @@ fn owf_wrong_secret_hits_http_fallback_and_rejects_without_leaking_target_bytes(
     let res = socks5_echo_roundtrip(socks.port(), echo.tcp_addr(), marker);
     assert!(res.is_err(), "expected wrong owf_secret to fail");
     assert_eq!(echo.tcp_connections(), 0, "wrong secret must never reach target upstream");
-    assert!(
-        fallback.requests.load(Ordering::Relaxed) >= 1,
-        "wrong secret request should be routed to [http_fallback]"
+    assert_eq!(
+        fallback.requests.load(Ordering::Relaxed),
+        1,
+        "wrong secret over xhttp_h3 must hit [http_fallback] exactly once without cascading to xhttp_h2"
     );
 
     let bodies = fallback.received_bodies.lock().expect("bodies poisoned");
@@ -397,6 +398,243 @@ fn owf_wrong_secret_hits_http_fallback_and_rejects_without_leaking_target_bytes(
         logs.contains("WARN"),
         "expected WARN log when OWF config/secret is rejected; client logs:\n{logs}"
     );
+
+    client.stop()?;
+    server.kill()?;
+    Ok(())
+}
+
+#[test]
+fn owf_multi_uplink_never_resends_sent_client_bytes_and_skips_failover_on_refused()
+-> Result<(), BoxError> {
+    if !e2e_enabled() {
+        skip_notice(
+            "owf_multi_uplink_never_resends_sent_client_bytes_and_skips_failover_on_refused",
+        );
+        return Ok(());
+    }
+
+    let dir = TestDir::new()?;
+    let fallback = LocalHttpFallback::start()?;
+    let tls = TlsFixture::generate_into(dir.path())?;
+
+    let tcp_addr1 = reserve_addr()?;
+    let h3_addr1 = SocketAddr::from(([127, 0, 0, 1], tcp_addr1.port()));
+    let cfg1 =
+        render_owf_server_config(tcp_addr1, Some(h3_addr1), &tls, fallback.addr, OWF_SECRET_A);
+    let cfg1_path = write_file(dir.path(), "server1.toml", &cfg1)?;
+    let mut server1 = ServerProcess::start(&cfg1_path, &dir.path().join("server1.log"), tcp_addr1)?;
+    server1.wait_ready(Duration::from_secs(15))?;
+
+    let tcp_addr2 = reserve_addr()?;
+    let h3_addr2 = SocketAddr::from(([127, 0, 0, 1], tcp_addr2.port()));
+    let cfg2 =
+        render_owf_server_config(tcp_addr2, Some(h3_addr2), &tls, fallback.addr, OWF_SECRET_A);
+    let cfg2_path = write_file(dir.path(), "server2.toml", &cfg2)?;
+    let mut server2 = ServerProcess::start(&cfg2_path, &dir.path().join("server2.log"), tcp_addr2)?;
+    server2.wait_ready(Duration::from_secs(15))?;
+
+    let socks = reserve_addr()?;
+    let control = reserve_addr()?;
+    let owf_url1 = format!("https://127.0.0.1:{}{OWF_PATH}", tcp_addr1.port());
+    let owf_url2 = format!("https://127.0.0.1:{}{OWF_PATH}", tcp_addr2.port());
+    let client_cfg = format!(
+        r#"state_path = "{state}"
+
+[socks5]
+listen = "{socks}"
+
+[control]
+listen = "{control}"
+token = "{CONTROL_TOKEN}"
+
+[outline.probe]
+interval_secs = 3600
+
+[outline.probe.ws]
+enabled = false
+
+[[uplink_group]]
+name = "{GROUP}"
+mode = "active_passive"
+routing_scope = "global"
+
+[[outline.uplinks]]
+name = "up-owf-1"
+group = "{GROUP}"
+transport = "owf"
+owf_url = "{owf_url1}"
+owf_mode = "xhttp_h2"
+owf_secret = "{OWF_SECRET_A}"
+
+[[outline.uplinks]]
+name = "up-owf-2"
+group = "{GROUP}"
+transport = "owf"
+owf_url = "{owf_url2}"
+owf_mode = "xhttp_h2"
+owf_secret = "{OWF_SECRET_A}"
+"#,
+        state = dir.path().join("c.state.toml").to_string_lossy(),
+    );
+    let client_cfg_path = write_file(dir.path(), "client.toml", &client_cfg)?;
+    let ca = tls.ca_der.to_string_lossy().to_string();
+    let mut client = ProxyProcess::start_with_env(
+        &client_cfg_path,
+        &dir.path().join("client.log"),
+        &[("OUTLINE_WS_TEST_TLS_CA_DER", &ca)],
+    )?;
+    client
+        .wait_ready(socks.port(), Duration::from_secs(15))
+        .map_err(|e| format!("{e}\nclient log:\n{}", client.logs().unwrap_or_default()))?;
+
+    // Case A: CONNECT_REFUSED on closed port fails immediately without penalising either uplink.
+    let closed_addr = reserve_addr()?;
+    let refused_res = socks5_echo_roundtrip(socks.port(), closed_addr, b"refused-check");
+    assert!(refused_res.is_err(), "expected refused target to fail");
+    let topo = get_topology(control, CONTROL_TOKEN)?;
+    assert_ne!(
+        topo.tcp_health_effective(GROUP, "up-owf-1"),
+        Some(false),
+        "up-owf-1 must stay healthy on TargetConnectRejected: {}",
+        topo.raw()
+    );
+    assert_ne!(
+        topo.tcp_health_effective(GROUP, "up-owf-2"),
+        Some(false),
+        "up-owf-2 must stay healthy on TargetConnectRejected: {}",
+        topo.raw()
+    );
+
+    // Case B: target accepts connection, reads "POST /charge 100", holds silent while
+    // server1 is killed mid-chunk0 -> client must error out WITHOUT failing over to server2.
+    let target_listener = TcpListener::bind(("127.0.0.1", 0))?;
+    let target_addr = target_listener.local_addr()?;
+    let target_conns = Arc::new(AtomicUsize::new(0));
+    let target_conns_srv = Arc::clone(&target_conns);
+    let (got_tx, got_rx) = std::sync::mpsc::channel::<()>();
+    let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+
+    let target_thread = thread::spawn(move || -> std::io::Result<()> {
+        let mut sockets = Vec::new();
+        target_listener.set_nonblocking(true)?;
+        loop {
+            if stop_rx.try_recv().is_ok() {
+                break;
+            }
+            match target_listener.accept() {
+                Ok((mut s, _)) => {
+                    s.set_nonblocking(false)?;
+                    s.set_read_timeout(Some(Duration::from_secs(5)))?;
+                    target_conns_srv.fetch_add(1, Ordering::SeqCst);
+                    let mut buf = [0u8; 64];
+                    let n = s.read(&mut buf).unwrap_or(0);
+                    if &buf[..n] == b"POST /charge 100" {
+                        let _ = got_tx.send(());
+                    }
+                    sockets.push(s);
+                },
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(20));
+                },
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    });
+
+    let mut req_stream = socks5_connect(socks.port(), "127.0.0.1", target_addr.port())?;
+    req_stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+    req_stream.write_all(b"POST /charge 100")?;
+
+    got_rx
+        .recv_timeout(Duration::from_secs(10))
+        .map_err(|e| format!("target never received first request bytes: {e}"))?;
+
+    // Kill server1 while client is still waiting for target's first byte (in chunk0_failover).
+    server1.kill()?;
+
+    let mut resp = Vec::new();
+    let read_res = req_stream.read_to_end(&mut resp);
+    assert!(
+        read_res.is_err() || resp.is_empty(),
+        "expected SOCKS5 stream to fail with no response bytes, got {resp:?}"
+    );
+    assert_eq!(
+        target_conns.load(Ordering::SeqCst),
+        1,
+        "client must NOT fail over to up-owf-2 and replay sent bytes to non-idempotent target"
+    );
+
+    let _ = stop_tx.send(());
+    let _ = target_thread.join();
+    client.stop()?;
+    server2.kill()?;
+    Ok(())
+}
+
+#[test]
+fn owf_h2_multiplexes_four_concurrent_128kib_streams() -> Result<(), BoxError> {
+    if !e2e_enabled() {
+        skip_notice("owf_h2_multiplexes_four_concurrent_128kib_streams");
+        return Ok(());
+    }
+
+    let dir = TestDir::new()?;
+    let echo = EchoUpstream::start()?;
+    let fallback = LocalHttpFallback::start()?;
+    let tls = TlsFixture::generate_into(dir.path())?;
+
+    let tcp_addr = reserve_addr()?;
+    let h3_addr = SocketAddr::from(([127, 0, 0, 1], tcp_addr.port()));
+    let server_cfg =
+        render_owf_server_config(tcp_addr, Some(h3_addr), &tls, fallback.addr, OWF_SECRET_A);
+    let server_cfg_path = write_file(dir.path(), "server.toml", &server_cfg)?;
+    let mut server =
+        ServerProcess::start(&server_cfg_path, &dir.path().join("server.log"), tcp_addr)?;
+    server.wait_ready(Duration::from_secs(15))?;
+
+    let socks = reserve_addr()?;
+    let control = reserve_addr()?;
+    let owf_url = format!("https://127.0.0.1:{}{OWF_PATH}", tcp_addr.port());
+    let client_cfg = render_owf_client_config(
+        socks,
+        control,
+        &dir.path().join("c.state.toml"),
+        &owf_url,
+        "xhttp_h2",
+        OWF_SECRET_A,
+    );
+    let client_cfg_path = write_file(dir.path(), "client.toml", &client_cfg)?;
+    let ca = tls.ca_der.to_string_lossy().to_string();
+    let mut client = ProxyProcess::start_with_env(
+        &client_cfg_path,
+        &dir.path().join("client.log"),
+        &[("OUTLINE_WS_TEST_TLS_CA_DER", &ca)],
+    )?;
+    client
+        .wait_ready(socks.port(), Duration::from_secs(15))
+        .map_err(|e| format!("{e}\nclient log:\n{}", client.logs().unwrap_or_default()))?;
+
+    let socks_port = socks.port();
+    let echo_addr = echo.tcp_addr();
+    thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for stream_idx in 0..4usize {
+            handles.push(scope.spawn(move || -> Result<(), String> {
+                let payload: Vec<u8> = (0..(128 * 1024))
+                    .map(|i| ((i + stream_idx * 17) % 251) as u8)
+                    .collect();
+                socks5_echo_roundtrip(socks_port, echo_addr, &payload)
+                    .map_err(|e| format!("stream {stream_idx} failed: {e}"))
+            }));
+        }
+        for h in handles {
+            h.join().expect("stream thread panicked")?;
+        }
+        Ok::<(), String>(())
+    })
+    .map_err(|e| -> BoxError { e.into() })?;
 
     client.stop()?;
     server.kill()?;
