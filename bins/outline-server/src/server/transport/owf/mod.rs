@@ -7,6 +7,7 @@ pub(in crate::server) mod h1_packet_up;
 pub(in crate::server) mod h2_axum;
 pub(in crate::server) mod h3;
 pub(in crate::server) mod relay_tcp;
+pub(in crate::server) mod relay_udp;
 
 pub(in crate::server) use auth::{OwfRoute, OwfUser};
 pub(in crate::server) use h1_packet_up::{

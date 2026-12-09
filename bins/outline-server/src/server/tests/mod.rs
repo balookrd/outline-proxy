@@ -63,7 +63,7 @@ pub(in crate::server) fn build_test_state(
     let services = Arc::new(Services::new(
         metrics,
         dns_cache,
-        false,
+        config.prefer_ipv4_upstream,
         None,
         UdpServices {
             nat_table,

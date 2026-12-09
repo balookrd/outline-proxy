@@ -5,6 +5,7 @@ use std::{net::SocketAddr, sync::Arc, time::SystemTime};
 use anyhow::{Context, Result, anyhow};
 use axum::http::{self, HeaderValue, Method, StatusCode, Version, header};
 
+use super::super::h3_datagram::H3DatagramRoute;
 use super::super::h3_fallback_handle;
 use super::OwfRoute;
 use super::auth::{
@@ -13,7 +14,11 @@ use super::auth::{
 };
 use super::relay_tcp::{OwfDownlinkSink, OwfUplinkSource, run_owf_session};
 use crate::metrics::Protocol;
-use crate::server::h3::{H3ConnectionCtx, http::h3_http_response, vendored::H3RequestStream};
+use crate::server::h3::{
+    H3ConnectionCtx,
+    http::{H3ConnectionDatagrams, h3_http_response},
+    vendored::{H3RequestStream, request_quarter_stream_id},
+};
 
 async fn reject_to_h3_fallback(
     request: http::Request<()>,
@@ -48,6 +53,7 @@ pub(in crate::server) async fn owf_h3_handle(
     ctx: Arc<H3ConnectionCtx>,
     route: Arc<OwfRoute>,
     peer_addr: SocketAddr,
+    datagrams: H3ConnectionDatagrams,
 ) -> Result<()> {
     if request.method() != Method::POST || request.version() != Version::HTTP_3 {
         return reject_to_h3_fallback(request, stream, ctx, peer_addr).await;
@@ -74,6 +80,17 @@ pub(in crate::server) async fn owf_h3_handle(
         response.headers_mut().insert(header::DATE, date_val);
     }
 
+    // Register H3 DATAGRAM route before sending the HTTP response headers so the client's
+    // first datagram cannot race ahead of route installation.
+    let datagram_route = datagrams.map(|(connection, demux)| {
+        let quarter_stream_id = request_quarter_stream_id(&stream);
+        H3DatagramRoute {
+            connection,
+            quarter_stream_id,
+            registration: demux.register(quarter_stream_id),
+        }
+    });
+
     stream
         .send_response(response)
         .await
@@ -88,7 +105,8 @@ pub(in crate::server) async fn owf_h3_handle(
     let sink = OwfDownlinkSink::h3(send_half);
     let services = Arc::clone(&ctx.services);
     tokio::spawn(async move {
-        run_owf_session(uplink, sink, services, user, peer_addr, Protocol::XhttpH3).await;
+        run_owf_session(uplink, sink, services, user, peer_addr, Protocol::XhttpH3, datagram_route)
+            .await;
     });
 
     Ok(())

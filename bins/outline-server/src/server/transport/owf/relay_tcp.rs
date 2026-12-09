@@ -5,6 +5,7 @@ use std::{io, net::SocketAddr, sync::Arc};
 use axum::body::BodyDataStream;
 use bytes::{Buf, Bytes, BytesMut};
 use futures_util::StreamExt;
+use outline_wire::TargetAddr;
 use outline_wire::early_shape::{EarlyShaper, ShapeDirection};
 use outline_wire::owf::{
     OwfDecodeError, OwfFrame, OwfFrameEncoder, OwfOpenMode, OwfOpenOk, OwfOpenStatus, OwfResetCode,
@@ -20,7 +21,9 @@ use tokio::{
 use tracing::debug;
 
 use super::super::carrier_padding::owf_padding_range;
+use super::super::h3_datagram::H3DatagramRoute;
 use super::h1_packet_up::OwfH1Session;
+use super::relay_udp::run_owf_udp_session;
 use super::{
     FIRST_RESPONSE_HOLD_WITH_DATA, OPEN_READ_TIMEOUT, OWF_CONNECT_BUDGET, OwfUser,
     SERVER_FIRST_HOLD,
@@ -42,7 +45,7 @@ pub(in crate::server) enum OwfUplinkSource {
 }
 
 impl OwfUplinkSource {
-    async fn next_chunk(&mut self) -> Option<Result<Bytes, ()>> {
+    pub(super) async fn next_chunk(&mut self) -> Option<Result<Bytes, ()>> {
         match self {
             Self::H1(session) => session.next_uplink_chunk().await,
             Self::H2(stream) => match stream.next().await {
@@ -82,7 +85,7 @@ impl OwfDownlinkSink {
         }
     }
 
-    async fn send_bytes(&mut self, data: Bytes) -> Result<(), ()> {
+    pub(super) async fn send_bytes(&mut self, data: Bytes) -> Result<(), ()> {
         if data.is_empty() {
             return Ok(());
         }
@@ -102,14 +105,14 @@ impl OwfDownlinkSink {
         }
     }
 
-    async fn send_records(&mut self, records: Vec<BytesMut>) -> Result<(), ()> {
+    pub(super) async fn send_records(&mut self, records: Vec<BytesMut>) -> Result<(), ()> {
         for rec in records {
             self.send_bytes(rec.freeze()).await?;
         }
         Ok(())
     }
 
-    async fn finish(self) {
+    pub(super) async fn finish(self) {
         match self {
             Self::H1 { tx, .. } => drop(tx),
             Self::H2(tx) => drop(tx),
@@ -124,7 +127,7 @@ impl OwfDownlinkSink {
     }
 }
 
-fn draw_owf_pad_len() -> usize {
+pub(super) fn draw_owf_pad_len() -> usize {
     let (min_b, max_b) = owf_padding_range();
     let min_u = usize::from(min_b);
     let max_u = usize::from(max_b).max(min_u);
@@ -151,7 +154,7 @@ pub(in crate::server) fn map_connect_error(err: &anyhow::Error) -> OwfOpenStatus
     }
 }
 
-async fn send_open_error_and_finish(mut sink: OwfDownlinkSink, status: OwfOpenStatus) {
+pub(super) async fn send_open_error_and_finish(mut sink: OwfDownlinkSink, status: OwfOpenStatus) {
     let pad_len = rand::rng().random_range(40..=160usize);
     let open_ok = OwfFrame::OpenOk(OwfOpenOk {
         status,
@@ -164,14 +167,14 @@ async fn send_open_error_and_finish(mut sink: OwfDownlinkSink, status: OwfOpenSt
     sink.finish().await;
 }
 
-async fn send_reset_and_finish(mut sink: OwfDownlinkSink, code: OwfResetCode) {
+pub(super) async fn send_reset_and_finish(mut sink: OwfDownlinkSink, code: OwfResetCode) {
     let mut out = BytesMut::with_capacity(8);
     encode_frame_into(&OwfFrame::Reset(code), &mut out);
     let _ = sink.send_bytes(out.freeze()).await;
     sink.finish().await;
 }
 
-async fn send_fin_and_finish(mut sink: OwfDownlinkSink) {
+pub(super) async fn send_fin_and_finish(mut sink: OwfDownlinkSink) {
     let records = OwfFrameEncoder::pack_h2_record(Some(&OwfFrame::Fin), &[], draw_owf_pad_len());
     let _ = sink.send_records(records).await;
     sink.finish().await;
@@ -180,6 +183,7 @@ async fn send_fin_and_finish(mut sink: OwfDownlinkSink) {
 struct InitialOpen {
     mode: OwfOpenMode,
     initial_data: Vec<Bytes>,
+    initial_udps: Vec<(Option<TargetAddr>, Bytes)>,
     client_fin: bool,
 }
 
@@ -228,11 +232,13 @@ async fn read_initial_open(
     };
 
     let mut initial_data = Vec::new();
+    let mut initial_udps = Vec::new();
     let mut client_fin = false;
     loop {
         match decoder.decode(uplink_buf) {
             Ok(Some(OwfFrame::Pad(_))) => continue,
             Ok(Some(OwfFrame::Data(d))) => initial_data.push(d),
+            Ok(Some(OwfFrame::Udp { target, payload })) => initial_udps.push((target, payload)),
             Ok(Some(OwfFrame::Fin)) => {
                 client_fin = true;
                 // Keep decoding `uplink_buf` in `AfterFin` phase so trailing invalid frames fail.
@@ -243,7 +249,12 @@ async fn read_initial_open(
         }
     }
 
-    Ok(InitialOpen { mode, initial_data, client_fin })
+    Ok(InitialOpen {
+        mode,
+        initial_data,
+        initial_udps,
+        client_fin,
+    })
 }
 
 pub(in crate::server) async fn run_owf_session(
@@ -253,6 +264,7 @@ pub(in crate::server) async fn run_owf_session(
     user: OwfUser,
     peer_addr: SocketAddr,
     protocol: Protocol,
+    datagram_route: Option<H3DatagramRoute>,
 ) {
     let tcp_ctx = &services.tcp_server;
     tcp_ctx.metrics.record_tcp_authenticated_session(
@@ -264,33 +276,55 @@ pub(in crate::server) async fn run_owf_session(
     let mut uplink_buf = BytesMut::new();
     let mut decoder = OwfStreamDecoder::new();
 
-    let InitialOpen { mode, initial_data, mut client_fin } =
-        match read_initial_open(&mut uplink, &mut uplink_buf, &mut decoder).await {
-            Ok(open) => open,
-            Err(InitialOpenError::SilentEof) => {
-                sink.finish().await;
-                return;
-            },
-            Err(InitialOpenError::UnsupportedVersion) => {
-                send_open_error_and_finish(sink, OwfOpenStatus::UnsupportedVersion).await;
-                return;
-            },
-            Err(InitialOpenError::ProtocolError) => {
-                send_reset_and_finish(sink, OwfResetCode::ProtocolError).await;
-                return;
-            },
-        };
+    let InitialOpen {
+        mode,
+        initial_data,
+        initial_udps,
+        mut client_fin,
+    } = match read_initial_open(&mut uplink, &mut uplink_buf, &mut decoder).await {
+        Ok(open) => open,
+        Err(InitialOpenError::SilentEof) => {
+            sink.finish().await;
+            return;
+        },
+        Err(InitialOpenError::UnsupportedVersion) => {
+            send_open_error_and_finish(sink, OwfOpenStatus::UnsupportedVersion).await;
+            return;
+        },
+        Err(InitialOpenError::ProtocolError) => {
+            send_reset_and_finish(sink, OwfResetCode::ProtocolError).await;
+            return;
+        },
+    };
 
     let target = match mode {
         OwfOpenMode::Resume { .. } => {
             send_open_error_and_finish(sink, OwfOpenStatus::ResumeMiss).await;
             return;
         },
-        OwfOpenMode::Fresh { is_udp: true, .. } => {
-            send_open_error_and_finish(sink, OwfOpenStatus::TargetDeniedOrUnreachable).await;
+        OwfOpenMode::Fresh { is_udp: true, dgram_capable, target, .. } => {
+            run_owf_udp_session(
+                uplink,
+                sink,
+                services,
+                user,
+                peer_addr,
+                protocol,
+                target,
+                dgram_capable,
+                datagram_route,
+                decoder,
+                uplink_buf,
+                initial_udps,
+                client_fin,
+            )
+            .await;
             return;
         },
-        OwfOpenMode::Fresh { is_udp: false, target, .. } => target,
+        OwfOpenMode::Fresh { is_udp: false, target, .. } => {
+            drop(datagram_route);
+            target
+        },
     };
 
     let connect_started = Instant::now();

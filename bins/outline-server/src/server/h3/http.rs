@@ -121,7 +121,7 @@ pub(super) async fn handle_h3_connection(
 
 /// The QUIC connection and its datagram demux, when this connection may carry
 /// UDP over HTTP/3 DATAGRAM.
-type H3ConnectionDatagrams = Option<(quinn::Connection, Arc<DatagramDemux>)>;
+pub(in crate::server) type H3ConnectionDatagrams = Option<(quinn::Connection, Arc<DatagramDemux>)>;
 
 /// `Some` only when `[server.h3] udp_datagrams` is on and the peer accepted
 /// QUIC datagrams. The peer's HTTP/3 SETTINGS are not readable here, so the
@@ -162,7 +162,7 @@ async fn handle_h3_request(
 
     if request.method() != Method::CONNECT {
         if let Some(owf_route) = ctx.routes.load().owf.get(&path).cloned() {
-            return owf_h3_handle(request, stream, ctx, owf_route, peer_addr).await;
+            return owf_h3_handle(request, stream, ctx, owf_route, peer_addr, datagrams).await;
         }
 
         // Try XHTTP first: GET/POST on `<base>/<id>` map to the
