@@ -1,8 +1,9 @@
 //! Client-side OWF multi-target UDP transport over HTTP/3 `DATAGRAM` (RFC 9297) and
 //! stream `0x06 UDP` frames (H3 fallback / H2 `stream-one` / H1 `packet-up`).
 
-use std::sync::Arc;
+use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use anyhow::{Context, Result, bail};
 use bytes::Bytes;
@@ -11,7 +12,7 @@ use outline_wire::owf::OwfAuthKey;
 use outline_wire::owf::{decode_owf_h3_datagram_body, encode_owf_h3_datagram};
 use parking_lot::Mutex as SyncMutex;
 use socks5_proto::TargetAddr;
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::{Mutex, Notify, mpsc};
 use url::Url;
 
 use crate::config::TransportMode;
@@ -38,22 +39,45 @@ fn socks5_udp_pack(target: &TargetAddr, payload: &[u8]) -> Result<Bytes> {
     Ok(Bytes::from(out))
 }
 
+/// Dial parameters for [`connect_owf_udp`].
+#[derive(Clone)]
+pub struct OwfUdpDialOptions<'a> {
+    pub cache: &'a DnsCache,
+    pub url: &'a Url,
+    pub mode: TransportMode,
+    pub source: DialSource,
+    pub network: DialNetworkOptions,
+    pub auth_key: &'a OwfAuthKey,
+    pub cookie_name: &'a str,
+    pub cookie_cache: Option<&'a OwfCookieCache>,
+    pub resume_capable: bool,
+    pub home_affinity: Option<SessionId>,
+    pub on_session_id_fn: Option<Arc<dyn Fn(Option<SessionId>, Option<SessionId>) + Send + Sync>>,
+    pub uplink_binding: Option<UplinkConnectionBinding>,
+}
+
+/// Eagerly opened OWF UDP stream (`200 OK` + `accept_tag` verified, `OPEN` deferred until first packet).
+pub struct ConnectedOwfUdp {
+    pub transport: OwfUdpTransport,
+    /// Set when the dial fell back from the requested `TransportMode`.
+    pub downgraded_from: Option<TransportMode>,
+    /// Live carrier loss probe for the underlying QUIC or TCP socket.
+    pub loss_probe: Option<crate::CarrierLossProbe>,
+}
+
 struct ActiveOwfUdp {
     writer: OwfTcpWriter,
-    default_target: TargetAddr,
+    default_target: Arc<OnceLock<TargetAddr>>,
+    open_notify: Arc<Notify>,
+    #[cfg(feature = "h3")]
+    dgram_gate: Arc<AtomicBool>,
     #[cfg(feature = "h3")]
     h3_dgram: Option<(quinn::Connection, u64)>,
     _reader_task: AbortOnDrop,
 }
 
-/// Client-side OWF multi-target UDP transport (`UdpSessionTransport::Owf`).
-///
-/// Opens one OWF UDP session lazily on the first [`Self::send_packet`] call using the
-/// packet's destination as `default_target`. On HTTP/3 when both sides negotiate
-/// `DGRAM_CAPABLE` + `DGRAM_OK`, datagrams ride RFC 9297 H3 `DATAGRAM` frames and fall
-/// back to stream `0x06 UDP` frames whenever a packet exceeds `max_datagram_size` or
-/// uses a non-default `Domain` destination; on H2/H1 all packets use stream `0x06 UDP`.
-pub struct OwfUdpTransport {
+#[derive(Clone)]
+struct LazyDialConfig {
     dns_cache: Arc<DnsCache>,
     url: Url,
     mode: TransportMode,
@@ -68,14 +92,28 @@ pub struct OwfUdpTransport {
     on_downgrade: Option<VlessUdpDowngradeNotifier>,
     on_carrier: Option<VlessUdpCarrierNotifier>,
     uplink_binding: Option<UplinkConnectionBinding>,
+}
 
+/// Client-side OWF multi-target UDP transport (`UdpSessionTransport::Owf`).
+///
+/// Opens the HTTP stream eagerly via [`connect_owf_udp`] (or lazily on first
+/// [`Self::send_packet`] when constructed with [`Self::new`]), writes `OPEN` together with
+/// the first packet without blocking on `OPEN_OK`, and verifies `OPEN_OK` in the background
+/// reader task. On HTTP/3 when both sides negotiate `DGRAM_CAPABLE` + `DGRAM_OK`, subsequent
+/// datagrams ride RFC 9297 H3 `DATAGRAM` frames and fall back to stream `0x06 UDP` whenever a
+/// packet arrives before `OPEN_OK`, exceeds `max_datagram_size`, or uses a non-default `Domain`
+/// destination; on H2/H1 all packets use stream `0x06 UDP`.
+pub struct OwfUdpTransport {
+    lazy: Option<LazyDialConfig>,
     session: Mutex<Option<ActiveOwfUdp>>,
     down_tx: SyncMutex<Option<mpsc::Sender<Result<Bytes>>>>,
     down_rx: Mutex<mpsc::Receiver<Result<Bytes>>>,
+    pending_err: SyncMutex<Option<anyhow::Error>>,
     closed: AtomicBool,
 }
 
 impl OwfUdpTransport {
+    /// Creates a lazily-dialed OWF UDP transport (primarily for direct unit/integration tests).
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         dns_cache: Arc<DnsCache>,
@@ -89,29 +127,34 @@ impl OwfUdpTransport {
     ) -> Self {
         let (tx, rx) = mpsc::channel(OWF_UDP_DOWNLINK_CAPACITY);
         Self {
-            dns_cache,
-            url,
-            mode,
-            network,
-            auth_key,
-            cookie_name,
-            cookie_cache,
-            source,
-            resume_capable: false,
-            home_affinity_fn: None,
-            on_session_id_fn: None,
-            on_downgrade: None,
-            on_carrier: None,
-            uplink_binding: None,
+            lazy: Some(LazyDialConfig {
+                dns_cache,
+                url,
+                mode,
+                network,
+                auth_key,
+                cookie_name,
+                cookie_cache,
+                source,
+                resume_capable: false,
+                home_affinity_fn: None,
+                on_session_id_fn: None,
+                on_downgrade: None,
+                on_carrier: None,
+                uplink_binding: None,
+            }),
             session: Mutex::new(None),
             down_tx: SyncMutex::new(Some(tx)),
             down_rx: Mutex::new(rx),
+            pending_err: SyncMutex::new(None),
             closed: AtomicBool::new(false),
         }
     }
 
     pub fn with_resume_capable(mut self, resume_capable: bool) -> Self {
-        self.resume_capable = resume_capable;
+        if let Some(lazy) = self.lazy.as_mut() {
+            lazy.resume_capable = resume_capable;
+        }
         self
     }
 
@@ -119,7 +162,9 @@ impl OwfUdpTransport {
         mut self,
         f: Option<Arc<dyn Fn() -> Option<SessionId> + Send + Sync>>,
     ) -> Self {
-        self.home_affinity_fn = f;
+        if let Some(lazy) = self.lazy.as_mut() {
+            lazy.home_affinity_fn = f;
+        }
         self
     }
 
@@ -127,99 +172,66 @@ impl OwfUdpTransport {
         mut self,
         f: Option<Arc<dyn Fn(Option<SessionId>, Option<SessionId>) + Send + Sync>>,
     ) -> Self {
-        self.on_session_id_fn = f;
+        if let Some(lazy) = self.lazy.as_mut() {
+            lazy.on_session_id_fn = f;
+        }
         self
     }
 
     pub fn with_on_downgrade(mut self, hook: Option<VlessUdpDowngradeNotifier>) -> Self {
-        self.on_downgrade = hook;
+        if let Some(lazy) = self.lazy.as_mut() {
+            lazy.on_downgrade = hook;
+        }
         self
     }
 
     pub fn with_on_carrier(mut self, hook: Option<VlessUdpCarrierNotifier>) -> Self {
-        self.on_carrier = hook;
+        if let Some(lazy) = self.lazy.as_mut() {
+            lazy.on_carrier = hook;
+        }
         self
     }
 
     pub fn with_uplink_binding(mut self, binding: UplinkConnectionBinding) -> Self {
-        self.uplink_binding = Some(binding);
+        if let Some(lazy) = self.lazy.as_mut() {
+            lazy.uplink_binding = Some(binding);
+        }
         self
     }
 
-    async fn open_and_send_first(
-        &self,
-        default_target: TargetAddr,
-        first_payload: &[u8],
-    ) -> Result<ActiveOwfUdp> {
-        let home_affinity = self.home_affinity_fn.as_ref().and_then(|f| f());
-        let connected = connect_owf_udp_stream(OwfDialOptions {
-            cache: &self.dns_cache,
-            url: &self.url,
-            mode: self.mode,
-            source: self.source,
-            network: self.network,
-            target: default_target.clone(),
-            auth_key: &self.auth_key,
-            cookie_name: &self.cookie_name,
-            cookie_cache: self.cookie_cache.as_ref(),
-            resume_capable: self.resume_capable,
-            home_affinity,
-        })
+    async fn dial_lazy(&self, cfg: &LazyDialConfig) -> Result<ActiveOwfUdp> {
+        let home_affinity = cfg.home_affinity_fn.as_ref().and_then(|f| f());
+        let Some(down_tx) = self.down_tx.lock().as_ref().cloned() else {
+            bail!(WsClosed);
+        };
+        let opened = open_active_owf_udp(
+            OwfUdpDialOptions {
+                cache: &cfg.dns_cache,
+                url: &cfg.url,
+                mode: cfg.mode,
+                source: cfg.source,
+                network: cfg.network,
+                auth_key: &cfg.auth_key,
+                cookie_name: &cfg.cookie_name,
+                cookie_cache: cfg.cookie_cache.as_ref(),
+                resume_capable: cfg.resume_capable,
+                home_affinity,
+                on_session_id_fn: cfg.on_session_id_fn.clone(),
+                uplink_binding: cfg.uplink_binding.clone(),
+            },
+            down_tx,
+        )
         .await?;
 
-        if let Some(downgraded_from) = connected.downgraded_from
-            && let Some(hook) = self.on_downgrade.as_ref()
+        if let Some(downgraded_from) = opened.downgraded_from
+            && let Some(hook) = cfg.on_downgrade.as_ref()
         {
             hook(downgraded_from);
         }
-        if let Some(hook) = self.on_carrier.as_ref() {
-            hook(connected.loss_probe);
+        if let Some(hook) = cfg.on_carrier.as_ref() {
+            hook(opened.loss_probe);
         }
-
-        let mut lifetime = UpstreamTransportGuard::new("owf", "udp");
-        if let Some(binding) = self.uplink_binding.clone() {
-            UpstreamTransportGuard::attach_uplink_binding(&mut lifetime, binding);
-        }
-
-        let mut writer = connected.writer.with_lifetime(Arc::clone(&lifetime));
-        let mut reader = connected.reader.with_lifetime(lifetime);
-
-        writer
-            .send_udp_frame(None, Bytes::copy_from_slice(first_payload))
-            .await?;
-
-        let open_ok = reader.read_open_ok_udp().await?;
-        if let Some(cb) = self.on_session_id_fn.as_ref() {
-            cb(home_affinity, open_ok.issued_session);
-        }
-
-        #[cfg(feature = "h3")]
-        let h3_datagram = if open_ok.dgram_ok { connected.h3_datagram } else { None };
-        #[cfg(feature = "h3")]
-        let h3_dgram = h3_datagram
-            .as_ref()
-            .map(|d| (d.connection.clone(), d.quarter_stream_id));
-
-        let Some(down_tx) = self.down_tx.lock().as_ref().cloned() else {
-            let _ = writer.finish().await;
-            bail!(WsClosed);
-        };
-
-        let reader_task = spawn_owf_udp_reader(
-            reader,
-            #[cfg(feature = "h3")]
-            h3_datagram,
-            default_target.clone(),
-            down_tx,
-        );
-
-        Ok(ActiveOwfUdp {
-            writer,
-            default_target,
-            #[cfg(feature = "h3")]
-            h3_dgram,
-            _reader_task: reader_task,
-        })
+        Ok(opened.active)
     }
 
     /// Sends a SOCKS5-framed UDP packet (`atyp || addr || port || payload`).
@@ -236,32 +248,86 @@ impl OwfUdpTransport {
             bail!(WsClosed);
         }
 
-        let Some(active) = guard.as_mut() else {
-            let opened = self.open_and_send_first(pkt_target, payload).await?;
-            *guard = Some(opened);
-            return Ok(());
-        };
+        if guard.is_none() {
+            let Some(cfg) = self.lazy.as_ref() else {
+                bail!(WsClosed);
+            };
+            let active = self.dial_lazy(cfg).await?;
+            *guard = Some(active);
+        }
 
-        let wire_target = (pkt_target != active.default_target).then_some(pkt_target);
+        let active = guard.as_mut().expect("active OWF UDP session populated");
+
+        // First packet fixes `default_target`, writes `OPEN + UDP + PAD` without waiting for
+        // `OPEN_OK`, and wakes the background reader task to enforce `OPEN_OK_TIMEOUT`.
+        if active.default_target.get().is_none() {
+            active.writer.set_open_target(pkt_target.clone());
+            let _ = active.default_target.set(pkt_target);
+            active.open_notify.notify_waiters();
+            let res = active
+                .writer
+                .send_udp_frame(None, Bytes::copy_from_slice(payload))
+                .await;
+            if let Err(err) = res {
+                *guard = None;
+                drop(self.down_tx.lock().take());
+                return Err(err);
+            }
+            return Ok(());
+        }
+
+        let default_target = active.default_target.get().expect("default_target initialized above");
+        let wire_target = (pkt_target != *default_target).then_some(pkt_target);
 
         #[cfg(feature = "h3")]
-        if let Some((ref conn, qsid)) = active.h3_dgram
-            && !matches!(wire_target, Some(TargetAddr::Domain(..)))
-            && let Some(max_dgram) = conn.max_datagram_size()
-        {
-            let mut out = Vec::with_capacity(64 + payload.len());
-            if encode_owf_h3_datagram(
-                qsid,
-                wire_target.as_ref(),
-                payload,
-                (0, OWF_CLIENT_DGRAM_PAD_MAX),
-                max_dgram,
-                &mut out,
-            )
-            .is_ok()
-                && conn.send_datagram(Bytes::from(out)).is_ok()
-            {
-                return Ok(());
+        if let Some((ref conn, qsid)) = active.h3_dgram {
+            if !active.dgram_gate.load(Ordering::Acquire) {
+                outline_metrics::record_udp_h3_datagram_fallback(
+                    "up", "xhttp_h3", "owf", "unarmed",
+                );
+            } else if matches!(wire_target, Some(TargetAddr::Domain(..))) {
+                outline_metrics::record_udp_h3_datagram_fallback("up", "xhttp_h3", "owf", "domain");
+            } else if let Some(max_dgram) = conn.max_datagram_size() {
+                let mut out = Vec::with_capacity(64 + payload.len());
+                match encode_owf_h3_datagram(
+                    qsid,
+                    wire_target.as_ref(),
+                    payload,
+                    (0, OWF_CLIENT_DGRAM_PAD_MAX),
+                    max_dgram,
+                    &mut out,
+                ) {
+                    Ok(()) => match conn.send_datagram(Bytes::from(out)) {
+                        Ok(()) => {
+                            outline_metrics::record_udp_h3_datagram("up", "xhttp_h3", "owf");
+                            return Ok(());
+                        },
+                        Err(err) => {
+                            let reason = match err {
+                                quinn::SendDatagramError::TooLarge => "too_large",
+                                _ => "send_failed",
+                            };
+                            outline_metrics::record_udp_h3_datagram_fallback(
+                                "up", "xhttp_h3", "owf", reason,
+                            );
+                        },
+                    },
+                    Err(_) => {
+                        outline_metrics::record_udp_h3_datagram_fallback(
+                            "up",
+                            "xhttp_h3",
+                            "owf",
+                            "too_large",
+                        );
+                    },
+                }
+            } else {
+                outline_metrics::record_udp_h3_datagram_fallback(
+                    "up",
+                    "xhttp_h3",
+                    "owf",
+                    "too_large",
+                );
             }
         }
 
@@ -273,7 +339,13 @@ impl OwfUdpTransport {
 
     /// Reads the next downlink datagram as `atyp || addr || port || payload`.
     pub async fn read_packet(&self) -> Result<Bytes> {
+        if let Some(err) = self.pending_err.lock().take() {
+            return Err(err);
+        }
         let mut rx = self.down_rx.lock().await;
+        if let Some(err) = self.pending_err.lock().take() {
+            return Err(err);
+        }
         match rx.recv().await {
             Some(Ok(pkt)) => Ok(pkt),
             Some(Err(err)) => Err(err),
@@ -282,35 +354,139 @@ impl OwfUdpTransport {
     }
 
     /// Reads the next buffered downlink datagram without waiting.
+    ///
+    /// Terminal errors (`WsClosed` or carrier errors) dequeued here are stashed in
+    /// [`Self::pending_err`] and `Ok(None)` is returned so an already-collected USO/GSO
+    /// batch is flushed before [`Self::read_packet`] surfaces the error.
     pub fn try_read_packet(&self) -> Result<Option<Bytes>> {
+        if self.pending_err.lock().is_some() {
+            return Ok(None);
+        }
         let Ok(mut rx) = self.down_rx.try_lock() else {
             return Ok(None);
         };
         match rx.try_recv() {
             Ok(Ok(pkt)) => Ok(Some(pkt)),
-            Ok(Err(err)) => Err(err),
-            Err(mpsc::error::TryRecvError::Empty) => {
-                if self.closed.load(Ordering::Acquire) {
-                    Err(anyhow::Error::from(WsClosed))
-                } else {
-                    Ok(None)
+            Ok(Err(err)) => {
+                let mut slot = self.pending_err.lock();
+                if slot.is_none() {
+                    *slot = Some(err);
                 }
+                Ok(None)
             },
-            Err(mpsc::error::TryRecvError::Disconnected) => Err(anyhow::Error::from(WsClosed)),
+            Err(mpsc::error::TryRecvError::Empty | mpsc::error::TryRecvError::Disconnected) => {
+                Ok(None)
+            },
         }
     }
 
-    /// Closes the OWF UDP session cleanly, sending `OwfFrame::Fin` if open and
-    /// unblocking any pending readers.
+    /// Closes the OWF UDP session cleanly, sending `OwfFrame::Fin` if `OPEN` was sent
+    /// and unblocking any pending readers.
     pub async fn close(&self) -> Result<()> {
         self.closed.store(true, Ordering::Release);
         drop(self.down_tx.lock().take());
         let active = self.session.lock().await.take();
         if let Some(mut active) = active {
-            let _ = active.writer.finish().await;
+            if active.default_target.get().is_some() {
+                let _ = active.writer.finish().await;
+            } else {
+                active.writer.abort_without_open().await;
+            }
         }
         Ok(())
     }
+}
+
+/// Eagerly opens an OWF UDP stream (`200 OK` + `accept_tag`, plus `DatagramDemux` on H3)
+/// without sending `OPEN` until the first [`OwfUdpTransport::send_packet`] call.
+pub async fn connect_owf_udp(options: OwfUdpDialOptions<'_>) -> Result<ConnectedOwfUdp> {
+    let (tx, rx) = mpsc::channel(OWF_UDP_DOWNLINK_CAPACITY);
+    let opened = open_active_owf_udp(options, tx).await?;
+    let transport = OwfUdpTransport {
+        lazy: None,
+        session: Mutex::new(Some(opened.active)),
+        down_tx: SyncMutex::new(None),
+        down_rx: Mutex::new(rx),
+        pending_err: SyncMutex::new(None),
+        closed: AtomicBool::new(false),
+    };
+    Ok(ConnectedOwfUdp {
+        transport,
+        downgraded_from: opened.downgraded_from,
+        loss_probe: opened.loss_probe,
+    })
+}
+
+struct OpenedActiveOwfUdp {
+    active: ActiveOwfUdp,
+    downgraded_from: Option<TransportMode>,
+    loss_probe: Option<crate::CarrierLossProbe>,
+}
+
+async fn open_active_owf_udp(
+    options: OwfUdpDialOptions<'_>,
+    down_tx: mpsc::Sender<Result<Bytes>>,
+) -> Result<OpenedActiveOwfUdp> {
+    let connected = connect_owf_udp_stream(OwfDialOptions {
+        cache: options.cache,
+        url: options.url,
+        mode: options.mode,
+        source: options.source,
+        network: options.network,
+        target: TargetAddr::IpV4(Ipv4Addr::UNSPECIFIED, 0),
+        auth_key: options.auth_key,
+        cookie_name: options.cookie_name,
+        cookie_cache: options.cookie_cache,
+        resume_capable: options.resume_capable,
+        home_affinity: options.home_affinity,
+    })
+    .await?;
+
+    let mut lifetime = UpstreamTransportGuard::new("owf", "udp");
+    if let Some(binding) = options.uplink_binding {
+        UpstreamTransportGuard::attach_uplink_binding(&mut lifetime, binding);
+    }
+
+    let writer = connected.writer.with_lifetime(Arc::clone(&lifetime));
+    let reader = connected.reader.with_lifetime(lifetime);
+
+    let default_target = Arc::new(OnceLock::new());
+    let open_notify = Arc::new(Notify::new());
+    #[cfg(feature = "h3")]
+    let dgram_gate = Arc::new(AtomicBool::new(false));
+    #[cfg(feature = "h3")]
+    let h3_dgram = connected
+        .h3_datagram
+        .as_ref()
+        .map(|d| (d.connection.clone(), d.quarter_stream_id));
+
+    let reader_task = spawn_owf_udp_reader(
+        reader,
+        #[cfg(feature = "h3")]
+        connected.h3_datagram,
+        Arc::clone(&default_target),
+        Arc::clone(&open_notify),
+        #[cfg(feature = "h3")]
+        Arc::clone(&dgram_gate),
+        options.home_affinity,
+        options.on_session_id_fn,
+        down_tx,
+    );
+
+    Ok(OpenedActiveOwfUdp {
+        active: ActiveOwfUdp {
+            writer,
+            default_target,
+            open_notify,
+            #[cfg(feature = "h3")]
+            dgram_gate,
+            #[cfg(feature = "h3")]
+            h3_dgram,
+            _reader_task: reader_task,
+        },
+        downgraded_from: connected.downgraded_from,
+        loss_probe: connected.loss_probe,
+    })
 }
 
 #[cfg(feature = "h3")]
@@ -321,27 +497,132 @@ async fn recv_client_h3_datagram(dgram: &mut Option<OwfH3ClientDatagram>) -> Opt
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spawn_owf_udp_reader(
     mut reader: OwfTcpReader,
     #[cfg(feature = "h3")] mut h3_dgram: Option<OwfH3ClientDatagram>,
-    default_target: TargetAddr,
+    default_target_cell: Arc<OnceLock<TargetAddr>>,
+    open_notify: Arc<Notify>,
+    #[cfg(feature = "h3")] dgram_gate: Arc<AtomicBool>,
+    home_affinity: Option<SessionId>,
+    on_session_id_fn: Option<Arc<dyn Fn(Option<SessionId>, Option<SessionId>) + Send + Sync>>,
     down_tx: mpsc::Sender<Result<Bytes>>,
 ) -> AbortOnDrop {
     AbortOnDrop::new(tokio::spawn(async move {
+        // Phase 1: wait for the first send_packet() to fix default_target and write OPEN.
+        let default_target = loop {
+            if let Some(t) = default_target_cell.get() {
+                break t.clone();
+            }
+            let notified = open_notify.notified();
+            if let Some(t) = default_target_cell.get() {
+                break t.clone();
+            }
+            #[cfg(feature = "h3")]
+            {
+                tokio::select! {
+                    _ = notified => {},
+                    _ = down_tx.closed() => return,
+                    dgram_opt = recv_client_h3_datagram(&mut h3_dgram), if h3_dgram.is_some() => {
+                        match dgram_opt {
+                            Some(_) => outline_metrics::record_udp_h3_datagram_dropped("early"),
+                            None => h3_dgram = None,
+                        }
+                    }
+                }
+            }
+            #[cfg(not(feature = "h3"))]
+            {
+                tokio::select! {
+                    _ = notified => {},
+                    _ = down_tx.closed() => return,
+                }
+            }
+        };
+
+        // Phase 2: wait for OPEN_OK (14s OPEN_OK_TIMEOUT starts after OPEN was written).
+        #[cfg(feature = "h3")]
+        let open_ok_res = {
+            let fut = reader.read_open_ok_udp();
+            tokio::pin!(fut);
+            loop {
+                tokio::select! {
+                    res = &mut fut => break res,
+                    dgram_opt = recv_client_h3_datagram(&mut h3_dgram), if h3_dgram.is_some() => {
+                        match dgram_opt {
+                            Some(_) => outline_metrics::record_udp_h3_datagram_dropped("early"),
+                            None => h3_dgram = None,
+                        }
+                    }
+                }
+            }
+        };
+        #[cfg(not(feature = "h3"))]
+        let open_ok_res = reader.read_open_ok_udp().await;
+
+        let open_ok = match open_ok_res {
+            Ok(ok) => ok,
+            Err(err) => {
+                let _ = down_tx.send(Err(err)).await;
+                return;
+            },
+        };
+
+        if let Some(cb) = on_session_id_fn.as_ref() {
+            cb(home_affinity, open_ok.issued_session);
+        }
+
+        #[cfg(feature = "h3")]
+        let dgram_negotiated = if open_ok.dgram_ok && h3_dgram.is_some() {
+            dgram_gate.store(true, Ordering::Release);
+            true
+        } else {
+            h3_dgram = None;
+            false
+        };
+
+        // Phase 3: read downlink stream 0x06 UDP frames and RFC 9297 H3 datagrams.
         loop {
             #[cfg(feature = "h3")]
-            let next_pkt: Result<Option<(Option<TargetAddr>, Bytes)>> = tokio::select! {
-                stream_res = reader.read_next_udp_frame() => stream_res,
-                dgram_opt = recv_client_h3_datagram(&mut h3_dgram), if h3_dgram.is_some() => {
-                    let Some(raw) = dgram_opt else {
+            enum Inbound {
+                Stream(Result<Option<(Option<TargetAddr>, Bytes)>>),
+                Datagram(Option<Bytes>),
+            }
+
+            #[cfg(feature = "h3")]
+            let next_pkt: Result<Option<(Option<TargetAddr>, Bytes)>> = {
+                let inbound = tokio::select! {
+                    stream_res = reader.read_next_udp_frame() => Inbound::Stream(stream_res),
+                    dgram_opt = recv_client_h3_datagram(&mut h3_dgram), if h3_dgram.is_some() => {
+                        Inbound::Datagram(dgram_opt)
+                    }
+                };
+                match inbound {
+                    Inbound::Stream(res) => {
+                        if matches!(res, Ok(Some(_))) && dgram_negotiated {
+                            outline_metrics::record_udp_h3_datagram_fallback(
+                                "down", "xhttp_h3", "owf", "stream",
+                            );
+                        }
+                        res
+                    },
+                    Inbound::Datagram(None) => {
                         h3_dgram = None;
                         continue;
-                    };
-                    let qsid = h3_dgram.as_ref().map(|d| d.quarter_stream_id).unwrap_or(0);
-                    match decode_owf_h3_datagram_body(qsid, &raw) {
-                        Ok(dec) => Ok(Some((dec.target, dec.payload))),
-                        Err(_) => continue,
-                    }
+                    },
+                    Inbound::Datagram(Some(raw)) => {
+                        let qsid = h3_dgram.as_ref().map(|d| d.quarter_stream_id).unwrap_or(0);
+                        match decode_owf_h3_datagram_body(qsid, &raw) {
+                            Ok(dec) => {
+                                outline_metrics::record_udp_h3_datagram("down", "xhttp_h3", "owf");
+                                Ok(Some((dec.target, dec.payload)))
+                            },
+                            Err(_) => {
+                                outline_metrics::record_udp_h3_datagram_dropped("malformed");
+                                continue;
+                            },
+                        }
+                    },
                 }
             };
             #[cfg(not(feature = "h3"))]
@@ -367,7 +648,7 @@ fn spawn_owf_udp_reader(
                     return;
                 },
                 Err(err) => {
-                    let _ = down_tx.send(Err(err.context(WsClosed))).await;
+                    let _ = down_tx.send(Err(err)).await;
                     return;
                 },
             }

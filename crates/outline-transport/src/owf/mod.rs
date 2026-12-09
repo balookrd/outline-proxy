@@ -12,7 +12,7 @@ pub use tcp::{
     ConnectedOwfTcp, DialSource, OPEN_OK_TIMEOUT, OwfDialOptions, OwfTcpReader, OwfTcpWriter,
     connect_owf_tcp,
 };
-pub use udp::OwfUdpTransport;
+pub use udp::{ConnectedOwfUdp, OwfUdpDialOptions, OwfUdpTransport, connect_owf_udp};
 
 #[cfg(test)]
 #[path = "tests/mod.rs"]
