@@ -32,6 +32,10 @@ impl ReplayBufState {
         }
     }
 
+    pub(super) fn is_empty(&self) -> bool {
+        self.total == 0
+    }
+
     /// Attempts to buffer `chunk`.
     ///
     /// Returns `true` if this call caused `overflow` to be set for the

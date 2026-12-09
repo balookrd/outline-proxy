@@ -124,6 +124,19 @@ impl ActiveTcpUplink {
         self.wire_index = reconnected.wire_index;
         self.session_id = reconnected.session_id;
     }
+
+    /// Returns `true` when unacknowledged client bytes buffered during chunk-0
+    /// can safely be replayed onto a replacement connection (false for OWF in
+    /// Phase 1a to prevent duplicate delivery to non-idempotent targets).
+    pub(super) fn supports_unacked_data_replay(&self) -> bool {
+        !matches!(self.writer, TcpWriter::Owf(_))
+    }
+
+    /// Minimum chunk-0 attempt timeout floor required by the active transport
+    /// when failover is armed (`15 s` for OWF so it exceeds `OPEN_OK_TIMEOUT = 14 s`).
+    pub(super) fn min_chunk0_attempt_timeout(&self) -> Option<std::time::Duration> {
+        matches!(self.writer, TcpWriter::Owf(_)).then_some(std::time::Duration::from_secs(15))
+    }
 }
 
 /// Dials a TCP uplink and, when the primary transport fails, transparently
