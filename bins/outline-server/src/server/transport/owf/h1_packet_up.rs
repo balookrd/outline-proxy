@@ -20,7 +20,7 @@ use std::{
 
 use axum::{
     body::Body,
-    extract::{ConnectInfo, OriginalUri, Path, Request, State},
+    extract::{ConnectInfo, OriginalUri, Path, Request, State, rejection::PathRejection},
     http::{HeaderValue, Method, StatusCode, Version, header},
     response::{IntoResponse, Response},
 };
@@ -434,11 +434,14 @@ impl Drop for OwfH1GetGuard {
 
 pub(in crate::server) async fn owf_h1_get_handler(
     State(state): State<OwfAxumState>,
-    Path(stream_id): Path<String>,
+    path_res: Result<Path<String>, PathRejection>,
     ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
     OriginalUri(uri): OriginalUri,
     request: Request,
 ) -> Response {
+    let Ok(Path(stream_id)) = path_res else {
+        return unmatched_route_response(&state.parent, peer_addr, uri, request).await;
+    };
     if request.method() != Method::GET || request.version() != Version::HTTP_11 {
         return unmatched_route_response(&state.parent, peer_addr, uri, request).await;
     }
@@ -523,11 +526,14 @@ pub(in crate::server) async fn owf_h1_get_handler(
 
 pub(in crate::server) async fn owf_h1_post_handler(
     State(state): State<OwfAxumState>,
-    Path((stream_id, seq_str)): Path<(String, String)>,
+    path_res: Result<Path<(String, String)>, PathRejection>,
     ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
     OriginalUri(uri): OriginalUri,
     request: Request,
 ) -> Response {
+    let Ok(Path((stream_id, seq_str))) = path_res else {
+        return unmatched_route_response(&state.parent, peer_addr, uri, request).await;
+    };
     if request.method() != Method::POST || request.version() != Version::HTTP_11 {
         return unmatched_route_response(&state.parent, peer_addr, uri, request).await;
     }
