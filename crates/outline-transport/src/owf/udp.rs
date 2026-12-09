@@ -7,7 +7,7 @@ use std::sync::{Arc, OnceLock};
 
 use anyhow::{Context, Result, bail};
 use bytes::Bytes;
-use outline_wire::owf::OwfAuthKey;
+use outline_wire::owf::{OwfAuthKey, OwfOpenStatus, OwfResumeHit};
 #[cfg(feature = "h3")]
 use outline_wire::owf::{decode_owf_h3_datagram_body, encode_owf_h3_datagram};
 use parking_lot::Mutex as SyncMutex;
@@ -18,9 +18,12 @@ use url::Url;
 use crate::config::TransportMode;
 use crate::dial_plan::DialNetworkOptions;
 use crate::guards::AbortOnDrop;
-use crate::resumption::SessionId;
+use crate::resumption::{OwfUdpResumeEntry, SessionId};
 use crate::vless::{VlessUdpCarrierNotifier, VlessUdpDowngradeNotifier};
-use crate::{DnsCache, UplinkConnectionBinding, UpstreamTransportGuard, WsClosed};
+use crate::{
+    DnsCache, TargetConnectRejected, UdpResumeStore, UplinkConnectionBinding,
+    UpstreamTransportGuard, WsClosed, find_typed,
+};
 
 use super::cookie_cache::OwfCookieCache;
 #[cfg(feature = "h3")]
@@ -54,6 +57,8 @@ pub struct OwfUdpDialOptions<'a> {
     pub home_affinity: Option<SessionId>,
     pub on_session_id_fn: Option<Arc<dyn Fn(Option<SessionId>, Option<SessionId>) + Send + Sync>>,
     pub uplink_binding: Option<UplinkConnectionBinding>,
+    pub resume_store: UdpResumeStore,
+    pub resume_key: Option<String>,
 }
 
 /// Eagerly opened OWF UDP stream (`200 OK` + `accept_tag` verified, `OPEN` deferred until first packet).
@@ -92,6 +97,8 @@ struct LazyDialConfig {
     on_downgrade: Option<VlessUdpDowngradeNotifier>,
     on_carrier: Option<VlessUdpCarrierNotifier>,
     uplink_binding: Option<UplinkConnectionBinding>,
+    resume_store: UdpResumeStore,
+    resume_key: Option<String>,
 }
 
 /// Client-side OWF multi-target UDP transport (`UdpSessionTransport::Owf`).
@@ -104,7 +111,7 @@ struct LazyDialConfig {
 /// packet arrives before `OPEN_OK`, exceeds `max_datagram_size`, or uses a non-default `Domain`
 /// destination; on H2/H1 all packets use stream `0x06 UDP`.
 pub struct OwfUdpTransport {
-    lazy: Option<LazyDialConfig>,
+    lazy: Option<Box<LazyDialConfig>>,
     session: Mutex<Option<ActiveOwfUdp>>,
     down_tx: SyncMutex<Option<mpsc::Sender<Result<Bytes>>>>,
     down_rx: Mutex<mpsc::Receiver<Result<Bytes>>>,
@@ -127,7 +134,7 @@ impl OwfUdpTransport {
     ) -> Self {
         let (tx, rx) = mpsc::channel(OWF_UDP_DOWNLINK_CAPACITY);
         Self {
-            lazy: Some(LazyDialConfig {
+            lazy: Some(Box::new(LazyDialConfig {
                 dns_cache,
                 url,
                 mode,
@@ -142,7 +149,9 @@ impl OwfUdpTransport {
                 on_downgrade: None,
                 on_carrier: None,
                 uplink_binding: None,
-            }),
+                resume_store: UdpResumeStore::default(),
+                resume_key: None,
+            })),
             session: Mutex::new(None),
             down_tx: SyncMutex::new(Some(tx)),
             down_rx: Mutex::new(rx),
@@ -218,6 +227,8 @@ impl OwfUdpTransport {
                 home_affinity,
                 on_session_id_fn: cfg.on_session_id_fn.clone(),
                 uplink_binding: cfg.uplink_binding.clone(),
+                resume_store: cfg.resume_store.clone(),
+                resume_key: cfg.resume_key.clone(),
             },
             down_tx,
         )
@@ -395,6 +406,23 @@ impl OwfUdpTransport {
         }
         Ok(())
     }
+
+    /// Closes the OWF UDP session for migration without sending `OwfFrame::Fin`,
+    /// aborting and awaiting the background reader task so H2 `frame_tx` is
+    /// dropped across both halves and the server observes `END_STREAM` immediately.
+    pub async fn retire_for_migration(&self) -> Result<()> {
+        self.closed.store(true, Ordering::Release);
+        drop(self.down_tx.lock().take());
+        let active = self.session.lock().await.take();
+        if let Some(mut active) = active {
+            let res = active.writer.retire_for_migration().await;
+            let reader_handle = active._reader_task.into_inner();
+            reader_handle.abort();
+            let _ = reader_handle.await;
+            res?;
+        }
+        Ok(())
+    }
 }
 
 /// Eagerly opens an OWF UDP stream (`200 OK` + `accept_tag`, plus `DatagramDemux` on H3)
@@ -423,11 +451,10 @@ struct OpenedActiveOwfUdp {
     loss_probe: Option<crate::CarrierLossProbe>,
 }
 
-async fn open_active_owf_udp(
-    options: OwfUdpDialOptions<'_>,
-    down_tx: mpsc::Sender<Result<Bytes>>,
-) -> Result<OpenedActiveOwfUdp> {
-    let connected = connect_owf_udp_stream(OwfDialOptions {
+async fn connect_owf_udp_fresh_stream(
+    options: &OwfUdpDialOptions<'_>,
+) -> Result<super::tcp::ConnectedOwfTcp> {
+    connect_owf_udp_stream(OwfDialOptions {
         cache: options.cache,
         url: options.url,
         mode: options.mode,
@@ -442,7 +469,106 @@ async fn open_active_owf_udp(
         resume: None,
         on_session_id: None,
     })
-    .await?;
+    .await
+}
+
+async fn connect_owf_udp_resume_stream(
+    options: &OwfUdpDialOptions<'_>,
+    entry: &OwfUdpResumeEntry,
+) -> Result<super::tcp::ConnectedOwfTcp> {
+    connect_owf_udp_stream(OwfDialOptions {
+        cache: options.cache,
+        url: options.url,
+        mode: options.mode,
+        source: options.source,
+        network: options.network,
+        target: entry.default_target.clone(),
+        auth_key: options.auth_key,
+        cookie_name: options.cookie_name,
+        cookie_cache: options.cookie_cache,
+        resume_capable: options.resume_capable,
+        home_affinity: None,
+        resume: Some((entry.session_id, 0)),
+        on_session_id: None,
+    })
+    .await
+}
+
+async fn open_active_owf_udp(
+    options: OwfUdpDialOptions<'_>,
+    down_tx: mpsc::Sender<Result<Bytes>>,
+) -> Result<OpenedActiveOwfUdp> {
+    enum DialState {
+        Resumed {
+            connected: super::tcp::ConnectedOwfTcp,
+            default_target: TargetAddr,
+            dgram_ok: bool,
+        },
+        Fresh(super::tcp::ConnectedOwfTcp),
+    }
+
+    let cached = options
+        .resume_key
+        .as_deref()
+        .and_then(|k| options.resume_store.owf().load_owf_udp(k));
+
+    let dial_state = if let Some(entry) = cached {
+        let mut connected = connect_owf_udp_resume_stream(&options, &entry).await?;
+        let resume_res = async {
+            connected.writer.flush_pending_open().await?;
+            connected.reader.await_udp_open_ok().await
+        }
+        .await;
+        match resume_res {
+            Ok(open_ok) => {
+                if open_ok.status != OwfOpenStatus::Ok
+                    || open_ok.resume_hit != Some(OwfResumeHit::Udp)
+                {
+                    bail!("OWF UDP resume returned unexpected OPEN_OK state: {:?}", open_ok);
+                }
+                if let Some(k) = options.resume_key.as_deref() {
+                    match open_ok.issued_session {
+                        Some(new_id) => options.resume_store.owf().store_owf_udp(
+                            k,
+                            OwfUdpResumeEntry {
+                                session_id: new_id,
+                                default_target: entry.default_target.clone(),
+                            },
+                        ),
+                        None => options.resume_store.owf().forget_owf_udp(k),
+                    }
+                }
+                if let Some(cb) = options.on_session_id_fn.as_ref() {
+                    cb(Some(entry.session_id), open_ok.issued_session);
+                }
+                DialState::Resumed {
+                    connected,
+                    default_target: entry.default_target,
+                    dgram_ok: open_ok.dgram_ok,
+                }
+            },
+            Err(err)
+                if find_typed::<TargetConnectRejected>(&err)
+                    .is_some_and(|r| r.0 == OwfOpenStatus::ResumeMiss) =>
+            {
+                if let Some(k) = options.resume_key.as_deref() {
+                    options.resume_store.owf().forget_owf_udp(k);
+                }
+                drop(connected);
+                DialState::Fresh(connect_owf_udp_fresh_stream(&options).await?)
+            },
+            Err(err) => return Err(err),
+        }
+    } else {
+        DialState::Fresh(connect_owf_udp_fresh_stream(&options).await?)
+    };
+
+    let (connected, resumed_state) = match dial_state {
+        DialState::Resumed { connected, default_target, dgram_ok } => {
+            (connected, Some((default_target, dgram_ok)))
+        },
+        DialState::Fresh(connected) => (connected, None),
+    };
 
     let mut lifetime = UpstreamTransportGuard::new("owf", "udp");
     if let Some(binding) = options.uplink_binding {
@@ -457,21 +583,47 @@ async fn open_active_owf_udp(
     #[cfg(feature = "h3")]
     let dgram_gate = Arc::new(AtomicBool::new(false));
     #[cfg(feature = "h3")]
-    let h3_dgram = connected
-        .h3_datagram
-        .as_ref()
-        .map(|d| (d.connection.clone(), d.quarter_stream_id));
+    let mut reader_h3_datagram = connected.h3_datagram;
+    #[cfg(feature = "h3")]
+    let h3_dgram = match resumed_state {
+        Some((_, false)) => {
+            reader_h3_datagram = None;
+            None
+        },
+        Some((_, true)) => {
+            if reader_h3_datagram.is_some() {
+                dgram_gate.store(true, Ordering::Release);
+            }
+            reader_h3_datagram
+                .as_ref()
+                .map(|d| (d.connection.clone(), d.quarter_stream_id))
+        },
+        None => reader_h3_datagram
+            .as_ref()
+            .map(|d| (d.connection.clone(), d.quarter_stream_id)),
+    };
+
+    let resumed_dgram_ok = match resumed_state {
+        Some((resumed_target, dgram_ok)) => {
+            let _ = default_target.set(resumed_target);
+            Some(dgram_ok)
+        },
+        None => None,
+    };
 
     let reader_task = spawn_owf_udp_reader(
         reader,
         #[cfg(feature = "h3")]
-        connected.h3_datagram,
+        reader_h3_datagram,
         Arc::clone(&default_target),
         Arc::clone(&open_notify),
         #[cfg(feature = "h3")]
         Arc::clone(&dgram_gate),
         options.home_affinity,
         options.on_session_id_fn,
+        options.resume_store,
+        options.resume_key,
+        resumed_dgram_ok,
         down_tx,
     );
 
@@ -508,79 +660,116 @@ fn spawn_owf_udp_reader(
     #[cfg(feature = "h3")] dgram_gate: Arc<AtomicBool>,
     home_affinity: Option<SessionId>,
     on_session_id_fn: Option<Arc<dyn Fn(Option<SessionId>, Option<SessionId>) + Send + Sync>>,
+    resume_store: UdpResumeStore,
+    resume_key: Option<String>,
+    resumed_dgram_ok: Option<bool>,
     down_tx: mpsc::Sender<Result<Bytes>>,
 ) -> AbortOnDrop {
     AbortOnDrop::new(tokio::spawn(async move {
-        // Phase 1: wait for the first send_packet() to fix default_target and write OPEN.
-        let default_target = loop {
-            if let Some(t) = default_target_cell.get() {
-                break t.clone();
-            }
-            let notified = open_notify.notified();
-            if let Some(t) = default_target_cell.get() {
-                break t.clone();
-            }
+        #[cfg(feature = "h3")]
+        let dgram_negotiated: bool;
+        let default_target = if let Some(_dgram_ok) = resumed_dgram_ok {
+            let target = default_target_cell
+                .get()
+                .expect("resumed OWF UDP default_target initialized")
+                .clone();
             #[cfg(feature = "h3")]
             {
-                tokio::select! {
-                    _ = notified => {},
-                    _ = down_tx.closed() => return,
-                    dgram_opt = recv_client_h3_datagram(&mut h3_dgram), if h3_dgram.is_some() => {
-                        match dgram_opt {
-                            Some(_) => outline_metrics::record_udp_h3_datagram_dropped("early"),
-                            None => h3_dgram = None,
-                        }
-                    }
-                }
+                dgram_negotiated = if _dgram_ok && h3_dgram.is_some() {
+                    true
+                } else {
+                    h3_dgram = None;
+                    false
+                };
             }
-            #[cfg(not(feature = "h3"))]
-            {
-                tokio::select! {
-                    _ = notified => {},
-                    _ = down_tx.closed() => return,
-                }
-            }
-        };
-
-        // Phase 2: wait for OPEN_OK (14s OPEN_OK_TIMEOUT starts after OPEN was written).
-        #[cfg(feature = "h3")]
-        let open_ok_res = {
-            let fut = reader.read_open_ok_udp();
-            tokio::pin!(fut);
-            loop {
-                tokio::select! {
-                    res = &mut fut => break res,
-                    dgram_opt = recv_client_h3_datagram(&mut h3_dgram), if h3_dgram.is_some() => {
-                        match dgram_opt {
-                            Some(_) => outline_metrics::record_udp_h3_datagram_dropped("early"),
-                            None => h3_dgram = None,
-                        }
-                    }
-                }
-            }
-        };
-        #[cfg(not(feature = "h3"))]
-        let open_ok_res = reader.read_open_ok_udp().await;
-
-        let open_ok = match open_ok_res {
-            Ok(ok) => ok,
-            Err(err) => {
-                let _ = down_tx.send(Err(err)).await;
-                return;
-            },
-        };
-
-        if let Some(cb) = on_session_id_fn.as_ref() {
-            cb(home_affinity, open_ok.issued_session);
-        }
-
-        #[cfg(feature = "h3")]
-        let dgram_negotiated = if open_ok.dgram_ok && h3_dgram.is_some() {
-            dgram_gate.store(true, Ordering::Release);
-            true
+            target
         } else {
-            h3_dgram = None;
-            false
+            // Phase 1: wait for the first send_packet() to fix default_target and write OPEN.
+            let default_target = loop {
+                if let Some(t) = default_target_cell.get() {
+                    break t.clone();
+                }
+                let notified = open_notify.notified();
+                if let Some(t) = default_target_cell.get() {
+                    break t.clone();
+                }
+                #[cfg(feature = "h3")]
+                {
+                    tokio::select! {
+                        _ = notified => {},
+                        _ = down_tx.closed() => return,
+                        dgram_opt = recv_client_h3_datagram(&mut h3_dgram), if h3_dgram.is_some() => {
+                            match dgram_opt {
+                                Some(_) => outline_metrics::record_udp_h3_datagram_dropped("early"),
+                                None => h3_dgram = None,
+                            }
+                        }
+                    }
+                }
+                #[cfg(not(feature = "h3"))]
+                {
+                    tokio::select! {
+                        _ = notified => {},
+                        _ = down_tx.closed() => return,
+                    }
+                }
+            };
+
+            // Phase 2: wait for OPEN_OK (14s OPEN_OK_TIMEOUT starts after OPEN was written).
+            #[cfg(feature = "h3")]
+            let open_ok_res = {
+                let fut = reader.await_udp_open_ok();
+                tokio::pin!(fut);
+                loop {
+                    tokio::select! {
+                        res = &mut fut => break res,
+                        dgram_opt = recv_client_h3_datagram(&mut h3_dgram), if h3_dgram.is_some() => {
+                            match dgram_opt {
+                                Some(_) => outline_metrics::record_udp_h3_datagram_dropped("early"),
+                                None => h3_dgram = None,
+                            }
+                        }
+                    }
+                }
+            };
+            #[cfg(not(feature = "h3"))]
+            let open_ok_res = reader.await_udp_open_ok().await;
+
+            let open_ok = match open_ok_res {
+                Ok(ok) => ok,
+                Err(err) => {
+                    let _ = down_tx.send(Err(err)).await;
+                    return;
+                },
+            };
+
+            if let Some(ref key) = resume_key
+                && let Some(new_id) = open_ok.issued_session
+            {
+                resume_store.owf().store_owf_udp(
+                    key,
+                    OwfUdpResumeEntry {
+                        session_id: new_id,
+                        default_target: default_target.clone(),
+                    },
+                );
+            }
+            if let Some(cb) = on_session_id_fn.as_ref() {
+                cb(home_affinity, open_ok.issued_session);
+            }
+
+            #[cfg(feature = "h3")]
+            {
+                dgram_negotiated = if open_ok.dgram_ok && h3_dgram.is_some() {
+                    dgram_gate.store(true, Ordering::Release);
+                    true
+                } else {
+                    h3_dgram = None;
+                    false
+                };
+            }
+
+            default_target
         };
 
         // Phase 3: read downlink stream 0x06 UDP frames and RFC 9297 H3 datagrams.

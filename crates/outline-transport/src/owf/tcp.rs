@@ -650,6 +650,7 @@ pub struct OwfTcpReader {
     pending_data: VecDeque<Bytes>,
     open_ok_received: bool,
     eof: bool,
+    is_udp: bool,
     issued_session: Arc<OnceLock<SessionId>>,
     on_session_id: Option<Arc<dyn Fn(SessionId) + Send + Sync>>,
     expect_resume_hit: bool,
@@ -705,6 +706,7 @@ impl OwfTcpReader {
             pending_data: VecDeque::new(),
             open_ok_received: false,
             eof: false,
+            is_udp,
             issued_session: resume.issued_session,
             on_session_id: resume.on_session_id,
             expect_resume_hit: resume.expect_resume_hit,
@@ -909,22 +911,35 @@ impl OwfTcpReader {
                                 }
                             }
                             if self.expect_resume_hit {
-                                let Some(OwfResumeHit::Tcp { up_acked, replay_len }) =
-                                    open_ok.resume_hit
-                                else {
-                                    self.abort_stream_no_reset().await;
-                                    bail!(
-                                        "OWF server returned OPEN_OK without TCP RESUME_HIT on a resume dial"
-                                    );
-                                };
-                                let remaining_replay = usize::try_from(replay_len)
-                                    .context("OWF replay_len exceeds usize")?;
-                                self.resume_hit_state =
-                                    Some(OwfClientResumeState::Hit { up_acked, remaining_replay });
+                                if self.is_udp {
+                                    let Some(OwfResumeHit::Udp) = open_ok.resume_hit else {
+                                        self.abort_stream_no_reset().await;
+                                        bail!(
+                                            "OWF server returned OPEN_OK without UDP RESUME_HIT on a resume dial"
+                                        );
+                                    };
+                                } else {
+                                    let Some(OwfResumeHit::Tcp { up_acked, replay_len }) =
+                                        open_ok.resume_hit
+                                    else {
+                                        self.abort_stream_no_reset().await;
+                                        bail!(
+                                            "OWF server returned OPEN_OK without TCP RESUME_HIT on a resume dial"
+                                        );
+                                    };
+                                    let remaining_replay = usize::try_from(replay_len)
+                                        .context("OWF replay_len exceeds usize")?;
+                                    self.resume_hit_state = Some(OwfClientResumeState::Hit {
+                                        up_acked,
+                                        remaining_replay,
+                                    });
+                                }
                             }
                             return Ok(open_ok);
                         },
-                        OwfOpenStatus::ResumeTruncated if self.expect_resume_hit => {
+                        OwfOpenStatus::ResumeTruncated
+                            if self.expect_resume_hit && !self.is_udp =>
+                        {
                             self.resume_hit_state = Some(OwfClientResumeState::Truncated);
                             return Ok(open_ok);
                         },
@@ -1084,7 +1099,7 @@ impl OwfTcpReader {
         Ok(Some(DownlinkReplayOutcome::Replay(out)))
     }
 
-    pub(super) async fn read_open_ok_udp(&mut self) -> Result<OwfOpenOk> {
+    pub(super) async fn await_udp_open_ok(&mut self) -> Result<OwfOpenOk> {
         self.wait_for_open_ok().await
     }
 

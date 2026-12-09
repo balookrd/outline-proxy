@@ -154,6 +154,16 @@ pub struct ResumeCache {
 /// missed resume).
 const RESUME_CACHE_CAPACITY: usize = 1_024;
 
+/// Cached OWF multi-target UDP resume state: the server-issued `SessionId`
+/// together with the session's `default_target` (so subsequent packets with
+/// `addr_omitted = true` decode/encode against the right destination after
+/// resuming).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwfUdpResumeEntry {
+    pub session_id: SessionId,
+    pub default_target: socks5_proto::TargetAddr,
+}
+
 /// Live entries plus their first-insertion order. The two collections
 /// always hold the same key set (`forget` removes from both), so
 /// eviction can pop the queue front without staleness checks.
@@ -161,6 +171,26 @@ const RESUME_CACHE_CAPACITY: usize = 1_024;
 struct ResumeCacheInner {
     entries: HashMap<String, SessionId>,
     insertion_order: VecDeque<String>,
+    owf_entries: HashMap<String, OwfUdpResumeEntry>,
+    owf_insertion_order: VecDeque<String>,
+}
+
+fn insert_bounded<V>(
+    entries: &mut HashMap<String, V>,
+    order: &mut VecDeque<String>,
+    key: String,
+    value: V,
+) {
+    if !entries.contains_key(&key) {
+        while entries.len() >= RESUME_CACHE_CAPACITY {
+            let Some(oldest) = order.pop_front() else {
+                break;
+            };
+            entries.remove(&oldest);
+        }
+        order.push_back(key.clone());
+    }
+    entries.insert(key, value);
 }
 
 impl ResumeCache {
@@ -180,16 +210,7 @@ impl ResumeCache {
     pub fn store(&self, key: impl Into<String>, id: SessionId) {
         let key = key.into();
         let inner = &mut *self.inner.lock();
-        if !inner.entries.contains_key(&key) {
-            while inner.entries.len() >= RESUME_CACHE_CAPACITY {
-                let Some(oldest) = inner.insertion_order.pop_front() else {
-                    break;
-                };
-                inner.entries.remove(&oldest);
-            }
-            inner.insertion_order.push_back(key.clone());
-        }
-        inner.entries.insert(key, id);
+        insert_bounded(&mut inner.entries, &mut inner.insertion_order, key, id);
     }
 
     /// Convenience: stores the issued ID when present, no-op otherwise.
@@ -210,16 +231,38 @@ impl ResumeCache {
         }
     }
 
+    /// Returns the last cached OWF UDP resume entry for `key`, if any.
+    pub fn load_owf_udp(&self, key: &str) -> Option<OwfUdpResumeEntry> {
+        self.inner.lock().owf_entries.get(key).cloned()
+    }
+
+    /// Stores an OWF UDP resume entry under `key`, evicting the oldest entry at capacity.
+    pub fn store_owf_udp(&self, key: impl Into<String>, entry: OwfUdpResumeEntry) {
+        let key = key.into();
+        let inner = &mut *self.inner.lock();
+        insert_bounded(&mut inner.owf_entries, &mut inner.owf_insertion_order, key, entry);
+    }
+
+    /// Removes the cached OWF UDP resume entry for `key`.
+    pub fn forget_owf_udp(&self, key: &str) {
+        let inner = &mut *self.inner.lock();
+        if inner.owf_entries.remove(key).is_some() {
+            inner.owf_insertion_order.retain(|k| k != key);
+        }
+    }
+
     /// Whether the cache holds no entries. Read in production by
     /// [`UdpResumeStore::holds_any_id`].
     pub fn is_empty(&self) -> bool {
-        self.inner.lock().entries.is_empty()
+        let inner = self.inner.lock();
+        inner.entries.is_empty() && inner.owf_entries.is_empty()
     }
 
     /// Test/diagnostic accessor. Returns the number of cached entries.
     #[cfg(test)]
     pub fn len(&self) -> usize {
-        self.inner.lock().entries.len()
+        let inner = self.inner.lock();
+        inner.entries.len() + inner.owf_entries.len()
     }
 }
 
@@ -253,6 +296,13 @@ pub fn global_resume_cache() -> &'static ResumeCache {
 /// and relays the datagram carrier to the home, which re-attaches the parked
 /// per-target `Arc<UdpSocket>` instead of binding a fresh source port.
 pub fn global_vless_udp_resume_cache() -> &'static ResumeCache {
+    static CACHE: OnceLock<ResumeCache> = OnceLock::new();
+    CACHE.get_or_init(ResumeCache::default)
+}
+
+/// Process-wide cache of the last [`OwfUdpResumeEntry`] (`SessionId` +
+/// `default_target`) for each OWF UDP `<scope>#owf-udp` key.
+pub fn global_owf_udp_resume_cache() -> &'static ResumeCache {
     static CACHE: OnceLock<ResumeCache> = OnceLock::new();
     CACHE.get_or_init(ResumeCache::default)
 }
@@ -325,6 +375,15 @@ impl UdpResumeStore {
     pub fn vless(&self) -> &ResumeCache {
         match self {
             Self::ProcessWide => global_vless_udp_resume_cache(),
+            Self::Private(cache) => cache,
+        }
+    }
+
+    /// Slot for OWF multi-target UDP resume entries (key `cluster:<group>#owf-udp`
+    /// or `uplink:<name>#owf-udp`).
+    pub fn owf(&self) -> &ResumeCache {
+        match self {
+            Self::ProcessWide => global_owf_udp_resume_cache(),
             Self::Private(cache) => cache,
         }
     }

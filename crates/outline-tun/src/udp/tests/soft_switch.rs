@@ -481,6 +481,14 @@ async fn build_test_cluster_udp_manager_with_standby(
             shuffle_timer: None,
         })
         .collect();
+    build_test_cluster_udp_manager_with_configs(group, configs, warm_standby_udp)
+}
+
+fn build_test_cluster_udp_manager_with_configs(
+    group: &str,
+    configs: Vec<UplinkConfig>,
+    warm_standby_udp: usize,
+) -> UplinkManager {
     let probe = ProbeConfig {
         interval: Duration::from_secs(30),
         timeout: Duration::from_secs(5),
@@ -724,5 +732,89 @@ async fn a_carrier_redial_with_warm_standby_udp_bypasses_pool_and_hits_resume() 
         manager.snapshot().await.uplinks[0].standby_udp_ready,
         1,
         "pooled socket must stay intact during carrier redial",
+    );
+}
+
+#[tokio::test]
+async fn owf_udp_soft_switch_retire_for_migration_and_resume_store_work_end_to_end() {
+    use outline_transport::owf::{DialSource, OwfUdpTransport};
+    use outline_transport::{OwfUdpResumeEntry, SessionId, UdpResumeStore, UdpSessionTransport};
+    use socks5_proto::TargetAddr;
+
+    let store = UdpResumeStore::private();
+    assert_eq!(store.holds_any_id(), Some(false));
+    let entry = OwfUdpResumeEntry {
+        session_id: SessionId::from_bytes([0x77u8; 16]),
+        default_target: TargetAddr::IpV4(Ipv4Addr::new(8, 8, 8, 8), 53),
+    };
+    store.owf().store_owf_udp("cluster:test#owf-udp", entry.clone());
+    assert_eq!(store.holds_any_id(), Some(true));
+    assert_eq!(store.owf().load_owf_udp("cluster:test#owf-udp"), Some(entry));
+
+    // `UdpSessionTransport::Owf::retire_for_migration` succeeds without sending Fin.
+    let owf_transport = UdpSessionTransport::Owf(OwfUdpTransport::new(
+        Arc::new(outline_transport::DnsCache::default()),
+        "http://127.0.0.1:1/owf".parse().unwrap(),
+        TransportMode::XhttpH2,
+        outline_transport::DialNetworkOptions::default(),
+        outline_wire::owf::OwfAuthKey::derive(&outline_wire::owf::OwfSecret::from_bytes(
+            [0x11; 32],
+        )),
+        "sid".to_owned(),
+        None,
+        DialSource::Traffic,
+    ));
+    owf_transport
+        .retire_for_migration()
+        .await
+        .expect("UdpSessionTransport::Owf::retire_for_migration");
+
+    // Verify `acquire_udp_on_wire` handles UplinkTransport::Owf with `UdpResumeStore`.
+    let owf_uplink = UplinkConfig {
+        name: "owf-udp".to_string(),
+        transport: UplinkTransport::Owf,
+        tcp_ws_url: None,
+        tcp_xhttp_url: None,
+        tcp_mode: TransportMode::WsH1,
+        udp_ws_url: None,
+        udp_xhttp_url: None,
+        udp_mode: TransportMode::WsH1,
+        vless_ws_url: None,
+        vless_xhttp_url: None,
+        vless_mode: TransportMode::WsH1,
+        ss_ws_url: None,
+        ss_xhttp_url: None,
+        ss_mode: None,
+        owf_secret: Some(outline_wire::owf::OwfSecret::from_bytes([0x11; 32])),
+        owf_url: Some("http://127.0.0.1:1/owf".parse().unwrap()),
+        owf_mode: TransportMode::XhttpH2,
+        owf_cookie_name: "sid".to_string(),
+        cipher: CipherKind::Chacha20IetfPoly1305,
+        password: String::new(),
+        weight: 1.0,
+        fwmark: None,
+        dscp: None,
+        disable_udp_gso: false,
+        ipv6_first: false,
+        ipv4_only: false,
+        vless_id: None,
+        fingerprint_profile: None,
+        fallbacks: Vec::new(),
+        shuffle_wires: false,
+        carrier_downgrade: true,
+        padding: None,
+        shuffle_timer: None,
+    };
+    let manager = build_test_cluster_udp_manager_with_configs("test", vec![owf_uplink.clone()], 0);
+    let candidate = outline_uplink::UplinkCandidate { index: 0, uplink: owf_uplink.into() };
+    let err = manager
+        .acquire_udp_on_wire(&candidate, 0, "tun_udp", &store)
+        .await
+        .err()
+        .expect("dial to closed port must fail");
+    let msg = format!("{err:#}");
+    assert!(
+        !msg.contains("no udp dial URL"),
+        "UplinkTransport::Owf must enter OWF UDP dial branch: {msg}"
     );
 }

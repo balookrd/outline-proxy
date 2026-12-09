@@ -221,7 +221,10 @@ use tokio::net::TcpStream;
 // future user) can reach `SessionId`, `global_resume_cache`, and friends
 // without taking a direct dependency on the inner module path.
 pub use dial_timeouts::{DEFAULT_DIAL_TIMEOUT, init_dial_timeout, set_dial_timeout};
-pub use resumption::{ResumeCache, SessionId, UdpResumeStore, global_resume_cache};
+pub use resumption::{
+    OwfUdpResumeEntry, ResumeCache, SessionId, UdpResumeStore, global_owf_udp_resume_cache,
+    global_resume_cache,
+};
 
 mod carrier_loss;
 pub mod carrier_padding;
