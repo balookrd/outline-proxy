@@ -68,7 +68,7 @@ fn spawn_udp_reader(
     AbortOnDrop::new(handle)
 }
 
-struct UdpSocketPair {
+pub(crate) struct UdpSocketPair {
     v4: Option<(Arc<UdpSocket>, AbortOnDrop<()>)>,
     v6: Option<(Arc<UdpSocket>, AbortOnDrop<()>)>,
     tx_upstream: mpsc::Sender<(SocketAddr, Bytes)>,
@@ -77,6 +77,21 @@ struct UdpSocketPair {
 }
 
 impl UdpSocketPair {
+    #[allow(dead_code)] // Used by OWF UDP park tests and phase 3.3 relay handoff.
+    pub(crate) fn new_empty(
+        tx_upstream: mpsc::Sender<(SocketAddr, Bytes)>,
+        fwmark: Option<u32>,
+        outbound_ipv6: Option<Arc<OutboundIpv6>>,
+    ) -> Self {
+        Self {
+            v4: None,
+            v6: None,
+            tx_upstream,
+            fwmark,
+            outbound_ipv6,
+        }
+    }
+
     fn get_or_bind(&mut self, target: SocketAddr) -> anyhow::Result<&Arc<UdpSocket>> {
         let slot = if target.is_ipv4() { &mut self.v4 } else { &mut self.v6 };
         if slot.is_none() {

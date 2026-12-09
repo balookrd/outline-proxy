@@ -14,7 +14,7 @@ use crate::{
 use super::super::parked::{Parked, ParkedProtocol, ParkedTcp};
 use super::*;
 
-fn test_config() -> Config {
+pub(in crate::server::resumption) fn test_config() -> Config {
     Config {
         listen: Some("127.0.0.1:3000".parse().unwrap()),
         tls_cert_path: None,

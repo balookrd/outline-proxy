@@ -542,6 +542,9 @@ fn orphan_downlink_v2_metrics_render() {
     metrics.record_orphan_downlink_replay_truncated("tcp", "evicted", "direct");
     metrics.record_orphan_downlink_replay_truncated("tcp", "evicted", "mesh");
     metrics.set_orphan_downlink_buf_bytes(8192.0);
+    metrics.record_orphan_udp_dropped(0);
+    metrics.record_orphan_udp_dropped(3);
+    metrics.record_orphan_udp_dropped(2);
 
     let rendered = metrics.render_prometheus();
     assert!(
@@ -566,6 +569,11 @@ fn orphan_downlink_v2_metrics_render() {
         rendered.contains("outline_ss_orphan_downlink_buf_bytes 8192"),
         "buf-bytes gauge missing or wrong value:\n{rendered}",
     );
+    assert!(
+        rendered.contains("outline_ss_orphan_udp_dropped_total 5"),
+        "orphan udp dropped counter missing or wrong value:\n{rendered}",
+    );
+    assert_eq!(metrics.orphan_udp_dropped(), 5);
 }
 
 #[test]

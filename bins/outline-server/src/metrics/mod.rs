@@ -17,7 +17,7 @@ pub use user_counters::PerUserCounters;
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicI64, Ordering},
+        atomic::{AtomicI64, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -60,6 +60,7 @@ pub struct Metrics {
     /// See [`frame_counters`] for why only counters (not the frame-size
     /// histogram) are cached here.
     frame_counters: frame_counters::FrameCounterMatrix,
+    orphan_udp_dropped_count: AtomicU64,
     pub(super) recorder: PrometheusRecorder,
     pub(super) handle: PrometheusHandle,
 }
@@ -79,6 +80,7 @@ impl Metrics {
             user_counters_cache: DashMap::new(),
             tls_no_cert_chain_snis: DashMap::new(),
             frame_counters: frame_counters::FrameCounterMatrix::new(),
+            orphan_udp_dropped_count: AtomicU64::new(0),
             recorder,
             handle,
         });
@@ -884,6 +886,23 @@ impl Metrics {
         with_local_recorder(&self.recorder, || {
             gauge!("outline_ss_orphan_downlink_buf_bytes").set(value);
         });
+    }
+
+    /// Counts packets evicted or dropped from a parked OWF UDP session's
+    /// bounded buffer (`32 packets / 64 KiB`).
+    #[allow(dead_code)] // Wired in OWF resumption phase 3.3.
+    pub(crate) fn record_orphan_udp_dropped(&self, count: u64) {
+        if count > 0 {
+            self.orphan_udp_dropped_count.fetch_add(count, Ordering::Relaxed);
+            with_local_recorder(&self.recorder, || {
+                counter!("outline_ss_orphan_udp_dropped_total").increment(count);
+            });
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn orphan_udp_dropped(&self) -> u64 {
+        self.orphan_udp_dropped_count.load(Ordering::Relaxed)
     }
 
     // ── TLS handshake failures ────────────────────────────────────────────────

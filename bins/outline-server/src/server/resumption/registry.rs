@@ -121,6 +121,12 @@ pub(crate) enum ParkShape {
     /// A VLESS-mux park ([`Parked::VlessMux`]): the whole multiplex, spliced
     /// as one bundle.
     VlessMux,
+    /// An OWF TCP stream park ([`Parked::OwfTcp`]).
+    #[allow(dead_code)] // Wired in OWF resumption phase 3.2.
+    OwfTcp,
+    /// An OWF multi-target UDP park ([`Parked::OwfUdp`]).
+    #[allow(dead_code)] // Wired in OWF resumption phase 3.3.
+    OwfUdp,
 }
 
 /// The shape question a relay asks of a resume id.
@@ -138,6 +144,9 @@ pub(crate) enum ParkQuery {
     /// pointed under SS coding, which a single-target VLESS-UDP session cannot
     /// take over — a byte-stream park crosses protocols, this does not.
     AnyVless,
+    /// Any legacy (pre-OWF) SS or VLESS parked shape. Prevents SS/VLESS
+    /// resume paths from consuming an OWF park.
+    LegacyNonOwf,
 }
 
 impl ParkQuery {
@@ -147,6 +156,13 @@ impl ParkQuery {
             ParkQuery::AnyVless => {
                 matches!(shape, ParkShape::Stream | ParkShape::VlessUdpSingle | ParkShape::VlessMux)
             },
+            ParkQuery::LegacyNonOwf => matches!(
+                shape,
+                ParkShape::Stream
+                    | ParkShape::Datagram
+                    | ParkShape::VlessUdpSingle
+                    | ParkShape::VlessMux
+            ),
         }
     }
 }
@@ -159,6 +175,8 @@ impl ParkShape {
             Parked::SsUdpStream(_) => ParkShape::Datagram,
             Parked::VlessUdpSingle(_) => ParkShape::VlessUdpSingle,
             Parked::VlessMux(_) => ParkShape::VlessMux,
+            Parked::OwfTcp(_) => ParkShape::OwfTcp,
+            Parked::OwfUdp(_) => ParkShape::OwfUdp,
         }
     }
 }
@@ -325,6 +343,17 @@ impl OrphanRegistry {
         self.config.downlink_buffer_bytes
     }
 
+    /// Effective per-session downlink replay ring capacity for OWF TCP sessions.
+    /// Enforces a 64 KiB floor whenever resumption is enabled.
+    #[allow(dead_code)] // Wired in OWF resumption phase 3.2.
+    pub(crate) fn effective_owf_downlink_buffer_bytes(&self) -> usize {
+        if self.enabled() {
+            self.config.downlink_buffer_bytes.max(65_536)
+        } else {
+            0
+        }
+    }
+
     /// Mints a fresh server-issued Session ID without registering anything.
     /// The ID is committed to the registry only when [`Self::park`] is called.
     pub(crate) fn mint_session_id(&self) -> Option<SessionId> {
@@ -389,6 +418,8 @@ impl OrphanRegistry {
             Parked::VlessUdpSingle(udp) => Arc::clone(&udp.owner),
             Parked::VlessMux(mux) => Arc::clone(&mux.owner),
             Parked::SsUdpStream(stream) => Arc::clone(&stream.owner),
+            Parked::OwfTcp(tcp) => Arc::clone(&tcp.owner),
+            Parked::OwfUdp(udp) => Arc::clone(udp.owner()),
         };
         let deadline = Instant::now() + self.ttl_for_kind(kind);
 
@@ -449,11 +480,25 @@ impl OrphanRegistry {
         id: SessionId,
         authenticated_user: &str,
     ) -> ResumeOutcome {
+        self.take_for_resume_matching(id, authenticated_user, ParkQuery::LegacyNonOwf)
+            .await
+    }
+
+    /// Attempts to resume the named session for an authenticated user, matching
+    /// only parked entries whose [`ParkShape`] is admitted by `query`.
+    /// Non-matching shapes are refused as `ResumeMiss::Unknown` without
+    /// consuming the parked entry.
+    pub(crate) async fn take_for_resume_matching(
+        &self,
+        id: SessionId,
+        authenticated_user: &str,
+        query: ParkQuery,
+    ) -> ResumeOutcome {
         if !self.enabled() {
             return ResumeOutcome::Miss(ResumeMiss::Disabled);
         }
         // Fast path: a committed entry is already present.
-        if let Some(outcome) = self.try_take_committed(id, authenticated_user) {
+        if let Some(outcome) = self.try_take_committed(id, authenticated_user, query) {
             return outcome;
         }
         // No committed entry yet. If a park is in flight for this id, wait for
@@ -470,7 +515,7 @@ impl OrphanRegistry {
         }
         // Final check: the park may have committed during the wait. A committed
         // entry stays in `by_id` until taken, so this never misses a landed park.
-        if let Some(outcome) = self.try_take_committed(id, authenticated_user) {
+        if let Some(outcome) = self.try_take_committed(id, authenticated_user, query) {
             return outcome;
         }
         self.metrics
@@ -478,13 +523,40 @@ impl OrphanRegistry {
         ResumeOutcome::Miss(ResumeMiss::Unknown)
     }
 
+    /// Removes a parked session on explicit client RESET only when owned by
+    /// `authenticated_user`. Returns `true` if an entry was removed.
+    #[allow(dead_code)] // Wired in OWF resumption phases 3.2-3.3.
+    pub(crate) fn remove_if_owned(&self, id: SessionId, authenticated_user: &str) -> bool {
+        if !self.enabled() {
+            return false;
+        }
+        let Some((_, entry)) = self
+            .by_id
+            .remove_if(&id, |_, e| e.owner.as_ref() == authenticated_user)
+        else {
+            return false;
+        };
+        let kind = entry.parked.kind();
+        self.detach_from_per_user(&entry.owner, &id);
+        self.metrics.record_orphan_evicted(kind, "client_reset");
+        self.refresh_kind_gauge(kind);
+        drop(entry);
+        true
+    }
+
     /// Takes an already-committed entry synchronously. `None` means nothing is
     /// indexed by `id` (the async caller may then wait on an in-flight
     /// reservation); `Some` is a definitive outcome — a hit, a TTL-expired
-    /// miss, or an owner mismatch. Records the hit / eviction / mismatch metrics
-    /// inline; the plain "unknown" miss is left to the caller so an in-flight
-    /// park is not counted as a miss before it has had a chance to land.
-    fn try_take_committed(&self, id: SessionId, authenticated_user: &str) -> Option<ResumeOutcome> {
+    /// miss, an owner mismatch, or a shape mismatch. Records the hit / eviction
+    /// / mismatch metrics inline; the plain "unknown" miss is left to the caller
+    /// so an in-flight park is not counted as a miss before it has had a chance
+    /// to land.
+    fn try_take_committed(
+        &self,
+        id: SessionId,
+        authenticated_user: &str,
+        query: ParkQuery,
+    ) -> Option<ResumeOutcome> {
         let entry_ref = self.by_id.get(&id)?;
         if entry_ref.deadline <= Instant::now() {
             drop(entry_ref);
@@ -510,11 +582,17 @@ impl OrphanRegistry {
                 .record_orphan_resume_miss(ResumeMiss::OwnerMismatch.metric_reason());
             return Some(ResumeOutcome::Miss(ResumeMiss::OwnerMismatch));
         }
+        if !query.admits(ParkShape::of(&entry_ref.parked)) {
+            drop(entry_ref);
+            self.metrics
+                .record_orphan_resume_miss(ResumeMiss::Unknown.metric_reason());
+            return Some(ResumeOutcome::Miss(ResumeMiss::Unknown));
+        }
         drop(entry_ref);
 
-        let (_, entry) = self
-            .by_id
-            .remove_if(&id, |_, e| e.owner.as_ref() == authenticated_user)?;
+        let (_, entry) = self.by_id.remove_if(&id, |_, e| {
+            e.owner.as_ref() == authenticated_user && query.admits(ParkShape::of(&e.parked))
+        })?;
 
         self.detach_from_per_user(&entry.owner, &id);
         let kind = entry.parked.kind();
@@ -555,7 +633,7 @@ impl OrphanRegistry {
 
     fn ttl_for_kind(&self, kind: &'static str) -> Duration {
         match kind {
-            "tcp" => self.config.orphan_ttl_tcp,
+            "tcp" | "owf_tcp" => self.config.orphan_ttl_tcp,
             _ => self.config.orphan_ttl_udp,
         }
     }
@@ -596,6 +674,7 @@ impl OrphanRegistry {
                     .downlink_ring
                     .as_ref()
                     .map(|ring| ring.lock().buffered_bytes() as u64),
+                Parked::OwfTcp(owf) => Some(owf.downlink_ring.buffered_bytes() as u64),
                 _ => None,
             })
             .sum();
@@ -651,4 +730,4 @@ impl Drop for ParkReservation<'_> {
 
 #[cfg(test)]
 #[path = "tests/registry.rs"]
-mod tests;
+pub(super) mod tests;

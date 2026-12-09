@@ -12,16 +12,26 @@
 
 mod config;
 pub(crate) mod downlink_ring;
+mod owf_udp_park;
 mod parked;
 mod registry;
 
 pub(super) use config::ResumptionConfig;
 pub(crate) use outline_wire::resume::SessionId;
+#[allow(unused_imports)] // Wired in OWF resumption phase 3.3.
+pub(super) use owf_udp_park::{
+    ActiveOwfUdpState, MAX_PARKED_UDP_BYTES, MAX_PARKED_UDP_PACKETS, ParkedOwfUdp,
+};
+#[allow(unused_imports)] // ParkedOwfTcp wired in OWF resumption phase 3.2.
 pub(super) use parked::{
-    Parked, ParkedMuxSubConn, ParkedMuxSubKind, ParkedProtocol, ParkedSsUdpStream, ParkedTcp,
-    ParkedVlessMux, ParkedVlessUdpSingle,
+    Parked, ParkedMuxSubConn, ParkedMuxSubKind, ParkedOwfTcp, ParkedProtocol, ParkedSsUdpStream,
+    ParkedTcp, ParkedVlessMux, ParkedVlessUdpSingle,
 };
 pub(super) use registry::{
     ClusterIdentity, OrphanRegistry, PARK_HARVEST_WAIT, ParkProbe, ParkQuery, ParkShape,
     ResumeMiss, ResumeOutcome,
 };
+
+#[cfg(test)]
+#[path = "tests/owf_park.rs"]
+mod owf_park_tests;
