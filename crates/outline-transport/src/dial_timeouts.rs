@@ -111,11 +111,9 @@ const L4_CONNECT_DENOMINATOR: u32 = 10;
 const MIN_L4_CONNECT_TIMEOUT: Duration = Duration::from_millis(1500);
 const MAX_L4_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// Minimum floor for opening a stream on an existing shared H3 connection on
+/// Minimum floor for opening a stream on an existing shared H3/H2 connection on
 /// desktop/server (10s dial budget), scaling up to 3s on slow mobile links.
-#[cfg_attr(not(feature = "h3"), allow(dead_code))]
 const MIN_REUSED_H3_OPEN_FLOOR: Duration = Duration::from_millis(1500);
-#[cfg_attr(not(feature = "h3"), allow(dead_code))]
 const MAX_REUSED_H3_OPEN_FLOOR: Duration = Duration::from_secs(3);
 
 /// Bound for bare L4 reachability (TCP `connect()` or QUIC initial peer
@@ -126,8 +124,7 @@ pub(crate) fn l4_connect_timeout() -> Duration {
     scaled.clamp(MIN_L4_CONNECT_TIMEOUT, MAX_L4_CONNECT_TIMEOUT)
 }
 
-/// Adaptive floor for opening a stream on an existing shared H3 connection.
-#[cfg_attr(not(feature = "h3"), allow(dead_code))]
+/// Adaptive floor for opening a stream on an existing shared H3/H2 connection.
 pub(crate) fn reused_h3_open_floor() -> Duration {
     let base = fresh_connect_timeout();
     let scaled = (base * 3) / 20;

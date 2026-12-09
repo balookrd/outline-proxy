@@ -537,7 +537,6 @@ pub(crate) fn current_dial_fingerprint() -> Option<TlsFingerprint> {
 /// Chromium, the ClientHello and transport parameters such a dial sends. Shared
 /// connection caches key on this so a connection opened as one browser never
 /// carries a dial pinned to another.
-#[cfg(feature = "h3")]
 pub(crate) fn dial_tls_family() -> TlsFingerprint {
     current_dial_fingerprint().unwrap_or(TlsFingerprint::Chromium)
 }

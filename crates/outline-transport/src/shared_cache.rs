@@ -326,14 +326,9 @@ where
     /// Read-only lookup: return whatever is currently cached under `key`
     /// (open or stale) without evicting anything. Takes only a read-lock and
     /// has no side effects, so callers that want to *inspect* several entries
-    /// — e.g. the H3 slot-picker weighing each carrier's live-stream count —
+    /// — e.g. the slot-picker weighing each carrier's live-stream count —
     /// can do so without churning the map. The caller decides what to do with
     /// a stale entry (`is_open()` == false).
-    ///
-    /// H3-only: the slot-picker is the sole caller, and it is compiled out
-    /// without the `h3` feature — hence the gate, so a non-h3 build does not
-    /// carry (and warn about) an unused method.
-    #[cfg(feature = "h3")]
     pub(crate) async fn peek(&self, key: &K) -> Option<Arc<V>> {
         let map = self.map.read().await;
         map.get(key).cloned()
@@ -401,7 +396,6 @@ where
     /// that just became busy. (Evicting one would not break the session — it
     /// holds its own `Arc` — but it would throw away a connection someone is
     /// using and force the next session to dial.)
-    #[cfg_attr(not(feature = "h3"), allow(dead_code))]
     pub(crate) async fn remove_if(&self, key: &K, pred: impl Fn(&V) -> bool) -> bool {
         let mut map = self.map.write().await;
         if map.get(key).is_some_and(|conn| pred(conn)) {
@@ -413,7 +407,6 @@ where
 
     /// Every cached entry with its key, for the reaper: it groups carriers by
     /// logical server, which the key carries and the value does not.
-    #[cfg_attr(not(feature = "h3"), allow(dead_code))]
     pub(crate) async fn entries(&self) -> Vec<(K, Arc<V>)> {
         self.map
             .read()
@@ -476,7 +469,6 @@ pub(crate) fn sample_pooled_carrier_max_age() -> std::time::Duration {
 }
 
 /// One carrier as the reaper sees it.
-#[cfg_attr(not(feature = "h3"), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct CarrierIdleState {
     /// Slot this carrier occupies within its logical server.
@@ -500,7 +492,46 @@ pub(crate) struct CarrierIdleState {
 /// that on the next session — and closes the rest, oldest idle first. Carriers
 /// that have not been idle for `required_sweeps` are left alone, so a brief lull
 /// does not cost a connection.
-#[cfg_attr(not(feature = "h3"), allow(dead_code))]
+/// Pick the carrier slot a new session/stream should ride, given the active
+/// counts of slots `0..N`: `Some(active)` when that slot holds an open carrier,
+/// or `None` when empty (or stale).
+pub(crate) fn choose_slot(loads: &[Option<u64>], min: u8, cap: u64) -> u8 {
+    let mut populated: u8 = 0;
+    let mut first_empty: Option<u8> = None;
+    let mut best_under_cap: Option<(u8, u64)> = None;
+    let mut least_overall: Option<(u8, u64)> = None;
+
+    for (slot, load) in loads.iter().enumerate() {
+        let slot = slot as u8;
+        match *load {
+            Some(active) => {
+                populated += 1;
+                if least_overall.is_none_or(|(_, a)| active < a) {
+                    least_overall = Some((slot, active));
+                }
+                if active < cap && best_under_cap.is_none_or(|(_, a)| active < a) {
+                    best_under_cap = Some((slot, active));
+                }
+            },
+            None if first_empty.is_none() => first_empty = Some(slot),
+            None => {},
+        }
+    }
+
+    if populated < min
+        && let Some(empty) = first_empty
+    {
+        return empty;
+    }
+    if let Some((slot, _)) = best_under_cap {
+        return slot;
+    }
+    if let Some(empty) = first_empty {
+        return empty;
+    }
+    least_overall.map_or(0, |(slot, _)| slot)
+}
+
 pub(crate) fn carriers_to_reap(
     carriers: &[CarrierIdleState],
     min_keep: u8,

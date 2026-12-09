@@ -19,7 +19,6 @@ use hyper::client::conn::http2;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use outline_wire::early_shape::{EarlyShaper, ShapeDirection};
 use rustls::pki_types::ServerName;
-use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
@@ -391,18 +390,27 @@ async fn driver_loop_h2_stream_one(
     debug!("xhttp stream-one driver exiting");
 }
 
-pub(crate) async fn h2_handshake(
+pub(crate) async fn h2_handshake_conn<B>(
     addr: SocketAddr,
     host: &str,
     use_tls: bool,
     mark: crate::SocketMark,
-) -> Result<(http2::SendRequest<RequestBody>, Option<crate::CarrierLossProbe>)> {
+) -> Result<(
+    http2::SendRequest<B>,
+    http2::Connection<TokioIo<BoxedIo>, B, TokioExecutor>,
+    Option<crate::CarrierLossProbe>,
+)>
+where
+    B: hyper::body::Body + Send + 'static,
+    B::Data: Send,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
     let tcp = connect_tcp_socket(addr, mark).await?;
     // Captured before the socket is handed to TLS/h2, which is the last
     // point the raw descriptor is reachable — see the shared `SharedH2Connection`
     // dial for the same reasoning.
     let loss_probe = crate::CarrierLossProbe::from_tcp_stream(&tcp);
-    let send_request = if use_tls {
+    let io = if use_tls {
         let connector = TlsConnector::from(h2_tls_config());
         let server_name = if let Ok(ip) = host.parse::<IpAddr>() {
             ServerName::IpAddress(ip.into())
@@ -414,19 +422,13 @@ pub(crate) async fn h2_handshake(
             .connect(server_name, tcp)
             .await
             .context("TLS handshake for xhttp failed")?;
-        spawn_h2(TokioIo::new(BoxedIo::Tls(Box::new(tls)))).await?
+        TokioIo::new(BoxedIo::Tls(Box::new(tls)))
     } else {
         // Plain h2 over TCP — used by tests and trusted-network
         // deployments. Production callers should run TLS.
-        spawn_h2(TokioIo::new(BoxedIo::Plain(tcp))).await?
+        TokioIo::new(BoxedIo::Plain(tcp))
     };
-    Ok((send_request, loss_probe))
-}
 
-async fn spawn_h2<T>(io: TokioIo<T>) -> Result<http2::SendRequest<RequestBody>>
-where
-    T: AsyncRead + AsyncWrite + Send + Unpin + 'static,
-{
     let mut builder = http2::Builder::new(TokioExecutor::new());
     builder
         .timer(TokioTimer::new())
@@ -437,6 +439,17 @@ where
     // defaults with the operator's `[h2]` windows on top.
     crate::h2_profile::apply_dial_h2_shape(&mut builder, crate::h2_profile::H2Carrier::Xhttp);
     let (send_request, conn) = builder.handshake(io).await.context("xhttp h2 handshake failed")?;
+    Ok((send_request, conn, loss_probe))
+}
+
+pub(crate) async fn h2_handshake(
+    addr: SocketAddr,
+    host: &str,
+    use_tls: bool,
+    mark: crate::SocketMark,
+) -> Result<(http2::SendRequest<RequestBody>, Option<crate::CarrierLossProbe>)> {
+    let (send_request, conn, loss_probe) =
+        h2_handshake_conn::<RequestBody>(addr, host, use_tls, mark).await?;
     // Hyper's connection future drives the multiplexer; without this
     // background task the whole mux freezes after the handshake.
     tokio::spawn(async move {
@@ -444,7 +457,7 @@ where
             debug!(?error, "xhttp h2 connection ended");
         }
     });
-    Ok(send_request)
+    Ok((send_request, loss_probe))
 }
 
 async fn driver_loop_h2(
