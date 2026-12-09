@@ -30,7 +30,8 @@ use crate::{
         connect::resolve_udp_target,
         nat::{NatSessionSlotGuard, bind_nat_udp_socket},
         resumption::{
-            ActiveOwfUdpState, ParkQuery, ParkShape, Parked, ParkedOwfUdp, ResumeOutcome, SessionId,
+            ActiveOwfUdpState, ParkQuery, ParkReservation, ParkShape, Parked, ParkedOwfUdp,
+            ResumeOutcome, SessionId,
         },
         scratch::UdpRecvBuf,
         state::Services,
@@ -267,11 +268,45 @@ async fn send_downlink_udp_packet(
 }
 
 #[allow(clippy::too_many_arguments)]
+async fn park_owf_udp_with_reservation(
+    reservation: ParkReservation<'_>,
+    is_shutdown: bool,
+    sink: OwfDownlinkSink,
+    sockets: UdpSocketPair,
+    rx_upstream: mpsc::Receiver<(SocketAddr, Bytes)>,
+    nat_slot_guard: NatSessionSlotGuard,
+    default_resolved: SocketAddr,
+    initial_packets: VecDeque<(SocketAddr, Bytes)>,
+    metrics: Arc<crate::metrics::Metrics>,
+) {
+    let mut sink = Some(sink);
+    if is_shutdown && let Some(s) = sink.take() {
+        s.finish().await;
+    }
+    let parked = if initial_packets.is_empty() {
+        ParkedOwfUdp::spawn_parked(sockets, rx_upstream, nat_slot_guard, default_resolved, metrics)
+    } else {
+        ParkedOwfUdp::spawn_parked_with_initial(
+            sockets,
+            rx_upstream,
+            nat_slot_guard,
+            default_resolved,
+            metrics,
+            initial_packets,
+        )
+    };
+    reservation.commit(Parked::OwfUdp(parked));
+    if let Some(s) = sink {
+        s.finish().await;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn park_owf_udp(
     services: &Services,
     id: SessionId,
     is_shutdown: bool,
-    sink: &mut OwfDownlinkSink,
+    sink: OwfDownlinkSink,
     sockets: UdpSocketPair,
     rx_upstream: mpsc::Receiver<(SocketAddr, Bytes)>,
     nat_slot_guard: NatSessionSlotGuard,
@@ -279,30 +314,18 @@ async fn park_owf_udp(
     initial_packets: VecDeque<(SocketAddr, Bytes)>,
 ) {
     let reservation = services.orphan_registry.reserve_park(id);
-    if is_shutdown {
-        let placeholder = OwfDownlinkSink::H2(mpsc::channel(1).0);
-        let real_sink = std::mem::replace(sink, placeholder);
-        real_sink.finish().await;
-    }
-    let parked = if initial_packets.is_empty() {
-        ParkedOwfUdp::spawn_parked(
-            sockets,
-            rx_upstream,
-            nat_slot_guard,
-            default_resolved,
-            Arc::clone(&services.udp_server.metrics),
-        )
-    } else {
-        ParkedOwfUdp::spawn_parked_with_initial(
-            sockets,
-            rx_upstream,
-            nat_slot_guard,
-            default_resolved,
-            Arc::clone(&services.udp_server.metrics),
-            initial_packets,
-        )
-    };
-    reservation.commit(Parked::OwfUdp(parked));
+    park_owf_udp_with_reservation(
+        reservation,
+        is_shutdown,
+        sink,
+        sockets,
+        rx_upstream,
+        nat_slot_guard,
+        default_resolved,
+        initial_packets,
+        Arc::clone(&services.udp_server.metrics),
+    )
+    .await;
 }
 
 enum UdpRelayExit {
@@ -495,21 +518,20 @@ pub(super) async fn run_owf_udp_session(
             );
             // 0 ms hold: send OPEN_OK(RESUME_HIT) immediately.
             if sink.send_records(init_records).await.is_err() {
-                if let Some(id) = active_session_id {
-                    park_owf_udp(
-                        &services,
-                        id,
-                        false,
-                        &mut sink,
-                        sockets,
-                        rx_upstream,
-                        nat_slot_guard,
-                        default_resolved,
-                        queued_packets,
-                    )
-                    .await;
-                }
-                sink.finish().await;
+                // Client never received OPEN_OK / active_session_id: re-park under the
+                // original session_id so a retry on another carrier still hits.
+                park_owf_udp(
+                    &services,
+                    session_id,
+                    false,
+                    sink,
+                    sockets,
+                    rx_upstream,
+                    nat_slot_guard,
+                    default_resolved,
+                    queued_packets,
+                )
+                .await;
                 return;
             }
 
@@ -532,6 +554,10 @@ pub(super) async fn run_owf_udp_session(
     let mut dgram_encode_buf = Vec::with_capacity(1500);
     let dgram_pad_range = owf_dgram_pad_range();
 
+    let drain_reservation = (!queued_packets.is_empty())
+        .then_some(active_session_id)
+        .flatten()
+        .map(|id| services.orphan_registry.reserve_park(id));
     while let Some((from, payload)) = queued_packets.pop_front() {
         if send_downlink_udp_packet(
             &mut sink,
@@ -548,24 +574,26 @@ pub(super) async fn run_owf_udp_session(
         .is_err()
         {
             queued_packets.push_front((from, payload));
-            if let Some(id) = active_session_id {
-                park_owf_udp(
-                    &services,
-                    id,
+            if let Some(res) = drain_reservation {
+                park_owf_udp_with_reservation(
+                    res,
                     false,
-                    &mut sink,
+                    sink,
                     sockets,
                     rx_upstream,
                     nat_slot_guard,
                     default_resolved,
                     queued_packets,
+                    Arc::clone(&udp_ctx.metrics),
                 )
                 .await;
+                return;
             }
             sink.finish().await;
             return;
         }
     }
+    drop(drain_reservation);
 
     for (target, payload) in initial_udps {
         let len = payload.len();
@@ -760,7 +788,7 @@ pub(super) async fn run_owf_udp_session(
                     &services,
                     id,
                     is_shutdown,
-                    &mut sink,
+                    sink,
                     sockets,
                     rx_upstream,
                     nat_slot_guard,
@@ -768,9 +796,6 @@ pub(super) async fn run_owf_udp_session(
                     VecDeque::new(),
                 )
                 .await;
-                if !is_shutdown {
-                    sink.finish().await;
-                }
             } else {
                 sink.finish().await;
             }
