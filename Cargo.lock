@@ -3473,6 +3473,7 @@ dependencies = [
  "h3",
  "h3-quinn",
  "http-body-util",
+ "httpdate",
  "hyper",
  "hyper-util",
  "libc",
