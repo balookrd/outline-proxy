@@ -186,3 +186,56 @@ async fn probe_wakeup_min_interval_is_2s_for_desktop_and_15s_for_mobile() {
     .unwrap();
     assert_eq!(mobile_manager.probe_wakeup_min_interval(), Duration::from_secs(15));
 }
+
+#[tokio::test]
+async fn target_connect_rejected_and_owf_config_rejected_do_not_increment_streak_or_flip_healthy() {
+    use std::time::Duration;
+
+    use outline_transport::{OwfConfigRejected, TargetConnectRejected};
+    use outline_wire::owf::OwfOpenStatus;
+
+    use crate::config::{LoadBalancingMode, RoutingScope};
+
+    for (label, make_err) in [
+        (
+            "TargetConnectRejected",
+            Box::new(|| {
+                anyhow::anyhow!("target refused")
+                    .context(TargetConnectRejected(OwfOpenStatus::ConnectRefused))
+            }) as Box<dyn Fn() -> anyhow::Error>,
+        ),
+        (
+            "OwfConfigRejected",
+            Box::new(|| anyhow::anyhow!("bad accept_tag").context(OwfConfigRejected)),
+        ),
+    ] {
+        let mut lb = crate::tests::fallback::make_lb(Duration::from_secs(60));
+        lb.mode = LoadBalancingMode::ActivePassive;
+        lb.routing_scope = RoutingScope::Global;
+        let manager = crate::types::UplinkManager::new_for_test(
+            "strict",
+            vec![vless_xhttp_primary()],
+            crate::tests::fallback::make_probe(2),
+            lb,
+        )
+        .unwrap();
+
+        for _ in 0..3 {
+            let err = make_err();
+            manager
+                .report_runtime_failure_for_wire(0, TransportKind::Tcp, 0, &err)
+                .await;
+        }
+
+        let status = manager.read_status_for_test(0);
+        assert_eq!(
+            status.tcp.consecutive_runtime_failures, 0,
+            "{label}: must not increment consecutive_runtime_failures"
+        );
+        assert_ne!(
+            status.tcp.healthy,
+            Some(false),
+            "{label}: must not flip status.tcp.healthy to Some(false)"
+        );
+    }
+}

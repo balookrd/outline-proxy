@@ -91,20 +91,41 @@ impl UplinkManager {
                     continue;
                 },
             };
-            let recovered = match which {
-                TransportKind::Tcp => matches!(&outcome, Ok(r) if r.tcp_ok),
-                TransportKind::Udp => matches!(&outcome, Ok(r) if r.udp_applicable && r.udp_ok),
-            };
-            if recovered {
-                info!(
-                    uplink = %uplink.name,
-                    kind = ?which,
-                    "carrier recovery probe succeeded; consulting streak gate"
-                );
-                self.note_recovery_probe_success(index, which);
-            } else {
-                self.extend_mode_downgrade(index, which, ModeDowngradeTrigger::RecoveryReprobeFail);
-            }
+            self.apply_h3_recovery_probe_outcome(index, &uplink, which, outcome);
+        }
+    }
+
+    pub(super) fn apply_h3_recovery_probe_outcome(
+        &self,
+        index: usize,
+        uplink: &Uplink,
+        which: TransportKind,
+        outcome: anyhow::Result<super::outcome::ProbeOutcome>,
+    ) {
+        let recovered = match which {
+            TransportKind::Tcp => {
+                matches!(&outcome, Ok(r) if r.tcp_ok && r.tcp_downgraded_from.is_none())
+            },
+            TransportKind::Udp => {
+                matches!(
+                    &outcome,
+                    Ok(r) if r.udp_applicable && r.udp_ok && r.udp_downgraded_from.is_none()
+                )
+            },
+        };
+        if recovered {
+            info!(
+                uplink = %uplink.name,
+                kind = ?which,
+                "carrier recovery probe succeeded; consulting streak gate"
+            );
+            self.note_recovery_probe_success(index, which);
+        } else {
+            self.extend_mode_downgrade(index, which, ModeDowngradeTrigger::RecoveryReprobeFail);
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tests/h3_recovery.rs"]
+mod tests;

@@ -610,7 +610,7 @@ fn owf_h2_multiplexes_four_concurrent_128kib_streams() -> Result<(), BoxError> {
     let mut client = ProxyProcess::start_with_env(
         &client_cfg_path,
         &dir.path().join("client.log"),
-        &[("OUTLINE_WS_TEST_TLS_CA_DER", &ca)],
+        &[("OUTLINE_WS_TEST_TLS_CA_DER", &ca), ("RUST_LOG", "info")],
     )?;
     client
         .wait_ready(socks.port(), Duration::from_secs(15))
@@ -638,5 +638,12 @@ fn owf_h2_multiplexes_four_concurrent_128kib_streams() -> Result<(), BoxError> {
 
     client.stop()?;
     server.kill()?;
+
+    let logs = client.logs()?;
+    let opened_count = logs.matches("owf_h2s connection opened").count();
+    assert!(
+        (1..=2).contains(&opened_count),
+        "4 concurrent OWF H2 streams must multiplex over 1..=2 connections, got {opened_count}\nclient log:\n{logs}"
+    );
     Ok(())
 }

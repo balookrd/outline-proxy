@@ -333,6 +333,19 @@ impl UplinkManager {
             return;
         }
 
+        if outline_transport::is_target_connect_rejected(error)
+            || outline_transport::is_owf_config_rejected(error)
+        {
+            debug!(
+                uplink = %self.inner.uplinks[index].name,
+                uplink_index = index,
+                transport = ?transport,
+                error = %format!("{error:#}"),
+                "runtime uplink failure ignored for health streak: target or OWF config rejection"
+            );
+            return;
+        }
+
         let failure_cause = classify_runtime_failure_cause(error);
         let failure_signature = classify_runtime_failure_signature(error);
         // A server-initiated downstream-throttle signal — counted per transport
