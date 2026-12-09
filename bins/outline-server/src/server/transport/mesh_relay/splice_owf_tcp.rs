@@ -83,6 +83,34 @@ enum HomeTcpExit {
     ServerShutdown,
 }
 
+#[allow(clippy::too_many_arguments)]
+fn park_owf_tcp_on_home(
+    services: &Services,
+    id: SessionId,
+    read_half: OwnedReadHalf,
+    write_half: OwnedWriteHalf,
+    up_acked: u64,
+    downlink_ring: DownlinkRing,
+    client_fin_received: bool,
+    target_host: Arc<str>,
+    owner: Arc<str>,
+    user_counters: Arc<PerUserCounters>,
+    upstream_guard: TcpUpstreamGuard,
+) {
+    let reservation = services.orphan_registry.reserve_park(id);
+    reservation.commit(Parked::OwfTcp(ParkedOwfTcp {
+        read_half,
+        write_half,
+        up_acked,
+        downlink_ring,
+        client_fin_received,
+        target_host,
+        owner,
+        user_counters,
+        upstream_guard,
+    }));
+}
+
 pub(super) async fn splice_owf_tcp_home(
     args: OwfTcpHomeArgs,
     cluster: &ClusterCtx,
@@ -119,8 +147,9 @@ pub(super) async fn splice_owf_tcp_home(
                 && services.orphan_registry.enabled()
                 && downlink_ring.capacity_bytes() >= OWF_MIN_PARK_RING_BYTES
             {
-                let reservation = services.orphan_registry.reserve_park(id);
-                reservation.commit(Parked::OwfTcp(ParkedOwfTcp {
+                park_owf_tcp_on_home(
+                    services,
+                    id,
                     read_half,
                     write_half,
                     up_acked,
@@ -130,7 +159,7 @@ pub(super) async fn splice_owf_tcp_home(
                     owner,
                     user_counters,
                     upstream_guard,
-                }));
+                );
             }
             return Ok(());
         }
@@ -290,8 +319,9 @@ pub(super) async fn splice_owf_tcp_home(
                     target = %target_host,
                     "parking relayed OWF tcp upstream on home after edge carrier ended",
                 );
-                let reservation = services.orphan_registry.reserve_park(id);
-                reservation.commit(Parked::OwfTcp(ParkedOwfTcp {
+                park_owf_tcp_on_home(
+                    services,
+                    id,
                     read_half,
                     write_half,
                     up_acked,
@@ -301,7 +331,7 @@ pub(super) async fn splice_owf_tcp_home(
                     owner,
                     user_counters,
                     upstream_guard,
-                }));
+                );
             } else {
                 let _ = write_half.shutdown().await;
             }
@@ -464,6 +494,12 @@ pub(in crate::server) async fn relay_owf_tcp_fresh_via_mesh(
                             match decoder.decode(&mut uplink_buf) {
                                 Ok(Some(OwfFrame::Pad(_))) => continue,
                                 Ok(Some(OwfFrame::Data(d))) => {
+                                    if client_fin {
+                                        let _ = write_owf_mesh_frame(&mut mesh_send, &OwfFrame::Reset(OwfResetCode::ProtocolError), budget).await;
+                                        let _ = mesh_send.finish();
+                                        send_reset_and_finish(sink, OwfResetCode::ProtocolError).await;
+                                        return;
+                                    }
                                     let len = d.len() as u64;
                                     if write_owf_mesh_frame(&mut mesh_send, &OwfFrame::Data(d), budget).await.is_err() {
                                         send_reset_and_finish(sink, OwfResetCode::UpstreamReset).await;
@@ -823,7 +859,10 @@ async fn run_owf_tcp_edge_loop(args: OwfTcpEdgeLoopArgs) {
             chunk_res = mesh_recv.read_chunk(MESH_HOME_SPLICE_CHUNK, true), if !server_fin_sent => {
                 match chunk_res {
                     Ok(Some(chunk)) => mesh_buf.extend_from_slice(&chunk.bytes),
-                    Ok(None) | Err(_) => {
+                    // Clean EOF without OwfFrame::Reset (e.g. home ShutdownSignal/GOAWAY)
+                    // closes the client carrier without OwfFrame::Reset so the client can resume.
+                    Ok(None) => break EdgeTcpExit::CarrierBroken,
+                    Err(_) => {
                         let _ = send_reset_bytes(&mut sink, OwfResetCode::UpstreamReset).await;
                         break EdgeTcpExit::RemoteReset;
                     },
