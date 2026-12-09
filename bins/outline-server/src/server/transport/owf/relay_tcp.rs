@@ -35,7 +35,7 @@ use crate::server::{
     constants::{WS_PONG_DEADLINE_MULTIPLIER, ws_keepalive_interval},
     h3::vendored::{H3RecvStream, H3RequestStream, H3SendStream, finish_send_side_without_grease},
     resumption::{
-        ParkQuery, ParkShape, Parked, ParkedOwfTcp, ResumeOutcome, SessionId,
+        ParkQuery, ParkReservation, ParkShape, Parked, ParkedOwfTcp, ResumeOutcome, SessionId,
         downlink_ring::{DownlinkRing, ReplayOutcome},
     },
     state::Services,
@@ -688,7 +688,7 @@ async fn run_owf_tcp_fresh(
                 &services,
                 id,
                 false,
-                &mut sink,
+                sink,
                 tcp_read,
                 tcp_write,
                 up_acked,
@@ -788,20 +788,15 @@ async fn run_owf_tcp_resume(
 
     let replay_bytes: Bytes = match parked.downlink_ring.replay_from(down_acked) {
         ReplayOutcome::Available(vec) => Bytes::from(vec),
-        ReplayOutcome::Truncated => {
+        outcome @ (ReplayOutcome::Truncated | ReplayOutcome::OffsetAhead) => {
+            let reason = match outcome {
+                ReplayOutcome::Truncated => "evicted",
+                ReplayOutcome::OffsetAhead => "offset_ahead",
+                ReplayOutcome::Available(_) => unreachable!(),
+            };
             tcp_ctx.metrics.record_orphan_downlink_replay_truncated(
                 "owf",
-                "evicted",
-                protocol.as_str(),
-            );
-            drop(parked);
-            send_open_error_and_finish(sink, OwfOpenStatus::ResumeTruncated).await;
-            return;
-        },
-        ReplayOutcome::OffsetAhead => {
-            tcp_ctx.metrics.record_orphan_downlink_replay_truncated(
-                "owf",
-                "offset_ahead",
+                reason,
                 protocol.as_str(),
             );
             drop(parked);
@@ -812,6 +807,11 @@ async fn run_owf_tcp_resume(
     tcp_ctx
         .metrics
         .record_orphan_downlink_replay_bytes("owf", replay_bytes.len() as u64);
+
+    if client_fin && !parked.client_fin_received {
+        let _ = parked.write_half.shutdown().await;
+        parked.client_fin_received = true;
+    }
 
     let next_session_id = services.orphan_registry.mint_session_id();
     let open_ok = OwfOpenOk {
@@ -824,28 +824,69 @@ async fn run_owf_tcp_resume(
         dgram_ok: false,
     };
     let mut shaper = new_server_shaper(protocol);
+    let reservation = (!upstream_read_err)
+        .then_some(next_session_id)
+        .flatten()
+        .map(|id| services.orphan_registry.reserve_park(id));
 
     // 0 ms hold: emit OPEN_OK + replay DATA + PAD immediately.
-    if send_open_ok_with_optional_data(&mut sink, &mut shaper, &open_ok, &replay_bytes)
-        .await
-        .is_err()
+    if let Err(open_ok_sent) =
+        send_open_ok_with_optional_data(&mut sink, &mut shaper, &open_ok, &replay_bytes).await
     {
-        if let Some(id) = next_session_id {
-            services.orphan_registry.park(id, Parked::OwfTcp(parked));
+        if upstream_read_err {
+            drop(reservation);
+            drop(parked);
+            sink.finish().await;
+            return;
+        }
+        if open_ok_sent {
+            if let Some(res) = reservation {
+                park_owf_tcp_with_reservation(
+                    res,
+                    false,
+                    sink,
+                    parked.read_half,
+                    parked.write_half,
+                    parked.up_acked,
+                    parked.downlink_ring,
+                    parked.client_fin_received,
+                    parked.target_host,
+                    parked.owner,
+                    parked.user_counters,
+                    parked.upstream_guard,
+                )
+                .await;
+                return;
+            }
+        } else {
+            drop(reservation);
+            // Client never received OPEN_OK / next_session_id: re-park under the original
+            // session_id so an idempotent retry on another carrier can still hit.
+            park_owf_tcp(
+                &services,
+                session_id,
+                false,
+                sink,
+                parked.read_half,
+                parked.write_half,
+                parked.up_acked,
+                parked.downlink_ring,
+                parked.client_fin_received,
+                parked.target_host,
+                parked.owner,
+                parked.user_counters,
+                parked.upstream_guard,
+            )
+            .await;
+            return;
         }
         sink.finish().await;
         return;
     }
-
-    if client_fin && !parked.client_fin_received {
-        let _ = parked.write_half.shutdown().await;
-        parked.client_fin_received = true;
-    }
+    drop(reservation);
 
     if upstream_read_err {
-        if let Some(id) = next_session_id {
-            services.orphan_registry.remove_if_owned(id, &user.id);
-        }
+        drop(parked);
         send_reset_and_finish(sink, OwfResetCode::UpstreamReset).await;
         return;
     }
@@ -882,11 +923,10 @@ enum TcpRelayExit {
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn park_owf_tcp(
-    services: &Services,
-    id: SessionId,
+async fn park_owf_tcp_with_reservation(
+    reservation: ParkReservation<'_>,
     is_shutdown: bool,
-    sink: &mut OwfDownlinkSink,
+    sink: OwfDownlinkSink,
     read_half: OwnedReadHalf,
     write_half: OwnedWriteHalf,
     up_acked: u64,
@@ -897,12 +937,10 @@ async fn park_owf_tcp(
     user_counters: Arc<PerUserCounters>,
     upstream_guard: TcpUpstreamGuard,
 ) {
-    let reservation = services.orphan_registry.reserve_park(id);
-    if is_shutdown {
-        // Take ownership of closing HTTP body cleanly WITHOUT OwfFrame::Fin or Reset.
-        let placeholder = OwfDownlinkSink::H2(mpsc::channel(1).0);
-        let real_sink = std::mem::replace(sink, placeholder);
-        real_sink.finish().await;
+    let mut sink = Some(sink);
+    if is_shutdown && let Some(s) = sink.take() {
+        // Close HTTP body cleanly WITHOUT OwfFrame::Fin or Reset before committing park.
+        s.finish().await;
     }
     reservation.commit(Parked::OwfTcp(ParkedOwfTcp {
         read_half,
@@ -915,6 +953,43 @@ async fn park_owf_tcp(
         user_counters,
         upstream_guard,
     }));
+    if let Some(s) = sink {
+        s.finish().await;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn park_owf_tcp(
+    services: &Services,
+    id: SessionId,
+    is_shutdown: bool,
+    sink: OwfDownlinkSink,
+    read_half: OwnedReadHalf,
+    write_half: OwnedWriteHalf,
+    up_acked: u64,
+    downlink_ring: DownlinkRing,
+    client_fin_received: bool,
+    target_host: Arc<str>,
+    owner: Arc<str>,
+    user_counters: Arc<PerUserCounters>,
+    upstream_guard: TcpUpstreamGuard,
+) {
+    let reservation = services.orphan_registry.reserve_park(id);
+    park_owf_tcp_with_reservation(
+        reservation,
+        is_shutdown,
+        sink,
+        read_half,
+        write_half,
+        up_acked,
+        downlink_ring,
+        client_fin_received,
+        target_host,
+        owner,
+        user_counters,
+        upstream_guard,
+    )
+    .await;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -944,15 +1019,15 @@ async fn run_owf_tcp_post_open_ok(
 
     let mut server_fin_sent = false;
     if tcp_eof {
+        let eof_reservation = active_session_id.map(|id| services.orphan_registry.reserve_park(id));
         let records =
             OwfFrameEncoder::pack_h2_record(Some(&OwfFrame::Fin), &[], draw_owf_pad_len());
         if sink.send_records(records).await.is_err() {
-            if let Some(id) = active_session_id {
-                park_owf_tcp(
-                    &services,
-                    id,
+            if let Some(res) = eof_reservation {
+                park_owf_tcp_with_reservation(
+                    res,
                     false,
-                    &mut sink,
+                    sink,
                     tcp_read,
                     tcp_write,
                     up_acked,
@@ -964,10 +1039,12 @@ async fn run_owf_tcp_post_open_ok(
                     upstream_guard,
                 )
                 .await;
+            } else {
+                sink.finish().await;
             }
-            sink.finish().await;
             return;
         }
+        drop(eof_reservation);
         server_fin_sent = true;
         if client_fin_received {
             sink.finish().await;
@@ -1102,7 +1179,7 @@ async fn run_owf_tcp_post_open_ok(
                     &services,
                     id,
                     is_shutdown,
-                    &mut sink,
+                    sink,
                     tcp_read,
                     tcp_write,
                     up_acked,
@@ -1114,9 +1191,6 @@ async fn run_owf_tcp_post_open_ok(
                     upstream_guard,
                 )
                 .await;
-                if !is_shutdown {
-                    sink.finish().await;
-                }
             } else {
                 sink.finish().await;
             }
