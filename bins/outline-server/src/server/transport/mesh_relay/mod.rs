@@ -57,6 +57,8 @@ const OPEN_ACK_WAIT: Duration = Duration::from_secs(3);
 mod close;
 mod edge;
 mod home;
+mod splice_owf_tcp;
+mod splice_owf_udp;
 mod splice_tcp;
 mod splice_udp;
 mod splice_vless_mux;
@@ -68,6 +70,13 @@ pub(in crate::server) use self::edge::{
     EdgeUpstream, edge_echo, edge_session_id, edge_udp_echo, edge_upstream, open_edge_relay,
 };
 pub(in crate::server) use self::home::run_mesh_listener;
+pub(in crate::server) use self::splice_owf_tcp::{
+    OwfTcpEdgeFreshArgs, OwfTcpEdgeResumeArgs, relay_owf_tcp_fresh_via_mesh,
+    relay_owf_tcp_resume_via_mesh,
+};
+pub(in crate::server) use self::splice_owf_udp::{
+    OwfUdpEdgeArgs, OwfUdpEdgeMode, relay_owf_udp_via_mesh,
+};
 
 #[cfg(test)]
 mod tests;

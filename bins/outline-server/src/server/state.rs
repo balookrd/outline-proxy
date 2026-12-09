@@ -99,6 +99,10 @@ pub(super) struct Services {
     /// Cooperative process shutdown signal, populated once at server startup
     /// so active OWF relays can park live sessions on graceful shutdown/drain.
     shutdown: std::sync::OnceLock<super::shutdown::ShutdownSignal>,
+    /// Mesh cluster runtime, populated once at startup when `[cluster]` is
+    /// configured so OWF relays can route `Resume` and `home_affinity` streams
+    /// over the cluster mesh.
+    cluster: std::sync::OnceLock<Arc<ClusterCtx>>,
 }
 
 impl Services {
@@ -185,7 +189,16 @@ impl Services {
             owf_h1_registry: OwfH1Registry::with_limits(xhttp_limits),
             routes: std::sync::OnceLock::new(),
             shutdown: std::sync::OnceLock::new(),
+            cluster: std::sync::OnceLock::new(),
         }
+    }
+
+    pub(crate) fn set_cluster(&self, cluster: Arc<ClusterCtx>) {
+        let _ = self.cluster.set(cluster);
+    }
+
+    pub(crate) fn cluster(&self) -> Option<&Arc<ClusterCtx>> {
+        self.cluster.get()
     }
 
     pub(crate) fn set_shutdown_signal(&self, signal: super::shutdown::ShutdownSignal) {

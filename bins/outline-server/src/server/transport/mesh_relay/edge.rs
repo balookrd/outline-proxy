@@ -78,24 +78,53 @@ pub(in crate::server) async fn open_edge_relay(
         peer_addr: Some(peer_addr),
         home_affinity: advert.home_affinity,
     };
-    let mut pooled = match cluster.pool.open_relay(shard, &header).await {
-        Ok(pooled) => pooled,
-        Err(error) => {
-            cluster.metrics.record_mesh_relay_opened("fail");
-            debug!(
-                ?error,
-                shard = shard.get(),
-                "mesh relay open failed; serving a fresh local session",
-            );
-            return None;
-        },
-    };
     let ack_wait = if advert.home_affinity {
         cluster.relay_budget.min(HOME_AFFINITY_ACK_WAIT)
     } else {
         open_ack_wait(cluster.relay_budget)
     };
-    let shape = match pooled.await_ack(ack_wait).await {
+    let deadline = tokio::time::Instant::now() + ack_wait;
+    let mut pooled = if advert.home_affinity {
+        match tokio::time::timeout_at(deadline, cluster.pool.open_relay(shard, &header)).await {
+            Ok(Ok(pooled)) => pooled,
+            Ok(Err(error)) => {
+                cluster.metrics.record_mesh_relay_opened("fail");
+                debug!(
+                    ?error,
+                    shard = shard.get(),
+                    "mesh relay open failed; serving a fresh local session",
+                );
+                return None;
+            },
+            Err(_elapsed) => {
+                cluster.metrics.record_mesh_relay_opened("fail");
+                debug!(
+                    shard = shard.get(),
+                    "home-affinity mesh relay dial timed out; serving a fresh local session",
+                );
+                return None;
+            },
+        }
+    } else {
+        match cluster.pool.open_relay(shard, &header).await {
+            Ok(pooled) => pooled,
+            Err(error) => {
+                cluster.metrics.record_mesh_relay_opened("fail");
+                debug!(
+                    ?error,
+                    shard = shard.get(),
+                    "mesh relay open failed; serving a fresh local session",
+                );
+                return None;
+            },
+        }
+    };
+    let remaining_wait = if advert.home_affinity {
+        deadline.saturating_duration_since(tokio::time::Instant::now())
+    } else {
+        ack_wait
+    };
+    let shape = match pooled.await_ack(remaining_wait).await {
         Ok(shape) => shape,
         Err(error) => {
             cluster.metrics.record_mesh_relay_opened("refused");

@@ -17,6 +17,10 @@ use tracing::debug;
 use super::super::UdpServerCtx;
 use super::super::carrier_padding::owf_padding_range;
 use super::super::h3_datagram::{H3DatagramRoute, XHTTP_H3_CARRIER};
+use super::super::mesh_relay::{
+    OwfUdpEdgeArgs, OwfUdpEdgeMode, open_edge_relay, relay_owf_udp_via_mesh,
+};
+use super::super::resume_headers::EdgeResumeAdvert;
 use super::relay_tcp::{
     OwfDownlinkSink, OwfUplinkSource, draw_owf_pad_len, map_connect_error, send_fin_and_finish,
     send_open_error_and_finish, send_reset_and_finish, send_reset_bytes,
@@ -27,6 +31,10 @@ use crate::{
     metrics::{AppProtocol, Protocol},
     outbound::OutboundIpv6,
     server::{
+        cluster::{
+            RouteDecision, decide,
+            mesh::{MeshFraming, MeshProtocol},
+        },
         connect::resolve_udp_target,
         nat::{NatSessionSlotGuard, bind_nat_udp_socket},
         resumption::{
@@ -40,7 +48,7 @@ use crate::{
 
 const OWF_PROTO_LABEL: &str = "owf";
 
-fn owf_dgram_pad_range() -> (usize, usize) {
+pub(in crate::server) fn owf_dgram_pad_range() -> (usize, usize) {
     let (min_b, max_b) = owf_padding_range();
     let min_u = usize::from(min_b);
     let max_u = usize::from(max_b).max(min_u);
@@ -101,7 +109,10 @@ impl UdpSocketPair {
         }
     }
 
-    fn get_or_bind(&mut self, target: SocketAddr) -> anyhow::Result<&Arc<UdpSocket>> {
+    pub(in crate::server) fn get_or_bind(
+        &mut self,
+        target: SocketAddr,
+    ) -> anyhow::Result<&Arc<UdpSocket>> {
         let slot = if target.is_ipv4() { &mut self.v4 } else { &mut self.v6 };
         if slot.is_none() {
             let sock = bind_nat_udp_socket(target, self.outbound_ipv6.as_deref())?;
@@ -114,7 +125,7 @@ impl UdpSocketPair {
     }
 }
 
-async fn send_udp_to_upstream(
+pub(in crate::server) async fn send_udp_to_upstream(
     sockets: &mut UdpSocketPair,
     services: &Services,
     default_resolved: SocketAddr,
@@ -155,14 +166,16 @@ async fn send_udp_to_upstream(
     }
 }
 
-async fn recv_h3_datagram(route: &mut Option<H3DatagramRoute>) -> Option<Bytes> {
+pub(in crate::server) async fn recv_h3_datagram(
+    route: &mut Option<H3DatagramRoute>,
+) -> Option<Bytes> {
     match route.as_mut() {
         Some(r) => r.registration.recv().await,
         None => std::future::pending().await,
     }
 }
 
-async fn send_stream_udp_frame(
+pub(in crate::server) async fn send_stream_udp_frame(
     sink: &mut OwfDownlinkSink,
     target_opt: Option<TargetAddr>,
     payload: Bytes,
@@ -185,6 +198,7 @@ pub(super) enum OwfUdpMode {
         target: TargetAddr,
         resume_capable: bool,
         dgram_capable: bool,
+        home_affinity: Option<SessionId>,
     },
     Resume {
         session_id: SessionId,
@@ -193,7 +207,7 @@ pub(super) enum OwfUdpMode {
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn send_downlink_udp_packet(
+pub(in crate::server) async fn send_downlink_udp_packet(
     sink: &mut OwfDownlinkSink,
     h3_route: Option<&H3DatagramRoute>,
     default_resolved: SocketAddr,
@@ -204,8 +218,32 @@ async fn send_downlink_udp_packet(
     dgram_encode_buf: &mut Vec<u8>,
     dgram_pad_range: (usize, usize),
 ) -> Result<(), ()> {
-    let payload_len = payload.len() as u64;
     let target_opt = (from != default_resolved).then(|| TargetAddr::from(from));
+    send_downlink_udp_target(
+        sink,
+        h3_route,
+        target_opt,
+        payload,
+        udp_ctx,
+        udp_out_counter,
+        dgram_encode_buf,
+        dgram_pad_range,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(in crate::server) async fn send_downlink_udp_target(
+    sink: &mut OwfDownlinkSink,
+    h3_route: Option<&H3DatagramRoute>,
+    target_opt: Option<TargetAddr>,
+    payload: Bytes,
+    udp_ctx: &UdpServerCtx,
+    udp_out_counter: &Counter,
+    dgram_encode_buf: &mut Vec<u8>,
+    dgram_pad_range: (usize, usize),
+) -> Result<(), ()> {
+    let payload_len = payload.len() as u64;
 
     if let Some(route) = h3_route {
         let max_dgram = route.connection.max_datagram_size().unwrap_or(0);
@@ -268,7 +306,7 @@ async fn send_downlink_udp_packet(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn park_owf_udp_with_reservation(
+pub(in crate::server) async fn park_owf_udp_with_reservation(
     reservation: ParkReservation<'_>,
     is_shutdown: bool,
     sink: OwfDownlinkSink,
@@ -302,7 +340,7 @@ async fn park_owf_udp_with_reservation(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn park_owf_udp(
+pub(in crate::server) async fn park_owf_udp(
     services: &Services,
     id: SessionId,
     is_shutdown: bool,
@@ -337,19 +375,103 @@ enum UdpRelayExit {
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn run_owf_udp_session(
-    mut uplink: OwfUplinkSource,
-    mut sink: OwfDownlinkSink,
+    uplink: OwfUplinkSource,
+    sink: OwfDownlinkSink,
     services: Arc<Services>,
     user: OwfUser,
     peer_addr: SocketAddr,
     protocol: Protocol,
     mode: OwfUdpMode,
     datagram_route: Option<H3DatagramRoute>,
-    mut decoder: OwfStreamDecoder,
-    mut uplink_buf: BytesMut,
+    decoder: OwfStreamDecoder,
+    uplink_buf: BytesMut,
     initial_udps: Vec<(Option<TargetAddr>, Bytes)>,
     client_fin: bool,
 ) {
+    let route_id = match &mode {
+        OwfUdpMode::Fresh { home_affinity, .. } => *home_affinity,
+        OwfUdpMode::Resume { session_id, .. } => Some(*session_id),
+    };
+    if let Some(id_to_route) = route_id
+        && let Some(cluster) = services.cluster().cloned()
+        && let RouteDecision::Relay(shard) =
+            decide(services.orphan_registry.cluster_identity(), Some(id_to_route))
+    {
+        let is_home_affinity = matches!(&mode, OwfUdpMode::Fresh { .. });
+        let resume_capable = match &mode {
+            OwfUdpMode::Fresh { resume_capable, .. } => *resume_capable,
+            OwfUdpMode::Resume { .. } => true,
+        };
+        let advert = EdgeResumeAdvert {
+            session_id: id_to_route,
+            resume_capable,
+            ack_prefix: false,
+            symmetric_replay: false,
+            down_acked: 0,
+            home_affinity: is_home_affinity,
+        };
+        match open_edge_relay(
+            &cluster,
+            shard,
+            &advert,
+            MeshFraming::Udp,
+            MeshProtocol::Owf,
+            peer_addr,
+        )
+        .await
+        {
+            Some((pooled, _)) => {
+                let edge_mode = match mode {
+                    OwfUdpMode::Fresh {
+                        target, resume_capable, dgram_capable, ..
+                    } => {
+                        let issued_session = if resume_capable {
+                            services.orphan_registry.mint_session_id_for_shard(shard)
+                        } else {
+                            None
+                        };
+                        OwfUdpEdgeMode::Fresh { target, issued_session, dgram_capable }
+                    },
+                    OwfUdpMode::Resume { dgram_capable, .. } => {
+                        let next_session_id =
+                            services.orphan_registry.mint_session_id_for_shard(shard);
+                        OwfUdpEdgeMode::Resume { next_session_id, dgram_capable }
+                    },
+                };
+                relay_owf_udp_via_mesh(
+                    pooled,
+                    &cluster,
+                    OwfUdpEdgeArgs {
+                        uplink,
+                        sink,
+                        services,
+                        user,
+                        protocol,
+                        mode: edge_mode,
+                        datagram_route,
+                        decoder,
+                        uplink_buf,
+                        initial_udps,
+                        client_fin,
+                    },
+                )
+                .await;
+                return;
+            },
+            None if !is_home_affinity => {
+                send_open_error_and_finish(sink, OwfOpenStatus::ResumeMiss).await;
+                return;
+            },
+            None => {
+                debug!(
+                    shard = shard.get(),
+                    "home_affinity OWF UDP relay unavailable; falling back locally"
+                );
+            },
+        }
+    }
+
+    let (mut uplink, mut sink, mut decoder, mut uplink_buf) = (uplink, sink, decoder, uplink_buf);
     let udp_ctx = &services.udp_server;
     let tcp_ctx = &services.tcp_server;
 
@@ -366,6 +488,7 @@ pub(super) async fn run_owf_udp_session(
             target: default_target,
             resume_capable,
             dgram_capable,
+            ..
         } => {
             let Some(nat_slot) =
                 udp_ctx.nat_table.try_reserve_session_slot(&user.id, &udp_ctx.metrics)
