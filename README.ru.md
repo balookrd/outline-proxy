@@ -87,8 +87,10 @@ UDP. По умолчанию TCP и UDP идут через раздельные
   поэтому при отказе QUIC `ws_h3` спускается напрямую на `ws_h1`.
 - У XHTTP два sub-режима: `packet-up` (каждый пакет — отдельный запрос, работает
   на h1 / h2 / h3) и `stream-one` (один двунаправленный POST; нужен
-  мультиплекс, поэтому только h2 / h3, на h1 сервер отвечает 505). На H2 и H3
-  по умолчанию используется `stream-one` (если явно не задан `?mode=packet-up`).
+  мультиплекс, поэтому на h1 клиент всегда выбирает `packet-up`, а прямой
+  h1-запрос `stream-one` к серверу уходит в `[http_fallback]` /
+  `unmatched_route_response` без `505` и без `x-padding`). На H2 и H3 по
+  умолчанию используется `stream-one` (если явно не задан `?mode=packet-up`).
   Несёт VLESS (TCP + UDP) и Shadowsocks (forward-путь TCP + UDP).
 - OWF (Outline Wire Format, Фаза 1a): серверный эндпоинт
   `[[endpoint]] kind = "owf"` (`cookie_name`, по умолчанию `"sid"`,

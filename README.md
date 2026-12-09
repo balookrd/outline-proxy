@@ -88,9 +88,11 @@ Mode aliases: `h1` / `http1` → `ws_h1`, `h2` → `ws_h2`, `h3` → `ws_h3`.
   to `ws_h1` when QUIC fails.
 - XHTTP has two sub-modes: `packet-up` (each packet is its own request, works on
   h1 / h2 / h3) and `stream-one` (a single bidirectional POST; it needs
-  multiplexing, so h2 / h3 only, and the server answers 505 on h1). H2 and H3
-  default to `stream-one` unless `?mode=packet-up` is specified. It carries
-  VLESS (TCP + UDP) and Shadowsocks (forward-path TCP + UDP).
+  multiplexing, so on h1 the client always selects `packet-up`, and a direct h1
+  `stream-one` POST to the server is routed through `[http_fallback]` /
+  `unmatched_route_response` without `505` or `x-padding`). H2 and H3 default
+  to `stream-one` unless `?mode=packet-up` is specified. It carries VLESS
+  (TCP + UDP) and Shadowsocks (forward-path TCP + UDP).
 - OWF (Outline Wire Format, Phase 1a): server `[[endpoint]] kind = "owf"`
   (`cookie_name`, default `"sid"`, authenticated with per-user `owf_secret`),
   with always-on `0..=256` B padding and `EarlyShaper` on H2/H3 `stream-one`.
