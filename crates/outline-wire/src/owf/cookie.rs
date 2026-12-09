@@ -8,9 +8,8 @@ use http::header::COOKIE;
 use thiserror::Error;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
-use super::{
-    ACCEPT_MARKER_MAX_LEN, ACCEPT_MARKER_MIN_LEN, ACCEPT_TAG_LEN, COOKIE_MAX_SKEW_SECS, OWF_VERSION,
-};
+use super::frames::FRAME_PAD;
+use super::{ACCEPT_MARKER_MAX_LEN, ACCEPT_MARKER_MIN_LEN, ACCEPT_TAG_LEN, COOKIE_MAX_SKEW_SECS};
 
 const COOKIE_KEY_CONTEXT: &str = "owf v1 user cookie key";
 const COOKIE_MAC_DOMAIN: &[u8] = b"owf-cookie-v1";
@@ -262,7 +261,7 @@ pub fn build_accept_marker_frame(
     let tag = compute_accept_tag(auth_key, cookie_nonce);
     let body_len = ACCEPT_TAG_LEN + extra_pad.len();
     let mut out = BytesMut::with_capacity(2 + body_len);
-    out.put_u8(OWF_VERSION);
+    out.put_u8(FRAME_PAD);
     out.put_u8(body_len as u8);
     out.put_slice(&tag);
     out.put_slice(extra_pad);
@@ -282,7 +281,7 @@ pub fn verify_accept_marker_prefix(buf: &[u8], expected_tag: &[u8; 16]) -> Accep
     if buf.is_empty() {
         return AcceptMarkerCheck::NeedMore;
     }
-    if buf[0] != OWF_VERSION {
+    if buf[0] != FRAME_PAD {
         return AcceptMarkerCheck::Rejected;
     }
     if buf.len() < 2 {

@@ -9,7 +9,7 @@ use crate::varint::{decode_varint, encode_varint, varint_len};
 use super::{H2_DATA_PAYLOAD_MAX, MAX_FRAME_LEN, MAX_PRE_OPEN_PAD_BYTES, OWF_VERSION};
 
 const FRAME_DATA: u8 = 0x00;
-const FRAME_PAD: u8 = 0x01;
+pub(super) const FRAME_PAD: u8 = 0x01;
 const FRAME_OPEN: u8 = 0x02;
 const FRAME_OPEN_OK: u8 = 0x03;
 const FRAME_FIN: u8 = 0x04;
@@ -163,7 +163,11 @@ pub fn encode_frame_into(frame: &OwfFrame, out: &mut BytesMut) {
             out.reserve(1 + varint_len(*len as u64) + *len);
             out.put_u8(FRAME_PAD);
             encode_varint(*len as u64, out);
-            out.put_bytes(0, *len);
+            if *len > 0 {
+                let start = out.len();
+                out.resize(start + *len, 0);
+                rand::RngExt::fill(&mut rand::rng(), &mut out[start..start + *len]);
+            }
         },
         OwfFrame::Open(mode) => {
             let mut body = BytesMut::with_capacity(64);
@@ -353,6 +357,7 @@ impl OwfFrameEncoder {
 enum DecoderPhase {
     BeforeOpen { pre_open_pad_bytes: usize },
     AfterOpen,
+    AfterFin,
 }
 
 /// Streaming TLV decoder for OWF bodies.
@@ -414,16 +419,32 @@ impl OwfStreamDecoder {
                 Ok(Some(OwfFrame::Pad(body_len)))
             },
             FRAME_OPEN => {
-                if matches!(self.phase, DecoderPhase::AfterOpen) {
-                    return Err(OwfDecodeError::ProtocolViolation("duplicate OPEN frame"));
+                match self.phase {
+                    DecoderPhase::BeforeOpen { .. } => {},
+                    DecoderPhase::AfterOpen => {
+                        return Err(OwfDecodeError::ProtocolViolation("duplicate OPEN frame"));
+                    },
+                    DecoderPhase::AfterFin => {
+                        return Err(OwfDecodeError::ProtocolViolation(
+                            "frame not allowed after FIN",
+                        ));
+                    },
                 }
                 let open = decode_open(&body)?;
                 self.phase = DecoderPhase::AfterOpen;
                 Ok(Some(OwfFrame::Open(open)))
             },
             FRAME_OPEN_OK => {
-                if matches!(self.phase, DecoderPhase::AfterOpen) {
-                    return Err(OwfDecodeError::ProtocolViolation("duplicate OPEN_OK frame"));
+                match self.phase {
+                    DecoderPhase::BeforeOpen { .. } => {},
+                    DecoderPhase::AfterOpen => {
+                        return Err(OwfDecodeError::ProtocolViolation("duplicate OPEN_OK frame"));
+                    },
+                    DecoderPhase::AfterFin => {
+                        return Err(OwfDecodeError::ProtocolViolation(
+                            "frame not allowed after FIN",
+                        ));
+                    },
                 }
                 let open_ok = decode_open_ok(&body)?;
                 self.phase = DecoderPhase::AfterOpen;
@@ -438,23 +459,48 @@ impl OwfStreamDecoder {
                 Ok(Some(OwfFrame::Reset(code)))
             },
             FRAME_DATA => {
-                if matches!(self.phase, DecoderPhase::BeforeOpen { .. }) {
-                    return Err(OwfDecodeError::ProtocolViolation("DATA before OPEN"));
+                match self.phase {
+                    DecoderPhase::BeforeOpen { .. } => {
+                        return Err(OwfDecodeError::ProtocolViolation("DATA before OPEN"));
+                    },
+                    DecoderPhase::AfterOpen => {},
+                    DecoderPhase::AfterFin => {
+                        return Err(OwfDecodeError::ProtocolViolation(
+                            "frame not allowed after FIN",
+                        ));
+                    },
                 }
                 Ok(Some(OwfFrame::Data(body)))
             },
             FRAME_FIN => {
-                if matches!(self.phase, DecoderPhase::BeforeOpen { .. }) {
-                    return Err(OwfDecodeError::ProtocolViolation("FIN before OPEN"));
+                match self.phase {
+                    DecoderPhase::BeforeOpen { .. } => {
+                        return Err(OwfDecodeError::ProtocolViolation("FIN before OPEN"));
+                    },
+                    DecoderPhase::AfterOpen => {},
+                    DecoderPhase::AfterFin => {
+                        return Err(OwfDecodeError::ProtocolViolation(
+                            "frame not allowed after FIN",
+                        ));
+                    },
                 }
                 if !body.is_empty() {
                     return Err(OwfDecodeError::ProtocolViolation("non-empty FIN frame"));
                 }
+                self.phase = DecoderPhase::AfterFin;
                 Ok(Some(OwfFrame::Fin))
             },
             FRAME_UDP => {
-                if matches!(self.phase, DecoderPhase::BeforeOpen { .. }) {
-                    return Err(OwfDecodeError::ProtocolViolation("UDP before OPEN"));
+                match self.phase {
+                    DecoderPhase::BeforeOpen { .. } => {
+                        return Err(OwfDecodeError::ProtocolViolation("UDP before OPEN"));
+                    },
+                    DecoderPhase::AfterOpen => {},
+                    DecoderPhase::AfterFin => {
+                        return Err(OwfDecodeError::ProtocolViolation(
+                            "frame not allowed after FIN",
+                        ));
+                    },
                 }
                 decode_udp(body).map(Some)
             },

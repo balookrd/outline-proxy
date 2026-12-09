@@ -267,3 +267,74 @@ fn h2_record_packer_caps_every_record_at_h2_data_payload_max() {
     assert!(saw_open);
     assert_eq!(reassembled, big_data);
 }
+
+#[test]
+fn decoder_rejects_data_udp_and_second_fin_after_fin() {
+    let open = OwfFrame::Open(OwfOpenMode::Fresh {
+        is_udp: true,
+        resume_capable: false,
+        dgram_capable: false,
+        target: TargetAddr::Domain("example.com".into(), 443),
+        home_affinity: None,
+    });
+
+    // After OPEN + FIN, PAD and RESET remain allowed.
+    let mut wire = BytesMut::new();
+    encode_frame_into(&open, &mut wire);
+    encode_frame_into(&OwfFrame::Fin, &mut wire);
+    encode_frame_into(&OwfFrame::Pad(8), &mut wire);
+    encode_frame_into(&OwfFrame::Reset(OwfResetCode::Abort), &mut wire);
+
+    let mut dec = OwfStreamDecoder::new();
+    assert!(matches!(dec.decode(&mut wire).unwrap(), Some(OwfFrame::Open(_))));
+    assert_eq!(dec.decode(&mut wire).unwrap(), Some(OwfFrame::Fin));
+    assert_eq!(dec.decode(&mut wire).unwrap(), Some(OwfFrame::Pad(8)));
+    assert_eq!(dec.decode(&mut wire).unwrap(), Some(OwfFrame::Reset(OwfResetCode::Abort)));
+    assert!(wire.is_empty());
+
+    // DATA after FIN is rejected.
+    let mut after_fin = BytesMut::new();
+    encode_frame_into(&open, &mut after_fin);
+    encode_frame_into(&OwfFrame::Fin, &mut after_fin);
+    encode_frame_into(&OwfFrame::Data(Bytes::from_static(b"late")), &mut after_fin);
+    let mut dec = OwfStreamDecoder::new();
+    assert!(dec.decode(&mut after_fin).unwrap().is_some());
+    assert_eq!(dec.decode(&mut after_fin).unwrap(), Some(OwfFrame::Fin));
+    assert!(matches!(dec.decode(&mut after_fin), Err(OwfDecodeError::ProtocolViolation(_))));
+
+    // UDP after FIN is rejected.
+    let mut after_fin = BytesMut::new();
+    encode_frame_into(&open, &mut after_fin);
+    encode_frame_into(&OwfFrame::Fin, &mut after_fin);
+    encode_frame_into(
+        &OwfFrame::Udp {
+            target: None,
+            payload: Bytes::from_static(b"pkt"),
+        },
+        &mut after_fin,
+    );
+    let mut dec = OwfStreamDecoder::new();
+    assert!(dec.decode(&mut after_fin).unwrap().is_some());
+    assert_eq!(dec.decode(&mut after_fin).unwrap(), Some(OwfFrame::Fin));
+    assert!(matches!(dec.decode(&mut after_fin), Err(OwfDecodeError::ProtocolViolation(_))));
+
+    // Second FIN after FIN is rejected.
+    let mut after_fin = BytesMut::new();
+    encode_frame_into(&open, &mut after_fin);
+    encode_frame_into(&OwfFrame::Fin, &mut after_fin);
+    encode_frame_into(&OwfFrame::Fin, &mut after_fin);
+    let mut dec = OwfStreamDecoder::new();
+    assert!(dec.decode(&mut after_fin).unwrap().is_some());
+    assert_eq!(dec.decode(&mut after_fin).unwrap(), Some(OwfFrame::Fin));
+    assert!(matches!(dec.decode(&mut after_fin), Err(OwfDecodeError::ProtocolViolation(_))));
+}
+
+#[test]
+fn pad_frame_payload_is_random_not_all_zeros() {
+    let mut buf = BytesMut::new();
+    encode_frame_into(&OwfFrame::Pad(64), &mut buf);
+    // 1 byte type + 2 bytes varint(64) + 64 bytes body = 67 bytes.
+    assert_eq!(buf.len(), 67);
+    let payload = &buf[3..];
+    assert!(payload.iter().any(|&b| b != 0), "PAD payload must be random, not all zeros");
+}
