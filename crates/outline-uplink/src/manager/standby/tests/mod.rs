@@ -180,7 +180,7 @@ async fn migration_dial_ignores_the_cap_the_carrier_death_just_installed() {
     let spec = crate::WireSpec::of(&candidate.uplink, 0).unwrap();
 
     // The carrier death that triggers a migration is reported as a runtime
-    // failure first, which caps this uplink h3 -> h2 for the next 60s.
+    // failure first, which caps this uplink h3 -> h1 for the next 60s.
     let error = h3_connection_collapse();
     manager.extend_mode_downgrade(
         0,
@@ -190,7 +190,7 @@ async fn migration_dial_ignores_the_cap_the_carrier_death_just_installed() {
 
     assert_eq!(
         manager.tcp_dial_mode_for(&candidate, &spec, false).await,
-        TransportMode::WsH2,
+        TransportMode::WsH1,
         "an ordinary dial must still honour the cap — that is what it is for",
     );
     assert_eq!(

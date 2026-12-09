@@ -2136,7 +2136,7 @@ async fn note_silent_transport_fallback_clamps_effective_tcp_mode_to_h2() {
     assert_eq!(manager.effective_tcp_mode(0).await, TransportMode::WsH3);
 
     manager.note_silent_transport_fallback(0, TransportKind::Tcp, TransportMode::WsH3);
-    assert_eq!(manager.effective_tcp_mode(0).await, TransportMode::WsH2);
+    assert_eq!(manager.effective_tcp_mode(0).await, TransportMode::WsH1);
     // UDP polosa is independent — only TCP got the marker.
     assert_eq!(manager.effective_udp_mode(0).await, TransportMode::WsH1);
 }
@@ -2157,7 +2157,7 @@ async fn note_silent_transport_fallback_clamps_effective_udp_mode_to_h2() {
     .unwrap();
 
     manager.note_silent_transport_fallback(0, TransportKind::Udp, TransportMode::WsH3);
-    assert_eq!(manager.effective_udp_mode(0).await, TransportMode::WsH2);
+    assert_eq!(manager.effective_udp_mode(0).await, TransportMode::WsH1);
     // TCP polosa is untouched.
     assert_eq!(manager.effective_tcp_mode(0).await, TransportMode::WsH1);
 }
@@ -2179,11 +2179,11 @@ async fn note_silent_transport_fallback_works_for_vless_uplink() {
     assert_eq!(manager.effective_udp_mode(0).await, TransportMode::WsH3);
 
     manager.note_silent_transport_fallback(0, TransportKind::Tcp, TransportMode::WsH3);
-    assert_eq!(manager.effective_tcp_mode(0).await, TransportMode::WsH2);
+    assert_eq!(manager.effective_tcp_mode(0).await, TransportMode::WsH1);
     assert_eq!(manager.effective_udp_mode(0).await, TransportMode::WsH3);
 
     manager.note_silent_transport_fallback(0, TransportKind::Udp, TransportMode::WsH3);
-    assert_eq!(manager.effective_udp_mode(0).await, TransportMode::WsH2);
+    assert_eq!(manager.effective_udp_mode(0).await, TransportMode::WsH1);
 }
 
 #[tokio::test]
@@ -2353,7 +2353,7 @@ async fn note_silent_transport_fallback_marker_expires_after_window() {
     .unwrap();
 
     manager.note_silent_transport_fallback(0, TransportKind::Tcp, TransportMode::WsH3);
-    assert_eq!(manager.effective_tcp_mode(0).await, TransportMode::WsH2);
+    assert_eq!(manager.effective_tcp_mode(0).await, TransportMode::WsH1);
 
     tokio::time::sleep(Duration::from_millis(80)).await;
     assert_eq!(manager.effective_tcp_mode(0).await, TransportMode::WsH3);

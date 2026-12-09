@@ -468,7 +468,7 @@ async fn reroll_clears_the_per_wire_carrier_caps_of_a_proven_uplink() {
     let mgr = UplinkManager::new_for_test("g", vec![cfg], probe(), lb(false)).unwrap();
 
     mgr.note_silent_transport_fallback_for_wire(0, TransportKind::Tcp, 1, TransportMode::WsH3);
-    assert_eq!(mgr.effective_tcp_mode_for_wire(0, 1).await, TransportMode::WsH2);
+    assert_eq!(mgr.effective_tcp_mode_for_wire(0, 1).await, TransportMode::WsH1);
 
     // Stamp proven delivery so the reroll takes its "healthy uplink" arm.
     mgr.mark_wire_data_proven(0, TransportKind::Tcp);

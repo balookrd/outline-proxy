@@ -190,3 +190,80 @@ pub(super) fn spawn_vless_loopback(
 
     (TcpWriter::Vless(writer), TcpReader::Vless(reader), server)
 }
+
+#[tokio::test]
+async fn owf_probe_with_ws_only_checks_reachability_and_fails_on_dead_port() {
+    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let dead_port = listener.local_addr().unwrap().port();
+    drop(listener);
+
+    let uplink = crate::config::UplinkConfig {
+        name: "owf-probe-test".to_string(),
+        transport: crate::config::UplinkTransport::Owf,
+        tcp_ws_url: None,
+        tcp_xhttp_url: None,
+        tcp_mode: crate::config::TransportMode::WsH1,
+        udp_ws_url: None,
+        udp_xhttp_url: None,
+        udp_mode: crate::config::TransportMode::WsH1,
+        vless_ws_url: None,
+        vless_xhttp_url: None,
+        vless_mode: crate::config::TransportMode::WsH1,
+        ss_ws_url: None,
+        ss_xhttp_url: None,
+        ss_mode: None,
+        owf_secret: Some(outline_wire::owf::OwfSecret::from_bytes([0x5a; 32])),
+        owf_url: Some(url::Url::parse(&format!("http://127.0.0.1:{dead_port}/owf")).unwrap()),
+        owf_mode: crate::config::TransportMode::XhttpH2,
+        owf_cookie_name: "sid".to_string(),
+        cipher: crate::config::CipherKind::Chacha20IetfPoly1305,
+        password: String::new(),
+        weight: 1.0,
+        fwmark: None,
+        dscp: None,
+        disable_udp_gso: false,
+        ipv6_first: false,
+        ipv4_only: false,
+        vless_id: None,
+        fingerprint_profile: None,
+        fallbacks: Vec::new(),
+        shuffle_wires: false,
+        carrier_downgrade: true,
+        padding: None,
+        shuffle_timer: None,
+    };
+    let probe = crate::config::ProbeConfig {
+        interval: std::time::Duration::from_secs(30),
+        timeout: std::time::Duration::from_secs(2),
+        max_concurrent: 1,
+        max_dials: 1,
+        min_failures: 1,
+        attempts: 1,
+        skip_when_active: false,
+        liveness_interval: std::time::Duration::from_secs(300),
+        endpoint_check: false,
+        endpoint_check_timeout: std::time::Duration::from_secs(1),
+        ws: crate::config::WsProbeConfig { enabled: true },
+        http: None,
+        dns: None,
+        tcp: None,
+        tls: None,
+    };
+    let cache = outline_transport::DnsCache::default();
+    let sem = Arc::new(tokio::sync::Semaphore::new(1));
+    let outcome = crate::probe::probe_uplink(
+        &cache,
+        "main",
+        &uplink,
+        &probe,
+        sem,
+        crate::config::TransportMode::XhttpH2,
+        crate::config::TransportMode::XhttpH2,
+        None,
+        None,
+    )
+    .await
+    .expect("probe_uplink");
+    assert!(!outcome.tcp_ok, "OWF probe must fail on unreachable port");
+    assert!(!outcome.tcp_carrier_ok, "OWF probe must report carrier failure on dead port");
+}

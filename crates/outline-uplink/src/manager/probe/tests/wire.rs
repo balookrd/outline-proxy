@@ -318,7 +318,7 @@ async fn fallback_wire_carrier_failure_caps_that_wire() {
     );
     assert_eq!(
         manager.effective_tcp_mode_for_wire(0, 1).await,
-        TransportMode::WsH2,
+        TransportMode::WsH1,
         "a fallback-wire carrier failure must walk that wire's carrier down",
     );
     assert_eq!(
@@ -369,7 +369,7 @@ async fn fallback_wire_silent_downgrade_caps_the_requested_rank() {
     );
     assert_eq!(
         manager.effective_tcp_mode_for_wire(0, 1).await,
-        TransportMode::WsH2,
+        TransportMode::WsH1,
         "a silent fallback observed by the probe must cap the wire it happened on",
     );
 }
@@ -395,27 +395,29 @@ async fn probe_cycle(manager: &UplinkManager, carrier_ok: bool, site_ok: bool) {
 async fn fallback_wire_walk_up_needs_a_streak_then_reclaims_a_rank() {
     // min_failures = 2 so the streaks are observable rather than instant.
     let mut cfg = vless_xhttp_primary();
-    let mut fb = ws_fallback();
-    fb.tcp_mode = TransportMode::WsH3;
+    let mut fb = vless_fallback();
+    fb.vless_ws_url = None;
+    fb.vless_xhttp_url = Some(url::Url::parse("https://fb.example.com/SECRET/xhttp").unwrap());
+    fb.vless_mode = TransportMode::XhttpH3;
     cfg.fallbacks = vec![fb];
     let mut probe = probe_cfg_for_wire_probe();
     probe.min_failures = 2;
     let manager =
         UplinkManager::new_for_test("test", vec![cfg], probe, lb_for_wire_probe()).unwrap();
 
-    // Walk the wire down to its ws_h1 floor: the first failure installs
-    // ws_h2, the second — now dialing ws_h2 — steps to ws_h1 once this
+    // Walk the wire down to its xhttp_h1 floor: the first failure installs
+    // xhttp_h2, the second — now dialing xhttp_h2 — steps to xhttp_h1 once this
     // wire's own probe-failure streak reaches min_failures.
     probe_cycle(&manager, false, false).await;
-    assert_eq!(manager.effective_tcp_mode_for_wire(0, 1).await, TransportMode::WsH2);
+    assert_eq!(manager.effective_tcp_mode_for_wire(0, 1).await, TransportMode::XhttpH2);
     probe_cycle(&manager, false, false).await;
-    assert_eq!(manager.effective_tcp_mode_for_wire(0, 1).await, TransportMode::WsH1);
+    assert_eq!(manager.effective_tcp_mode_for_wire(0, 1).await, TransportMode::XhttpH1);
 
     // One success on the capped carrier is not enough to claw a rank back.
     probe_cycle(&manager, true, true).await;
     assert_eq!(
         manager.effective_tcp_mode_for_wire(0, 1).await,
-        TransportMode::WsH1,
+        TransportMode::XhttpH1,
         "a single success must not walk the cap up",
     );
 
@@ -423,7 +425,7 @@ async fn fallback_wire_walk_up_needs_a_streak_then_reclaims_a_rank() {
     probe_cycle(&manager, true, true).await;
     assert_eq!(
         manager.effective_tcp_mode_for_wire(0, 1).await,
-        TransportMode::WsH2,
+        TransportMode::XhttpH2,
         "two consecutive successes on the capped carrier walk it up one rank",
     );
 
@@ -434,7 +436,7 @@ async fn fallback_wire_walk_up_needs_a_streak_then_reclaims_a_rank() {
     }
     assert_eq!(
         manager.effective_tcp_mode_for_wire(0, 1).await,
-        TransportMode::WsH2,
+        TransportMode::XhttpH2,
         "walk-up must not promote onto the configured rank; the window's TTL does that",
     );
 }
@@ -445,14 +447,14 @@ async fn fallback_wire_dead_exit_leg_neither_descends_nor_walks_up() {
     // cascade in both directions: it is not evidence about the carrier.
     let manager = manager_with_h3_fallback(false);
     probe_cycle(&manager, false, false).await;
-    assert_eq!(manager.effective_tcp_mode_for_wire(0, 1).await, TransportMode::WsH2);
+    assert_eq!(manager.effective_tcp_mode_for_wire(0, 1).await, TransportMode::WsH1);
 
     for _ in 0..4 {
         probe_cycle(&manager, true, false).await;
     }
     assert_eq!(
         manager.effective_tcp_mode_for_wire(0, 1).await,
-        TransportMode::WsH2,
+        TransportMode::WsH1,
         "exit-leg failures must neither deepen the cap nor lift it",
     );
 }
@@ -463,10 +465,23 @@ async fn fallback_wire_probe_failures_rotate_off_the_wire_once_it_hits_its_floor
     // client traffic, so only the fallback-wire probe can move things. It
     // replays what `run_fallback_wire_probe` does on a carrier failure —
     // feed the carrier outcome, then the wire outcome — and the wire must
-    // walk `ws_h3 → ws_h2 → ws_h1` and only then rotate. Before the carrier
+    // walk `xhttp_h3 → xhttp_h2 → xhttp_h1` and only then rotate. Before the carrier
     // outcome was wired in, the slot stayed empty, the floor gate never
     // released, and active_wire sat on the broken wire forever.
-    let manager = manager_with_h3_fallback(true);
+    let mut cfg = vless_xhttp_primary();
+    let mut fb = vless_fallback();
+    fb.vless_ws_url = None;
+    fb.vless_xhttp_url = Some(url::Url::parse("https://fb.example.com/SECRET/xhttp").unwrap());
+    fb.vless_mode = TransportMode::XhttpH3;
+    cfg.fallbacks = vec![fb];
+    cfg.shuffle_wires = true;
+    let manager = UplinkManager::new_for_test(
+        "test",
+        vec![cfg],
+        probe_cfg_for_wire_probe(),
+        lb_for_wire_probe(),
+    )
+    .unwrap();
     let total_wires = 2;
 
     manager.test_set_active_wire(0, TransportKind::Tcp, 1);
@@ -478,19 +493,19 @@ async fn fallback_wire_probe_failures_rotate_off_the_wire_once_it_hits_its_floor
         1,
         "rotation must wait while wire 1 still has carrier ranks left",
     );
-    assert_eq!(manager.effective_tcp_mode_for_wire(0, 1).await, TransportMode::WsH2);
+    assert_eq!(manager.effective_tcp_mode_for_wire(0, 1).await, TransportMode::XhttpH2);
 
     probe_cycle(&manager, false, false).await;
     manager.record_wire_outcome(0, TransportKind::Tcp, 1, false, total_wires);
     assert_eq!(
         manager.effective_tcp_mode_for_wire(0, 1).await,
-        TransportMode::WsH1,
-        "the second failure — now dialing ws_h2 — reaches the wire's floor",
+        TransportMode::XhttpH1,
+        "the second failure — now dialing xhttp_h2 — reaches the wire's floor",
     );
     assert_eq!(
         manager.active_wire(0, TransportKind::Tcp),
         0,
-        "at the ws_h1 floor the gate releases and the probe rotates off the wire",
+        "at the xhttp_h1 floor the gate releases and the probe rotates off the wire",
     );
 }
 

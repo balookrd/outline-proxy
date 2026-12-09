@@ -173,7 +173,6 @@ async fn connect_probe_tcp_inner(
             Ok((TcpWriter::Vless(writer), TcpReader::Vless(reader), downgraded_from))
         },
         UplinkTransport::Owf => {
-            let _lifetime = lifetime;
             let owf_url = uplink
                 .owf_url
                 .as_ref()
@@ -183,7 +182,7 @@ async fn connect_probe_tcp_inner(
                 .as_ref()
                 .ok_or_else(|| anyhow!("uplink {} missing owf_secret", uplink.name))?;
             let auth_key = OwfAuthKey::derive(secret);
-            let (writer, reader) = crate::dial::dial_in_uplink_scope(
+            let connected = crate::dial::dial_in_uplink_scope(
                 uplink,
                 Box::pin(connect_owf_tcp(OwfDialOptions {
                     cache,
@@ -202,7 +201,9 @@ async fn connect_probe_tcp_inner(
             .with_context(|| TransportOperation::Connect {
                 target: format!("{probe_label} owf transport for uplink {}", uplink.name),
             })?;
-            Ok((TcpWriter::Owf(writer), TcpReader::Owf(reader), None))
+            let writer = connected.writer.with_lifetime(Arc::clone(&lifetime));
+            let reader = connected.reader.with_lifetime(lifetime);
+            Ok((TcpWriter::Owf(writer), TcpReader::Owf(reader), connected.downgraded_from))
         },
     }
 }

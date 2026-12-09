@@ -162,7 +162,10 @@ impl UplinkManager {
     pub async fn effective_tcp_mode(&self, index: usize) -> crate::config::TransportMode {
         let uplink = &self.inner.uplinks[index];
         let configured = uplink.tcp_dial_mode();
-        if !matches!(uplink.transport, UplinkTransport::Ss | UplinkTransport::Vless) {
+        if !matches!(
+            uplink.transport,
+            UplinkTransport::Ss | UplinkTransport::Vless | UplinkTransport::Owf
+        ) {
             return configured;
         }
         self.inner
@@ -276,7 +279,7 @@ impl UplinkManager {
         let auth_key = outline_wire::owf::OwfAuthKey::derive(secret);
         let mode = self.tcp_dial_mode_for(candidate, &spec, false).await;
         let started = Instant::now();
-        let (writer, reader) = Box::pin(crate::dial::dial_in_wire_scope(
+        let connected = Box::pin(crate::dial::dial_in_wire_scope(
             &candidate.uplink,
             spec.fingerprint_profile,
             outline_transport::owf::connect_owf_tcp(outline_transport::owf::OwfDialOptions {
@@ -295,6 +298,20 @@ impl UplinkManager {
         .await
         .with_context(|| TransportOperation::Connect { target: format!("to {}", url) })?;
         let latency = started.elapsed();
+        self.register_carrier_loss_probe(
+            candidate.index,
+            spec.wire,
+            TransportKind::Tcp,
+            connected.loss_probe,
+        );
+        if let Some(requested) = connected.downgraded_from {
+            self.extend_mode_downgrade_for_wire(
+                candidate.index,
+                TransportKind::Tcp,
+                wire,
+                super::mode_downgrade::ModeDowngradeTrigger::SilentTransportFallback(requested),
+            );
+        }
         self.report_connection_latency_for_wire(
             candidate.index,
             TransportKind::Tcp,
@@ -302,7 +319,7 @@ impl UplinkManager {
             latency,
         )
         .await;
-        Ok((writer, reader))
+        Ok((connected.writer, connected.reader))
     }
 
     /// Dial `wire` on `candidate` as a fresh session, bypassing the warm pool.

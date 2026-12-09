@@ -53,9 +53,19 @@ use tracing::{debug, warn};
 use crate::config::{TransportMode, UplinkTransport};
 
 use super::super::types::{TransportKind, UplinkManager};
-pub(crate) use super::carrier_descent::is_carrier_floor_mode;
-use super::carrier_descent::{family, one_step_down, rank};
+use super::carrier_descent::{
+    family, is_carrier_floor_mode_for_transport, one_step_down_for_transport, rank,
+};
 use super::carrier_descent_state::{DescentDecision, DescentTrigger, WalkUpOutcome};
+
+/// Transports whose outer carrier participates in the per-wire downgrade
+/// ladder on a given plane (`Owf` is TCP-only in Phase 1a).
+fn supports_carrier_downgrade(transport: UplinkTransport, kind: TransportKind) -> bool {
+    match transport {
+        UplinkTransport::Ss | UplinkTransport::Vless => true,
+        UplinkTransport::Owf => kind == TransportKind::Tcp,
+    }
+}
 
 /// Why a downgrade window is being set or extended.  Controls the log
 /// message and level emitted when the call starts a *new* window (silent
@@ -108,7 +118,7 @@ impl UplinkManager {
         trigger: ModeDowngradeTrigger<'_>,
     ) {
         let uplink = &self.inner.uplinks[index];
-        if !matches!(uplink.transport, UplinkTransport::Ss | UplinkTransport::Vless) {
+        if !supports_carrier_downgrade(uplink.transport, transport) {
             return;
         }
         // Operator-opt-out of the per-wire `h3 → h2 → h1` carrier
@@ -139,11 +149,16 @@ impl UplinkManager {
             | ModeDowngradeTrigger::ProbeConnectFailure(_, attempted) => *attempted,
             _ => configured_mode,
         };
+        if family(failed_mode) != family(configured_mode)
+            || rank(failed_mode) > rank(configured_mode)
+        {
+            return;
+        }
         // Map the failed carrier to the carrier the next dial should
         // try. Returning `None` here means the failed carrier is already
         // the deepest fallback in its family — there is nothing left to
         // cap to, so skip the window update entirely.
-        let new_cap = match one_step_down(failed_mode) {
+        let new_cap = match one_step_down_for_transport(uplink.transport, failed_mode) {
             Some(cap) => cap,
             None => return,
         };
@@ -409,7 +424,7 @@ impl UplinkManager {
         let Some(fallback) = uplink.fallbacks.get(slot_idx) else {
             return;
         };
-        if !matches!(fallback.transport, UplinkTransport::Ss | UplinkTransport::Vless) {
+        if !supports_carrier_downgrade(fallback.transport, transport) {
             return;
         }
         let configured_mode = match transport {
@@ -455,7 +470,12 @@ impl UplinkManager {
             // forever and pinning `wire_is_at_carrier_floor` below the floor.
             let failed_mode =
                 carried_mode.unwrap_or(slot.descent.active_cap(now).unwrap_or(configured_mode));
-            let new_cap = one_step_down(failed_mode)?;
+            if family(failed_mode) != family(configured_mode)
+                || rank(failed_mode) > rank(configured_mode)
+            {
+                return None;
+            }
+            let new_cap = one_step_down_for_transport(fallback.transport, failed_mode)?;
             if family(new_cap) != family(configured_mode) || rank(new_cap) >= rank(configured_mode)
             {
                 return None;
@@ -622,7 +642,7 @@ impl UplinkManager {
             return uplink.tcp_dial_mode();
         };
         let configured = fallback.tcp_dial_mode();
-        if !matches!(fallback.transport, UplinkTransport::Ss | UplinkTransport::Vless) {
+        if !supports_carrier_downgrade(fallback.transport, TransportKind::Tcp) {
             return configured;
         }
         let status = self.inner.read_status(index);
@@ -644,7 +664,7 @@ impl UplinkManager {
             return uplink.udp_dial_mode();
         };
         let configured = fallback.udp_dial_mode();
-        if !matches!(fallback.transport, UplinkTransport::Ss | UplinkTransport::Vless) {
+        if !supports_carrier_downgrade(fallback.transport, TransportKind::Udp) {
             return configured;
         }
         let status = self.inner.read_status(index);
@@ -689,7 +709,7 @@ impl UplinkManager {
     /// even when the capped carrier itself is healthy.
     pub(crate) fn walk_up_mode_downgrade(&self, index: usize, transport: TransportKind) {
         let uplink = &self.inner.uplinks[index];
-        if !matches!(uplink.transport, UplinkTransport::Ss | UplinkTransport::Vless) {
+        if !supports_carrier_downgrade(uplink.transport, transport) {
             return;
         }
         let configured_mode = match transport {
@@ -897,7 +917,7 @@ impl UplinkManager {
         if !uplink.carrier_downgrade {
             return false;
         }
-        if !matches!(uplink.transport, UplinkTransport::Ss | UplinkTransport::Vless) {
+        if !supports_carrier_downgrade(uplink.transport, transport) {
             return false;
         }
         let base_duration = self.inner.load_balancing.mode_downgrade_duration;
@@ -925,9 +945,7 @@ impl UplinkManager {
             } else {
                 let slot_idx = (active_wire - 1) as usize;
                 match uplink.fallbacks.get(slot_idx) {
-                    Some(fb)
-                        if matches!(fb.transport, UplinkTransport::Ss | UplinkTransport::Vless) =>
-                    {
+                    Some(fb) if supports_carrier_downgrade(fb.transport, transport) => {
                         let cfg = match transport {
                             TransportKind::Tcp => fb.tcp_dial_mode(),
                             TransportKind::Udp => fb.udp_dial_mode(),
@@ -950,7 +968,9 @@ impl UplinkManager {
             // advance the backoff state and apply the resulting deadline to all
             // H3 fallback wires.
             let target_until = if is_h3_mode(primary_configured) {
-                if let Some(new_cap) = one_step_down(primary_configured) {
+                if let Some(new_cap) =
+                    one_step_down_for_transport(uplink.transport, primary_configured)
+                {
                     let applied =
                         per.descent
                             .apply_loss_downgrade(now, base_duration, max_duration, new_cap);
@@ -977,7 +997,7 @@ impl UplinkManager {
             // Cap every H3 fallback wire on this uplink to the same deadline so
             // `shuffle_timer` cannot rotate traffic onto an uncapped H3 sibling.
             for (slot_idx, fb) in uplink.fallbacks.iter().enumerate() {
-                if !matches!(fb.transport, UplinkTransport::Ss | UplinkTransport::Vless) {
+                if !supports_carrier_downgrade(fb.transport, transport) {
                     continue;
                 }
                 let fb_cfg = match transport {
@@ -987,7 +1007,7 @@ impl UplinkManager {
                 if !is_h3_mode(fb_cfg) {
                     continue;
                 }
-                let Some(fb_cap) = one_step_down(fb_cfg) else {
+                let Some(fb_cap) = one_step_down_for_transport(fb.transport, fb_cfg) else {
                     continue;
                 };
                 if per.fallback_mode_downgrades.len() <= slot_idx {
@@ -1081,23 +1101,17 @@ pub(crate) fn wire_is_at_carrier_floor(
         // stack (see `extend_mode_downgrade` guard). Any other transport
         // family counts as "at floor" so wire-rotation is not held back
         // (kept defensive: the transport enum is WS / VLESS today).
-        if !matches!(
-            family_transport,
-            crate::config::UplinkTransport::Ss | crate::config::UplinkTransport::Vless
-        ) {
+        if !supports_carrier_downgrade(family_transport, transport) {
             return true;
         }
         let effective = status.descent.active_cap(Instant::now()).unwrap_or(configured);
-        return is_carrier_floor_mode(effective);
+        return is_carrier_floor_mode_for_transport(family_transport, effective);
     }
     let slot_idx = (wire_index - 1) as usize;
     let Some(fallback) = uplink.fallbacks.get(slot_idx) else {
         return true;
     };
-    if !matches!(
-        fallback.transport,
-        crate::config::UplinkTransport::Ss | crate::config::UplinkTransport::Vless
-    ) {
+    if !supports_carrier_downgrade(fallback.transport, transport) {
         return true;
     }
     let configured = match transport {
@@ -1105,5 +1119,5 @@ pub(crate) fn wire_is_at_carrier_floor(
         TransportKind::Udp => fallback.udp_dial_mode(),
     };
     let effective = wire_capped_or_configured(status, slot_idx, configured);
-    is_carrier_floor_mode(effective)
+    is_carrier_floor_mode_for_transport(fallback.transport, effective)
 }

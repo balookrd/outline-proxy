@@ -1759,7 +1759,7 @@ fn ws_post_recovery_grace_absorbs_runtime_failure_after_recovery() {
 
     // Mirrors `xhttp_post_recovery_grace_absorbs_runtime_failure_after_recovery`.
     let manager = manager_with_uplink(ws_h3_primary(), 2);
-    manager.test_seed_mode_downgrade_for_test(0, TransportKind::Tcp, TransportMode::WsH2);
+    manager.test_seed_mode_downgrade_for_test(0, TransportKind::Tcp, TransportMode::WsH1);
     manager.clear_mode_downgrade(0, TransportKind::Tcp);
 
     // First two runtime failures inside grace are absorbed.
@@ -1778,7 +1778,7 @@ fn ws_post_recovery_grace_absorbs_runtime_failure_after_recovery() {
     manager.note_advanced_mode_dial_failure(0, TransportKind::Tcp, &err);
     assert_eq!(
         manager.read_status_for_test(0).tcp.descent.capped_to(),
-        Some(TransportMode::WsH2),
+        Some(TransportMode::WsH1),
         "WS third runtime failure releases the grace gate (counter == min_failures)",
     );
 }
@@ -1844,41 +1844,23 @@ fn ws_chain_walks_full_h3_h2_h1_descent() {
     let mut tcp_recovery = Vec::new();
     let mut udp_recovery = Vec::new();
 
-    // First probe cycle: effective = WsH3 (no cap yet), fails → cap=H2.
+    // First probe cycle: effective = WsH3 (no cap yet), fails → cap=H1 (WsH3 → WsH1).
     let _ = manager.process_probe_ok(
         0,
         &uplink,
         make_failed(),
         TransportMode::WsH3,
         TransportMode::WsH3,
-        &mut tcp_recovery,
-        &mut udp_recovery,
-    );
-    assert_eq!(
-        manager.read_status_for_test(0).tcp.descent.capped_to(),
-        Some(TransportMode::WsH2),
-        "WS chain: first probe failure on configured H3 caps to H2",
-    );
-
-    // Second probe cycle: effective = WsH2 (capped), fails → cap=H1.
-    // Without the new `WsH2 → WsH1` descent step this stalled at H2,
-    // leaving the dashboard's `H2 ↘ DOWN` operator-confusing.
-    let _ = manager.process_probe_ok(
-        0,
-        &uplink,
-        make_failed(),
-        TransportMode::WsH2,
-        TransportMode::WsH2,
         &mut tcp_recovery,
         &mut udp_recovery,
     );
     assert_eq!(
         manager.read_status_for_test(0).tcp.descent.capped_to(),
         Some(TransportMode::WsH1),
-        "WS chain: second probe failure on H2 caps to H1 (H3 → H2 → H1 walk)",
+        "WS chain: first probe failure on configured H3 caps directly to H1",
     );
 
-    // Third probe cycle: effective = WsH1, fails → cap stays H1
+    // Second probe cycle: effective = WsH1, fails → cap stays H1
     // (deepest rank in the family).
     let _ = manager.process_probe_ok(
         0,
@@ -2451,13 +2433,13 @@ async fn fallback_wire_downgrade_caps_only_its_own_wire() {
     cfg.fallbacks = vec![ws_fb];
     let manager = manager_with_uplink(cfg, 1);
 
-    // Open a downgrade on wire 1 (the fallback) by observing a WsH3 → WsH2
+    // Open a downgrade on wire 1 (the fallback) by observing a WsH3 → WsH1
     // silent fallback during a successful dial.
     manager.note_silent_transport_fallback_for_wire(0, TransportKind::Tcp, 1, TransportMode::WsH3);
 
-    // Wire 1's effective mode is now capped to WsH2 (one step down).
+    // Wire 1's effective mode is now capped to WsH1.
     let wire1_mode = manager.effective_tcp_mode_for_wire(0, 1).await;
-    assert_eq!(wire1_mode, TransportMode::WsH2);
+    assert_eq!(wire1_mode, TransportMode::WsH1);
 
     // Wire 0 (primary) is unaffected — its slot was never touched.
     let wire0_mode = manager.effective_tcp_mode_for_wire(0, 0).await;
@@ -2937,31 +2919,37 @@ async fn runtime_failure_on_active_fallback_wire_does_not_cap_primary() {
 
     assert_eq!(
         manager.effective_tcp_mode_for_wire(0, 1).await,
-        TransportMode::WsH2,
-        "the failure belongs to wire 1's own carrier stack: ws_h3 -> ws_h2",
+        TransportMode::WsH1,
+        "the failure belongs to wire 1's own carrier stack: ws_h3 -> ws_h1",
     );
 }
 
 #[tokio::test(start_paused = true)]
 async fn runtime_failures_rotate_off_a_fallback_wire_once_it_hits_its_carrier_floor() {
     let mut cfg = vless_xhttp_primary();
-    let mut ws_fb = ws_fallback(false);
-    ws_fb.tcp_mode = TransportMode::WsH3;
-    cfg.fallbacks = vec![ws_fb, ws_alt_floor_fallback(false)];
+    let mut xhttp_fb = ws_fallback(false);
+    xhttp_fb.transport = UplinkTransport::Vless;
+    xhttp_fb.tcp_ws_url = None;
+    xhttp_fb.udp_ws_url = None;
+    xhttp_fb.vless_xhttp_url =
+        Some(Url::parse("https://fb-xhttp.example.com/SECRET/xhttp").unwrap());
+    xhttp_fb.vless_mode = TransportMode::XhttpH3;
+    xhttp_fb.vless_id = Some([0x22; 16]);
+    cfg.fallbacks = vec![xhttp_fb, ws_alt_floor_fallback(false)];
     cfg.shuffle_wires = true; // arms the vertical-cascade rotation gate
     let manager = manager_with_uplink(cfg, 1); // min_failures = 1
 
     manager.test_set_active_wire(0, TransportKind::Tcp, 1);
 
-    // First failure: wire 1 still has ws_h2 beneath it, so the cascade holds
+    // First failure: wire 1 still has xhttp_h2 beneath it, so the cascade holds
     // the rotation and only walks the carrier down one rank.
     manager
         .report_runtime_failure_for_wire(0, TransportKind::Tcp, 1, &anyhow::anyhow!("reset"))
         .await;
     assert_eq!(
         manager.effective_tcp_mode_for_wire(0, 1).await,
-        TransportMode::WsH2,
-        "first runtime failure caps wire 1 to ws_h2",
+        TransportMode::XhttpH2,
+        "first runtime failure caps wire 1 to xhttp_h2",
     );
     assert_eq!(
         manager.active_wire(0, TransportKind::Tcp),
@@ -2969,15 +2957,15 @@ async fn runtime_failures_rotate_off_a_fallback_wire_once_it_hits_its_carrier_fl
         "rotation must wait while wire 1 still has carrier ranks left",
     );
 
-    // Second failure: the cap reaches the ws_h1 floor, so the gate releases
+    // Second failure: the cap reaches the xhttp_h1 floor, so the gate releases
     // and rotation finally advances off the broken wire.
     manager
         .report_runtime_failure_for_wire(0, TransportKind::Tcp, 1, &anyhow::anyhow!("reset"))
         .await;
     assert_eq!(
         manager.effective_tcp_mode_for_wire(0, 1).await,
-        TransportMode::WsH1,
-        "second runtime failure walks wire 1 down to its ws_h1 floor",
+        TransportMode::XhttpH1,
+        "second runtime failure walks wire 1 down to its xhttp_h1 floor",
     );
     assert_eq!(
         manager.active_wire(0, TransportKind::Tcp),
@@ -3760,7 +3748,7 @@ async fn loss_downgrade_caps_all_h3_wires_and_ignores_h2_wires() {
     assert!(manager.downgrade_h3_wires_on_loss(0, TransportKind::Tcp, 0.12, now));
 
     assert_eq!(manager.effective_tcp_mode_for_wire(0, 0).await, TransportMode::XhttpH2);
-    assert_eq!(manager.effective_tcp_mode_for_wire(0, 1).await, TransportMode::WsH2);
+    assert_eq!(manager.effective_tcp_mode_for_wire(0, 1).await, TransportMode::WsH1);
     assert_eq!(manager.effective_tcp_mode_for_wire(0, 2).await, TransportMode::WsH2);
 
     // Calling again while already capped to H2 must be a no-op (TCP loss must
@@ -3810,7 +3798,7 @@ async fn loss_downgrade_cap_survives_shuffle_reroll() {
     );
     assert_eq!(
         manager.effective_tcp_mode_for_wire(0, 1).await,
-        TransportMode::WsH2,
-        "fallback H3→H2 loss cap must survive shuffle_timer reroll",
+        TransportMode::WsH1,
+        "fallback H3→H1 loss cap must survive shuffle_timer reroll",
     );
 }

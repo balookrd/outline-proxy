@@ -380,6 +380,7 @@ fn needs_carrier_recovery(
         (UplinkTransport::Vless, TransportMode::XhttpH2) => {
             effective_mode == TransportMode::XhttpH1
         },
+        (UplinkTransport::Owf, TransportMode::XhttpH3) => effective_mode == TransportMode::XhttpH2,
         _ => false,
     }
 }
