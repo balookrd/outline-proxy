@@ -374,13 +374,12 @@ fn needs_carrier_recovery(
             matches!(effective_mode, TransportMode::WsH2 | TransportMode::WsH1)
         },
         (UplinkTransport::Ss, TransportMode::WsH2) => effective_mode == TransportMode::WsH1,
-        (UplinkTransport::Vless, TransportMode::XhttpH3) => {
+        (UplinkTransport::Vless | UplinkTransport::Owf, TransportMode::XhttpH3) => {
             matches!(effective_mode, TransportMode::XhttpH2 | TransportMode::XhttpH1)
         },
-        (UplinkTransport::Vless, TransportMode::XhttpH2) => {
+        (UplinkTransport::Vless | UplinkTransport::Owf, TransportMode::XhttpH2) => {
             effective_mode == TransportMode::XhttpH1
         },
-        (UplinkTransport::Owf, TransportMode::XhttpH3) => effective_mode == TransportMode::XhttpH2,
         _ => false,
     }
 }

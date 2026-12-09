@@ -1,10 +1,12 @@
-//! Client-side OWF (`Outline Wire Format`) transport over HTTP/3 and HTTP/2.
+//! Client-side OWF (`Outline Wire Format`) transport over HTTP/3, HTTP/2, and HTTP/1.1.
 
 pub mod cookie_cache;
+pub(crate) mod h1;
 pub(crate) mod h2_pool;
 pub mod tcp;
 
 pub use cookie_cache::{OwfCookieCache, global_cookie_cache};
+pub use h1::{OWF_H1_FLOW_ACQUIRE_TIMEOUT, OWF_H1_MAX_CONCURRENT_FLOWS};
 pub use tcp::{
     ConnectedOwfTcp, DialSource, OPEN_OK_TIMEOUT, OwfDialOptions, OwfTcpReader, OwfTcpWriter,
     connect_owf_tcp,

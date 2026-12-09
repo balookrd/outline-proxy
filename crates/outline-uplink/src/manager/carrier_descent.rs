@@ -63,18 +63,16 @@ pub(super) fn one_step_down(failed: TransportMode) -> Option<TransportMode> {
     }
 }
 
-/// Transport-aware variant of [`one_step_down`]: `UplinkTransport::Owf`
-/// stops at the `XhttpH2` floor in Phase 1a (OWF has no `XhttpH1` carrier).
+/// Transport-aware variant of [`one_step_down`]: all transports walk their full
+/// family ladder (`Owf` walks `XhttpH3 → XhttpH2 → XhttpH1`).
 pub(super) fn one_step_down_for_transport(
     transport: UplinkTransport,
     failed: TransportMode,
 ) -> Option<TransportMode> {
     match transport {
-        UplinkTransport::Owf => match failed {
-            TransportMode::XhttpH3 => Some(TransportMode::XhttpH2),
-            _ => None,
+        UplinkTransport::Ss | UplinkTransport::Vless | UplinkTransport::Owf => {
+            one_step_down(failed)
         },
-        UplinkTransport::Ss | UplinkTransport::Vless => one_step_down(failed),
     }
 }
 
@@ -93,8 +91,7 @@ pub(crate) fn is_carrier_floor_mode(mode: TransportMode) -> bool {
     one_step_down(mode).is_none()
 }
 
-/// Transport-aware counterpart to [`is_carrier_floor_mode`]: `Owf` hits its
-/// carrier floor at `XhttpH2` in Phase 1a.
+/// Transport-aware counterpart to [`is_carrier_floor_mode`].
 pub(crate) fn is_carrier_floor_mode_for_transport(
     transport: UplinkTransport,
     mode: TransportMode,
