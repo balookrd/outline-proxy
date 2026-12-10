@@ -10,6 +10,7 @@ use crate::config::schema::{FallbackSection, OutlineSection, UplinkSection};
 #[derive(Debug, Clone)]
 pub(in crate::config::load) struct ResolvedUplinkInput {
     pub(super) name: String,
+    pub(super) name_is_default: bool,
     pub(super) transport: Option<UplinkTransport>,
     pub(super) tcp_ws_url: Option<Url>,
     pub(super) tcp_xhttp_url: Option<Url>,
@@ -73,6 +74,7 @@ impl ResolvedUplinkInput {
     pub(super) fn from_cli(args: &Args, outline: Option<&OutlineSection>) -> Self {
         Self {
             name: "cli".to_string(),
+            name_is_default: false,
             transport: args
                 .transport
                 .or_else(|| outline.and_then(|section| section.transport)),
@@ -162,6 +164,7 @@ impl ResolvedUplinkInput {
     ) -> Self {
         Self {
             name: uplink.name.clone().unwrap_or_else(|| format!("uplink-{}", index + 1)),
+            name_is_default: uplink.name.is_none(),
             transport: uplink.transport,
             tcp_ws_url: uplink.tcp_ws_url.clone(),
             tcp_xhttp_url: uplink.tcp_xhttp_url.clone(),

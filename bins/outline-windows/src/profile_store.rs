@@ -62,8 +62,6 @@ fn percent_decode(input: &str) -> String {
                     bytes.push(c1);
                 }
             }
-        } else if b == b'+' {
-            bytes.push(b' ');
         } else {
             bytes.push(b);
         }
@@ -271,7 +269,7 @@ impl ServerProfile {
         // Extract fragment name e.g. #MyServer
         let name = if let Some(hash_idx) = trimmed.find('#') {
             let fragment = &trimmed[hash_idx + 1..];
-            let decoded = percent_decode(fragment);
+            let decoded = percent_decode(fragment).replace(['\r', '\n'], " ").trim().to_string();
             if !decoded.is_empty() {
                 decoded
             } else {
@@ -718,12 +716,6 @@ fn build_toml_from_links(profiles: &[ServerProfile]) -> String {
         lines.push("group = \"default\"".to_string());
         lines.push(format!("transport = \"{}\"", profile.transport));
         lines.push(format!("link = \"{}\"", crate::config_generator::escape_toml(&profile.link)));
-        lines.push(String::new());
-    }
-
-    if profiles.iter().any(|p| p.transport == "owf") {
-        lines.push("[padding]".to_string());
-        lines.push("enabled = true".to_string());
         lines.push(String::new());
     }
 

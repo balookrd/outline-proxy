@@ -2,7 +2,7 @@
 
 *Русская версия: [OWF-ROLLOUT.ru.md](OWF-ROLLOUT.ru.md)*
 
-Operational procedure for rolling out OWF (Outline Wire Format,
+Operational procedure for rolling out OWF (Outline Web Framing,
 `[[endpoint]] kind = "owf"`, `owf://` share links, `transport = "owf"`) across
 a fleet of `outline-server` and `outline-client` nodes, `outline-ui`, and
 desktop/mobile apps (`Android`, `macOS`, `Windows`) with zero-downtime parallel
@@ -62,7 +62,7 @@ mutual topology.
 Generate a 32-byte unpadded base64url secret (43 characters) for each user:
 
 ```bash
-openssl rand -base64 32 | tr '+/' '-_' | tr -d '='
+openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n'; echo
 ```
 
 Add `owf_secret` to existing `[[users]]` entries while **preserving existing
@@ -113,8 +113,10 @@ Verify the generated outputs (never print full credentials with `cat`):
 
 - `<user>.json` continues carrying `VLESS` outbounds for third-party `Happ` /
   `Xray` clients.
-- `<user>.toml` places the `owf://` wire first in each uplink chain (with
-  `[padding] enabled` determined by legacy non-OWF wires; OWF has built-in
+- `<user>.toml` places the `owf://` wire first in each uplink chain with
+  `shuffle_wires = false` so `OWF` stays pinned as the primary carrier while
+  legacy `vless://` / `ss://` wires act strictly as failover fallbacks
+  (`[padding] enabled` is determined by legacy non-OWF wires; OWF has built-in
   padding and stays in the chain regardless).
 - `<user>.txt` includes the `owf://` share link alongside legacy links.
 
@@ -179,8 +181,9 @@ link = "owf://<secret>@relay-a.fleet.example:443/api/v1/sync?sni=relay-a.fleet.e
 
 ### 3.3. Apply configuration and check telemetry
 
-Apply via the control API (or restart `outline-client` if socket/TUN settings
-changed):
+Apply via the control API (`POST /control/apply` hot-reloads `[[outline.uplinks]]`,
+`[[uplink_group]]`, and `[[route]]`; restart `outline-client` if socket, TUN, or
+global `[padding]` settings changed):
 
 ```bash
 curl -fsS -X POST http://127.0.0.1:9191/control/apply \
@@ -213,17 +216,23 @@ Verify the telemetry checklist before moving to the next client node:
    ```bash
    pnpm -C bins/outline-ui/frontend build
    ```
-2. Build the Rust binary with embedded frontend assets:
+2. Cross-compile the `aarch64-unknown-linux-musl` binary with embedded frontend
+   assets (`cargo ui-release-musl-aarch64` does **not** pass
+   `--features embed-assets`; pass `AR="zig ar" RANLIB="zig ranlib"` when
+   cross-compiling on macOS):
    ```bash
-   cargo build --release -p outline-ui --features embed-assets
+   cargo zigbuild --release -p outline-ui --features embed-assets \
+     --target aarch64-unknown-linux-musl
    ```
-   (Or cross-compile with `cargo ui-release-musl-aarch64` / `x86_64`.)
-3. Build and push the Docker image **strictly with `--provenance=false
-   --sbom=false`** (otherwise OCI image indexes trigger `registry-gc` pruning):
+3. Build and push the single-arch `linux/arm64` Docker image using
+   `bins/outline-ui/Dockerfile` **strictly with `--provenance=false
+   --sbom=false`** (otherwise OCI image indexes trigger weekly `registry-gc
+   --delete-untagged` pruning):
    ```bash
-   docker buildx build --platform linux/amd64,linux/arm64 \
-     --provenance=false --sbom=false \
-     -t <registry>/outline-ui:<tag> --push .
+   docker build --provenance=false --sbom=false --platform linux/arm64 \
+     -f bins/outline-ui/Dockerfile \
+     -t <registry>/outline-ui:<tag> .
+   docker push <registry>/outline-ui:<tag>
    ```
 4. Roll out in k3s and verify in `/ss` (`owf_secret` management, `owf`
    endpoints with `cookie_name`, `owf://` links/QR codes in **Access links &
@@ -237,9 +246,9 @@ Verify the telemetry checklist before moving to the next client node:
 2. Refresh `.toml` / `.txt` subscriptions on user devices (or import `owf://`
    share links directly from the clipboard / QR code).
 3. On networks that block or throttle UDP 443, verify that **TCP only**
-   (**Только TCP**) rewrites `owf_mode = "xhttp_h3"` → `"xhttp_h2"` and injects
-   `alpn=h2` into `owf://` links while keeping `[padding] enabled = true` for
-   `owf`.
+   (**Только TCP**) rewrites `owf_mode = "xhttp_h3"` → `"xhttp_h2"` (including
+   structured OWF tables where `owf_mode` was omitted) and injects `alpn=h2`
+   into `owf://` links while OWF's built-in frame padding stays active.
 
 ---
 
@@ -255,7 +264,7 @@ touching any server**:
 cp -a /etc/outline-client/config.toml.pre-owf /etc/outline-client/config.toml
 curl -fsS -X POST http://127.0.0.1:9191/control/apply \
   -H "Authorization: Bearer <control-token>"
-# Or, if a full restart is preferred:
+# Required if global [padding], socket, or TUN sections also changed:
 systemctl restart outline-client
 ```
 

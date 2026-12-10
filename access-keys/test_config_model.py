@@ -460,6 +460,26 @@ owf_secret = "{self.VALID_SECRET}"
 """
             )
 
+    def test_rejects_invalid_or_reserved_owf_cookie_name(self):
+        for bad_cookie in ("auth_attempts", "cf clearance", "a;b", "a=b"):
+            with self.subTest(cookie=bad_cookie):
+                with self.assertRaises(SystemExit):
+                    self.load_body(
+                        f"""
+[access_keys]
+public_host = "keys.example.com"
+
+[[endpoint]]
+path = "/api/v1/sync"
+kind = "owf"
+cookie_name = "{bad_cookie}"
+
+[[users]]
+id = "alice"
+owf_secret = "{self.VALID_SECRET}"
+"""
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()

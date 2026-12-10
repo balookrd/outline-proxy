@@ -418,6 +418,10 @@ def build_config(user: User, nodes: Sequence[str], server: ServerConfig) -> str 
 
     for node, wires in chains:
         primary, fallbacks = wires[0], wires[1:]
+        # Keep OWF locked in as the primary carrier so clients do not randomly
+        # boot onto legacy VLESS/SS fallback wires or reroll across incompatible
+        # resumption planes on a timer.
+        shuffle = SHUFFLE_WIRES and not primary.builtin_padding
         lines.extend(
             [
                 "[[outline.uplinks]]",
@@ -425,9 +429,9 @@ def build_config(user: User, nodes: Sequence[str], server: ServerConfig) -> str 
                 f"group = {quote(GROUP)}",
                 "weight = 1.0",
                 # Anti-DPI reroll across the idle wires of this uplink.
-                f"shuffle_wires = {str(SHUFFLE_WIRES).lower()}",
+                f"shuffle_wires = {str(shuffle).lower()}",
                 # Timed active-wire reroll rides on the shuffle being on.
-                *([f"shuffle_timer = {quote(shuffle_timer(user, node))}"] if SHUFFLE_WIRES else []),
+                *([f"shuffle_timer = {quote(shuffle_timer(user, node))}"] if shuffle else []),
                 f"link = {quote(primary.link)}",
                 "",
             ]

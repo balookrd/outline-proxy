@@ -220,6 +220,23 @@ link = "owf://{OWF_SECRET_A}@edge.example.com:443/api/v1/sync?sni=edge.example.c
     );
     let plain_vless = "vless://11111111-2222-3333-4444-555555555555@example.com:443?type=ws#WS";
     assert_eq!(TcpOnlyConfig::enforce_link(plain_vless), plain_vless);
+
+    let implicit_owf = r#"
+[[outline.uplinks]]
+name = "owf-implicit"
+transport = "owf"
+owf_url = "https://owf.example.com:443/api/v1/sync"
+
+  [[outline.uplinks.fallbacks]]
+  transport = "owf"
+  owf_url = "https://owf-fb.example.com:443/api/v1/sync"
+"#;
+    let applied_implicit = TcpOnlyConfig::apply(implicit_owf);
+    assert_eq!(
+        applied_implicit.matches("owf_mode = \"xhttp_h2\"").count(),
+        2,
+        "TcpOnlyConfig::apply must inject owf_mode = \"xhttp_h2\" into structured OWF blocks without owf_mode:\n{applied_implicit}"
+    );
 }
 
 #[test]

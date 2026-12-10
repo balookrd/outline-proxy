@@ -343,6 +343,40 @@ pub(super) fn get_or_init_outline_uplinks(
         .ok_or_else(|| "outline.uplinks must be array-of-tables".to_string())
 }
 
+fn percent_decode_fragment(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hi = (bytes[i + 1] as char).to_digit(16)?;
+            let lo = (bytes[i + 2] as char).to_digit(16)?;
+            out.push(((hi << 4) | lo) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn effective_table_uplink_name(t: &Table, idx: usize) -> String {
+    if let Some(explicit) = t.get("name").and_then(|v| v.as_str()) {
+        return explicit.to_string();
+    }
+    if let Some(raw_link) = t.get("link").and_then(|v| v.as_str())
+        && let Ok(url) = url::Url::parse(raw_link.trim())
+        && let Some(frag) = url.fragment()
+        && !frag.is_empty()
+        && let Some(decoded) = percent_decode_fragment(frag)
+        && !decoded.is_empty()
+    {
+        return decoded;
+    }
+    format!("uplink-{}", idx + 1)
+}
+
 /// Locate an entry inside `[[outline.uplinks]]` matching both `group` and
 /// `name`. Uplink names are globally unique, but we also constrain on the
 /// group field to keep the API symmetric (delete/patch always supply both).
@@ -351,9 +385,9 @@ pub(super) fn find_outline_uplink_index(
     group: &str,
     name: &str,
 ) -> Option<usize> {
-    arr.iter().position(|t| {
-        t.get("group").and_then(|v| v.as_str()) == Some(group)
-            && t.get("name").and_then(|v| v.as_str()) == Some(name)
+    arr.iter().enumerate().position(|(idx, t)| {
+        let tbl_group = t.get("group").and_then(|v| v.as_str()).unwrap_or("default");
+        tbl_group == group && effective_table_uplink_name(t, idx) == name
     })
 }
 

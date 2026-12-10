@@ -58,7 +58,45 @@ public enum TcpOnlyConfig {
             result = (result as NSString).replacingCharacters(in: fullRange, with: replacement)
         }
 
-        return result
+        return injectImplicitOwfModeH2(result)
+    }
+
+    private static func injectImplicitOwfModeH2(_ toml: String) -> String {
+        let lines = toml.components(separatedBy: "\n")
+        var out: [String] = []
+        out.reserveCapacity(lines.count + 4)
+        var i = 0
+        while i < lines.count {
+            var end = i + 1
+            while end < lines.count && !lines[end].trimmingCharacters(in: .whitespaces).hasPrefix("[") {
+                end += 1
+            }
+            var hasOwfUrl = false
+            var hasOwfMode = false
+            var hasLink = false
+            for k in i..<end {
+                let t = lines[k].trimmingCharacters(in: .whitespaces)
+                if t.hasPrefix("#") { continue }
+                if t.hasPrefix("owf_url=") || t.hasPrefix("owf_url =") { hasOwfUrl = true }
+                if t.hasPrefix("owf_mode=") || t.hasPrefix("owf_mode =") { hasOwfMode = true }
+                if t.hasPrefix("link=") || t.hasPrefix("link =") { hasLink = true }
+            }
+            var injected = false
+            for k in i..<end {
+                let line = lines[k]
+                out.append(line)
+                if hasOwfUrl && !hasOwfMode && !hasLink && !injected {
+                    let t = line.trimmingCharacters(in: .whitespaces)
+                    if !t.hasPrefix("#") && (t.hasPrefix("owf_url=") || t.hasPrefix("owf_url =")) {
+                        let indent = String(line.prefix { $0 == " " || $0 == "\t" })
+                        out.append("\(indent)owf_mode = \"xhttp_h2\"")
+                        injected = true
+                    }
+                }
+            }
+            i = end
+        }
+        return out.joined(separator: "\n")
     }
 
     /// Rewrites `alpn=...` query parameters in a link string so that `h3` is eliminated and replaced with `h2` if necessary.

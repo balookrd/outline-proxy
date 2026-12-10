@@ -35,6 +35,7 @@ pub(super) struct PrimaryWireInput<'a> {
 }
 
 pub(super) struct PrimaryWireShape {
+    pub(super) link_name: Option<String>,
     pub(super) transport: UplinkTransport,
     pub(super) tcp_ws_url: Option<Url>,
     pub(super) tcp_xhttp_url: Option<Url>,
@@ -90,6 +91,7 @@ pub(super) struct LinkConflictFields {
 
 /// Wire fields a share-link URI expands into.
 pub(super) struct LinkExpansion {
+    pub(super) link_name: Option<String>,
     pub(super) transport: UplinkTransport,
     pub(super) vless_ws_url: Option<Url>,
     pub(super) vless_xhttp_url: Option<Url>,
@@ -135,7 +137,10 @@ pub(super) fn expand_share_link(
     conflicts: LinkConflictFields,
 ) -> Result<LinkExpansion> {
     let trimmed = link.trim();
-    if trimmed.starts_with("owf://") {
+    if trimmed
+        .get(..6)
+        .is_some_and(|head| head.eq_ignore_ascii_case("owf://"))
+    {
         let parsed = OwfShareLink::parse(trimmed)
             .with_context(|| format!("{context}: invalid owf share link"))?;
         reject_conflicting_fields(
@@ -179,6 +184,7 @@ pub(super) fn expand_share_link(
         #[cfg(feature = "h3")]
         let owf_mode = parsed.mode;
         Ok(LinkExpansion {
+            link_name: parsed.name,
             transport: UplinkTransport::Owf,
             vless_ws_url: None,
             vless_xhttp_url: None,
@@ -194,7 +200,10 @@ pub(super) fn expand_share_link(
             cipher: None,
             password: None,
         })
-    } else if trimmed.starts_with("ss://") {
+    } else if trimmed
+        .get(..5)
+        .is_some_and(|head| head.eq_ignore_ascii_case("ss://"))
+    {
         let parsed = SsShareLink::parse(trimmed)
             .with_context(|| format!("{context}: invalid ss share link"))?;
         // An `ss://` link carries a combined-path carrier *and* the
@@ -231,6 +240,7 @@ pub(super) fn expand_share_link(
             ),
         }
         Ok(LinkExpansion {
+            link_name: parsed.name,
             transport: UplinkTransport::Ss,
             vless_ws_url: None,
             vless_xhttp_url: None,
@@ -279,6 +289,7 @@ pub(super) fn expand_share_link(
             ),
         }
         Ok(LinkExpansion {
+            link_name: parsed.name,
             transport: UplinkTransport::Vless,
             vless_ws_url: parsed.vless_ws_url,
             vless_xhttp_url: parsed.vless_xhttp_url,
@@ -327,6 +338,7 @@ pub(super) fn resolve_primary_wire_shape(input: PrimaryWireInput<'_>) -> Result<
     // matching transport fields from a single share-link URI. We do this
     // before the transport-default fold so a bare `link` entry implies its
     // transport (`owf`, `vless`, or `ss`) without the user saying so twice.
+    let mut link_name = None;
     let transport = if let Some(raw_link) = link.as_deref() {
         let expansion = expand_share_link(
             &format!("uplink {name}"),
@@ -354,6 +366,7 @@ pub(super) fn resolve_primary_wire_shape(input: PrimaryWireInput<'_>) -> Result<
                 password: password.is_some(),
             },
         )?;
+        link_name = expansion.link_name;
         vless_ws_url = expansion.vless_ws_url;
         vless_xhttp_url = expansion.vless_xhttp_url;
         vless_mode = expansion.vless_mode;
@@ -597,7 +610,13 @@ pub(super) fn resolve_primary_wire_shape(input: PrimaryWireInput<'_>) -> Result<
             if owf_url.is_none() {
                 bail!("uplink {name}: transport=owf requires `owf_url`");
             }
-            let mode = owf_mode.unwrap_or(TransportMode::XhttpH3);
+            let is_cleartext = owf_url.as_ref().is_some_and(|u| u.scheme() == "http");
+            let default_owf_mode = if is_cleartext {
+                TransportMode::XhttpH2
+            } else {
+                TransportMode::XhttpH3
+            };
+            let mode = owf_mode.unwrap_or(default_owf_mode);
             if !matches!(
                 mode,
                 TransportMode::XhttpH3 | TransportMode::XhttpH2 | TransportMode::XhttpH1
@@ -605,6 +624,9 @@ pub(super) fn resolve_primary_wire_shape(input: PrimaryWireInput<'_>) -> Result<
                 bail!(
                     "uplink {name}: transport=owf only supports owf_mode `xhttp_h3`, `xhttp_h2`, or `xhttp_h1`, got {mode}"
                 );
+            }
+            if is_cleartext && mode == TransportMode::XhttpH3 {
+                bail!("uplink {name}: owf_mode=xhttp_h3 requires an https:// `owf_url`");
             }
             #[cfg(not(feature = "h3"))]
             if mode == TransportMode::XhttpH3 {
@@ -614,6 +636,7 @@ pub(super) fn resolve_primary_wire_shape(input: PrimaryWireInput<'_>) -> Result<
                      or pick `xhttp_h2`"
                 );
             }
+            owf_mode = Some(mode);
             (
                 None,
                 None,
@@ -631,11 +654,22 @@ pub(super) fn resolve_primary_wire_shape(input: PrimaryWireInput<'_>) -> Result<
     let owf_mode = owf_mode.unwrap_or(TransportMode::XhttpH3);
     let owf_cookie_name =
         owf_cookie_name.unwrap_or_else(|| outline_wire::owf::DEFAULT_COOKIE_NAME.to_owned());
-    if transport == UplinkTransport::Owf && owf_cookie_name.trim().is_empty() {
-        bail!("uplink {name}: `owf_cookie_name` must not be empty");
+    if transport == UplinkTransport::Owf {
+        if !outline_wire::owf::is_valid_cookie_name(&owf_cookie_name) {
+            bail!(
+                "uplink {name}: invalid `owf_cookie_name` {owf_cookie_name:?}: must be a non-empty RFC 6265 token"
+            );
+        }
+        if owf_cookie_name == outline_wire::owf::RESERVED_ROOT_AUTH_COOKIE_NAME {
+            bail!(
+                "uplink {name}: `owf_cookie_name` must not equal reserved root auth cookie {:?}",
+                outline_wire::owf::RESERVED_ROOT_AUTH_COOKIE_NAME
+            );
+        }
     }
 
     Ok(PrimaryWireShape {
+        link_name,
         transport,
         tcp_ws_url,
         tcp_xhttp_url,

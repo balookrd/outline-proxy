@@ -410,7 +410,13 @@ fn resolve_fallback(
             if owf_url.is_none() {
                 bail!("uplink {parent_name}: fallbacks[{idx}] (transport=owf) requires `owf_url`");
             }
-            let mode = owf_mode.unwrap_or(TransportMode::XhttpH3);
+            let is_cleartext = owf_url.as_ref().is_some_and(|u| u.scheme() == "http");
+            let default_owf_mode = if is_cleartext {
+                TransportMode::XhttpH2
+            } else {
+                TransportMode::XhttpH3
+            };
+            let mode = owf_mode.unwrap_or(default_owf_mode);
             if !matches!(
                 mode,
                 TransportMode::XhttpH3 | TransportMode::XhttpH2 | TransportMode::XhttpH1
@@ -419,14 +425,27 @@ fn resolve_fallback(
                     "uplink {parent_name}: fallbacks[{idx}] (transport=owf) only supports owf_mode `xhttp_h3`, `xhttp_h2`, or `xhttp_h1`, got {mode}"
                 );
             }
+            if is_cleartext && mode == TransportMode::XhttpH3 {
+                bail!(
+                    "uplink {parent_name}: fallbacks[{idx}] owf_mode=xhttp_h3 requires an https:// `owf_url`"
+                );
+            }
             #[cfg(not(feature = "h3"))]
             if mode == TransportMode::XhttpH3 {
                 bail!(
                     "uplink {parent_name}: fallbacks[{idx}] owf_mode={mode} requires the `h3` feature"
                 );
             }
-            if owf_cookie_name.trim().is_empty() {
-                bail!("uplink {parent_name}: fallbacks[{idx}] `owf_cookie_name` must not be empty");
+            if !outline_wire::owf::is_valid_cookie_name(&owf_cookie_name) {
+                bail!(
+                    "uplink {parent_name}: fallbacks[{idx}] invalid `owf_cookie_name` {owf_cookie_name:?}: must be a non-empty RFC 6265 token"
+                );
+            }
+            if owf_cookie_name == outline_wire::owf::RESERVED_ROOT_AUTH_COOKIE_NAME {
+                bail!(
+                    "uplink {parent_name}: fallbacks[{idx}] `owf_cookie_name` must not equal reserved root auth cookie {:?}",
+                    outline_wire::owf::RESERVED_ROOT_AUTH_COOKIE_NAME
+                );
             }
             let raw_secret = section.owf_secret.as_deref().ok_or_else(|| {
                 anyhow!(

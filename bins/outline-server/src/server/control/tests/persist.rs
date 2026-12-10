@@ -498,13 +498,13 @@ padding = true
             EndpointPatch {
                 path: "/ss-ws".to_string(),
                 kind: None,
-                padded: true,
+                padded: Some(true),
                 cookie_name: None,
             },
             EndpointPatch {
                 path: "/ss-xh".to_string(),
                 kind: None,
-                padded: false,
+                padded: Some(false),
                 cookie_name: None,
             },
         ])),
@@ -565,13 +565,13 @@ password = "secret"
             EndpointPatch {
                 path: "/ws".to_string(),
                 kind: Some(EndpointKind::WsSs),
-                padded: false,
+                padded: Some(false),
                 cookie_name: None,
             },
             EndpointPatch {
                 path: "/vless".to_string(),
                 kind: Some(EndpointKind::XhttpVless),
-                padded: true,
+                padded: Some(true),
                 cookie_name: None,
             },
         ])),
@@ -712,7 +712,7 @@ owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
         endpoints: FieldPatch::Set(Some(vec![EndpointPatch {
             path: "/api/v1/sync".to_string(),
             kind: Some(EndpointKind::Owf),
-            padded: true,
+            padded: Some(true),
             cookie_name: Some("custom_sid".to_string()),
         }])),
         ..Default::default()
@@ -745,7 +745,7 @@ owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
         endpoints: FieldPatch::Set(Some(vec![EndpointPatch {
             path: "/api/v1/sync".to_string(),
             kind: Some(EndpointKind::Owf),
-            padded: true,
+            padded: Some(true),
             cookie_name: Some("sid".to_string()),
         }])),
         ..Default::default()
@@ -768,7 +768,7 @@ owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
         endpoints: FieldPatch::Set(Some(vec![EndpointPatch {
             path: "/api/v1/sync".to_string(),
             kind: None,
-            padded: false,
+            padded: Some(false),
             cookie_name: None,
         }])),
         ..Default::default()

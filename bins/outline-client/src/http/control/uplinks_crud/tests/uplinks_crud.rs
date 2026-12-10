@@ -1209,4 +1209,74 @@ owf_cookie_name = "__Host-fb"
     assert!(rendered.contains("edge2.example.com"), "{rendered}");
     assert!(rendered.contains("edge3.example.com"), "{rendered}");
     assert!(rendered.contains("__Host-v2"), "{rendered}");
+
+    // 5. Round-trip PATCH with redacted GET payloads (simulating outline-ui UplinkDrawer edit)
+    //    must preserve real secrets on both primary and fallbacks[], and even allow editing
+    //    host/query around `owf://[REDACTED]@...`.
+    let mut patch_redacted_link = link_entry["config"].clone();
+    patch_redacted_link.as_object_mut().unwrap().remove("group");
+    patch_redacted_link.as_object_mut().unwrap().remove("name");
+    patch_redacted_link["weight"] = serde_json::json!(2.5);
+    patch_redacted_link["link"] =
+        serde_json::json!("owf://[REDACTED]@example.com:443/api/v1/sync?fp=firefox");
+    let resp_redacted_link = http_req(
+        Arc::clone(&state),
+        "PATCH",
+        &serde_json::json!({
+            "group": "core",
+            "name": "seed-owf-link",
+            "patch": patch_redacted_link,
+        })
+        .to_string(),
+    )
+    .await;
+    assert!(resp_redacted_link.contains("202 Accepted"), "{resp_redacted_link}");
+
+    let mut patch_redacted_explicit = explicit_entry["config"].clone();
+    patch_redacted_explicit.as_object_mut().unwrap().remove("group");
+    patch_redacted_explicit.as_object_mut().unwrap().remove("name");
+    patch_redacted_explicit["weight"] = serde_json::json!(3.0);
+    let resp_redacted_explicit = http_req(
+        Arc::clone(&state),
+        "PATCH",
+        &serde_json::json!({
+            "group": "core",
+            "name": "seed-owf-explicit",
+            "patch": patch_redacted_explicit,
+        })
+        .to_string(),
+    )
+    .await;
+    assert!(resp_redacted_explicit.contains("202 Accepted"), "{resp_redacted_explicit}");
+
+    // 6. Mode switch via PATCH: share-link -> explicit transport, and explicit -> share-link.
+    let switch_to_explicit = http_req(
+        Arc::clone(&state),
+        "PATCH",
+        r#"{"group":"core","name":"owf-by-link","patch":{"transport":"owf","owf_url":"https://switched.example.com:443/api/v1/sync","owf_mode":"xhttp_h2","owf_secret":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}}"#,
+    )
+    .await;
+    assert!(switch_to_explicit.contains("202 Accepted"), "{switch_to_explicit}");
+
+    let switch_to_link = http_req(
+        Arc::clone(&state),
+        "PATCH",
+        r#"{"group":"core","name":"owf-by-fields","patch":{"link":"owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@switched-link.example.com:443/api/v1/sync?fp=chrome"}}"#,
+    )
+    .await;
+    assert!(switch_to_link.contains("202 Accepted"), "{switch_to_link}");
+
+    let after_redacted = tokio::fs::read_to_string(&cfg_path).await.unwrap();
+    assert!(
+        !after_redacted.contains("[REDACTED]"),
+        "REDACTED sentinel must never be written to config.toml:\n{after_redacted}"
+    );
+    assert!(
+        after_redacted.contains(
+            "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@example.com:443/api/v1/sync?fp=firefox"
+        ),
+        "edited link around [REDACTED]@ must preserve secret:\n{after_redacted}"
+    );
+    assert!(after_redacted.contains("switched.example.com"), "{after_redacted}");
+    assert!(after_redacted.contains("switched-link.example.com"), "{after_redacted}");
 }

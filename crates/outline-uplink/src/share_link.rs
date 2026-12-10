@@ -55,7 +55,11 @@ impl VlessShareLink {
     /// loader pipeline can re-validate it the same way it does for TOML.
     pub fn parse(input: &str) -> Result<Self> {
         let trimmed = input.trim();
-        if !trimmed.starts_with(&format!("{VLESS_SCHEME}://")) {
+        let prefix = format!("{VLESS_SCHEME}://");
+        if !trimmed
+            .get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(&prefix))
+        {
             bail!("vless share link must start with `vless://`");
         }
 

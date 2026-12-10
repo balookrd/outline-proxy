@@ -68,9 +68,17 @@ public struct ServerProfile: Identifiable, Codable, Equatable, Sendable {
         var trimmed = link.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return nil }
 
-        // Support outline:// protocol wrappers if present
+        // Support outline:// protocol wrappers (plain or base64/base64url-encoded inner URI)
         if trimmed.lowercased().hasPrefix("outline://") {
-            trimmed = String(trimmed.dropFirst("outline://".count))
+            trimmed = String(trimmed.dropFirst("outline://".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            let candidateLower = trimmed.lowercased()
+            if !candidateLower.hasPrefix("owf://") &&
+                !candidateLower.hasPrefix("vless://") &&
+                !candidateLower.hasPrefix("ss://") &&
+                !candidateLower.hasPrefix("https://"),
+               let decodedInner = decodeFlexibleBase64String(trimmed) {
+                trimmed = decodedInner.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
         }
 
         let lower = trimmed.lowercased()
@@ -203,6 +211,23 @@ public struct ServerProfile: Identifiable, Codable, Equatable, Sendable {
         return transport.uppercased() + " сервер"
     }
 
+    private static func decodeFlexibleBase64String(_ raw: String) -> String? {
+        var standard = raw
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        let rem = standard.count % 4
+        if rem == 1 {
+            return nil
+        } else if rem > 1 {
+            standard += String(repeating: "=", count: 4 - rem)
+        }
+        guard let data = Data(base64Encoded: standard),
+              let text = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+        return text
+    }
+
     public static func sanitizeHost(_ host: String) -> String? {
         let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
@@ -210,7 +235,13 @@ public struct ServerProfile: Identifiable, Codable, Equatable, Sendable {
             return nil
         }
         let clean = trimmed.replacingOccurrences(of: "[", with: "").replacingOccurrences(of: "]", with: "")
-        guard let first = clean.first, first.isLetter || first.isNumber else {
+        guard let first = clean.first else {
+            return nil
+        }
+        let isCompressedIpv6 = clean.hasPrefix("::")
+            && clean.contains(where: { $0.isHexDigit })
+            && clean.allSatisfy { $0.isHexDigit || $0 == ":" || $0 == "." }
+        guard first.isLetter || first.isNumber || isCompressedIpv6 else {
             return nil
         }
         return clean

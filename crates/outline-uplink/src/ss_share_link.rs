@@ -64,7 +64,11 @@ impl SsShareLink {
     /// Parse an `ss://...` URI into the combined-path SS uplink fields.
     pub fn parse(input: &str) -> Result<Self> {
         let trimmed = input.trim();
-        if !trimmed.starts_with(&format!("{SS_SCHEME}://")) {
+        let prefix = format!("{SS_SCHEME}://");
+        if !trimmed
+            .get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(&prefix))
+        {
             bail!("ss share link must start with `ss://`");
         }
 

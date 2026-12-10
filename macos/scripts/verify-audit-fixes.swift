@@ -191,6 +191,9 @@ func testTunRunnerScript() {
     link = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@owf-link.example.com:443/api/v1/sync?sni=owf-link.example.com&fp=chrome#OWF"
 
     [[outline.uplinks]]
+    link = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@owf-frag-at.example.com:443/api/v1/sync#alice@org"
+
+    [[outline.uplinks]]
     owf_url = "https://owf-direct.example.com:443/api/v1/sync"
     vless_xhttp_url = "https://xhttp-direct.example.com:443/xh"
 
@@ -213,6 +216,8 @@ func testTunRunnerScript() {
     assertTrue(hosts.contains("ws.example.com"), "Must extract host from ws_url, got: \(hosts)")
     assertTrue(hosts.contains("198.51.100.7"), "Must extract host from server_addr, got: \(hosts)")
     assertTrue(hosts.contains("owf-link.example.com"), "Must extract host from owf:// link, got: \(hosts)")
+    assertTrue(hosts.contains("owf-frag-at.example.com"), "Must extract host from owf:// link with @ in #fragment, got: \(hosts)")
+    assertTrue(!hosts.contains("org"), "Must not mistake #alice@org fragment for host, got: \(hosts)")
     assertTrue(hosts.contains("owf-direct.example.com"), "Must extract host from owf_url, got: \(hosts)")
     assertTrue(hosts.contains("xhttp-direct.example.com"), "Must extract host from vless_xhttp_url, got: \(hosts)")
     assertTrue(!hosts.contains("-flag-injection.example.com"), "Must reject host starting with `-`, got: \(hosts)")
@@ -280,6 +285,20 @@ func testSubscriptionNormalizationAndConfigGenerator() {
                !plainToml.contains("transport = \"ss\"") {
                 fail("Normalized plain .txt TOML missing expected uplinks: \(plainToml)")
             }
+            if plainToml.contains("[padding]") {
+                fail("Normalized plain .txt TOML must not force global [padding] on plain VLESS/SS links:\n\(plainToml)")
+            }
+
+            // 2b. ServerProfile.from(link:) must support outline://<base64(owf://...)> and compressed IPv6 [::1]
+            let innerOwf = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@owf.fleet.example:443/api/v1/sync?fp=chrome#WrappedOWF"
+            let wrappedOwf = "outline://" + Data(innerOwf.utf8).base64EncodedString()
+            guard let parsedWrapped = ServerProfile.from(link: wrappedOwf), parsedWrapped.transport == "owf", parsedWrapped.name == "WrappedOWF" else {
+                fail("ServerProfile.from(link:) must decode outline://<base64(owf://...)>")
+            }
+            let ipv6LoopbackOwf = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@[::1]:443/api/v1/sync#LoopbackV6"
+            guard let parsedV6 = ServerProfile.from(link: ipv6LoopbackOwf), parsedV6.transport == "owf" else {
+                fail("ServerProfile.from(link:) must accept compressed IPv6 [::1] host")
+            }
 
             // 3. Base64-encoded .txt subscription
             let b64 = Data(plainTxt.utf8).base64EncodedString()
@@ -300,6 +319,10 @@ func testSubscriptionNormalizationAndConfigGenerator() {
             """
             if SubscriptionFetcher.normalizeSubscriptionBody(validToml) == nil {
                 fail("Valid TOML subscription must be accepted")
+            }
+            let tcpOnlyImplicit = TcpOnlyConfig.apply(to: validToml)
+            if !tcpOnlyImplicit.contains("owf_mode = \"xhttp_h2\"") {
+                fail("TcpOnlyConfig.apply must inject owf_mode = \"xhttp_h2\" for structured OWF without explicit owf_mode:\n\(tcpOnlyImplicit)")
             }
 
             // 5. Custom socksPort must apply to normalized .txt subscription in both socks5 and tun modes

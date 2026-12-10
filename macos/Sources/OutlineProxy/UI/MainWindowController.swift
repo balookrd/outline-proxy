@@ -1192,7 +1192,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
 
         let isTcpOnly = AppState.shared.tcpOnly || profile.tcpOnly
-        let fullConfig = (profile.cachedToml + "\n" + profile.link).lowercased()
+        let fullConfig = (profile.rawTomlOverride + "\n" + profile.cachedToml + "\n" + profile.link).lowercased()
         let isOwf = profile.transport.lowercased() == "owf"
             || fullConfig.contains("owf://")
             || fullConfig.contains("transport = \"owf\"")
@@ -1204,7 +1204,19 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
 
         // Determine mode and HTTP version (H3, H2, H1)
         var carrierMode = isTcpOnly ? "H2" : "H3"
-        if fullConfig.contains("alpn=h3") {
+        if isOwf {
+            let owfLines = fullConfig
+                .components(separatedBy: .newlines)
+                .filter { $0.contains("owf://") || $0.contains("owf_mode") }
+            let owfScope = owfLines.joined(separator: "\n")
+            if owfScope.contains("alpn=h1") || owfScope.contains("alpn=http%2f1.1") || owfScope.contains("alpn=http/1.1") || owfScope.contains("xhttp_h1") {
+                carrierMode = "H1"
+            } else if isTcpOnly || owfScope.contains("alpn=h2") || owfScope.contains("xhttp_h2") {
+                carrierMode = "H2"
+            } else {
+                carrierMode = "H3"
+            }
+        } else if fullConfig.contains("alpn=h3") || fullConfig.contains("xhttp_h3") || fullConfig.contains("ws_h3") {
             carrierMode = isTcpOnly ? "H2" : "H3"
         } else if fullConfig.contains("alpn=h2") || fullConfig.contains("http/2") || fullConfig.contains("xhttp_h2") || fullConfig.contains("ws_h2") {
             carrierMode = "H2"
@@ -1238,7 +1250,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         tcpCarrierLabel.stringValue = tcpString
 
         let palette = ThemeManager.shared.palette(for: window)
-        if isTcpOnly {
+        if isTcpOnly && !isOwf {
             udpCarrierLabel.stringValue = "—"
             udpCarrierLabel.textColor = palette.secondaryText.withAlphaComponent(0.5)
         } else {

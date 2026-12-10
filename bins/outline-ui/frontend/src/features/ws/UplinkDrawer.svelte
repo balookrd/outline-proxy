@@ -319,7 +319,7 @@
         <span class="hint">
           owf://, vless://, or ss:// URI. Expands into the matching transport's fields on the server; mutually
           exclusive with transport/carrier fields, so they're hidden while this is on.
-          {#if editing}Leave blank to keep the current link unchanged.{/if}
+          {#if editing}Masked [REDACTED] credentials are preserved unless you replace the link.{/if}
         </span>
       </div>
     {:else}
@@ -516,9 +516,9 @@
             <span class="drag-handle" aria-hidden="true" title="Drag to reorder">⠿</span>
             <span>Fallback {i + 1}</span>
             {#if row.fields.useShareLink}
-              <span class="chip info">share-link</span>
+              <span class="chip {row.fields.link.trim().toLowerCase().startsWith('owf://') ? 'owf' : 'info'}">share-link</span>
             {:else}
-              <span class="chip info">{row.fields.transport || 'ss'}</span>
+              <span class="chip {row.fields.transport === 'owf' ? 'owf' : 'info'}">{row.fields.transport || 'ss'}</span>
             {/if}
           </summary>
           <div class="fallback-body">

@@ -2,7 +2,7 @@
 
 *English version: [OWF-ROLLOUT.md](OWF-ROLLOUT.md)*
 
-Операционный порядок внедрения OWF (Outline Wire Format,
+Операционный порядок внедрения OWF (Outline Web Framing,
 `[[endpoint]] kind = "owf"`, share-ссылки `owf://`, `transport = "owf"`) на парк
 серверов `outline-server` и клиентов `outline-client`, панель `outline-ui`
 и приложения для `Android`, `macOS` и `Windows` без простоев, с параллельным
@@ -61,7 +61,7 @@
 каждой учётной записи:
 
 ```bash
-openssl rand -base64 32 | tr '+/' '-_' | tr -d '='
+openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n'; echo
 ```
 
 Добавьте поле `owf_secret` в существующие записи `[[users]]`, **полностью
@@ -113,6 +113,8 @@ sudo python3 -B /opt/outline/access-keys/generate_keys.py --prune
 
 - `<user>.json` остаётся на `VLESS` для сторонних клиентов `Happ` / `Xray`.
 - `<user>.toml` ставит `owf://` первым носителем в цепочке каждого аплинка
+  с `shuffle_wires = false`, чтобы `OWF` оставался закреплённым основным
+  носителем, а `vless://` / `ss://` использовались строго как резервные фолбэки
   (переключатель `[padding] enabled` определяется только не-OWF носителями;
   OWF со встроенным паддингом остаётся в цепочке всегда).
 - `<user>.txt` получает ссылку `owf://` рядом с действующими ссылками.
@@ -175,8 +177,9 @@ link = "owf://<secret>@relay-a.fleet.example:443/api/v1/sync?sni=relay-a.fleet.e
 
 ### 3.3. Горячее применение и чеклист телеметрии
 
-Примените конфиг через control API (или перезапустите сервис, если менялись
-параметры сокетов/TUN):
+Примените конфиг через control API (`POST /control/apply` горячо перезагружает
+`[[outline.uplinks]]`, `[[uplink_group]]` и `[[route]]`; если менялись параметры
+сокетов, TUN или глобальная секция `[padding]`, перезапустите сервис):
 
 ```bash
 curl -fsS -X POST http://127.0.0.1:9191/control/apply \
@@ -210,17 +213,22 @@ curl -fsS -X POST http://127.0.0.1:9191/control/apply \
    ```bash
    pnpm -C bins/outline-ui/frontend build
    ```
-2. Соберите бинарь со встроенными ассетами (`--features embed-assets`):
+2. Кросс-скомпилируйте бинарь `aarch64-unknown-linux-musl` со встроенными
+   ассетами (`cargo ui-release-musl-aarch64` **не** передаёт
+   `--features embed-assets`; при сборке на macOS укажите
+   `AR="zig ar" RANLIB="zig ranlib"`):
    ```bash
-   cargo build --release -p outline-ui --features embed-assets
+   cargo zigbuild --release -p outline-ui --features embed-assets \
+     --target aarch64-unknown-linux-musl
    ```
-   (Или используйте cross-алиасы `cargo ui-release-musl-aarch64` / `x86_64`.)
-3. Соберите Docker-образ **строго с `--provenance=false --sbom=false`** (иначе
-   OCI-image-index сносит еженедельный `registry-gc`):
+3. Соберите одноархитектурный образ `linux/arm64` по `bins/outline-ui/Dockerfile`
+   **строго с `--provenance=false --sbom=false`** (иначе OCI-image-index сносит
+   еженедельный `registry-gc --delete-untagged`):
    ```bash
-   docker buildx build --platform linux/amd64,linux/arm64 \
-     --provenance=false --sbom=false \
-     -t <registry>/outline-ui:<tag> --push .
+   docker build --provenance=false --sbom=false --platform linux/arm64 \
+     -f bins/outline-ui/Dockerfile \
+     -t <registry>/outline-ui:<tag> .
+   docker push <registry>/outline-ui:<tag>
    ```
 4. Обновите деплой в k3s и проверьте на `/ss` управление `owf_secret`,
    эндпоинтами `kind = "owf"` (`cookie_name`), ссылками и QR-кодами `owf://`
@@ -234,8 +242,9 @@ curl -fsS -X POST http://127.0.0.1:9191/control/apply \
 2. Обновите подписки `.toml` / `.txt` на устройствах или импортируйте ссылки
    `owf://` напрямую из буфера обмена / QR-кода.
 3. В сетях с блокировкой UDP 443 убедитесь, что переключатель **Только TCP**
-   переписывает `owf_mode = "xhttp_h3"` → `"xhttp_h2"` и подставляет `alpn=h2`
-   в ссылки `owf://`, сохраняя `[padding] enabled = true`.
+   переписывает `owf_mode = "xhttp_h3"` → `"xhttp_h2"` (в том числе
+   в структурных таблицах OWF, где `owf_mode` был опущен) и подставляет
+   `alpn=h2` в ссылки `owf://`, сохраняя встроенный фреймовый паддинг OWF.
 
 ---
 
@@ -251,7 +260,7 @@ curl -fsS -X POST http://127.0.0.1:9191/control/apply \
 cp -a /etc/outline-client/config.toml.pre-owf /etc/outline-client/config.toml
 curl -fsS -X POST http://127.0.0.1:9191/control/apply \
   -H "Authorization: Bearer <control-token>"
-# Либо полный рестарт сервиса:
+# Обязательно, если одновременно менялись глобальный [padding], сокеты или TUN:
 systemctl restart outline-client
 ```
 

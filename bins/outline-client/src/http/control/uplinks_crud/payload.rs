@@ -257,39 +257,123 @@ pub(super) fn payload_to_table(payload: &UplinkPayload) -> Table {
     tbl
 }
 
+const REDACTED_SENTINEL: &str = "[REDACTED]";
+
+fn unredact_secret(incoming: &str, existing: Option<&str>) -> String {
+    if incoming == REDACTED_SENTINEL
+        && let Some(old) = existing
+    {
+        return old.to_string();
+    }
+    incoming.to_string()
+}
+
+fn unredact_link_or_url(incoming: &str, existing: Option<&str>) -> String {
+    if !incoming.contains(REDACTED_SENTINEL) {
+        return incoming.to_string();
+    }
+    let Some(old) = existing else {
+        return incoming.to_string();
+    };
+    if incoming == redact_link_or_url(old) {
+        return old.to_string();
+    }
+    if let Some((in_scheme, in_rest)) = incoming.split_once("://")
+        && let Some((in_user, in_after_at)) = in_rest.split_once('@')
+        && in_user == REDACTED_SENTINEL
+        && let Some((old_scheme, old_rest)) = old.split_once("://")
+        && in_scheme.eq_ignore_ascii_case(old_scheme)
+        && let Some((old_user, _)) = old_rest.split_once('@')
+    {
+        return format!("{in_scheme}://{old_user}@{in_after_at}");
+    }
+    incoming.to_string()
+}
+
+fn find_matching_existing_fallback<'a>(
+    existing: Option<&'a ArrayOfTables>,
+    idx: usize,
+    fb: &FallbackPayload,
+) -> Option<&'a Table> {
+    let arr = existing?;
+    if let Some(fb_link) = fb.link.as_deref()
+        && fb_link.contains(REDACTED_SENTINEL)
+    {
+        if let Some(same_pos) = arr.get(idx)
+            && let Some(old_link) = same_pos.get("link").and_then(Item::as_str)
+            && (redact_link_or_url(old_link) == fb_link
+                || fb_link
+                    .split_once("://")
+                    .zip(old_link.split_once("://"))
+                    .is_some_and(|((a, _), (b, _))| a.eq_ignore_ascii_case(b)))
+        {
+            return Some(same_pos);
+        }
+        if let Some(exact) = arr.iter().find(|t| {
+            t.get("link")
+                .and_then(Item::as_str)
+                .is_some_and(|old_link| redact_link_or_url(old_link) == fb_link)
+        }) {
+            return Some(exact);
+        }
+    }
+    arr.get(idx)
+}
+
 /// Build the `[[outline.uplinks.fallbacks]]` array-of-tables that lives
 /// under the parent uplink. Each entry mirrors the TOML schema for
 /// `FallbackSection`. Empty fields are omitted so the rendered TOML
 /// stays minimal and the schema deserializer applies its defaults.
 fn fallbacks_to_array(fallbacks: &[FallbackPayload]) -> ArrayOfTables {
+    fallbacks_to_array_with_existing(fallbacks, None)
+}
+
+fn fallbacks_to_array_with_existing(
+    fallbacks: &[FallbackPayload],
+    existing: Option<&ArrayOfTables>,
+) -> ArrayOfTables {
     let mut arr = ArrayOfTables::new();
-    for fb in fallbacks {
+    for (idx, fb) in fallbacks.iter().enumerate() {
+        let old_tbl = find_matching_existing_fallback(existing, idx, fb);
+        let old_str = |key: &str| old_tbl.and_then(|t| t.get(key)).and_then(Item::as_str);
         let mut sub = Table::new();
         fn set_str(tbl: &mut Table, key: &str, value: Option<&str>) {
             if let Some(v) = value {
                 tbl.insert(key, Item::Value(Value::from(v)));
             }
         }
+        let set_url = |tbl: &mut Table, key: &str, value: Option<&str>| {
+            if let Some(v) = value {
+                let resolved = unredact_link_or_url(v, old_str(key));
+                tbl.insert(key, Item::Value(Value::from(resolved)));
+            }
+        };
+        let set_secret = |tbl: &mut Table, key: &str, value: Option<&str>| {
+            if let Some(v) = value {
+                let resolved = unredact_secret(v, old_str(key));
+                tbl.insert(key, Item::Value(Value::from(resolved)));
+            }
+        };
         set_str(&mut sub, "transport", fb.transport.as_deref());
-        set_str(&mut sub, "link", fb.link.as_deref());
-        set_str(&mut sub, "tcp_ws_url", fb.tcp_ws_url.as_deref());
-        set_str(&mut sub, "tcp_xhttp_url", fb.tcp_xhttp_url.as_deref());
+        set_url(&mut sub, "link", fb.link.as_deref());
+        set_url(&mut sub, "tcp_ws_url", fb.tcp_ws_url.as_deref());
+        set_url(&mut sub, "tcp_xhttp_url", fb.tcp_xhttp_url.as_deref());
         set_str(&mut sub, "tcp_mode", fb.tcp_mode.as_deref());
-        set_str(&mut sub, "udp_ws_url", fb.udp_ws_url.as_deref());
-        set_str(&mut sub, "udp_xhttp_url", fb.udp_xhttp_url.as_deref());
+        set_url(&mut sub, "udp_ws_url", fb.udp_ws_url.as_deref());
+        set_url(&mut sub, "udp_xhttp_url", fb.udp_xhttp_url.as_deref());
         set_str(&mut sub, "udp_mode", fb.udp_mode.as_deref());
-        set_str(&mut sub, "vless_ws_url", fb.vless_ws_url.as_deref());
-        set_str(&mut sub, "vless_xhttp_url", fb.vless_xhttp_url.as_deref());
+        set_url(&mut sub, "vless_ws_url", fb.vless_ws_url.as_deref());
+        set_url(&mut sub, "vless_xhttp_url", fb.vless_xhttp_url.as_deref());
         set_str(&mut sub, "vless_mode", fb.vless_mode.as_deref());
-        set_str(&mut sub, "ss_ws_url", fb.ss_ws_url.as_deref());
-        set_str(&mut sub, "ss_xhttp_url", fb.ss_xhttp_url.as_deref());
+        set_url(&mut sub, "ss_ws_url", fb.ss_ws_url.as_deref());
+        set_url(&mut sub, "ss_xhttp_url", fb.ss_xhttp_url.as_deref());
         set_str(&mut sub, "ss_mode", fb.ss_mode.as_deref());
-        set_str(&mut sub, "owf_url", fb.owf_url.as_deref());
+        set_url(&mut sub, "owf_url", fb.owf_url.as_deref());
         set_str(&mut sub, "owf_mode", fb.owf_mode.as_deref());
-        set_str(&mut sub, "owf_secret", fb.owf_secret.as_deref());
+        set_secret(&mut sub, "owf_secret", fb.owf_secret.as_deref());
         set_str(&mut sub, "owf_cookie_name", fb.owf_cookie_name.as_deref());
         set_str(&mut sub, "method", fb.method.as_deref());
-        set_str(&mut sub, "password", fb.password.as_deref());
+        set_secret(&mut sub, "password", fb.password.as_deref());
         if let Some(fw) = fb.fwmark {
             sub.insert("fwmark", Item::Value(Value::from(fw as i64)));
         }
@@ -305,7 +389,7 @@ fn fallbacks_to_array(fallbacks: &[FallbackPayload]) -> ArrayOfTables {
         if let Some(v) = fb.ipv4_only {
             sub.insert("ipv4_only", Item::Value(Value::from(v)));
         }
-        set_str(&mut sub, "vless_id", fb.vless_id.as_deref());
+        set_secret(&mut sub, "vless_id", fb.vless_id.as_deref());
         set_str(&mut sub, "fingerprint_profile", fb.fingerprint_profile.as_deref());
         arr.push(sub);
     }
@@ -318,6 +402,112 @@ pub(super) fn merge_patch_into_table(tbl: &mut Table, patch: &UplinkPayload) {
             tbl.insert(key, Item::Value(Value::from(v)));
         }
     }
+    fn set_url(tbl: &mut Table, key: &str, value: Option<&str>, old: Option<&str>) {
+        if let Some(v) = value {
+            let resolved = unredact_link_or_url(v, old);
+            tbl.insert(key, Item::Value(Value::from(resolved)));
+        }
+    }
+    fn set_secret(tbl: &mut Table, key: &str, value: Option<&str>, old: Option<&str>) {
+        if let Some(v) = value {
+            let resolved = unredact_secret(v, old);
+            tbl.insert(key, Item::Value(Value::from(resolved)));
+        }
+    }
+
+    let old_link = tbl.get("link").and_then(Item::as_str).map(str::to_owned);
+    let old_owf_secret = tbl.get("owf_secret").and_then(Item::as_str).map(str::to_owned);
+    let old_password = tbl.get("password").and_then(Item::as_str).map(str::to_owned);
+    let old_vless_id = tbl.get("vless_id").and_then(Item::as_str).map(str::to_owned);
+    let old_fallbacks = tbl.get("fallbacks").and_then(Item::as_array_of_tables).cloned();
+
+    // Clear mutually exclusive wire keys when switching between `link` mode and
+    // explicit `transport` mode (or changing explicit transport families).
+    if let Some(raw_link) = patch.link.as_deref()
+        && patch.transport.is_none()
+    {
+        for key in [
+            "transport",
+            "tcp_ws_url",
+            "tcp_xhttp_url",
+            "tcp_mode",
+            "udp_ws_url",
+            "udp_xhttp_url",
+            "udp_mode",
+            "vless_ws_url",
+            "vless_xhttp_url",
+            "vless_mode",
+            "vless_id",
+            "ss_ws_url",
+            "ss_xhttp_url",
+            "ss_mode",
+            "owf_url",
+            "owf_mode",
+            "owf_secret",
+            "owf_cookie_name",
+        ] {
+            tbl.remove(key);
+        }
+        if raw_link
+            .trim()
+            .get(..5)
+            .is_some_and(|head| head.eq_ignore_ascii_case("ss://"))
+        {
+            tbl.remove("method");
+            tbl.remove("password");
+        }
+    } else if let Some(tr) = patch.transport.as_deref()
+        && patch.link.is_none()
+    {
+        tbl.remove("link");
+        let stale_keys: &[&str] = match tr {
+            "owf" => &[
+                "tcp_ws_url",
+                "tcp_xhttp_url",
+                "tcp_mode",
+                "udp_ws_url",
+                "udp_xhttp_url",
+                "udp_mode",
+                "vless_ws_url",
+                "vless_xhttp_url",
+                "vless_mode",
+                "vless_id",
+                "ss_ws_url",
+                "ss_xhttp_url",
+                "ss_mode",
+            ],
+            "vless" => &[
+                "tcp_ws_url",
+                "tcp_xhttp_url",
+                "tcp_mode",
+                "udp_ws_url",
+                "udp_xhttp_url",
+                "udp_mode",
+                "ss_ws_url",
+                "ss_xhttp_url",
+                "ss_mode",
+                "owf_url",
+                "owf_mode",
+                "owf_secret",
+                "owf_cookie_name",
+            ],
+            "ss" => &[
+                "vless_ws_url",
+                "vless_xhttp_url",
+                "vless_mode",
+                "vless_id",
+                "owf_url",
+                "owf_mode",
+                "owf_secret",
+                "owf_cookie_name",
+            ],
+            _ => &[],
+        };
+        for &key in stale_keys {
+            tbl.remove(key);
+        }
+    }
+
     // `name` is deliberately *not* merged: the identity key lives in the URL
     // body, so a patch cannot rename an uplink. This keeps the write-locked
     // find → mutate path stable.
@@ -325,61 +515,70 @@ pub(super) fn merge_patch_into_table(tbl: &mut Table, patch: &UplinkPayload) {
         set_str(tbl, "transport", Some(v));
     }
     if let Some(v) = patch.tcp_ws_url.as_deref() {
-        set_str(tbl, "tcp_ws_url", Some(v));
+        let old = tbl.get("tcp_ws_url").and_then(Item::as_str).map(str::to_owned);
+        set_url(tbl, "tcp_ws_url", Some(v), old.as_deref());
     }
     if let Some(v) = patch.tcp_xhttp_url.as_deref() {
-        set_str(tbl, "tcp_xhttp_url", Some(v));
+        let old = tbl.get("tcp_xhttp_url").and_then(Item::as_str).map(str::to_owned);
+        set_url(tbl, "tcp_xhttp_url", Some(v), old.as_deref());
     }
     if let Some(v) = patch.tcp_mode.as_deref() {
         set_str(tbl, "tcp_mode", Some(v));
     }
     if let Some(v) = patch.udp_ws_url.as_deref() {
-        set_str(tbl, "udp_ws_url", Some(v));
+        let old = tbl.get("udp_ws_url").and_then(Item::as_str).map(str::to_owned);
+        set_url(tbl, "udp_ws_url", Some(v), old.as_deref());
     }
     if let Some(v) = patch.udp_xhttp_url.as_deref() {
-        set_str(tbl, "udp_xhttp_url", Some(v));
+        let old = tbl.get("udp_xhttp_url").and_then(Item::as_str).map(str::to_owned);
+        set_url(tbl, "udp_xhttp_url", Some(v), old.as_deref());
     }
     if let Some(v) = patch.udp_mode.as_deref() {
         set_str(tbl, "udp_mode", Some(v));
     }
     if let Some(v) = patch.vless_ws_url.as_deref() {
-        set_str(tbl, "vless_ws_url", Some(v));
+        let old = tbl.get("vless_ws_url").and_then(Item::as_str).map(str::to_owned);
+        set_url(tbl, "vless_ws_url", Some(v), old.as_deref());
     }
     if let Some(v) = patch.vless_xhttp_url.as_deref() {
-        set_str(tbl, "vless_xhttp_url", Some(v));
+        let old = tbl.get("vless_xhttp_url").and_then(Item::as_str).map(str::to_owned);
+        set_url(tbl, "vless_xhttp_url", Some(v), old.as_deref());
     }
     if let Some(v) = patch.vless_mode.as_deref() {
         set_str(tbl, "vless_mode", Some(v));
     }
     if let Some(v) = patch.ss_ws_url.as_deref() {
-        set_str(tbl, "ss_ws_url", Some(v));
+        let old = tbl.get("ss_ws_url").and_then(Item::as_str).map(str::to_owned);
+        set_url(tbl, "ss_ws_url", Some(v), old.as_deref());
     }
     if let Some(v) = patch.ss_xhttp_url.as_deref() {
-        set_str(tbl, "ss_xhttp_url", Some(v));
+        let old = tbl.get("ss_xhttp_url").and_then(Item::as_str).map(str::to_owned);
+        set_url(tbl, "ss_xhttp_url", Some(v), old.as_deref());
     }
     if let Some(v) = patch.ss_mode.as_deref() {
         set_str(tbl, "ss_mode", Some(v));
     }
     if let Some(v) = patch.owf_url.as_deref() {
-        set_str(tbl, "owf_url", Some(v));
+        let old = tbl.get("owf_url").and_then(Item::as_str).map(str::to_owned);
+        set_url(tbl, "owf_url", Some(v), old.as_deref());
     }
     if let Some(v) = patch.owf_mode.as_deref() {
         set_str(tbl, "owf_mode", Some(v));
     }
     if let Some(v) = patch.owf_secret.as_deref() {
-        set_str(tbl, "owf_secret", Some(v));
+        set_secret(tbl, "owf_secret", Some(v), old_owf_secret.as_deref());
     }
     if let Some(v) = patch.owf_cookie_name.as_deref() {
         set_str(tbl, "owf_cookie_name", Some(v));
     }
     if let Some(v) = patch.link.as_deref() {
-        set_str(tbl, "link", Some(v));
+        set_url(tbl, "link", Some(v), old_link.as_deref());
     }
     if let Some(v) = patch.method.as_deref() {
         set_str(tbl, "method", Some(v));
     }
     if let Some(v) = patch.password.as_deref() {
-        set_str(tbl, "password", Some(v));
+        set_secret(tbl, "password", Some(v), old_password.as_deref());
     }
     if let Some(w) = patch.weight {
         tbl.insert("weight", Item::Value(Value::from(w)));
@@ -406,7 +605,7 @@ pub(super) fn merge_patch_into_table(tbl: &mut Table, patch: &UplinkPayload) {
         tbl.insert("ipv4_only", Item::Value(Value::from(v)));
     }
     if let Some(v) = patch.vless_id.as_deref() {
-        set_str(tbl, "vless_id", Some(v));
+        set_secret(tbl, "vless_id", Some(v), old_vless_id.as_deref());
     }
     if let Some(v) = patch.fingerprint_profile.as_deref() {
         set_str(tbl, "fingerprint_profile", Some(v));
@@ -432,7 +631,13 @@ pub(super) fn merge_patch_into_table(tbl: &mut Table, patch: &UplinkPayload) {
         if fallbacks.is_empty() {
             tbl.remove("fallbacks");
         } else {
-            tbl.insert("fallbacks", Item::ArrayOfTables(fallbacks_to_array(fallbacks)));
+            tbl.insert(
+                "fallbacks",
+                Item::ArrayOfTables(fallbacks_to_array_with_existing(
+                    fallbacks,
+                    old_fallbacks.as_ref(),
+                )),
+            );
         }
     }
 }

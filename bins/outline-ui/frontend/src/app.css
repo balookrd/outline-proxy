@@ -92,7 +92,7 @@
     --chip-info-text: #0369a1; --chip-info-bg: color-mix(in srgb, #0284c7 16%, #fff); --chip-info-border: color-mix(in srgb, #0284c7 42%, #fff);
     --chip-owf-text: #065f46; --chip-owf-bg: color-mix(in srgb, #059669 16%, #fff); --chip-owf-border: color-mix(in srgb, #059669 42%, #fff);
     --chip-off-text: #334155;
-    --vlws: #7c3aed; --vlxh: #c026d3; --ssws: #0d9488; --ssxh: #0369a1; --owf: #059669; --h3: #16a34a; --h2: #d97706; --h1: #dc2626;
+    --vlws: #7c3aed; --vlxh: #c026d3; --ssws: #0d9488; --ssxh: #0369a1; --owf: #047857; --h3: #16a34a; --h2: #d97706; --h1: #dc2626;
     --series-1: #0284c7; --series-2: #16a34a; --series-3: #7c3aed; --series-4: #d97706;
     --chart-grid: rgba(15, 23, 42, 0.09); --chart-crosshair: rgba(15, 23, 42, 0.35);
   }
@@ -110,7 +110,7 @@
   --chip-info-text: #0369a1; --chip-info-bg: color-mix(in srgb, #0284c7 16%, #fff); --chip-info-border: color-mix(in srgb, #0284c7 42%, #fff);
   --chip-owf-text: #065f46; --chip-owf-bg: color-mix(in srgb, #059669 16%, #fff); --chip-owf-border: color-mix(in srgb, #059669 42%, #fff);
   --chip-off-text: #334155;
-  --vlws: #7c3aed; --vlxh: #c026d3; --ssws: #0d9488; --ssxh: #0369a1; --owf: #059669; --h3: #16a34a; --h2: #d97706; --h1: #dc2626;
+  --vlws: #7c3aed; --vlxh: #c026d3; --ssws: #0d9488; --ssxh: #0369a1; --owf: #047857; --h3: #16a34a; --h2: #d97706; --h1: #dc2626;
   --series-1: #0284c7; --series-2: #16a34a; --series-3: #7c3aed; --series-4: #d97706;
   --chart-grid: rgba(15, 23, 42, 0.09); --chart-crosshair: rgba(15, 23, 42, 0.35);
 }
@@ -472,8 +472,10 @@ tbody tr:hover { background: color-mix(in srgb, var(--surface-3) 30%, transparen
 :root:not([data-theme="dark"]) .chip.bad { color: var(--chip-bad-text); background: var(--chip-bad-bg); border-color: var(--chip-bad-border); }
 :root[data-theme="light"] .chip.info,
 :root:not([data-theme="dark"]) .chip.info { color: var(--chip-info-text); background: var(--chip-info-bg); border-color: var(--chip-info-border); }
-:root[data-theme="light"] .chip.owf,
-:root:not([data-theme="dark"]) .chip.owf { color: var(--chip-owf-text); background: var(--chip-owf-bg); border-color: var(--chip-owf-border); }
+:root[data-theme="light"] .chip.owf { color: var(--chip-owf-text); background: var(--chip-owf-bg); border-color: var(--chip-owf-border); }
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) .chip.owf { color: var(--chip-owf-text); background: var(--chip-owf-bg); border-color: var(--chip-owf-border); }
+}
 :root[data-theme="light"] .chip.off,
 :root:not([data-theme="dark"]) .chip.off { color: var(--chip-off-text); }
 :root[data-theme="light"] .chip.pos,

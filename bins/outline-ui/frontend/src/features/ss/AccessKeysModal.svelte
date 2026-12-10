@@ -75,11 +75,26 @@
           : await getUserAccessKeys(t.name, uid);
       if (seq !== fetchSeq) return;
       bundle = data;
+      let effective: UserAccessKeysBundle | null = data;
       if (data.mode === 'per_node' && data.nodes?.length) {
         const firstOk = data.nodes.find((n) => n.ok && n.links);
         selectedPerNode = firstOk?.instance ?? data.nodes[0].instance;
+        effective = firstOk?.links ?? data.nodes[0].links ?? null;
       } else {
         selectedPerNode = '';
+      }
+      if (effective && !effective.outline_url) {
+        if (effective.ws_url) {
+          activeTab = 'app';
+        } else if (
+          data.share_links?.length ||
+          effective.share_links?.length ||
+          effective.txt_url
+        ) {
+          activeTab = 'links';
+        } else if (effective.happ_url) {
+          activeTab = 'happ';
+        }
       }
     } catch (e) {
       if (seq !== fetchSeq) return;
