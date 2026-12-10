@@ -268,6 +268,14 @@ impl OwfUdpTransport {
         }
 
         let active = guard.as_mut().expect("active OWF UDP session populated");
+        if active.writer.shared_terminal().get().is_some() {
+            let err = active
+                .writer
+                .shared_terminal()
+                .writer_error("OWF UDP send after stream termination", None);
+            *guard = None;
+            return Err(err);
+        }
 
         // First packet fixes `default_target`, writes `OPEN + UDP + PAD` without waiting for
         // `OPEN_OK`, and wakes the background reader task to enforce `OPEN_OK_TIMEOUT`.
@@ -342,10 +350,14 @@ impl OwfUdpTransport {
             }
         }
 
-        active
+        let res = active
             .writer
             .send_udp_frame(wire_target, Bytes::copy_from_slice(payload))
-            .await
+            .await;
+        if res.is_err() {
+            *guard = None;
+        }
+        res
     }
 
     /// Reads the next downlink datagram as `atyp || addr || port || payload`.

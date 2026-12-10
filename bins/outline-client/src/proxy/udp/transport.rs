@@ -190,33 +190,51 @@ pub(super) async fn failover_udp_transport(
         }
         active.uplink_name.clone()
     };
-    uplinks
-        .report_runtime_failure(failed_index, TransportKind::Udp, &error)
-        .await;
+    let is_non_carrier = !crate::error_class::is_upstream_runtime_failure(&error);
+    if is_non_carrier {
+        if crate::error_class::is_ws_closed(&error) {
+            uplinks.report_upstream_close(failed_index, TransportKind::Udp).await;
+        }
+    } else {
+        uplinks
+            .report_runtime_failure(failed_index, TransportKind::Udp, &error)
+            .await;
+    }
     let mut candidates = uplinks
         .udp_failover_candidates_for(target, failed_index, client)
         .await;
-    // Try healthy/alternative uplinks before retrying the just-failed uplink as
-    // a last resort.
-    candidates.sort_by_key(|candidate| candidate.index == failed_index);
+    // Try healthy/alternative uplinks before retrying the just-failed uplink on
+    // real carrier/runtime failures; on a routine clean close / non-carrier OWF
+    // close keep the active uplink preferred so idle Fin does not bounce uplinks.
+    if !is_non_carrier {
+        candidates.sort_by_key(|candidate| candidate.index == failed_index);
+    }
     let replacement =
         select_udp_transport_from(uplinks, candidates, target, client, resume_store, true).await?;
     if let Some(previous_transport) =
         replace_active_udp_transport_if_current(active_transport, failed_index, replacement.clone())
     {
-        info!(
-            failed_index,
-            failed_uplink = %failed_uplink_name,
-            new_uplink = %replacement.uplink_name,
-            error = %format!("{error:#}"),
-            "runtime UDP failover activated"
-        );
-        metrics::record_failover(
-            "udp",
-            uplinks.group_name(),
-            &failed_uplink_name,
-            &replacement.uplink_name,
-        );
+        if replacement.index != failed_index {
+            info!(
+                failed_index,
+                failed_uplink = %failed_uplink_name,
+                new_uplink = %replacement.uplink_name,
+                error = %format!("{error:#}"),
+                "runtime UDP failover activated"
+            );
+            metrics::record_failover(
+                "udp",
+                uplinks.group_name(),
+                &failed_uplink_name,
+                &replacement.uplink_name,
+            );
+        } else {
+            tracing::debug!(
+                uplink = %failed_uplink_name,
+                error = %format!("{error:#}"),
+                "UDP transport re-established on active uplink after clean/non-carrier close"
+            );
+        }
         metrics::record_uplink_selected("udp", uplinks.group_name(), &replacement.uplink_name);
         retire_udp_transport(previous_transport, "failover").await;
         return Ok(replacement);

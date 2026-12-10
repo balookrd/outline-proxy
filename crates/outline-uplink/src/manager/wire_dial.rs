@@ -193,12 +193,15 @@ impl UplinkManager {
                 },
                 Err(error) => {
                     // See the success arm above: gate-off must not record.
-                    // Non-uplink OWF rejections (target connect, config/accept_tag, or local H1
-                    // flow semaphore cap) mirror `failures.rs` and must not penalise the wire.
+                    // Non-uplink OWF rejections (target connect, upstream reset, server stream reset,
+                    // config/accept_tag, or local H1 flow semaphore cap) mirror `failures.rs` and must
+                    // not penalise the wire.
                     if allow_fallbacks
                         && !outline_transport::is_target_connect_rejected(&error)
                         && !outline_transport::is_owf_config_rejected(&error)
                         && !outline_transport::is_owf_h1_flow_cap_reached(&error)
+                        && !outline_transport::is_owf_upstream_reset(&error)
+                        && !outline_transport::is_owf_server_reset(&error)
                     {
                         self.record_wire_outcome(
                             candidate.index,
@@ -207,6 +210,12 @@ impl UplinkManager {
                             false,
                             total_wires,
                         );
+                    }
+                    if outline_transport::is_target_connect_rejected(&error)
+                        || outline_transport::is_owf_config_rejected(&error)
+                        || outline_transport::is_owf_upstream_reset(&error)
+                    {
+                        return Err(error);
                     }
                     // Operator-facing, at `warn!`: this gate rolls out node by
                     // node with the journal at its default level as the only

@@ -249,6 +249,7 @@ async fn owf_dns_probe_on_h1_succeeds_without_retaining_warm_slot() {
         TransportMode::XhttpH1,
         Some(&warm_slot),
         Duration::from_secs(5),
+        None,
     )
     .await
     .expect("OWF H1 DNS probe must succeed");

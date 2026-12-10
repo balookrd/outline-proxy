@@ -4301,3 +4301,46 @@ async fn owf_url_fp_pin_chrome_sends_chrome_headers_and_strips_fp_from_request_t
         "unexpected cleartext H3 error: {plain_h3_err:#}"
     );
 }
+
+#[tokio::test]
+async fn owf_terminal_state_classifies_writer_errors_without_carrier_broken() {
+    use crate::owf::tcp::{OwfTerminalCause, OwfTerminalState};
+    use crate::{
+        OwfCarrierBroken, OwfServerReset, OwfUpstreamReset, TargetConnectRejected, WsClosed,
+    };
+
+    let clean = OwfTerminalState::default();
+    clean.set(OwfTerminalCause::CleanFin);
+    let clean_err = clean.writer_error("OWF H3 writer sink closed", None);
+    assert!(find_typed::<WsClosed>(&clean_err).is_some());
+    assert!(find_typed::<OwfCarrierBroken>(&clean_err).is_none());
+
+    let reset = OwfTerminalState::default();
+    reset.set(OwfTerminalCause::UpstreamReset);
+    let reset_err =
+        reset.writer_error("OWF H3 send_data failed", Some(anyhow::anyhow!("stream reset")));
+    assert!(find_typed::<OwfUpstreamReset>(&reset_err).is_some());
+    assert!(find_typed::<OwfCarrierBroken>(&reset_err).is_none());
+
+    let abort = OwfTerminalState::default();
+    abort.set(OwfTerminalCause::ServerReset(OwfResetCode::ResourceLimit));
+    let abort_err = abort.writer_error("OWF H2 request body closed", None);
+    assert_eq!(
+        find_typed::<OwfServerReset>(&abort_err).map(|r| r.0),
+        Some(OwfResetCode::ResourceLimit)
+    );
+    assert!(find_typed::<OwfCarrierBroken>(&abort_err).is_none());
+
+    let rejected = OwfTerminalState::default();
+    rejected.set(OwfTerminalCause::TargetRejected(OwfOpenStatus::ConnectRefused));
+    let rejected_err = rejected.writer_error("OWF H3 writer sink closed", None);
+    assert_eq!(
+        find_typed::<TargetConnectRejected>(&rejected_err).map(|r| r.0),
+        Some(OwfOpenStatus::ConnectRefused)
+    );
+    assert!(find_typed::<OwfCarrierBroken>(&rejected_err).is_none());
+
+    let broken = OwfTerminalState::default();
+    let broken_err = broken.writer_error("OWF H3 writer sink closed", None);
+    assert!(find_typed::<OwfCarrierBroken>(&broken_err).is_some());
+}

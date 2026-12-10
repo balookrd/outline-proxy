@@ -386,6 +386,7 @@ pub(super) async fn connect_owf_h1_with_kind(
         });
 
         let issued_session = Arc::new(OnceLock::new());
+        let terminal = Arc::new(super::tcp::OwfTerminalState::default());
         let writer = OwfTcpWriter::new_h1(
             Arc::clone(&h1_guard),
             OwfOpenInit {
@@ -397,6 +398,7 @@ pub(super) async fn connect_owf_h1_with_kind(
                 dgram_capable: false,
             },
             Arc::clone(&issued_session),
+            Arc::clone(&terminal),
         );
         let reader = OwfTcpReader::new_h1(
             body,
@@ -407,6 +409,7 @@ pub(super) async fn connect_owf_h1_with_kind(
                 issued_session,
                 on_session_id: options.on_session_id.clone(),
                 expect_resume_hit: options.resume.is_some(),
+                terminal,
             },
         );
         Ok(ConnectedOwfTcp {

@@ -157,6 +157,28 @@ pub fn is_owf_upstream_reset(err: &anyhow::Error) -> bool {
     find_typed::<OwfUpstreamReset>(err).is_some()
 }
 
+/// Typed marker placed in an `anyhow` error chain when an OWF server sends an
+/// explicit `OwfFrame::Reset(OwfResetCode::Abort | ResourceLimit)` frame over a
+/// live carrier.
+///
+/// The carrier itself delivered the OWF frame intact, so callers must not
+/// downgrade `XhttpH3 -> XhttpH2` purely on this stream-level signal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OwfServerReset(pub outline_wire::owf::OwfResetCode);
+
+impl fmt::Display for OwfServerReset {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "OWF server reset stream: {:?}", self.0)
+    }
+}
+
+impl std::error::Error for OwfServerReset {}
+
+/// Returns `true` if `err` carries [`OwfServerReset`] in its chain.
+pub fn is_owf_server_reset(err: &anyhow::Error) -> bool {
+    find_typed::<OwfServerReset>(err).is_some()
+}
+
 /// Typed marker placed in an `anyhow` error chain when an OWF server returns
 /// `OPEN_OK` with `status != OwfOpenStatus::Ok`.
 ///

@@ -103,13 +103,26 @@ pub(super) async fn failover_to_next_candidate(
                         error = %format!("{error:#}"),
                         "wire handover dial failed, trying next wire",
                     );
-                    uplinks.record_wire_outcome(
-                        active.index,
-                        TransportKind::Tcp,
-                        candidate_wire,
-                        false,
-                        total_wires,
-                    );
+                    if !outline_transport::is_target_connect_rejected(&error)
+                        && !outline_transport::is_owf_config_rejected(&error)
+                        && !outline_transport::is_owf_h1_flow_cap_reached(&error)
+                        && !outline_transport::is_owf_upstream_reset(&error)
+                        && !outline_transport::is_owf_server_reset(&error)
+                    {
+                        uplinks.record_wire_outcome(
+                            active.index,
+                            TransportKind::Tcp,
+                            candidate_wire,
+                            false,
+                            total_wires,
+                        );
+                    }
+                    if outline_transport::is_target_connect_rejected(&error)
+                        || outline_transport::is_owf_config_rejected(&error)
+                        || outline_transport::is_owf_upstream_reset(&error)
+                    {
+                        return Err(error);
+                    }
                     // Continue to the next wire of this same uplink.
                 },
             }

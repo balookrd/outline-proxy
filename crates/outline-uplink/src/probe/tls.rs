@@ -16,6 +16,7 @@
 
 use std::net::IpAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, anyhow, bail};
 use tokio::sync::Semaphore;
@@ -38,6 +39,7 @@ pub(super) async fn run_tls_probe(
     target_spec: &TlsProbeTarget,
     dial_limit: Arc<Semaphore>,
     effective_tcp_mode: TransportMode,
+    owf_carrier_confirmed: Option<Arc<AtomicBool>>,
 ) -> Result<(bool, Option<TransportMode>)> {
     // Build the SOCKS5/VLESS target descriptor from the configured target.
     // Domain hosts go through the proxy's DNS path on the uplink server side;
@@ -73,6 +75,9 @@ pub(super) async fn run_tls_probe(
         dial_limit,
     )
     .await?;
+    if let Some(flag) = owf_carrier_confirmed.as_ref() {
+        flag.store(true, Ordering::Release);
+    }
 
     let bytes = BytesRecorder {
         group,
