@@ -313,6 +313,8 @@ mod h2;
 mod h2_profile;
 #[cfg(feature = "h3")]
 pub(crate) mod h3;
+#[cfg(feature = "h3")]
+mod h3_session_pool;
 mod hyper_vendored;
 #[cfg(feature = "quic")]
 pub mod quic;
@@ -598,6 +600,8 @@ pub async fn gc_shared_connections() {
     crate::h3::gc_shared_h3_connections().await;
     #[cfg(feature = "h3")]
     crate::xhttp::h3_pool::gc().await;
+    #[cfg(feature = "h3")]
+    crate::owf::h3_pool::gc().await;
     ws_mode_cache::gc().await;
     xhttp_mode_cache::gc().await;
     xhttp_submode_cache::gc().await;

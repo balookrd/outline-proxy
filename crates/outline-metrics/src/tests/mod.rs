@@ -1581,4 +1581,10 @@ fn init_exports_zero_value_udp_h3_datagram_series() {
     assert!(rendered.contains(
         "outline_ws_udp_h3_datagram_sessions_total{state=\"declined\",transport=\"xhttp_h3\"} 0"
     ));
+    assert!(rendered.contains(
+        "outline_ws_udp_h3_datagrams_total{direction=\"up\",proto=\"owf\",transport=\"owf_h3\"} 0"
+    ));
+    assert!(rendered.contains(
+        "outline_ws_udp_h3_datagram_fallback_total{direction=\"up\",proto=\"owf\",reason=\"unarmed\",transport=\"owf_h3\"} 0"
+    ));
 }

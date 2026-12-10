@@ -391,7 +391,7 @@ async fn slow_target_connect_4s_on_warm_h3_pool_does_not_trigger_stale_redial_or
     let dns = DnsCache::default();
     let cache = OwfCookieCache::new();
 
-    // 1. Warm up h3_pool (XHTTP_H3_CARRIER_MIN = 2 slots).
+    // 1. Warm up owf::h3_pool (OWF_H3_CARRIER_MIN = 2 slots).
     let ConnectedOwfTcp { writer: mut w1, reader: mut r1, .. } = connect_owf_tcp(OwfDialOptions {
         cache: &dns,
         url: &url,
@@ -4343,4 +4343,52 @@ async fn owf_terminal_state_classifies_writer_errors_without_carrier_broken() {
     let broken = OwfTerminalState::default();
     let broken_err = broken.writer_error("OWF H3 writer sink closed", None);
     assert!(find_typed::<OwfCarrierBroken>(&broken_err).is_some());
+}
+
+#[cfg(feature = "h3")]
+#[tokio::test]
+async fn owf_h3_pool_does_not_share_connections_with_xhttp_h3_pool() {
+    let (cert_der, server_config) = test_quic_server_config();
+    crate::tls::install_test_tls_root(cert_der);
+
+    let udp = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("udp bind");
+    let addr = udp.local_addr().unwrap();
+    let endpoint = quinn::Endpoint::new(
+        quinn::EndpointConfig::default(),
+        Some(server_config),
+        udp,
+        Arc::new(quinn::TokioRuntime),
+    )
+    .expect("quinn server endpoint");
+
+    let accepts = Arc::new(AtomicUsize::new(0));
+    let accepts_srv = Arc::clone(&accepts);
+    let _srv = AbortOnDrop::new(tokio::spawn(async move {
+        let mut conns = Vec::new();
+        while let Some(incoming) = endpoint.accept().await {
+            accepts_srv.fetch_add(1, Ordering::SeqCst);
+            let conn = incoming.await.expect("quic accept");
+            let h3_conn: h3::server::Connection<h3_quinn::Connection, Bytes> =
+                h3::server::Connection::new(h3_quinn::Connection::new(conn))
+                    .await
+                    .expect("h3 conn");
+            conns.push(h3_conn);
+        }
+    }));
+
+    let mark = crate::SocketMark::default();
+    let owf_acq = super::h3_pool::acquire(addr, "localhost", addr.port(), mark, false)
+        .await
+        .expect("owf h3 acquire");
+    assert!(owf_acq.reused.is_none());
+    assert_eq!(accepts.load(Ordering::SeqCst), 1);
+
+    let xhttp_acq = crate::xhttp::h3_pool::acquire(addr, "localhost", addr.port(), mark, false)
+        .await
+        .expect("xhttp h3 acquire");
+    assert!(
+        xhttp_acq.reused.is_none(),
+        "xhttp::h3_pool must not reuse a QUIC carrier opened by owf::h3_pool"
+    );
+    assert_eq!(accepts.load(Ordering::SeqCst), 2);
 }
