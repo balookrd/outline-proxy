@@ -27,14 +27,15 @@ Web-UI парка. Отдаёт клиентский и серверный да�
 (`instance:<name>`):
 
 - Пользователи (`/ss`): создание, правка, блокировка/разблокировка, клонирование и
-  удаление ключей доступа (Shadowsocks AEAD / VLESS) на одном сервере или
-  синхронно по всему кластеру (pre-flight проверка дубликатов `409`, откат при
-  частичном сбое `POST`, идемпотентный `DELETE` при `404`, бейдж статуса
-  синхронизации `Synced` / `Partial` / `Drift` и BLAKE3-отпечатки секретов
-  `password_fp` / `vless_id_fp`). Встроено модальное окно **Access links &
-  subscriptions** (`<dialog>`) с локальной генерацией SVG QR-кодов (Outline
-  `ssconf://`, Happ/Xray `.json`, App Config `.toml`, список Share Links) и
-  перегенерацией подписок с очисткой удалённых (`--prune`).
+  удаление ключей доступа (Shadowsocks AEAD / VLESS / OWF `owf_secret`) на одном
+  сервере или синхронно по всему кластеру (pre-flight проверка дубликатов `409`,
+  откат при частичном сбое `POST`, идемпотентный `DELETE` при `404`, бейдж
+  статуса синхронизации `Synced` / `Partial` / `Drift`, бейджи `OWF`
+  и BLAKE3-отпечатки секретов `password_fp` / `vless_id_fp` / `owf_secret_fp`).
+  Встроено модальное окно **Access links & subscriptions** (`<dialog>`) с
+  локальной генерацией SVG QR-кодов (Outline `ssconf://`, Happ/Xray `.json`,
+  App Config `.toml`, список Share Links включая `owf://`) и перегенерацией
+  подписок с очисткой удалённых (`--prune`).
 - Mesh-кластер (`/ss/cluster`): управление секцией `[cluster]` — локальный shard ID
   (0..15), адрес прослушивания mesh, адрес пира для mesh (`mesh_addr`), бюджет
   релея (мс), ротация PSK кластера (через BLAKE3 из него выводятся mTLS-идентичность
@@ -48,8 +49,8 @@ Web-UI парка. Отдаёт клиентский и серверный да�
   `Subscriptions`, `Tuning & System`), валидация после взаимодействия, sticky
   save-bar, бейджи расхождений кластера (`drift`) с поузловым сравнением и
   выравниванием, а также баннер `restart_pending` / перегенерации подписок:
-  - `[[endpoint]]` CRUD (`path`, `kind`, `padded`), `[shadowsocks].method`,
-    `[http_root]` (`auth`, `realm`);
+  - `[[endpoint]]` CRUD (`path`, `kind`, `padded`, а также `cookie_name` для
+    `kind = "owf"`), `[shadowsocks].method`, `[http_root]` (`auth`, `realm`);
   - per-node и shared-параметры TCP/TLS и HTTP/3 (`listen`, `cert_path`,
     `key_path`, `[[server.certs]]`, `max_connections_per_ip`, `h3_listen`,
     `h3_cert_path`, `h3_key_path`, `[[server.h3.certs]]`, `h3_alpn`,
@@ -70,14 +71,17 @@ Web-UI парка. Отдаёт клиентский и серверный да�
 
 ## Дашборд клиента (`/ws`)
 
-- Топология (`/ws`): активные пути (wires), RTT, доля потерь пакетов носителя
-  по каждому плечу со стрелкой динамики роста/снижения (отслеживается на стороне
-  `outline-ui` в фоне, поэтому тренд виден сразу при открытии страницы), ручной
-  выбор активного аплинка.
+- Топология (`/ws`): активные пути (wires, компонент `WireChain` отображает
+  бейдж `owf/h3`, `owf/h2`, `owf/h1` наряду с `vless/*` и `ss/*`), RTT, доля
+  потерь пакетов носителя по каждому плечу со стрелкой динамики роста/снижения
+  (отслеживается на стороне `outline-ui` в фоне, поэтому тренд виден сразу при
+  открытии страницы), ручной выбор активного аплинка.
 - Аплинки (`/ws/uplinks`): редактор `[[outline.uplinks]]` и их цепочек
-  резервных путей (fallbacks): порядок, `ipv4_only` / `ipv6_first` на уровне
-  пути (не задано / true / false), `shuffle_wires`, `shuffle_timer`,
-  переопределение `padding` на уровне аплинка.
+  резервных путей (fallbacks, включая share-ссылки `owf://`, `vless://`, `ss://`
+  или явные поля `owf_url`, `owf_secret`, `owf_mode`, `owf_cookie_name`):
+  порядок, `ipv4_only` / `ipv6_first` на уровне пути (не задано / true / false),
+  `shuffle_wires`, `shuffle_timer`, переопределение `padding` на уровне
+  аплинка.
 - Маршрутизация (`/ws/routing`): правила `[[route]]` — создание, правка,
   удаление, перестановка (first match wins); применяются без рестарта.
 - Группы аплинков (`/ws/groups`): редактор `[[uplink_group]]` (mode, routing

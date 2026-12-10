@@ -193,7 +193,7 @@ padded = true
 - Задаётся в конфиге с обеих сторон, без согласования. Capability-бита на проводе нет: клиент `outline-client` тоже обязан включить `[padding]`, иначе его обычные кадры попадут в padding-декодер и сессия упадёт. По умолчанию выключено; padding-кадров на проводе нет, пока обе стороны его не включат (нарезке начала сессии на h1/h2 padding не нужен, см. [`docs/PADDING.ru.md`](../../docs/PADDING.ru.md)).
 - Cover-трафик. При `cover = true` downlink на простаивающем соединении отправляет кадры только из паддинга (не менее 16 байт при `max_bytes >= 16`) со случайным интервалом от `cover_jitter_min_ms` до `cover_jitter_max_ms` (по умолчанию 250 и 1500 мс), умножаемым на `cover_backoff_percent` (по умолчанию 150, `100` = без затухания), в пределах окна `cover_window_secs` (по умолчанию 10 с, `0` = без ограничения) и лимита `cover_max_frames` (по умолчанию 4, `0` = без ограничения) до следующей реальной записи.
 
-Действует для SS и VLESS поверх WebSocket (h1/h2/h3) и поверх XHTTP. UDP паддится по датаграмме на любом WS-носителе: и SS-UDP (split — `padded = true` на его эндпоинте, combined — на общем эндпоинте), и VLESS-UDP. Полный справочник: [`docs/PADDING.ru.md`](../../docs/PADDING.ru.md); параметры — в блоке `[padding]` в [config.toml](config.toml).
+Действует для SS и VLESS поверх WebSocket (h1/h2/h3) и поверх XHTTP. UDP паддится по датаграмме на любом WS-носителе: и SS-UDP (split — `padded = true` на его эндпоинте, combined — на общем эндпоинте), и VLESS-UDP. На эндпоинтах `[[endpoint]] kind = "owf"` встроенный TLV-паддинг `0..=256` Б и `EarlyShaper` активны всегда (даже без секции `[padding]`, а явный `padded = false` отвергается валидатором); при `[padding] max_bytes > 0` он задаёт верхний предел диапазона OWF, не смешиваясь с настройкой legacy-носителей. Полный справочник: [`docs/PADDING.ru.md`](../../docs/PADDING.ru.md); параметры — в блоке `[padding]` в [config.toml](config.toml).
 
 ## Модель пользователей
 
@@ -786,11 +786,14 @@ listen = "0.0.0.0:443"
 Встроенного генератора ссылок в этом бинаре нет. Генерация вынесена в
 `access-keys/` (Python-пакет на stdlib): он читает тот же `config.toml` и
 пишет до четырёх файлов на пользователя в каталог раздачи узла: `<user>.conf`
-(Outline YAML), `<user>.json` (подписка Xray-JSON), `<user>.toml` (конфиг
-Android `outline-client`) и `<user>.txt` (все ссылки пользователя, по одной в
-строке).
+(Outline YAML), `<user>.json` (подписка Xray-JSON — всегда остаётся на `VLESS`
+для `Happ` / `Xray`), `<user>.toml` (конфиг Android `outline-client`, где
+`owf://` ставится первым носителем при наличии `owf_secret` и `kind = "owf"`,
+а `[padding] enabled` вычисляется только по не-OWF носителям) и `<user>.txt`
+(все ссылки пользователя, включая `owf://`, по одной в строке).
 
-См. [`access-keys/README.md`](../../access-keys/README.md).
+См. [`access-keys/README.md`](../../access-keys/README.md) и
+[runbook раскатки OWF](../../docs/OWF-ROLLOUT.ru.md).
 
 Секция `[access_keys]` остаётся в `config.toml` (`public_host`,
 `public_scheme`, `url_base`, `file_extension`, `write_dir` и `nodes`). Её

@@ -27,13 +27,14 @@ between configured/discovered clusters (`cluster:<name>`) and individual servers
 (`instance:<name>`):
 
 - Users (`/ss`): create, edit, block/unblock, clone and delete access keys
-  (Shadowsocks AEAD / VLESS) for a single server or atomically across a cluster
-  (with pre-flight `409` duplicate checks, rollback on partial `POST` failure,
-  idempotent `DELETE` when absent with `404`, per-node sync badges
-  `Synced` / `Partial` / `Drift`, and BLAKE3 secret fingerprints `password_fp` /
-  `vless_id_fp`). Includes an **Access links & subscriptions** dialog (`<dialog>`)
-  with locally rendered SVG QR codes (Outline `ssconf://`, Happ/Xray `.json`,
-  App Config `.toml`, and Share Links) plus one-click subscription regeneration
+  (Shadowsocks AEAD / VLESS / OWF `owf_secret`) for a single server or atomically
+  across a cluster (with pre-flight `409` duplicate checks, rollback on partial
+  `POST` failure, idempotent `DELETE` when absent with `404`, per-node sync
+  badges `Synced` / `Partial` / `Drift`, `OWF` credential badges, and BLAKE3
+  secret fingerprints `password_fp` / `vless_id_fp` / `owf_secret_fp`). Includes
+  an **Access links & subscriptions** dialog (`<dialog>`) with locally rendered
+  SVG QR codes (Outline `ssconf://`, Happ/Xray `.json`, App Config `.toml`,
+  and Share Links including `owf://`) plus one-click subscription regeneration
   (`--prune`).
 - Mesh cluster (`/ss/cluster`): manage the `[cluster]` section — local shard ID
   (0..15), mesh listen address, peer reachability address (`mesh_addr`), relay
@@ -48,8 +49,8 @@ between configured/discovered clusters (`cluster:<name>`) and individual servers
   `Subscriptions`, `Tuning & System`) with post-interaction validation, sticky
   save-bar, cluster `drift` badges with per-node diff & align, and a
   post-save banner showing `restart_pending` / subscription regeneration:
-  - `[[endpoint]]` CRUD (`path`, `kind`, `padded`), `[shadowsocks].method`,
-    `[http_root]` (`auth`, `realm`);
+  - `[[endpoint]]` CRUD (`path`, `kind`, `padded`, and `cookie_name` for
+    `kind = "owf"`), `[shadowsocks].method`, `[http_root]` (`auth`, `realm`);
   - per-node & shared TCP/TLS and HTTP/3 settings (`listen`, `cert_path`,
     `key_path`, `[[server.certs]]`, `max_connections_per_ip`, `h3_listen`,
     `h3_cert_path`, `h3_key_path`, `[[server.h3.certs]]`, `h3_alpn`,
@@ -70,14 +71,16 @@ between configured/discovered clusters (`cluster:<name>`) and individual servers
 
 ## Client dashboard (`/ws`)
 
-- Topology (`/ws`): active wires, RTT, carrier packet-loss ratio per leg with a
-  rising/falling trend arrow (tracked server-side in `outline-ui` across polls
-  so the trend is visible immediately on page load), manual selection of the
-  active uplink.
+- Topology (`/ws`): active wires (`WireChain` rendering chips such as `owf/h3`,
+  `owf/h2`, `owf/h1` alongside `vless/*` and `ss/*`), RTT, carrier packet-loss
+  ratio per leg with a rising/falling trend arrow (tracked server-side in
+  `outline-ui` across polls so the trend is visible immediately on page load),
+  manual selection of the active uplink.
 - Uplinks (`/ws/uplinks`): editor of `[[outline.uplinks]]` entries and their
-  fallback wire chains: order, per-wire `ipv4_only` / `ipv6_first` (unset /
-  true / false), `shuffle_wires`, `shuffle_timer`, per-uplink `padding`
-  override.
+  fallback wire chains (`owf://`, `vless://`, `ss://` share links or explicit
+  wire fields including `owf_url`, `owf_secret`, `owf_mode`, `owf_cookie_name`):
+  order, per-wire `ipv4_only` / `ipv6_first` (unset / true / false),
+  `shuffle_wires`, `shuffle_timer`, per-uplink `padding` override.
 - Routing (`/ws/routing`): `[[route]]` rules — create, edit, delete, reorder
   (first match wins); applied without a restart.
 - Uplink groups (`/ws/groups`): editor of `[[uplink_group]]` (mode, routing

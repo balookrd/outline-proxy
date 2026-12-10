@@ -5,7 +5,7 @@ Russian version: [README.ru.md](README.ru.md).
 Native desktop client for Windows (x86_64 / amd64) living in the system tray.
 The client implements a clean separation of concerns architecture:
 - **GUI Shell (Frontend & IPC)**: Tauri v2 + Svelte 5 + Tailwind CSS (minimal memory footprint, native rendering via WebView2).
-- **Network Core (Data Plane)**: High-performance `outline-client.exe` service (VLESS, Shadowsocks 2022 / AEAD, WebSocket, HTTP/3, padding, failover).
+- **Network Core (Data Plane)**: High-performance `outline-client.exe` service (OWF, VLESS, Shadowsocks 2022 / AEAD, WebSocket, HTTP/3, padding, failover).
 - **L3 VPN Adapter**: Battle-tested Wintun 0.14.1 network driver (`wintun.dll`), providing a lightweight virtual TUN interface without background service bloat.
 
 ---
@@ -29,7 +29,7 @@ flowchart TD
     subgraph DataPlane ["Data Plane (outline-client.exe)"]
         SocksMode["SOCKS5 Ingress (127.0.0.1:1080)"]
         TunMode["TUN Ingress (Wintun adapter: OutlineProxy)"]
-        Uplink["Uplink Dialers (VLESS / Shadowsocks over WS / H3 / TCP)"]
+        Uplink["Uplink Dialers (OWF / VLESS / Shadowsocks over H3 / WS / XHTTP)"]
     end
 
     Tray --> Window
@@ -177,7 +177,7 @@ A test Windows Virtual Machine is hosted on the NAS `.105` server (`198.51.100.1
 
 ### 2. Testing SOCKS5 Mode
 1. Launch `OutlineProxy.exe` via normal double click (do NOT use Run as Administrator).
-2. Import an access key (`vless://` or `ss://` share link from clipboard or subscription URL).
+2. Import an access key (`owf://`, `vless://`, or `ss://` share link from clipboard or `.toml`/`.txt` subscription URL). For `owf://` profiles, padding stays enabled automatically, and toggling **TCP only** downgrades `owf_mode` / `alpn` from H3 to H2.
 3. Select **SOCKS5** mode in the toggle.
 4. Click **"Connect"**:
    - The status badge will change to "Connected".

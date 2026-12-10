@@ -3,7 +3,7 @@
 Russian version: [README.ru.md](README.ru.md).
 
 Native desktop client for Windows 10/11 (x86_64) built with Tauri v2 and Svelte 5.
-Runs on top of the high-performance `outline-client` proxy engine (VLESS,
+Runs on top of the high-performance `outline-client` proxy engine (OWF, VLESS,
 Shadowsocks AEAD, WebSocket, HTTP/3, padding, failover): the application launches
 the engine as a managed child process and orchestrates system proxy settings,
 profiles, subscriptions, and routing around it.
@@ -23,6 +23,14 @@ The application is structured as a modular system:
     graceful shutdown of `outline-client.exe`.
   - `profile_store.rs` — persistent storage for server profiles, settings, and
     subscriptions in `%APPDATA%\su.beerloga.outline.windows` (JSON manifest).
+    Supports `owf://`, `vless://`, and `ss://` share links (including
+    `outline://` wrappers), as well as `https://` `.toml` and `.txt`
+    subscriptions; `owf://` profiles automatically keep
+    `[padding] enabled = true`.
+  - `config_generator.rs` — renders `active_config.toml` and applies **TCP
+    only** (**Только TCP**, per-profile or global) by rewriting `xhttp_h3` /
+    `ws_h3` in `owf_mode`, `vless_mode`, `ss_mode`, `tcp_mode`, `udp_mode` to
+    `xhttp_h2` / `ws_h2` and rewriting/inserting `alpn=h2` on `owf://` links.
   - `traffic_monitor.rs` — polls the built-in control API of `outline-client`
     to display downlink/uplink speeds and total transferred data in real time.
   - `tray.rs` — Windows notification area (System Tray) integration: tray icon

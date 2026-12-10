@@ -3,7 +3,7 @@
 Russian version: [README.ru.md](README.ru.md).
 
 Native macOS menu-bar client (Apple Silicon and Intel) for the `outline-client`
-proxy engine (VLESS, Shadowsocks AEAD, WebSocket, HTTP/3, padding, failover).
+proxy engine (OWF, VLESS, Shadowsocks AEAD, WebSocket, HTTP/3, padding, failover).
 The Swift app starts the engine as a child process and manages the system
 proxy, the profiles and the subscriptions around it.
 
@@ -40,15 +40,18 @@ with an English gloss.
   fall back to IPv4 immediately without blackhole timeouts.
 - Menu-bar item: connect/disconnect, status, mode and server selection.
 - "TCP only" mode (no HTTP/3), a switch in Settings and in the menu-bar menu.
-  It rewrites the config so that `xhttp_h3` / `ws_h3` carriers become `xhttp_h2`
-  / `ws_h2` and `h3` is removed from `alpn=` in share links. Use it on networks
+  It rewrites the config so that `xhttp_h3` / `ws_h3` carriers in `owf_mode`,
+  `vless_mode`, `ss_mode`, `tcp_mode`, `udp_mode` become `xhttp_h2` / `ws_h2`
+  and `h3` is replaced with `h2` (or `alpn=h2` is inserted for `owf://` links
+  that omit `alpn=`). Use it on networks
   where UDP 443 is blocked or throttled: without it the engine waits for the
   H3 handshake to time out before falling back to H2. Toggling it while
   connected reconnects the tunnel.
-- Profiles and subscriptions: import of `vless://` and `ss://` share links
-  (also wrapped in `outline://`), from the clipboard as well, and of
-  subscription URLs (strictly `https://` with response size limits and format checks)
-  that are re-fetched automatically.
+- Profiles and subscriptions: import of `owf://`, `vless://`, and `ss://`
+  share links (also wrapped in `outline://`), from the clipboard as well, and
+  of subscription URLs (strictly `https://` serving `.toml` or `.txt` lists of
+  share links, with response size limits and format checks) that are re-fetched
+  automatically. `owf://` profiles automatically enable `[padding] enabled = true`.
 - Main menu (Файл, Правка, Вид, Окно, Справка — File, Edit, View, Window,
   Help) with shortcuts: `Cmd+Q` (quit, removing the system proxy and routes),
   `Cmd+W` (close window), `Cmd+,` (settings), `Cmd+O` (main window), `Cmd+L`

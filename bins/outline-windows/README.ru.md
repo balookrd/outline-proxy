@@ -3,7 +3,7 @@
 English version: [README.md](README.md).
 
 Нативный клиент для Windows 10/11 (x86_64) на базе фреймворка Tauri v2 и Svelte 5.
-Работает поверх высокопроизводительного сетевого ядра `outline-client` (VLESS,
+Работает поверх высокопроизводительного сетевого ядра `outline-client` (OWF, VLESS,
 Shadowsocks AEAD, WebSocket, HTTP/3, padding, failover): приложение запускает
 ядро дочерним процессом и управляет системным прокси, профилями, подписками и
 маршрутизацией.
@@ -24,7 +24,14 @@ Shadowsocks AEAD, WebSocket, HTTP/3, padding, failover): приложение з
     сетевого ядра `outline-client.exe`.
   - `profile_store.rs` — безопасное хранение профилей серверов, настроек и
     подписок в локальном каталоге `%APPDATA%\su.beerloga.outline.windows`
-    (JSON-манифест).
+    (JSON-манифест). Поддерживает импорт share-ссылок `owf://`, `vless://` и
+    `ss://` (в том числе обёрнутых в `outline://`), а также подписок `https://`
+    в форматах `.toml` и `.txt`; для профилей `owf://` автоматически
+    сохраняется `[padding] enabled = true`.
+  - `config_generator.rs` — формирует `active_config.toml` и применяет режим
+    **Только TCP** (глобально или на профиль): переписывает `xhttp_h3` /
+    `ws_h3` в `owf_mode`, `vless_mode`, `ss_mode`, `tcp_mode`, `udp_mode` на
+    `xhttp_h2` / `ws_h2` и выставляет `alpn=h2` в ссылках `owf://`.
   - `traffic_monitor.rs` — опрос встроенного control API ядра `outline-client`
     для отображения скорости (downlink/uplink) и объема трафика в реальном
     времени.

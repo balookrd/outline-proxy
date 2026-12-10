@@ -193,7 +193,7 @@ Optional application-layer padding on the WebSocket and XHTTP carriers against c
 - Set in config on both ends, not negotiated. There is no capability bit on the wire: `outline-client` must enable `[padding]` too, otherwise its plain frames are fed into the padding decoder and the session fails. Off by default; no padding frames reach the wire until both ends enable it (early-session shaping on h1/h2 does not need padding, see [`docs/PADDING.md`](../../docs/PADDING.md)).
 - Cover traffic. With `cover = true` the downlink sends pad-only frames (at least 16 bytes of pad when `max_bytes >= 16`) on an idle connection at a random interval between `cover_jitter_min_ms` and `cover_jitter_max_ms` (defaults 250 and 1500 ms), scaled by `cover_backoff_percent` (default 150, `100` = flat), bounded by `cover_window_secs` (default 10 s, `0` = unlimited) and `cover_max_frames` (default 4, `0` = unlimited) until the next real write wakes the timer.
 
-Applies to SS and VLESS over WebSocket (h1/h2/h3) and over XHTTP. UDP is padded per datagram on every WS carrier, for SS-UDP (split: set `padded = true` on its endpoint; combined: on the shared endpoint) and VLESS-UDP. Full reference: [`docs/PADDING.md`](../../docs/PADDING.md); the `[padding]` block in [config.toml](config.toml) lists the parameters.
+Applies to SS and VLESS over WebSocket (h1/h2/h3) and over XHTTP. UDP is padded per datagram on every WS carrier, for SS-UDP (split: set `padded = true` on its endpoint; combined: on the shared endpoint) and VLESS-UDP. On `[[endpoint]] kind = "owf"`, built-in `0..=256` B TLV padding and `EarlyShaper` are always active (even without a `[padding]` section, and explicit `padded = false` is rejected at load); if `[padding]` has `max_bytes > 0`, it bounds the OWF padding range while keeping `[padding]` independent for legacy endpoints. Full reference: [`docs/PADDING.md`](../../docs/PADDING.md); the `[padding]` block in [config.toml](config.toml) lists the parameters.
 
 ## User model
 
@@ -785,11 +785,14 @@ How it works:
 This binary does not contain an inline link generator. Generation lives in
 `access-keys/` (a stdlib Python package) that reads the same
 `config.toml` and writes up to four files per user into the directory the node
-serves: `<user>.conf` (Outline YAML), `<user>.json` (Xray-JSON subscription),
-`<user>.toml` (`outline-client` Android config) and `<user>.txt` (all URLs of
-that user, one per line).
+serves: `<user>.conf` (Outline YAML), `<user>.json` (Xray-JSON subscription —
+kept on `VLESS` for `Happ` / `Xray`), `<user>.toml` (`outline-client` Android
+config, placing `owf://` first when `owf_secret` and `kind = "owf"` are
+configured and computing `[padding] enabled` from legacy non-OWF wires only)
+and `<user>.txt` (all URLs of that user, including `owf://`, one per line).
 
-See [`access-keys/README.md`](../../access-keys/README.md).
+See [`access-keys/README.md`](../../access-keys/README.md) and the
+[OWF rollout runbook](../../docs/OWF-ROLLOUT.md).
 
 The `[access_keys]` section stays in `config.toml` (`public_host`,
 `public_scheme`, `url_base`, `file_extension`, `write_dir`, and `nodes`). It can

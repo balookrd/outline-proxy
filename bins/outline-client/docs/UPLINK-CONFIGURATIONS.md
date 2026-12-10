@@ -502,10 +502,76 @@ The uplink snapshot carries the submode state:
 
 ---
 
+## Share-link URI (`owf://`)
+
+An OWF uplink (`transport = "owf"`) can be configured either via explicit
+fields (`owf_url`, `owf_secret`, `owf_mode`, `owf_cookie_name`) or via a single
+canonical `owf://` share-link URI:
+
+```toml
+[[outline.uplinks]]
+name = "owf-edge"
+group = "main"
+link = "owf://<43-char-base64url-secret>@example.com:443/api/v1/sync?sni=example.com&fp=chrome#owf-edge"
+weight = 1.0
+```
+
+Canonical format:
+
+```text
+owf://<base64url(owf_secret)>@HOST:PORT/BASE_PATH?sni=HOST&fp=chrome#NAME
+```
+
+### Mapping of URI elements to internal fields
+
+| URI element / query param | Decoded / validated value | Maps to internal field |
+|---|---|---|
+| scheme `owf://` | — | `transport = "owf"` |
+| `<secret>` (userinfo) | 32-byte unpadded base64url (43 chars) | `owf_secret` |
+| `HOST:PORT` (authority) | host + explicit `:port` (required) | `owf_url` host and port |
+| `/BASE_PATH` (or `?path=...`) | non-empty base path (trailing `/` stripped) | `owf_url` path |
+| `security=tls` (default) / `security=none` | TLS vs plain HTTP | `owf_url` scheme (`https://` / `http://`) |
+| `alpn=h3` (default) / `alpn=h2` / `alpn=h1` (`http/1.1`) | first token in `alpn=` | `owf_mode` (`xhttp_h3`, `xhttp_h2`, `xhttp_h1`) |
+| `fp=chrome` / `firefox` / `safari` | browser TLS/HTTP fingerprint pin | propagated as `?fp=` on `owf_url` |
+| `cookie=<name>` | RFC 6265 token (`"sid"` if omitted) | `owf_cookie_name` |
+| `sni=` / `host=` | must match authority host if present | validated against `HOST` |
+| `#NAME` (fragment) | percent-decoded label | uplink `name` (ignored inside fallbacks) |
+
+Worked example expansion (equivalent long-form TOML):
+
+```toml
+[[outline.uplinks]]
+name = "owf-edge"
+group = "main"
+transport = "owf"
+owf_url = "https://example.com:443/api/v1/sync?fp=chrome"
+owf_mode = "xhttp_h3"
+owf_secret = "<43-char-base64url-secret>"
+owf_cookie_name = "sid"
+```
+
+### Constraints and fallback usage
+
+- **Always-on padding:** `?pad=` and `?padding=` query parameters are **rejected**
+  in `owf://` links because OWF padding (`0..=256` B) and `EarlyShaper` are
+  always enabled. Similarly, server `[[endpoint]] kind = "owf"` rejects
+  `padded = false`.
+- **Explicit port and non-empty path:** `:port` and a non-empty base path (such
+  as `/api/v1/sync`) are required.
+- **`cookie=<name>`:** emitted only when the endpoint uses a cookie name other
+  than `"sid"`, and must not match the reserved root auth cookie.
+- **Fallbacks (`[[outline.uplinks.fallbacks]]`):** `owf://` links work inside
+  `[[outline.uplinks.fallbacks]]` alongside `vless://` or `ss://` wires (for
+  example, keeping `vless://` as an observation fallback under an `owf://`
+  primary during rollout, see [`docs/OWF-ROLLOUT.md`](../../../docs/OWF-ROLLOUT.md)).
+
+---
+
 ## Fallback chains by configuration
 
 | Configuration         | TCP chain                  | UDP chain                            | TCP resume          | UDP resume                |
 |-----------------------|----------------------------|--------------------------------------|---------------------|---------------------------|
+| OWF / H3              | `owf_h3 ↔ owf_h2 ↔ owf_h1` | `owf_h3 ↔ owf_h2 ↔ owf_h1`           | yes (in `OPEN`)     | yes (in `OPEN` + parked)  |
 | SS / WS / H3          | `ws_h3 → ws_h2 → ws_h1`    | `ws_h3 → ws_h2 → ws_h1`              | yes (per-session)   | yes (`#udp`)              |
 | VLESS / WS / H3       | `ws_h3 → ws_h2 → ws_h1`    | `ws_h3 → ws_h2 → ws_h1`              | yes (per-session)   | shared with TCP carrier   |
 | VLESS / XHTTP / H3    | `xhttp_h3 → xhttp_h2→ xhttp_h1` | `xhttp_h3 → xhttp_h2 → xhttp_h1` | yes (per-session) | shared with TCP carrier   |
@@ -2242,8 +2308,8 @@ that belong to the parent (`name`, `weight`, `group`):
 
 | Field | Required for | Notes |
 |---|---|---|
-| `transport` | unless `link` is set | `ss` / `vless` (`ss` also accepts the deprecated `ws` / `websocket` aliases). Omit it next to a `link` — the URI scheme supplies it; a value that disagrees with the scheme is rejected at load. No uniqueness restriction — same-transport-as-parent and duplicate-transport entries are explicitly allowed. The most common cross-family shape is a VLESS primary on `xhttp_h*` with a VLESS fallback on `ws_h*` (same `transport = "vless"`, different carrier family, different dial URL); two VLESS fallbacks at distinct hosts also work. The dial loop and per-wire mode tracking treat each fallback as its own wire regardless of `transport`. |
-| `link` | — | Share-link URI for this wire (`vless://…` or `ss://…`), the same format section 5 and "Share-link URI (`ss://`)" describe. Expands into the wire fields of its transport plus the credentials it carries, so a link-configured fallback needs no other field. Mutually exclusive with the explicit wire fields (`tcp_*`, `udp_*`, `vless_*`, `ss_*`, `vless_id`; `method` / `password` conflict with an `ss://` link only). `#NAME` is ignored — identity belongs to the parent uplink. There is no single-URL form for the split `tcp_*` / `udp_*` SS layout; use the long form for it. |
+| `transport` | unless `link` is set | `ss` / `vless` / `owf` (`ss` also accepts the deprecated `ws` / `websocket` aliases). Omit it next to a `link` — the URI scheme supplies it; a value that disagrees with the scheme is rejected at load. No uniqueness restriction — same-transport-as-parent and duplicate-transport entries are explicitly allowed. The most common cross-family shape is a VLESS primary on `xhttp_h*` with a VLESS fallback on `ws_h*` (same `transport = "vless"`, different carrier family, different dial URL), or an `owf://` primary with a `vless://` fallback during Phase 4 rollout; two VLESS fallbacks at distinct hosts also work. The dial loop and per-wire mode tracking treat each fallback as its own wire regardless of `transport`. |
+| `link` | — | Share-link URI for this wire (`owf://…`, `vless://…`, or `ss://…`), the same format "Share-link URI (`owf://`)", section 5, and "Share-link URI (`ss://`)" describe. Expands into the wire fields of its transport plus the credentials it carries, so a link-configured fallback needs no other field. Mutually exclusive with the explicit wire fields (`tcp_*`, `udp_*`, `vless_*`, `ss_*`, `owf_*`, `vless_id`; `method` / `password` conflict with an `ss://` link only). `#NAME` is ignored — identity belongs to the parent uplink. There is no single-URL form for the split `tcp_*` / `udp_*` SS layout; use the long form for it. |
 | `tcp_ws_url`, `udp_ws_url`, `tcp_mode`, `udp_mode` | `transport = "ss"` | `tcp_ws_url` mandatory; `udp_ws_url` optional (UDP fallback opt-in). |
 | `vless_ws_url`, `vless_xhttp_url`, `vless_mode`, `vless_id` | `transport = "vless"` | URL field must match the chosen `vless_mode` (xhttp\_\* → `vless_xhttp_url`; ws\_\* → `vless_ws_url`). `vless_id` is per-wire-credential and not inherited from the parent — different VLESS endpoints use different uuids by definition. |
 | `method`, `password` | inherited | Default to the parent uplink's value. Override here to dial a fallback that uses a different shared secret. A wire configured by an `ss://` `link` takes them from the URI instead, and never falls back to the parent's. |

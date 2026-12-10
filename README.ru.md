@@ -105,8 +105,10 @@ UDP. По умолчанию TCP и UDP идут через раздельные
   с `DownlinkRing ≥ 64 КиБ`, ограниченным буфером запаркованного UDP `32`
   пакета / `64 КиБ`, preemption живой сессии и клиентским
   `retire_for_migration`) и кластерные `shared_resume` / `home_affinity` поверх
-  `mesh_relay` (`MeshProtocol::Owf`, `FLAG_OWF = 0x40`). Формат ссылки `owf://`,
-  интеграция в UI и выкатка запланированы на Фазу 4.
+  `mesh_relay` (`MeshProtocol::Owf`, `FLAG_OWF = 0x40`). Канонический формат
+  share-ссылки `owf://` поддерживается в `outline-client`, `access-keys`,
+  `outline-ui`, а также в клиентах `Android`, `macOS` и `Windows`; порядок
+  выкатки и отката описан в [runbook'е раскатки OWF](docs/OWF-ROLLOUT.ru.md).
 
 Автоматический fallback работает per-uplink, в том числе посреди сессии:
 WebSocket спускается `ws_h3 → ws_h1` (и явный `ws_h2 → ws_h1`), XHTTP —
@@ -121,7 +123,10 @@ Outline-ключ доступа (`$type: websocket`, TCP + UDP), если на �
 работает только со встроенным клиентом `outline-client`, Outline-ключа для
 него нет; вместо этого на каждый combined-эндпоинт (`ws_ss` / `xhttp_ss`)
 генератор выдаёт share-link `ss://…` (SIP002 userinfo) для этого клиента.
-VLESS-эндпоинты (`ws_vless` / `xhttp_vless`) получают share-link `vless://…`.
+VLESS-эндпоинты (`ws_vless` / `xhttp_vless`) получают share-link `vless://…`,
+а эндпоинты OWF (`kind = "owf"`) — share-link `owf://…`
+(`owf://<base64url(owf_secret)>@host:port/path?sni=...&fp=chrome`) для
+пользователей с `owf_secret`.
 
 ## Структура
 
@@ -159,7 +164,8 @@ PMTUD и TUN GSO.
 [фрейминг записей SS-UDP поверх XHTTP](docs/XHTTP-UDP-RECORDS.ru.md) ·
 [выбор исходящего IPv6](docs/OUTBOUND-IPV6.ru.md) ·
 [mesh-кластер серверов](docs/CLUSTER.ru.md) ·
-[развёртывание кластера](docs/CLUSTER-DEPLOY.ru.md).
+[развёртывание кластера](docs/CLUSTER-DEPLOY.ru.md) ·
+[раскатка и откат OWF](docs/OWF-ROLLOUT.ru.md).
 
 [`scripts/code-index.py`](scripts/code-index.py) генерирует локальную
 структурную карту workspace (пакеты, файлы, верхнеуровневые элементы);

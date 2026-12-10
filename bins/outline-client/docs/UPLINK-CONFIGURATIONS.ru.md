@@ -502,10 +502,77 @@ dial снимает блок раньше срока.
 
 ---
 
+## Share-link URI (`owf://`)
+
+Аплинк OWF (`transport = "owf"`) настраивается либо явными полями (`owf_url`,
+`owf_secret`, `owf_mode`, `owf_cookie_name`), либо одной канонической
+share-ссылкой `owf://`:
+
+```toml
+[[outline.uplinks]]
+name = "owf-edge"
+group = "main"
+link = "owf://<43-char-base64url-secret>@example.com:443/api/v1/sync?sni=example.com&fp=chrome#owf-edge"
+weight = 1.0
+```
+
+Канонический формат:
+
+```text
+owf://<base64url(owf_secret)>@HOST:PORT/BASE_PATH?sni=HOST&fp=chrome#NAME
+```
+
+### Маппинг элементов URI во внутренние поля
+
+| Элемент / параметр URI | Декодированное / проверенное значение | Куда мапится |
+|---|---|---|
+| схема `owf://` | — | `transport = "owf"` |
+| `<secret>` (userinfo) | 32-байтовый unpadded base64url (43 символа) | `owf_secret` |
+| `HOST:PORT` (authority) | хост + явный `:port` (обязателен) | host и port в `owf_url` |
+| `/BASE_PATH` (или `?path=...`) | непустой base-путь (хвостовой `/` снимается) | path в `owf_url` |
+| `security=tls` (по умолчанию) / `security=none` | TLS или открытый HTTP | схема `owf_url` (`https://` / `http://`) |
+| `alpn=h3` (по умолчанию) / `alpn=h2` / `alpn=h1` (`http/1.1`) | первый токен `alpn=` | `owf_mode` (`xhttp_h3`, `xhttp_h2`, `xhttp_h1`) |
+| `fp=chrome` / `firefox` / `safari` | профиль TLS/HTTP-отпечатка браузера | пробрасывается как `?fp=` в `owf_url` |
+| `cookie=<name>` | токен RFC 6265 (`"sid"`, если опущен) | `owf_cookie_name` |
+| `sni=` / `host=` | если задан, обязан совпадать с host из authority | сверяется с `HOST` |
+| `#NAME` (фрагмент) | percent-decoded метка | `name` аплинка (в fallback'ах игнорируется) |
+
+Пример разбора в эквивалентный длинный TOML:
+
+```toml
+[[outline.uplinks]]
+name = "owf-edge"
+group = "main"
+transport = "owf"
+owf_url = "https://example.com:443/api/v1/sync?fp=chrome"
+owf_mode = "xhttp_h3"
+owf_secret = "<43-char-base64url-secret>"
+owf_cookie_name = "sid"
+```
+
+### Ограничения и работа в fallback'ах
+
+- **Всегда включённый паддинг:** параметры `?pad=` и `?padding=` в ссылках
+  `owf://` **отвергаются**, так как паддинг OWF (`0..=256` Б) и `EarlyShaper`
+  активны всегда (на сервере `[[endpoint]] kind = "owf"` также запрещает
+  `padded = false`).
+- **Явный порт и непустой путь:** `:port` и непустой base-путь (например,
+  `/api/v1/sync`) обязательны.
+- **`cookie=<name>`:** добавляется только если на сервере имя куки отличается
+  от `"sid"`, и не может совпадать с зарезервированной root auth cookie.
+- **Fallback'и (`[[outline.uplinks.fallbacks]]`):** ссылки `owf://`
+  поддерживаются внутри `[[outline.uplinks.fallbacks]]` (в том числе в паре с
+  `vless://` или `ss://`, например `link = "owf://..."` как primary и
+  `link = "vless://..."` как резервный wire на время наблюдения Фазы 4 — см.
+  [`docs/OWF-ROLLOUT.ru.md`](../../../docs/OWF-ROLLOUT.ru.md)).
+
+---
+
 ## Цепочки fallback по конфигурациям
 
 | Конфигурация          | TCP цепочка               | UDP цепочка                              | TCP resume        | UDP resume                  |
 |-----------------------|---------------------------|------------------------------------------|-------------------|-----------------------------|
+| OWF / H3              | `owf_h3 ↔ owf_h2 ↔ owf_h1` | `owf_h3 ↔ owf_h2 ↔ owf_h1`              | да (в `OPEN`)     | да (в `OPEN` + парковка)    |
 | SS / WS / H3          | `ws_h3 → ws_h2 → ws_h1`   | `ws_h3 → ws_h2 → ws_h1`                  | да (per-session)  | да (`#udp`)                 |
 | VLESS / WS / H3       | `ws_h3 → ws_h2 → ws_h1`   | `ws_h3 → ws_h2 → ws_h1`                  | да (per-session)  | вместе с TCP-носителем      |
 | VLESS / XHTTP / H3    | `xhttp_h3 → xhttp_h2 → xhttp_h1` | `xhttp_h3 → xhttp_h2 → xhttp_h1` | да (per-session) | вместе с TCP-носителем      |
@@ -2266,8 +2333,8 @@ top-level `[[outline.uplinks]]` минус атрибуты идентичнос
 
 | Поле | Обязательно для | Заметки |
 |---|---|---|
-| `transport` | если не задан `link` | `ss` / `vless` (`ss` также принимает deprecated-алиасы `ws` / `websocket`). Рядом с `link` его можно не писать — транспорт даёт схема URI; значение, противоречащее схеме, отбивается при загрузке. Ограничений по уникальности нет — same-transport-as-parent и duplicate-transport entries разрешены явно. Самая распространённая кросс-family форма: VLESS primary на `xhttp_h*` плюс VLESS fallback на `ws_h*` (тот же `transport = "vless"`, другое семейство носителей, другой dial URL); два VLESS fallback'а на разные хосты тоже работают. Dial-loop и per-wire mode tracking трактуют каждый fallback как собственный wire независимо от `transport`. |
-| `link` | — | Share-link URI этого wire (`vless://…` либо `ss://…`), тот же формат, что в разделе 5 и «Share-link URI (`ss://`)». Разворачивается в wire-поля своего транспорта плюс креды, которые несёт, поэтому fallback'у со ссылкой другие поля не нужны. Взаимоисключающ с явными wire-полями (`tcp_*`, `udp_*`, `vless_*`, `ss_*`, `vless_id`; `method` / `password` конфликтуют только с `ss://`-ссылкой). `#NAME` игнорируется — идентичность принадлежит родительскому аплинку. Для split-раскладки `tcp_*` / `udp_*` формы одной ссылкой нет — там остаётся длинная форма. |
+| `transport` | если не задан `link` | `ss` / `vless` / `owf` (`ss` также принимает deprecated-алиасы `ws` / `websocket`). Рядом с `link` его можно не писать — транспорт даёт схема URI; значение, противоречащее схеме, отбивается при загрузке. Ограничений по уникальности нет — same-transport-as-parent и duplicate-transport entries разрешены явно. Самая распространённая кросс-family форма: VLESS primary на `xhttp_h*` плюс VLESS fallback на `ws_h*` (тот же `transport = "vless"`, другое семейство носителей, другой dial URL), либо `owf://` primary с `vless://` fallback на период выкатки Фазы 4; два VLESS fallback'а на разные хосты тоже работают. Dial-loop и per-wire mode tracking трактуют каждый fallback как собственный wire независимо от `transport`. |
+| `link` | — | Share-link URI этого wire (`owf://…`, `vless://…` либо `ss://…`), тот же формат, что в «Share-link URI (`owf://`)», разделе 5 и «Share-link URI (`ss://`)». Разворачивается в wire-поля своего транспорта плюс креды, которые несёт, поэтому fallback'у со ссылкой другие поля не нужны. Взаимоисключающ с явными wire-полями (`tcp_*`, `udp_*`, `vless_*`, `ss_*`, `owf_*`, `vless_id`; `method` / `password` конфликтуют только с `ss://`-ссылкой). `#NAME` игнорируется — идентичность принадлежит родительскому аплинку. Для split-раскладки `tcp_*` / `udp_*` формы одной ссылкой нет — там остаётся длинная форма. |
 | `tcp_ws_url`, `udp_ws_url`, `tcp_mode`, `udp_mode` | `transport = "ss"` | `tcp_ws_url` обязателен; `udp_ws_url` опционален (UDP-fallback opt-in). |
 | `vless_ws_url`, `vless_xhttp_url`, `vless_mode`, `vless_id` | `transport = "vless"` | URL должен соответствовать `vless_mode` (xhttp\_\* → `vless_xhttp_url`; ws\_\* → `vless_ws_url`). `vless_id` per-wire и не наследуется от родителя — у разных VLESS-эндпоинтов разные uuid'ы. |
 | `method`, `password` | наследуются | По умолчанию — значение родителя. Переопределите тут, если fallback использует другой shared secret. Wire, заданный `ss://`-ссылкой, берёт их из URI и к родительским никогда не откатывается. |

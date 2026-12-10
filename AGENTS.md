@@ -269,7 +269,14 @@ lock-файлов вместе с vendored-крейтами, которые об
 - **Парк раскатывать строго по одному узлу за раз.** Топология узлов взаимная,
   одновременный перезапуск может рвать смежные каналы. Деплой выполняется
   через внешний инфраструктурный репозиторий, который проверяет архитектуру,
-  хэш, делает ротируемый бэкап и автооткат.
+  хэш, делает ротируемый бэкап и автооткат. Операционный порядок внедрения и
+  отката OWF (`[[endpoint]] kind = "owf"`, `owf://`, `transport = "owf"` с
+  поддержкой в `access-keys`, `outline-ui`, `Android`, `macOS` и `Windows`)
+  зафиксирован в [`docs/OWF-ROLLOUT.ru.md`](docs/OWF-ROLLOUT.ru.md)
+  ([EN](docs/OWF-ROLLOUT.md)). Канонический share-link `owf://` парсится в
+  `crates/outline-uplink/src/owf_share_link.rs`
+  (`owf://<base64url(owf_secret)>@host:port/path?sni=host&fp=chrome`, параметры
+  `?pad=` / `?padding=` и `padded = false` на `kind = "owf"` запрещены).
 - **Linux-специфику проверять в Docker до коммита.** macOS компилятор молча
   пропускает `#[cfg(target_os = "linux")]` и связанные блоки (eBPF, сетевые флаги,
   libc/jemalloc). Не полагайся только на хостовый `cargo check`.

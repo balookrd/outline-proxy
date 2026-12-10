@@ -20,7 +20,7 @@
 - XHTTP (`xhttp_h1` / `xhttp_h2` / `xhttp_h3`) для Shadowsocks и VLESS
 - OWF (`transport = "owf"`): TCP и multi-target UDP (`H3 DATAGRAM` + fallback в потоковый кадр `0x06 UDP`) на лестнице `owf_h3 ↔ owf_h2 ↔ owf_h1` (`stream-one` на H3/H2, `packet-up` с лимитом 6 одновременных потоков на сервер на H1) с cookie-аутентификацией, всегда активным паддингом, `EarlyShaper`, встроенным `OPEN` / `OPEN_OK` кросс-транспортным TCP и UDP `Resume` (`retire_for_migration`) и кластерным `shared_resume` / `home_affinity`
 - VLESS-аплинки (UUID-аутентификация, per-destination UDP session-mux)
-- конфигурацию аплинка одной строкой из share-link URI `vless://…` или `ss://…` (TOML `link = "..."`, CLI `--vless-link`, поле `link` в control-plane payload)
+- конфигурацию аплинка одной строкой из share-link URI `owf://…`, `vless://…` или `ss://…` (TOML `link = "..."`, CLI `--link` / `--vless-link`, поле `link` в control-plane payload)
 - метрики Prometheus и дашборды Grafana; multi-instance UI оператора — отдельный сервис `outline-ui`
 - существующее TUN-устройство: `tun2udp` и userspace-реле `tun2tcp`
 
@@ -602,6 +602,14 @@ group = "main"
 link = "vless://11111111-2222-3333-4444-555555555555@vless.example.com:443?type=ws&security=tls&path=%2FSECRET%2Fvless&alpn=h2#vless-edge"
 weight = 0.5
 
+# OWF-аплинк, заданный канонической share-ссылкой owf:// (см.
+# docs/UPLINK-CONFIGURATIONS.ru.md «Share-link URI (owf://)»).
+[[outline.uplinks]]
+name = "owf-edge"
+group = "main"
+link = "owf://<43-char-base64url-secret>@example.com:443/api/v1/sync?sni=example.com&fp=chrome#owf-edge"
+weight = 1.0
+
 # Опциональный policy-routing: first-match-wins по CIDR назначения.
 # `via` принимает имя группы или зарезервированные `direct` / `drop`.
 # Если [[route]] отсутствует — весь трафик идёт через первую группу.
@@ -616,8 +624,8 @@ via = "main"
 
 ### Поведение параметров конфигурации
 
-- `transport` принимает `ss` (по умолчанию; алиас `shadowsocks`) или `vless`. `ws` / `websocket` — deprecated-алиасы `ss`, будут удалены. VLESS использует те же поля носителя, что и `ss` (`ipv6_first`, `fwmark`, `dscp`, …), но берёт собственную пару URL/режим — `vless_ws_url` или `vless_xhttp_url` плюс `vless_mode` — и аутентифицируется одним `vless_id` вместо Shadowsocks `method` + `password`; `tcp_ws_url` / `udp_ws_url` при `transport = "vless"` отвергаются на разборе. VLESS UDP открывает по сессии на каждое назначение внутри аплинка, не больше `vless_udp_max_sessions` (по умолчанию `256`, вытеснение LRU), с вытеснением простаивающих через `vless_udp_session_idle_secs` (по умолчанию `60`, `0` отключает), проверка каждые `vless_udp_janitor_interval_secs` (по умолчанию `15`). Эти три ключа задаются в `[outline.load_balancing]` или на каждой `[[uplink_group]]`.
-- `link = "vless://UUID@HOST:PORT?type=...&security=...&alpn=...#NAME"` задаёт VLESS-аплинк одной share-link URI вместо `vless_id` / `vless_*_url` / `vless_mode`; `transport = "vless"` подставляется сам. Ссылка `ss://` (SIP002 userinfo) так же задаёт SS-аплинк. То же значение принимают `--vless-link` (алиас `--link`, env `OUTLINE_VLESS_LINK`) и payload `/control/uplinks` (`link`, алиас `share_link`). Смешивать `link` с явными полями нельзя — конфиг отвергается. Query-параметры и ограничения: [docs/UPLINK-CONFIGURATIONS.ru.md](docs/UPLINK-CONFIGURATIONS.ru.md#5-vless-share-link-uris).
+- `transport` принимает `ss` (по умолчанию; алиас `shadowsocks`), `vless` или `owf`. `ws` / `websocket` — deprecated-алиасы `ss`, будут удалены. VLESS использует те же поля носителя, что и `ss` (`ipv6_first`, `fwmark`, `dscp`, …), но берёт собственную пару URL/режим — `vless_ws_url` или `vless_xhttp_url` плюс `vless_mode` — и аутентифицируется одним `vless_id` вместо Shadowsocks `method` + `password`; `tcp_ws_url` / `udp_ws_url` при `transport = "vless"` отвергаются на разборе. VLESS UDP открывает по сессии на каждое назначение внутри аплинка, не больше `vless_udp_max_sessions` (по умолчанию `256`, вытеснение LRU), с вытеснением простаивающих через `vless_udp_session_idle_secs` (по умолчанию `60`, `0` отключает), проверка каждые `vless_udp_janitor_interval_secs` (по умолчанию `15`). Эти три ключа задаются в `[outline.load_balancing]` или на каждой `[[uplink_group]]`. Для `owf` используются `owf_url`, `owf_secret` (43 символа, unpadded base64url от 32-байтового секрета), `owf_mode` (`xhttp_h3`, `xhttp_h2` или `xhttp_h1`, по умолчанию `xhttp_h3`) и опциональный `owf_cookie_name` (по умолчанию `"sid"`), с передачей TCP и multi-target UDP и всегда включённым паддингом.
+- `link = "owf://..."` / `"vless://..."` / `"ss://..."` задаёт аплинк `owf`, `vless` или `ss` одной share-link URI (`transport` выводится из схемы). Подробности по `owf://` — в [docs/UPLINK-CONFIGURATIONS.ru.md](docs/UPLINK-CONFIGURATIONS.ru.md#share-link-uri-owf) (параметры `?pad=` / `?padding=` запрещены, так как паддинг включён всегда; `?fp=chrome|firefox|safari` задаёт профиль TLS/HTTP-отпечатка). По `vless://` — в [docs/UPLINK-CONFIGURATIONS.ru.md](docs/UPLINK-CONFIGURATIONS.ru.md#5-vless-share-link-uris). То же значение принимают `--vless-link` (алиас `--link`, env `OUTLINE_VLESS_LINK`) и payload `/control/uplinks` (`link`, алиас `share_link`). Смешивать `link` с явными полями носителя нельзя — конфиг отвергается.
 - Нужен хотя бы один ingress: `--listen` / `[socks5].listen` и/или `[tun]`. Без них процесс завершается с ошибкой, а не слушает `127.0.0.1:1080`.
 - `tcp_mode` / `udp_mode` (`transport = "ss"`) и `vless_mode` (`transport = "vless"`) выбирают носитель: `ws_h1` / `ws_h2` / `ws_h3` (WebSocket Upgrade) или `xhttp_h1` / `xhttp_h2` / `xhttp_h3` (XHTTP; SS берёт URL из `tcp_xhttp_url` / `udp_xhttp_url`, VLESS — из `vless_xhttp_url`). Старые значения `http1` / `h1`, `h2`, `h3` принимаются как алиасы `ws_h1`, `ws_h2`, `ws_h3`; `quic` отвергается (raw QUIC-аплинки удалены). Блоки конфига для каждой формы, цепочки fallback и поведение resume: [docs/UPLINK-CONFIGURATIONS.ru.md](docs/UPLINK-CONFIGURATIONS.ru.md).
 - `ipv6_first` (по умолчанию `false`): аплинк предпочитает IPv6-адреса IPv4 для TCP, UDP, H1, H2 и H3.
