@@ -142,6 +142,7 @@ struct H3StreamLifetime {
     _send_request: h3::client::SendRequest<h3_quinn::OpenStreams, Bytes>,
     _carrier: Option<Arc<dyn crate::CarrierLossCounters>>,
     send_half: tokio::sync::Mutex<Option<Box<H3SendHalf>>>,
+    upstream_reset: std::sync::atomic::AtomicBool,
 }
 
 #[cfg(feature = "h3")]
@@ -485,6 +486,10 @@ impl OwfTcpWriter {
         };
         let mut guard = h3_guard.send_half.lock().await;
         let Some(send_half) = guard.as_mut() else {
+            if h3_guard.upstream_reset.load(std::sync::atomic::Ordering::Acquire) {
+                return Err(anyhow!("OWF H3 writer sink closed after upstream reset")
+                    .context(OwfUpstreamReset));
+            }
             bail!("OWF H3 writer sink closed");
         };
         if !buf.is_empty()
@@ -979,6 +984,14 @@ impl OwfTcpReader {
                     }
                 },
                 Ok(Some(OwfFrame::Reset(code))) => {
+                    if code == OwfResetCode::UpstreamReset {
+                        #[cfg(feature = "h3")]
+                        if let ReaderSource::H3 { h3_guard, .. } = &self.source {
+                            h3_guard
+                                .upstream_reset
+                                .store(true, std::sync::atomic::Ordering::Release);
+                        }
+                    }
                     self.abort_stream_no_reset().await;
                     return Err(peer_reset_error("OWF stream reset before OPEN_OK", code));
                 },
@@ -1600,6 +1613,7 @@ async fn connect_owf_h3(
                 _send_request: carrier.send_request,
                 _carrier: carrier.carrier,
                 send_half: tokio::sync::Mutex::new(Some(Box::new(send_half))),
+                upstream_reset: std::sync::atomic::AtomicBool::new(false),
             });
             let issued_session = Arc::new(OnceLock::new());
             let writer = OwfTcpWriter::new_h3(

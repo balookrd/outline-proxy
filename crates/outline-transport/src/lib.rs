@@ -152,6 +152,11 @@ impl fmt::Display for OwfUpstreamReset {
 
 impl std::error::Error for OwfUpstreamReset {}
 
+/// Returns `true` if `err` carries [`OwfUpstreamReset`] in its chain.
+pub fn is_owf_upstream_reset(err: &anyhow::Error) -> bool {
+    find_typed::<OwfUpstreamReset>(err).is_some()
+}
+
 /// Typed marker placed in an `anyhow` error chain when an OWF server returns
 /// `OPEN_OK` with `status != OwfOpenStatus::Ok`.
 ///
