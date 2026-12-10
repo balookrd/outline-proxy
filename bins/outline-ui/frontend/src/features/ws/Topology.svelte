@@ -191,6 +191,7 @@
     <span class="wl-group"><span class="wl-swatch vlxh"></span><b>vless/xhttp</b></span>
     <span class="wl-group"><span class="wl-swatch ssws"></span><b>ss/ws</b></span>
     <span class="wl-group"><span class="wl-swatch ssxh"></span><b>ss/xhttp</b></span>
+    <span class="wl-group"><span class="wl-swatch owf"></span><b>owf</b></span>
     <span class="muted">— combo colour</span>
     <span class="wl-group"><span class="wl-edge h3"></span><b>h3</b><span class="wl-edge h2"></span><b>h2</b><span class="wl-edge h1"></span><b>h1</b></span>
     <span class="muted">— carrier (left edge)</span>

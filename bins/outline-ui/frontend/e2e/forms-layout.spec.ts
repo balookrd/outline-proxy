@@ -96,6 +96,10 @@ for (const vp of VIEWPORTS) {
         const tabName = (await tab.textContent())?.trim() ?? `tab-${i}`;
         await tab.click();
 
+        if (tabName === 'Carriers & Endpoints') {
+          await page.getByLabel('Carrier & Protocol (kind)').nth(1).selectOption('owf');
+          await expect(page.getByLabel('Cookie name')).toBeVisible();
+        }
         if (tabName === 'Resumption & Camouflage') {
           await page.getByRole('button', { name: '+ Add SNI backend' }).click();
         }

@@ -34,7 +34,7 @@
 
   let { links, activeIdx }: { links: WireLink[]; activeIdx: number } = $props();
 
-  const PROXY_NAME: Record<string, string> = { vless: 'VLESS', ss: 'Shadowsocks' };
+  const PROXY_NAME: Record<string, string> = { vless: 'VLESS', ss: 'Shadowsocks', owf: 'OWF' };
   const TUNNEL_NAME: Record<Exclude<Tunnel, null>, string> = { ws: 'WebSocket', xhttp: 'XHTTP' };
   const CARRIER_NAME: Record<Exclude<Carrier, null>, string> = { h3: 'HTTP/3', h2: 'HTTP/2', h1: 'HTTP/1.1' };
 
@@ -55,9 +55,11 @@
   // the compact slash form; this is the same tooltip shape the
   // pre-redesign single-chip design carried on every link.
   function fullStackTooltip(link: WireLink, active: boolean): string {
-    const proxyName = PROXY_NAME[link.transport.toLowerCase()] ?? link.transport;
+    const t = link.transport.toLowerCase();
+    const proxyName = PROXY_NAME[t] ?? link.transport;
     if (!link.tunnel && !link.carrier) return proxyName;
-    const stack = [proxyName, link.tunnel ? TUNNEL_NAME[link.tunnel] : null, link.carrier ? CARRIER_NAME[link.carrier] : null]
+    const tunnelName = t === 'owf' || !link.tunnel ? null : TUNNEL_NAME[link.tunnel];
+    const stack = [proxyName, tunnelName, link.carrier ? CARRIER_NAME[link.carrier] : null]
       .filter((part): part is string => Boolean(part))
       .join(' over ');
     return `${stack} · ${active ? 'active' : 'fallback'}`;

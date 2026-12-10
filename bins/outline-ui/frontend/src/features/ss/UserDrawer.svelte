@@ -3,7 +3,7 @@
   import type { User, NewUser, PatchUser } from '../../lib/types';
   import {
     emptyUserFields, fieldsFromUser, validateUserForm, buildUserPayload,
-    generatePassword, generateVlessId, webCryptoBytes,
+    generatePassword, generateVlessId, generateOwfSecret, webCryptoBytes,
   } from '../../lib/userForm';
   import type { UserFormFields } from '../../lib/userForm';
   import { toast } from '../../lib/toast.svelte';
@@ -33,6 +33,7 @@
   const editing = $derived(editingUser !== null);
   const hasPassword = $derived(Boolean(editingUser?.has_password));
   const hasVlessId = $derived(Boolean(editingUser?.has_vless_id));
+  const hasOwfSecret = $derived(Boolean(editingUser?.has_owf_secret));
   const cloning = $derived(!editing && seedFields != null);
   let showSecret = $state(false);
 
@@ -53,6 +54,11 @@
 
   function regenerateVlessId() {
     fields.vlessId = generateVlessId();
+    showSecret = true;
+  }
+
+  function regenerateOwfSecret() {
+    fields.owfSecret = generateOwfSecret(webCryptoBytes);
     showSecret = true;
   }
 
@@ -149,7 +155,7 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6"/></svg>
         </button>
       </div>
-      <span class="hint">{cloning && !fields.method && !defaultMethod && seedNeedsPassword ? 'Choose a method to generate the password.' : 'password or vless_id is required.'}</span>
+      <span class="hint">{cloning && !fields.method && !defaultMethod && seedNeedsPassword ? 'Choose a method to generate the password.' : 'password, vless_id, or owf_secret is required.'}</span>
     </div>
     <div class="fieldrow">
       <label for="user-vless-id">VLESS UUID</label>
@@ -166,6 +172,27 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6"/></svg>
         </button>
       </div>
+    </div>
+    <div class="fieldrow">
+      <label for="user-owf-secret">OWF secret</label>
+      <div class="secret-row">
+        <input
+          id="user-owf-secret"
+          class="field-mono"
+          type={showSecret ? 'text' : 'password'}
+          bind:value={fields.owfSecret}
+          autocomplete="new-password"
+          aria-describedby="user-owf-secret-hint"
+          placeholder={editing ? (hasOwfSecret ? 'keep current or enter new' : 'add OWF secret (43-char base64url)') : 'for OWF (43-char base64url)'}
+        />
+        <button class="iconbtn" type="button" title="Show/hide" aria-label="Show or hide OWF secret" onclick={() => (showSecret = !showSecret)}>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+        </button>
+        <button class="iconbtn" type="button" title={editing ? 'Rotate OWF secret' : 'Generate OWF secret'} aria-label="Generate OWF secret" onclick={regenerateOwfSecret}>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6"/></svg>
+        </button>
+      </div>
+      <span id="user-owf-secret-hint" class="hint">32-byte URL-safe base64 secret for OWF endpoints.</span>
     </div>
     <div class="fieldrow">
       <label for="user-method">Method</label>
@@ -199,7 +226,7 @@
       <label for="user-enabled">Enabled</label>
     </div>
     {#if editing}
-      <span class="hint">Leave password/UUID blank to keep them. Empty method, fwmark, and aliases reset to default.</span>
+      <span class="hint">Leave password/UUID/OWF secret blank to keep them. Empty method, fwmark, and aliases reset to default.</span>
     {/if}
   </form>
   <div class="foot">

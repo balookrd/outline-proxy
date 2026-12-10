@@ -401,6 +401,26 @@ describe('wireFullText — slash-joined full text, degrading layer by layer inst
   });
 });
 
+describe('OWF wire-chain mapping', () => {
+  it('wireComboKey returns owf for transport owf with xhttp_h3 or null tunnel', () => {
+    expect(wireComboKey({ transport: 'owf', tunnel: 'xhttp' })).toBe('owf');
+    expect(wireComboKey({ transport: 'OWF', tunnel: null })).toBe('owf');
+  });
+
+  it('wireFullText omits intermediate xhttp tunnel for owf', () => {
+    const u = baseUplink({
+      transport: 'owf',
+      tcp_mode: 'xhttp_h3',
+      tcp_mode_effective: 'xhttp_h3',
+      configured_wire_chain: undefined,
+    });
+    const chain = legWireChain(u, 'tcp');
+    expect(chain.links).toEqual([{ transport: 'owf', tunnel: 'xhttp', carrier: 'h3' }]);
+    expect(wireFullText(chain.links[0])).toBe('owf/h3');
+    expect(wireFullText({ transport: 'owf', tunnel: null, carrier: null })).toBe('owf');
+  });
+});
+
 describe('primaryRttMs — dashboard.html weightCell()\'s active-wire-first preference (:1145-1146)', () => {
   it('prefers the active-wire EWMA over the primary EWMA', () => {
     const u = baseUplink({ tcp_active_wire_rtt_ewma_ms: 15, tcp_rtt_ewma_ms: 99 });

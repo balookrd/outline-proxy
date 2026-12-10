@@ -33,6 +33,7 @@ export const ENDPOINT_KIND_OPTIONS: ReadonlyArray<{
   { kind: 'xhttp_ss_tcp', label: 'xhttp_ss_tcp (XHTTP + SS TCP leg)', transport: 'xhttp', protocol: 'shadowsocks' },
   { kind: 'xhttp_ss_udp', label: 'xhttp_ss_udp (XHTTP + SS UDP leg)', transport: 'xhttp', protocol: 'shadowsocks' },
   { kind: 'xhttp_vless', label: 'xhttp_vless (XHTTP + VLESS)', transport: 'xhttp', protocol: 'vless' },
+  { kind: 'owf', label: 'owf (OWF over H3/H2/H1)', transport: 'owf', protocol: 'owf' },
 ];
 
 export type TuningPresetName = 'small' | 'medium' | 'large';
@@ -150,6 +151,7 @@ export interface EditableEndpoint {
   path: string;
   kind: EndpointKind;
   padded: boolean;
+  cookie_name: string;
 }
 
 export interface EditableTlsCert {
@@ -252,10 +254,22 @@ export interface PerNodeSettingsModel {
 
 export function inferEndpointKind(ep: EndpointConfigItem): EndpointKind {
   if (ep.kind) return ep.kind;
+  if (ep.transport === 'owf' || ep.protocol === 'owf') return 'owf';
   if (ep.transport === 'xhttp') {
     return ep.protocol === 'vless' ? 'xhttp_vless' : 'xhttp_ss';
   }
   return ep.protocol === 'vless' ? 'ws_vless' : 'ws_ss';
+}
+
+export function normalizeEditableEndpoint(ep: EndpointConfigItem): EditableEndpoint {
+  const kind = inferEndpointKind(ep);
+  const rawCookie = (ep.cookie_name ?? '').trim();
+  return {
+    path: ep.path,
+    kind,
+    padded: kind === 'owf' ? true : Boolean(ep.padded),
+    cookie_name: kind === 'owf' && rawCookie && rawCookie !== 'sid' ? rawCookie : '',
+  };
 }
 
 export function splitListText(raw: string): string[] {
@@ -289,11 +303,7 @@ export function sharedFromConfig(cfg: ServerConfigResponse): SharedSettingsModel
   const hfProxy = cfg.http_fallback?.proxy_protocol;
 
   return {
-    endpoints: (cfg.endpoints ?? []).map((ep) => ({
-      path: ep.path,
-      kind: inferEndpointKind(ep),
-      padded: Boolean(ep.padded),
-    })),
+    endpoints: (cfg.endpoints ?? []).map(normalizeEditableEndpoint),
     shadowsocksMethod: cfg.shadowsocks?.method ?? '',
     httpRootAuth: Boolean(cfg.http_root?.auth),
     httpRootRealm: cfg.http_root?.realm ?? '',
@@ -423,11 +433,16 @@ export function buildSharedPatch(
   const dirtySections: string[] = [];
 
   if (!jsonEq(curr.endpoints, init.endpoints)) {
-    const eps: EndpointPatch[] = curr.endpoints.map((ep) => ({
-      path: ep.path.trim(),
-      kind: ep.kind,
-      padded: ep.padded,
-    }));
+    const eps: EndpointPatch[] = curr.endpoints.map((ep) => {
+      const padded = ep.kind === 'owf' ? true : ep.padded;
+      const cookieName = ep.kind === 'owf' ? ep.cookie_name.trim() : '';
+      return {
+        path: ep.path.trim(),
+        kind: ep.kind,
+        padded,
+        ...(cookieName && cookieName !== 'sid' ? { cookie_name: cookieName } : {}),
+      };
+    });
     patch.endpoints = eps;
     dirtySections.push('endpoints');
   }

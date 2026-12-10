@@ -110,8 +110,10 @@ async fn spawn_mock_node(state: MockControlState) -> SocketAddr {
                         "aliases": Value::Null,
                         "has_password": body.get("password").is_some(),
                         "has_vless_id": body.get("vless_id").is_some(),
+                        "has_owf_secret": body.get("owf_secret").is_some(),
                         "password_fp": "aaaaaaaaaaaa",
-                        "vless_id_fp": Value::Null
+                        "vless_id_fp": Value::Null,
+                        "owf_secret_fp": Value::Null
                     });
                     s.users.lock().unwrap().push(view.clone());
                     (StatusCode::CREATED, Json(view))
@@ -669,4 +671,135 @@ async fn discovered_cluster_name_formats_hosts_and_resolves_collisions() {
         .collect();
     assert!(names.contains(&"exit-a+exit-b"));
     assert!(names.contains(&"exit-a+exit-b-2"));
+}
+
+#[tokio::test]
+async fn cluster_users_aggregate_and_detect_owf_secret_drift() {
+    let node_a = MockControlState::new(
+        "relay-a",
+        0,
+        "aabbccddeeff",
+        json!([{ "shard": 1, "addr": "198.51.100.11:9443" }]),
+        vec![
+            json!({
+                "id": "owf-synced",
+                "enabled": true,
+                "has_password": false,
+                "has_vless_id": false,
+                "has_owf_secret": true,
+                "owf_secret_fp": "111122223333"
+            }),
+            json!({
+                "id": "owf-fp-drift",
+                "enabled": true,
+                "has_password": false,
+                "has_vless_id": false,
+                "has_owf_secret": true,
+                "owf_secret_fp": "aaaa1111bbbb"
+            }),
+            json!({
+                "id": "owf-presence-drift",
+                "enabled": true,
+                "has_password": true,
+                "password_fp": "999988887777",
+                "has_vless_id": false,
+                "has_owf_secret": true,
+                "owf_secret_fp": "cccc3333dddd"
+            }),
+        ],
+    );
+    let node_b = MockControlState::new(
+        "relay-b",
+        1,
+        "aabbccddeeff",
+        json!([{ "shard": 0, "addr": "198.51.100.10:9443" }]),
+        vec![
+            json!({
+                "id": "owf-synced",
+                "enabled": true,
+                "has_password": false,
+                "has_vless_id": false,
+                "has_owf_secret": true,
+                "owf_secret_fp": "111122223333"
+            }),
+            json!({
+                "id": "owf-fp-drift",
+                "enabled": true,
+                "has_password": false,
+                "has_vless_id": false,
+                "has_owf_secret": true,
+                "owf_secret_fp": "eeee4444ffff"
+            }),
+            json!({
+                "id": "owf-presence-drift",
+                "enabled": true,
+                "has_password": true,
+                "password_fp": "999988887777",
+                "has_vless_id": false,
+                "has_owf_secret": false,
+                "owf_secret_fp": null
+            }),
+        ],
+    );
+
+    let addr_a = spawn_mock_node(node_a).await;
+    let addr_b = spawn_mock_node(node_b).await;
+
+    let state = SsState {
+        backend: Arc::new(Backend::new(5)),
+        instances: Arc::from(vec![
+            InstanceConfig {
+                name: "relay-a".into(),
+                control_url: format!("http://{addr_a}"),
+                token: "t1".into(),
+                public_host: None,
+                mesh_addr: None,
+                metrics_instance: None,
+            },
+            InstanceConfig {
+                name: "relay-b".into(),
+                control_url: format!("http://{addr_b}"),
+                token: "t2".into(),
+                public_host: None,
+                mesh_addr: None,
+                metrics_instance: None,
+            },
+        ]),
+        clusters: Arc::from(vec![ClusterConfig {
+            name: "cloud".into(),
+            members: vec!["relay-a".into(), "relay-b".into()],
+            subscription_nodes: Vec::new(),
+        }]),
+        refresh_ms: 5000,
+        victoria_metrics: None,
+    };
+
+    let res = router(state)
+        .oneshot(
+            Request::get("/dashboard/api/clusters/cloud/users")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = json_body(&axum::body::to_bytes(res.into_body(), 1024 * 1024).await.unwrap());
+    let users = body["users"].as_array().unwrap();
+
+    let synced = users.iter().find(|u| u["id"] == "owf-synced").unwrap();
+    assert_eq!(synced["has_owf_secret"], true);
+    assert_eq!(synced["owf_secret_fp"], "111122223333");
+    assert_eq!(synced["sync_status"], "synced");
+    assert_eq!(synced["diff_fields"], json!([]));
+
+    let fp_drift = users.iter().find(|u| u["id"] == "owf-fp-drift").unwrap();
+    assert_eq!(fp_drift["sync_status"], "drift");
+    let fp_diffs = fp_drift["diff_fields"].as_array().unwrap();
+    assert!(fp_diffs.contains(&json!("owf_secret")), "got: {fp_diffs:?}");
+
+    let presence_drift = users.iter().find(|u| u["id"] == "owf-presence-drift").unwrap();
+    assert_eq!(presence_drift["sync_status"], "drift");
+    let presence_diffs = presence_drift["diff_fields"].as_array().unwrap();
+    assert!(presence_diffs.contains(&json!("has_owf_secret")), "got: {presence_diffs:?}");
+    assert!(presence_diffs.contains(&json!("owf_secret")), "got: {presence_diffs:?}");
 }

@@ -69,6 +69,7 @@ export interface User {
   enabled: boolean;
   password?: string | null;
   vless_id?: string | null;
+  owf_secret?: string | null;
   method?: string | null;
   fwmark?: number | null;
   aliases?: Record<string, string | string[]> | null;
@@ -77,8 +78,10 @@ export interface User {
   // placeholder ("keep current password" vs "add Shadowsocks password").
   has_password?: boolean;
   has_vless_id?: boolean;
+  has_owf_secret?: boolean;
   password_fp?: string | null;
   vless_id_fp?: string | null;
+  owf_secret_fp?: string | null;
   created?: string;
   access_url?: string;
   [k: string]: unknown;
@@ -254,7 +257,8 @@ export type EndpointKind =
   | 'xhttp_ss'
   | 'xhttp_ss_tcp'
   | 'xhttp_ss_udp'
-  | 'xhttp_vless';
+  | 'xhttp_vless'
+  | 'owf';
 
 export interface EndpointConfigItem {
   path: string;
@@ -262,6 +266,7 @@ export interface EndpointConfigItem {
   protocol: string;
   transport: string;
   padded: boolean;
+  cookie_name?: string | null;
 }
 
 export interface ServerConfigResponse {
@@ -288,6 +293,7 @@ export interface EndpointPatch {
   path: string;
   kind?: EndpointKind;
   padded: boolean;
+  cookie_name?: string;
 }
 
 export interface ServerConfigPatch {
@@ -590,9 +596,9 @@ export interface ProxyOpResult { ok: boolean; body?: unknown; error?: string; }
 // plain alias.
 export interface WireConfig {
   transport?: string;
-  /// Share-link URI (`vless://…` / `ss://…`). Mutually exclusive on the wire
-  /// with `transport` and every explicit carrier/credential field below —
-  /// see `expand_share_link` in
+  /// Share-link URI (`owf://…` / `vless://…` / `ss://…`). Mutually exclusive
+  /// on the wire with `transport` and every explicit carrier/credential field
+  /// below — see `expand_share_link` in
   /// bins/outline-client/src/config/load/uplinks/wire_shape.rs (shared by
   /// both the primary wire and the fallback pre-pass — see `apply_link` in
   /// config/load/uplinks/fallback_resolution.rs).
@@ -610,6 +616,10 @@ export interface WireConfig {
   ss_ws_url?: string;
   ss_xhttp_url?: string;
   ss_mode?: string;
+  owf_url?: string;
+  owf_mode?: string;
+  owf_secret?: string;
+  owf_cookie_name?: string;
   method?: string;
   password?: string;
   fwmark?: number;

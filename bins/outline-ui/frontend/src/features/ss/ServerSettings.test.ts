@@ -116,4 +116,47 @@ describe('ServerSettings view (SS)', () => {
     expect(await screen.findByRole('alert')).toBeInTheDocument();
     expect(mock.callsFor('PATCH', '/ss/dashboard/api/clusters/cloud/config')).toHaveLength(0);
   });
+
+  it('enforces padded=true (disabled) and shows Cookie name when endpoint kind is owf', async () => {
+    const mock = installFetchMock([
+      {
+        method: 'PATCH',
+        match: '/ss/dashboard/api/clusters/cloud/config',
+        handler: () => makeClusterMutationResponse(['cloud1', 'cloud2']),
+      },
+    ]);
+    const user = userEvent.setup();
+    render(ServerSettings);
+
+    await screen.findByRole('tab', { name: 'Carriers & Endpoints' });
+
+    // Switch second endpoint (/xhttp-vl, padded: false) to owf
+    const kindSelects = screen.getAllByLabelText('Carrier & Protocol (kind)') as HTMLSelectElement[];
+    expect(Array.from(kindSelects[1].options).some((o) => o.value === 'owf')).toBe(true);
+    await user.selectOptions(kindSelects[1], 'owf');
+
+    const paddedBoxes = screen.getAllByLabelText(/Padding enabled/) as HTMLInputElement[];
+    expect(paddedBoxes[1]).toBeChecked();
+    expect(paddedBoxes[1]).toBeDisabled();
+
+    const cookieInput = screen.getByLabelText('Cookie name') as HTMLInputElement;
+    expect(cookieInput).toHaveAttribute('placeholder', 'sid');
+    await user.type(cookieInput, '__Host-owf');
+
+    const saveBar = await screen.findByRole('region', { name: 'Unsaved settings bar' });
+    await user.click(within(saveBar).getByRole('button', { name: /Save to cluster/ }));
+
+    await waitFor(() =>
+      expect(mock.callsFor('PATCH', '/ss/dashboard/api/clusters/cloud/config')).toHaveLength(1),
+    );
+    const patchBody = mock.callsFor('PATCH', '/ss/dashboard/api/clusters/cloud/config')[0].body as {
+      shared: { endpoints: Array<Record<string, unknown>> };
+    };
+    expect(patchBody.shared.endpoints[1]).toEqual({
+      path: '/xhttp-vl',
+      kind: 'owf',
+      padded: true,
+      cookie_name: '__Host-owf',
+    });
+  });
 });

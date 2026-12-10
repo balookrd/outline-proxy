@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
+  TRANSPORTS,
+  OWF_MODES,
   buildUplinkPayload,
   validateUplinkForm,
   fieldsFromConfig,
@@ -160,6 +162,10 @@ describe('buildUplinkPayload — create, explicit mode', () => {
       ssWsUrl: 'wss://cloud1/ss',
       ssXhttpUrl: 'https://cloud1/ss-xhttp',
       ssMode: 'xhttp_h1',
+      owfUrl: '',
+      owfMode: '',
+      owfSecret: '',
+      owfCookieName: '',
       method: 'chacha20-ietf-poly1305',
       password: 'secret',
       weight: 12.5,
@@ -348,6 +354,10 @@ describe('fieldsFromConfig', () => {
       ssWsUrl: '/ss',
       ssXhttpUrl: '/ss-xhttp',
       ssMode: 'xhttp_h1',
+      owfUrl: '',
+      owfMode: '',
+      owfSecret: '',
+      owfCookieName: '',
       method: 'aes-256-gcm',
       password: 'p',
       weight: 12,
@@ -419,6 +429,10 @@ describe('emptyUplinkFields', () => {
       ssWsUrl: '',
       ssXhttpUrl: '',
       ssMode: '',
+      owfUrl: '',
+      owfMode: '',
+      owfSecret: '',
+      owfCookieName: '',
       method: '',
       password: '',
       weight: null,
@@ -461,6 +475,10 @@ describe('buildFallbackPayload — explicit mode', () => {
       ssWsUrl: 'wss://fb/ss',
       ssXhttpUrl: 'https://fb/ss-xhttp',
       ssMode: 'xhttp_h1',
+      owfUrl: '',
+      owfMode: '',
+      owfSecret: '',
+      owfCookieName: '',
       method: 'chacha20-ietf-poly1305',
       password: 'fbsecret',
       fwmark: 9,
@@ -584,6 +602,10 @@ describe('fallbackFieldsFromConfig', () => {
       ssWsUrl: '/ss',
       ssXhttpUrl: '/ss-xhttp',
       ssMode: 'xhttp_h1',
+      owfUrl: '',
+      owfMode: '',
+      owfSecret: '',
+      owfCookieName: '',
       method: 'aes-256-gcm',
       password: 'p',
       fwmark: 5,
@@ -669,6 +691,10 @@ describe('emptyFallbackFields', () => {
       ssWsUrl: '',
       ssXhttpUrl: '',
       ssMode: '',
+      owfUrl: '',
+      owfMode: '',
+      owfSecret: '',
+      owfCookieName: '',
       method: '',
       password: '',
       fwmark: null,
@@ -808,5 +834,92 @@ describe('dscp support on uplinks and fallbacks (0..=63, clear-null, share-link)
 
     // Clearing/leaving blank when original config had no dscp omits the key.
     expect(buildUplinkPayload(fields, true, [], { transport: 'ss' })).not.toHaveProperty('dscp');
+  });
+});
+
+describe('OWF transport and share-link support on uplinks and fallbacks', () => {
+  it('TRANSPORTS includes owf and OWF_MODES restricts modes to xhttp_h3/h2/h1', () => {
+    expect(TRANSPORTS).toContain('owf');
+    expect(OWF_MODES).toEqual(['', 'xhttp_h3', 'xhttp_h2', 'xhttp_h1']);
+  });
+
+  it('round-trips explicit OWF fields on primary uplink and fallbacks', () => {
+    const cfg: UplinkConfig = {
+      name: 'owf-main',
+      transport: 'owf',
+      owf_url: 'https://example.com:443/api/v1/sync',
+      owf_mode: 'xhttp_h3',
+      owf_secret: 'A'.repeat(43),
+      owf_cookie_name: '__Host-s',
+      fallbacks: [
+        {
+          transport: 'owf',
+          owf_url: 'https://fb.example.com:443/api/v1/sync',
+          owf_mode: 'xhttp_h2',
+          owf_secret: 'B'.repeat(43),
+          owf_cookie_name: 'sid2',
+        },
+      ],
+    } as never;
+
+    const fields = fieldsFromConfig(cfg) as unknown as Record<string, unknown>;
+    expect(fields.transport).toBe('owf');
+    expect(fields.owfUrl).toBe('https://example.com:443/api/v1/sync');
+    expect(fields.owfMode).toBe('xhttp_h3');
+    expect(fields.owfSecret).toBe('A'.repeat(43));
+    expect(fields.owfCookieName).toBe('__Host-s');
+
+    const fbFields = fallbacksFromConfig(cfg);
+    expect(fbFields).toHaveLength(1);
+    const fbRec = fbFields[0] as unknown as Record<string, unknown>;
+    expect(fbRec.transport).toBe('owf');
+    expect(fbRec.owfUrl).toBe('https://fb.example.com:443/api/v1/sync');
+    expect(fbRec.owfMode).toBe('xhttp_h2');
+    expect(fbRec.owfSecret).toBe('B'.repeat(43));
+    expect(fbRec.owfCookieName).toBe('sid2');
+
+    const payload = buildUplinkPayload(fieldsFromConfig(cfg), true, fbFields);
+    expect(payload).toEqual({
+      transport: 'owf',
+      owf_url: 'https://example.com:443/api/v1/sync',
+      owf_mode: 'xhttp_h3',
+      owf_secret: 'A'.repeat(43),
+      owf_cookie_name: '__Host-s',
+      fallbacks: [
+        {
+          transport: 'owf',
+          owf_url: 'https://fb.example.com:443/api/v1/sync',
+          owf_mode: 'xhttp_h2',
+          owf_secret: 'B'.repeat(43),
+          owf_cookie_name: 'sid2',
+        },
+      ],
+    });
+  });
+
+  it('supports owf:// share-link mode on primary uplink and fallbacks without leaking explicit fields', () => {
+    const link = 'owf://' + 'A'.repeat(43) + '@example.com:443/api/v1/sync?sni=example.com&fp=chrome';
+    const fields = {
+      ...emptyUplinkFields(),
+      name: 'owf-link',
+      useShareLink: true,
+      link,
+      transport: 'owf',
+      owfUrl: 'https://stale.example.com/sync',
+      owfSecret: 'C'.repeat(43),
+    };
+    const fb = {
+      ...emptyFallbackFields(),
+      useShareLink: true,
+      link: 'owf://' + 'D'.repeat(43) + '@fb.example.com:443/api/v1/sync?fp=firefox',
+      transport: 'owf',
+      owfUrl: 'https://stale-fb.example.com/sync',
+    };
+    const out = buildUplinkPayload(fields, false, [fb]);
+    expect(out).toEqual({
+      name: 'owf-link',
+      link,
+      fallbacks: [{ link: fb.link }],
+    });
   });
 });

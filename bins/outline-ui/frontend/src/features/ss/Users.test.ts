@@ -198,4 +198,88 @@ describe('Users view (SS)', () => {
     expect(screen.queryByText('2/2 nodes online')).not.toBeInTheDocument();
     expect(await screen.findByRole('button', { name: 'Regenerate' })).toBeInTheDocument();
   });
+
+  it('renders OWF key chip and supports creating/editing OWF users via UserDrawer', async () => {
+    const clusterState = makeClusterUsersResponse('cloud');
+    clusterState.users.push({
+      id: 'owf-alice',
+      enabled: true,
+      has_password: false,
+      has_vless_id: false,
+      has_owf_secret: true,
+      owf_secret_fp: '123456abcdef',
+      sync_status: 'synced',
+      present_on: ['cloud1', 'cloud2'],
+      missing_on: [],
+      diff_fields: [],
+      per_node: {},
+    } as never);
+    const mock = installFetchMock([
+      {
+        method: 'GET',
+        match: '/ss/dashboard/api/clusters/cloud/users',
+        handler: () => clusterState,
+      },
+      {
+        method: 'POST',
+        match: '/ss/dashboard/api/clusters/cloud/users',
+        handler: (call) => {
+          const payload = call.body as { id: string; owf_secret?: string };
+          clusterState.users.push({
+            id: payload.id,
+            enabled: true,
+            has_password: false,
+            has_vless_id: false,
+            has_owf_secret: Boolean(payload.owf_secret),
+            sync_status: 'synced',
+            present_on: ['cloud1', 'cloud2'],
+            missing_on: [],
+            diff_fields: [],
+            per_node: {},
+          } as never);
+          return makeClusterMutationResponse(['cloud1', 'cloud2']);
+        },
+      },
+    ]);
+    const user = userEvent.setup();
+    render(Users);
+
+    const row = (await screen.findByText('owf-alice')).closest('tr') as HTMLElement;
+    const owfChip = within(row).getByText('OWF');
+    expect(owfChip).toHaveClass('chip', 'owf');
+
+    // Edit owf-alice: check dynamic edit placeholder & showSecret toggle synchronization
+    await user.click(screen.getByRole('button', { name: 'Edit owf-alice' }));
+    const editDrawer = screen.getByText('Edit user').closest('aside') as HTMLElement;
+    const owfInput = within(editDrawer).getByLabelText('OWF secret') as HTMLInputElement;
+    const pwInput = within(editDrawer).getByLabelText('Password') as HTMLInputElement;
+    expect(owfInput).toHaveAttribute('placeholder', 'keep current or enter new');
+    expect(owfInput.type).toBe('password');
+    expect(pwInput.type).toBe('password');
+
+    await user.click(within(editDrawer).getByRole('button', { name: 'Show or hide OWF secret' }));
+    expect(owfInput.type).toBe('text');
+    expect(pwInput.type).toBe('text');
+    await user.click(within(editDrawer).getByRole('button', { name: 'Cancel' }));
+
+    // Create user with generated OWF secret only (no password/vlessId)
+    await user.click(screen.getByRole('button', { name: 'Add user' }));
+    const createDrawer = screen.getByRole('heading', { name: 'Add user' }).closest('aside') as HTMLElement;
+    await user.type(within(createDrawer).getByLabelText('User id'), 'owf-created');
+    await user.click(within(createDrawer).getByRole('button', { name: 'Generate OWF secret' }));
+
+    const generatedVal = (within(createDrawer).getByLabelText('OWF secret') as HTMLInputElement).value;
+    expect(generatedVal).toMatch(/^[A-Za-z0-9_-]{43}$/);
+
+    await user.click(within(createDrawer).getByRole('button', { name: 'Create' }));
+    await waitFor(() =>
+      expect(mock.callsFor('POST', '/ss/dashboard/api/clusters/cloud/users')).toHaveLength(1),
+    );
+    const body = mock.callsFor('POST', '/ss/dashboard/api/clusters/cloud/users')[0].body as Record<string, unknown>;
+    expect(body).toEqual({
+      id: 'owf-created',
+      owf_secret: generatedVal,
+      enabled: true,
+    });
+  });
 });

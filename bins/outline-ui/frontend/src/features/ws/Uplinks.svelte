@@ -224,13 +224,13 @@
   // task-8-report.md.
   interface Chip {
     text: string;
-    tone?: 'info' | 'off';
+    tone?: 'info' | 'off' | 'owf';
   }
 
   // Every URL an uplink may carry. A share-link uplink has only `link` on disk
   // (transport/carrier expansion happens server-side at load — see types.ts),
   // so `link` is its sole source; explicit-field uplinks carry one or more of
-  // the *_ws_url/*_xhttp_url instead.
+  // the *_ws_url/*_xhttp_url/owf_url instead.
   function wireUrls(cfg: UplinkConfig): string[] {
     return [
       cfg.link,
@@ -238,6 +238,7 @@
       cfg.udp_ws_url, cfg.udp_xhttp_url,
       cfg.vless_ws_url, cfg.vless_xhttp_url,
       cfg.ss_ws_url, cfg.ss_xhttp_url,
+      cfg.owf_url,
     ].filter((s): s is string => typeof s === 'string' && s.length > 0);
   }
 
@@ -245,14 +246,14 @@
     if (!cfg) return [{ text: 'no on-disk config', tone: 'off' }];
     const chips: Chip[] = [];
     const seen = new Set<string>();
-    const add = (text: string, tone?: 'info' | 'off') => {
+    const add = (text: string, tone?: 'info' | 'off' | 'owf') => {
       if (seen.has(text)) return;
       seen.add(text);
       chips.push(tone ? { text, tone } : { text });
     };
 
     if (cfg.link) add('share-link', 'info');
-    if (cfg.transport) add(String(cfg.transport), 'info');
+    if (cfg.transport) add(String(cfg.transport), cfg.transport === 'owf' ? 'owf' : 'info');
 
     // Decompose every wire URL into its parts. `URL()` parses the authority
     // and query of any `scheme://…` (vless://, ss://, ws(s)://, http(s)://)
@@ -278,9 +279,10 @@
 
     // *_mode are explicit config keys, not URL query — fold them into the same
     // `mode <x>` shape (add() de-dupes against any URL `mode` param).
-    for (const m of [cfg.tcp_mode, cfg.udp_mode, cfg.vless_mode, cfg.ss_mode]) {
+    for (const m of [cfg.tcp_mode, cfg.udp_mode, cfg.vless_mode, cfg.ss_mode, cfg.owf_mode]) {
       if (m) add(`mode ${m}`);
     }
+    if (cfg.owf_cookie_name) add(`cookie ${cfg.owf_cookie_name}`);
 
     // method (cipher) is a public algorithm name, not a secret — password and
     // vless_id are, and are never rendered.

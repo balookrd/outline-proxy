@@ -854,8 +854,10 @@ pub async fn list_users(
             "aliases": rep.get("aliases").cloned().unwrap_or(Value::Null),
             "has_password": rep.get("has_password").cloned().unwrap_or(Value::Bool(false)),
             "has_vless_id": rep.get("has_vless_id").cloned().unwrap_or(Value::Bool(false)),
+            "has_owf_secret": rep.get("has_owf_secret").cloned().unwrap_or(Value::Bool(false)),
             "password_fp": rep.get("password_fp").cloned().unwrap_or(Value::Null),
             "vless_id_fp": rep.get("vless_id_fp").cloned().unwrap_or(Value::Null),
+            "owf_secret_fp": rep.get("owf_secret_fp").cloned().unwrap_or(Value::Null),
             "sync_status": sync_status,
             "present_on": present_on,
             "missing_on": missing_on,
@@ -895,8 +897,10 @@ fn compute_user_diff_fields(per_node: &BTreeMap<String, Value>) -> Vec<String> {
         ("aliases", "aliases"),
         ("has_password", "has_password"),
         ("has_vless_id", "has_vless_id"),
+        ("has_owf_secret", "has_owf_secret"),
         ("password", "password_fp"),
         ("vless_id", "vless_id_fp"),
+        ("owf_secret", "owf_secret_fp"),
     ];
     let mut vals = per_node.values();
     let Some(first) = vals.next() else {
