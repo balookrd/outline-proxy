@@ -158,14 +158,16 @@ pub(super) async fn try_uplinks(
                         recovered_via = %active.name,
                         "recorded deferred TCP chunk-0 runtime failure after successful failover"
                     );
-                    uplinks
-                        .report_runtime_failure_for_wire(
-                            index,
-                            TransportKind::Tcp,
-                            wire_index,
-                            &error,
-                        )
-                        .await;
+                    if crate::error_class::is_upstream_runtime_failure(&error) {
+                        uplinks
+                            .report_runtime_failure_for_wire(
+                                index,
+                                TransportKind::Tcp,
+                                wire_index,
+                                &error,
+                            )
+                            .await;
+                    }
                 }
                 return Ok(Some(chunk));
             },
@@ -181,6 +183,7 @@ pub(super) async fn try_uplinks(
             Err(e) => {
                 if outline_transport::is_target_connect_rejected(&e)
                     || outline_transport::is_owf_config_rejected(&e)
+                    || outline_transport::is_owf_upstream_reset(&e)
                 {
                     return Err(e);
                 }
