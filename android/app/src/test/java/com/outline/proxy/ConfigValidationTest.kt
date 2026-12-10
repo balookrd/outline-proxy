@@ -1,8 +1,12 @@
 package com.outline.proxy
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Base64
 
 /** The guard that keeps an error page from overwriting a working cached config. */
 class ConfigValidationTest {
@@ -48,5 +52,77 @@ class ConfigValidationTest {
         // Only the sections that actually define a tunnel count; a stray table
         // must not pass a truncated or wrong response.
         assertFalse(ConfigValidation.looksLikeConfig("[padding]\nenabled = false\n"))
+    }
+
+    @Test
+    fun `normalizeSubscriptionBody preserves existing TOML configs including owf`() {
+        val toml = """
+            [tun]
+            path = "vpn"
+            mtu = 1500
+
+            [[outline.uplinks]]
+            name = "edge"
+            transport = "owf"
+            link = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/api/v1/sync?sni=edge.example.com&fp=chrome#Edge"
+        """.trimIndent()
+        assertEquals(toml, ConfigValidation.normalizeSubscriptionBody(toml))
+    }
+
+    @Test
+    fun `normalizeSubscriptionBody converts plain-text txt subscription with mixed links`() {
+        val txt = """
+            # Subscription generated for user
+            ssconf://edge.example.com/__KEYS_PREFIX__/alice.json
+
+            owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/api/v1/sync?sni=edge.example.com&fp=chrome#Edge
+            vless://11111111-1111-1111-1111-111111111111@edge.example.com:443?type=xhttp#Edge
+            ss://YWVzLTI1Ni1nY206cHc@edge.example.com:443?type=ws#Backup
+        """.trimIndent()
+
+        val toml = ConfigValidation.normalizeSubscriptionBody(txt)
+        assertNotNull(toml)
+        toml!!
+        assertTrue(toml.contains("[tun]\npath = \"vpn\"\nmtu = 1500"))
+        assertTrue(toml.contains("[tun.tcp]"))
+        assertTrue(toml.contains("[[uplink_group]]"))
+        assertTrue(toml.contains("[[outline.uplinks]]"))
+        assertTrue(toml.contains("transport = \"owf\""))
+        assertTrue(toml.contains("transport = \"vless\""))
+        assertTrue(toml.contains("transport = \"ss\""))
+        // Duplicate #Edge remark must get unique uplink names
+        assertTrue(toml.contains("name = \"Edge\""))
+        assertTrue(toml.contains("name = \"Edge-2\""))
+        assertTrue(toml.contains("name = \"Backup\""))
+        assertFalse(toml.contains("ssconf://"))
+    }
+
+    @Test
+    fun `normalizeSubscriptionBody converts base64-encoded txt subscription`() {
+        val rawLinks = listOf(
+            "# comment",
+            "ssconf://edge.example.com/__KEYS_PREFIX__/alice.json",
+            "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/api/v1/sync#Edge1",
+            "vless://11111111-1111-1111-1111-111111111111@edge2.example.com:443#Edge2",
+        ).joinToString("\n")
+        val encoded = Base64.getEncoder().encodeToString(rawLinks.toByteArray(Charsets.UTF_8))
+
+        val toml = ConfigValidation.normalizeSubscriptionBody(encoded)
+        assertNotNull(toml)
+        toml!!
+        assertTrue(toml.contains("[tun]\npath = \"vpn\"\nmtu = 1500"))
+        assertTrue(toml.contains("transport = \"owf\""))
+        assertTrue(toml.contains("transport = \"vless\""))
+        assertTrue(toml.contains("name = \"Edge1\""))
+        assertTrue(toml.contains("name = \"Edge2\""))
+    }
+
+    @Test
+    fun `normalizeSubscriptionBody rejects HTML and garbage`() {
+        assertNull(ConfigValidation.normalizeSubscriptionBody(""))
+        assertNull(ConfigValidation.normalizeSubscriptionBody("   \n\t "))
+        assertNull(ConfigValidation.normalizeSubscriptionBody("<!DOCTYPE html><html><body>404</body></html>"))
+        assertNull(ConfigValidation.normalizeSubscriptionBody("hello world, this is not a config"))
+        assertNull(ConfigValidation.normalizeSubscriptionBody("ssconf://edge.example.com/__KEYS_PREFIX__/alice.json"))
     }
 }

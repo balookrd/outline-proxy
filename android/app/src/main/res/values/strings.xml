@@ -81,8 +81,10 @@
     <string name="dlg_name">Name</string>
     <string name="dlg_config_url">Config URL (subscription)</string>
     <string name="dlg_config_url_help">HTTPS link to a ready client config; fetched and refreshed automatically.</string>
+    <string name="dlg_transport_owf">OWF</string>
     <string name="dlg_transport_vless">VLESS</string>
     <string name="dlg_transport_ss">Shadowsocks</string>
+    <string name="dlg_owf_link">owf:// share link</string>
     <string name="dlg_vless_link">vless:// share link</string>
     <string name="dlg_ss_link">ss:// share link</string>
     <string name="dlg_padding">Padding</string>

@@ -163,4 +163,65 @@ class TcpOnlyConfigTest {
         assertFalse(forcedToml.contains("xhttp_h3"))
         assertTrue(forcedToml.contains("xhttp_h2"))
     }
+
+    @Test
+    fun `apply rewrites owf_mode xhttp_h3 to xhttp_h2 in TOML`() {
+        val toml = """
+            [[outline.uplinks]]
+            name = "owf-edge"
+            transport = "owf"
+            owf_url = "https://edge.example.com:443/api/v1/sync"
+            owf_mode = "xhttp_h3"
+            owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        """.trimIndent()
+
+        val result = TcpOnlyConfig.apply(toml)
+        assertFalse("must not contain xhttp_h3", result.contains("xhttp_h3"))
+        assertTrue("must contain owf_mode = \"xhttp_h2\"", result.contains("owf_mode = \"xhttp_h2\""))
+    }
+
+    @Test
+    fun `enforceLink rewrites alpn h3 in owf links and inserts alpn h2 when missing`() {
+        val withH3CommaH2 = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/api/v1/sync?sni=edge.example.com&alpn=h3,h2&fp=chrome#Edge"
+        assertEquals(
+            "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/api/v1/sync?sni=edge.example.com&alpn=h2&fp=chrome#Edge",
+            TcpOnlyConfig.enforceLink(withH3CommaH2),
+        )
+
+        val withQueryNoAlpn = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/api/v1/sync?sni=edge.example.com&fp=chrome#Edge"
+        assertEquals(
+            "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/api/v1/sync?sni=edge.example.com&fp=chrome&alpn=h2#Edge",
+            TcpOnlyConfig.enforceLink(withQueryNoAlpn),
+        )
+
+        val noQueryWithFragment = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/api/v1/sync#Edge"
+        assertEquals(
+            "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/api/v1/sync?alpn=h2#Edge",
+            TcpOnlyConfig.enforceLink(noQueryWithFragment),
+        )
+
+        val noQueryNoFragment = "OWF://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/api/v1/sync"
+        assertEquals(
+            "OWF://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/api/v1/sync?alpn=h2",
+            TcpOnlyConfig.enforceLink(noQueryNoFragment),
+        )
+
+        val alreadyH2 = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/api/v1/sync?alpn=h2#Edge"
+        assertEquals(alreadyH2, TcpOnlyConfig.enforceLink(alreadyH2))
+    }
+
+    @Test
+    fun `apply inserts alpn h2 on owf link lines inside TOML`() {
+        val toml = """
+            [[outline.uplinks]]
+            name = "edge"
+            transport = "owf"
+            link = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/api/v1/sync?sni=edge.example.com&fp=chrome#Edge"
+        """.trimIndent()
+
+        val result = TcpOnlyConfig.apply(toml)
+        assertTrue(
+            result.contains("link = \"owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/api/v1/sync?sni=edge.example.com&fp=chrome&alpn=h2#Edge\""),
+        )
+    }
 }

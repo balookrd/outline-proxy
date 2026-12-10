@@ -6,8 +6,9 @@ import java.util.UUID
 
 /**
  * A saved server profile. Structured fields are rendered into an outline-client
- * TOML config by [toToml]. Two transports are supported:
+ * TOML config by [toToml]. Three transports are supported:
  *
+ *  - `owf`  : OWF (`owf://<secret>@host:port/path?...#name`) share link.
  *  - `vless`: paste a standard `vless://UUID@host:port?...#name` share link;
  *    outline-client expands it at load time.
  *  - `ss`   : Shadowsocks-over-WS/XHTTP — carrier URL + mode + cipher + password.
@@ -24,7 +25,9 @@ import java.util.UUID
 data class ServerProfile(
     val id: String = UUID.randomUUID().toString(),
     val name: String = "",
-    val transport: String = "vless", // "vless" | "ss"
+    val transport: String = "vless", // "owf" | "vless" | "ss"
+    // OWF
+    val owfLink: String = "",
     // VLESS
     val vlessLink: String = "",
     // SS
@@ -70,7 +73,11 @@ data class ServerProfile(
         sb.append("transport = \"").append(escapeTomlString(transport)).append("\"\n")
         val effectiveVlessLink = if (effectiveTcpOnly) TcpOnlyConfig.enforceLink(vlessLink) else vlessLink
         val effectiveSsLink = if (effectiveTcpOnly) TcpOnlyConfig.enforceLink(ssLink) else ssLink
+        val effectiveOwfLink = if (effectiveTcpOnly) TcpOnlyConfig.enforceLink(owfLink) else owfLink
         when (transport) {
+            "owf" -> {
+                sb.append("link = \"").append(escapeTomlString(effectiveOwfLink)).append("\"\n")
+            }
             "vless" -> {
                 sb.append("link = \"").append(escapeTomlString(effectiveVlessLink)).append("\"\n")
             }
@@ -88,6 +95,7 @@ data class ServerProfile(
         put("id", id)
         put("name", name)
         put("transport", transport)
+        put("owfLink", owfLink)
         put("vlessLink", vlessLink)
         put("ssLink", ssLink)
         put("paddingEnabled", paddingEnabled)
@@ -103,17 +111,21 @@ data class ServerProfile(
          *  MUST match `VpnService.Builder.setMtu` (OutlineVpnService). */
         const val TUN_MTU = 1500
 
+        private fun JSONObject.optStringOrDefault(key: String, default: String): String =
+            optString(key, default) ?: default
+
         fun fromJson(o: JSONObject): ServerProfile = ServerProfile(
-            id = o.optString("id", UUID.randomUUID().toString()),
-            name = o.optString("name", ""),
-            transport = o.optString("transport", "vless"),
-            vlessLink = o.optString("vlessLink", ""),
-            ssLink = o.optString("ssLink", ""),
+            id = o.optStringOrDefault("id", UUID.randomUUID().toString()),
+            name = o.optStringOrDefault("name", ""),
+            transport = o.optStringOrDefault("transport", "vless"),
+            owfLink = o.optStringOrDefault("owfLink", ""),
+            vlessLink = o.optStringOrDefault("vlessLink", ""),
+            ssLink = o.optStringOrDefault("ssLink", ""),
             paddingEnabled = o.optBoolean("paddingEnabled", false),
             tcpOnly = o.optBoolean("tcpOnly", false),
-            rawTomlOverride = o.optString("rawTomlOverride", ""),
-            configUrl = o.optString("configUrl", ""),
-            cachedToml = o.optString("cachedToml", ""),
+            rawTomlOverride = o.optStringOrDefault("rawTomlOverride", ""),
+            configUrl = o.optStringOrDefault("configUrl", ""),
+            cachedToml = o.optStringOrDefault("cachedToml", ""),
             updatedAt = o.optLong("updatedAt", 0L),
         )
 

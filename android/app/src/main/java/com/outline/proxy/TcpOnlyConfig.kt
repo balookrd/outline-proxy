@@ -9,7 +9,7 @@ package com.outline.proxy
  */
 object TcpOnlyConfig {
 
-    private val XHTTP_H3_REGEX = Regex("""(?m)^(\s*(?:vless_mode|ss_mode|tcp_mode|udp_mode)\s*=\s*["'])xhttp_h3(["'])""")
+    private val XHTTP_H3_REGEX = Regex("""(?m)^(\s*(?:vless_mode|ss_mode|owf_mode|tcp_mode|udp_mode)\s*=\s*["'])xhttp_h3(["'])""")
     private val WS_H3_REGEX = Regex("""(?m)^(\s*(?:vless_mode|ss_mode|tcp_mode|udp_mode)\s*=\s*["'])ws_h3(["'])""")
     private val LINK_LINE_REGEX = Regex("""(?m)^(\s*link\s*=\s*["'])([^"']+)(["'])""")
     private val ALPN_PARAM_REGEX = Regex("""([?&]alpn=)([^&#]*)""", RegexOption.IGNORE_CASE)
@@ -17,15 +17,28 @@ object TcpOnlyConfig {
     /**
      * Rewrite share-link URL so that any H3 ALPN token is replaced with H2.
      * If the link contains `alpn=h3`, `alpn=h3,h2`, `alpn=h3%2Ch2`, or `alpn=h2,h3`,
-     * it is normalized to `alpn=h2`.
+     * it is normalized to `alpn=h2`. For `owf://` links without an explicit `alpn=`
+     * query parameter, `?alpn=h2` or `&alpn=h2` is inserted before any `#fragment`
+     * because `owf://` defaults to the `owf_h3 -> owf_h2 -> owf_h1` ladder.
      */
     fun enforceLink(link: String): String {
         val trimmed = link.trim()
         if (trimmed.isEmpty()) return link
-        if (!ALPN_PARAM_REGEX.containsMatchIn(trimmed)) {
-            return link
+        val hashIdx = trimmed.indexOf('#')
+        val base = if (hashIdx >= 0) trimmed.substring(0, hashIdx) else trimmed
+        val fragment = if (hashIdx >= 0) trimmed.substring(hashIdx) else ""
+        if (!ALPN_PARAM_REGEX.containsMatchIn(base)) {
+            if (!trimmed.startsWith("owf://", ignoreCase = true)) {
+                return link
+            }
+            val sep = when {
+                !base.contains('?') -> "?"
+                base.endsWith("?") || base.endsWith("&") -> ""
+                else -> "&"
+            }
+            return "$base${sep}alpn=h2$fragment"
         }
-        return ALPN_PARAM_REGEX.replace(trimmed) { mr ->
+        val rewrittenBase = ALPN_PARAM_REGEX.replace(base) { mr ->
             val prefix = mr.groupValues[1]
             val value = mr.groupValues[2].lowercase()
             if (value.contains("h3")) {
@@ -34,6 +47,7 @@ object TcpOnlyConfig {
                 mr.value
             }
         }
+        return "$rewrittenBase$fragment"
     }
 
     /**

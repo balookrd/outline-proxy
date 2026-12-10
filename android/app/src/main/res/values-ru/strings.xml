@@ -67,8 +67,10 @@
     <string name="dlg_name">Название</string>
     <string name="dlg_config_url">URL конфигурации (подписка)</string>
     <string name="dlg_config_url_help">HTTPS-ссылка на готовую клиентскую конфигурацию; загружается и обновляется автоматически.</string>
+    <string name="dlg_transport_owf">OWF</string>
     <string name="dlg_transport_vless">VLESS</string>
     <string name="dlg_transport_ss">Shadowsocks</string>
+    <string name="dlg_owf_link">Ссылка owf://</string>
     <string name="dlg_vless_link">Ссылка vless://</string>
     <string name="dlg_ss_link">Ссылка ss://</string>
     <string name="dlg_padding">Заполнение</string>

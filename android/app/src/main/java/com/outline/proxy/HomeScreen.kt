@@ -596,18 +596,20 @@ private fun CarrierLine(transport: String, family: String?, carrier: String?) {
 }
 
 /**
- * Build a three-part `family/carrier/http` label from the core's status. Family
- * (`ss` / `vless`) and carrier are independent axes — either family can ride
- * either carrier — so both come from the core, not one derived from the other.
- * The mode is `<carrier>_<http>` (`ws_h3`, `xhttp_h2`, …), split into its two
- * parts. Rendered lowercase, e.g. `vless/xhttp/h3` or `ss/ws/h2`, so the full
- * label fits the column. A missing carrier (no active wire) shows an em dash.
+ * Build a carrier label from the core's status. Family (`owf` / `ss` / `vless`)
+ * and carrier are independent axes; for `owf`, the carrier is always `xhttp`
+ * and is omitted (`owf/h3`, `owf/h2`, `owf/h1`) while `vless`/`ss` render as
+ * `family/carrier/http` (e.g. `vless/xhttp/h3` or `ss/ws/h2`).
+ * A missing carrier (no active wire) shows an em dash.
  */
-private fun carrierLabel(family: String?, mode: String?): String {
+internal fun carrierLabel(family: String?, mode: String?): String {
     if (mode.isNullOrBlank()) return "—"
     val parts = mode.split("_")
     val carrier = parts.getOrNull(0)?.lowercase(Locale.ROOT)
     val http = parts.getOrNull(1)?.lowercase(Locale.ROOT)
+    if (family.equals("owf", ignoreCase = true)) {
+        return listOfNotNull("owf", http ?: carrier).joinToString("/")
+    }
     return listOfNotNull(family?.lowercase(Locale.ROOT), carrier, http).joinToString("/")
 }
 
