@@ -833,6 +833,7 @@ private fun ProfileEditorDialog(
                         transports.forEach { (value, labelRes) ->
                             Row(
                                 modifier = Modifier
+                                    .heightIn(min = 48.dp)
                                     .selectable(
                                         selected = transport == value,
                                         onClick = { transport = value },

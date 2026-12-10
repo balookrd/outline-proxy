@@ -41,7 +41,7 @@ object TcpOnlyConfig {
         val rewrittenBase = ALPN_PARAM_REGEX.replace(base) { mr ->
             val prefix = mr.groupValues[1]
             val value = mr.groupValues[2].lowercase()
-            if (value.contains("h3")) {
+            if (value.isEmpty() || value.contains("h3")) {
                 prefix + "h2"
             } else {
                 mr.value
