@@ -5,7 +5,7 @@ English version: [README.md](README.md).
 Нативный клиент для Windows (x86_64 / amd64), работающий в области уведомлений (System Tray).
 Клиент построен на архитектуре разделения обязанностей (separation of concerns):
 - **GUI-оболочка (Frontend & IPC)**: Tauri v2 + Svelte 5 + Tailwind CSS (минимальное потребление памяти, нативный рендеринг через WebView2).
-- **Сетевое ядро (Data Plane)**: высокопроизводительный сервис `outline-client.exe` (VLESS, Shadowsocks 2022 / AEAD, WebSocket, HTTP/3, padding, failover).
+- **Сетевое ядро (Data Plane)**: высокопроизводительный сервис `outline-client.exe` (OWF, VLESS, Shadowsocks 2022 / AEAD, WebSocket, HTTP/3, padding, failover).
 - **L3 VPN-адаптер**: проверенный сетевой драйвер Wintun 0.14.1 (`wintun.dll`), предоставляющий виртуальный сетевой интерфейс TUN без создания лишних служб.
 
 ---
@@ -29,7 +29,7 @@ flowchart TD
     subgraph DataPlane ["Data Plane (outline-client.exe)"]
         SocksMode["SOCKS5 Ingress (127.0.0.1:1080)"]
         TunMode["TUN Ingress (адаптер Wintun: OutlineProxy)"]
-        Uplink["Uplink Dialers (VLESS / Shadowsocks over WS / H3 / TCP)"]
+        Uplink["Uplink Dialers (OWF / VLESS / Shadowsocks поверх H3 / WS / XHTTP)"]
     end
 
     Tray --> Window
@@ -177,7 +177,7 @@ flowchart TD
 
 ### 2. Тестирование режима SOCKS5
 1. Запустите `OutlineProxy.exe` обычным двойным кликом (без запуска от имени администратора).
-2. В интерфейсе импортируйте сервер (вставьте ключ доступа `vless://` или `ss://` из буфера обмена или по подписке).
+2. В интерфейсе импортируйте сервер (вставьте ключ доступа `owf://`, `vless://` или `ss://` из буфера обмена либо URL подписки `.toml` / `.txt`). Для профилей `owf://` паддинг включён всегда, а режим **Только TCP** переводит `owf_mode` и `alpn` с H3 на H2.
 3. Переведите переключатель режима в положение **SOCKS5**.
 4. Нажмите **«Подключить»**:
    - Индикатор статуса должен измениться на «Подключено».

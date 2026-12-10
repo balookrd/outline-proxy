@@ -238,12 +238,13 @@ UniFFI bindings.
 
 ## Where the config comes from
 
-The node generates a client config per user: `<user>.toml`, next to `.conf`
-and `.json` (`access-keys/generate_keys.py`; the report calls its link
-`ws_url`). It carries the full carrier chain for every entry node, failover
+The node generates a client config per user: `<user>.toml`, next to `.conf`,
+`.json`, and `<user>.txt` (`access-keys/generate_keys.py`; the report calls its
+link `ws_url`). It carries the full carrier chain for every entry node, failover
 between nodes and live-flow migration. The structured profile form cannot
-express that: a single `vless://` / `ss://` link describes one carrier of one
-node. Paste the file whole into the **Raw TOML override** field.
+express that: a single `owf://` / `vless://` / `ss://` link describes one
+carrier of one node (an `owf://` profile enforces `[padding] enabled = true`
+automatically). Paste the file whole into the **Raw TOML override** field.
 
 The generated `[tun] mtu` must match `ServerProfile.TUN_MTU`: 1500 on both sides
 (`TUN_MTU` in `access-keys/ws_toml.py`). Change one and you must change the
@@ -267,21 +268,23 @@ cycle costs battery and, on an edge-class cell, bandwidth the tunnel needs.
 ### Subscription URL
 
 Instead of pasting the config, a profile can point at an HTTPS URL that serves
-one (**Config URL (subscription)** field in the editor) — the same
-`<user>.toml` the node generates. With a URL set, the transport fields are
+either a full `<user>.toml` config or a `<user>.txt` subscription containing
+`owf://`, `vless://`, or `ss://` share links (**Config URL (subscription)**
+field in the editor). With a URL set, the transport fields are
 hidden: the URL is the only source of the config.
 
-- The body must be a whole client config, not an xray-style list of servers;
+- The body must be either a whole client `.toml` config or a `.txt` list of
+  share links (`owf://`, `vless://`, `ss://`), not an xray-style `.json`;
   one URL is one profile with all its uplinks inside.
-- HTTPS only: the config carries UUIDs and passwords. The URL path is a secret
+- HTTPS only: the config carries secrets, UUIDs and passwords. The URL path is a secret
   token, so it is never logged in full, only masked (`host/…tail`).
 - The fetched config is cached in the profile. `SubscriptionWorker`
   (WorkManager, every 12 h) refreshes it; a failed fetch keeps the last good
   cache and does not touch a running tunnel. The server list shows
   "updated N h ago" and a refresh button for an immediate fetch.
-- A response replaces the cache only if it contains `[tun]` or
-  `[[outline.uplinks]]`, so an HTML error page or a captcha cannot replace a
-  working config.
+- A response replaces the cache only if it parses as a valid `.toml` containing
+  `[tun]` / `[[outline.uplinks]]` or a `.txt` containing supported share links,
+  so an HTML error page or a captcha cannot replace a working config.
 - The fetch goes out directly, since the app is excluded from its own VPN. If
   the source is reachable only through the tunnel, background refresh fails
   and the cached config stays in use.
@@ -337,10 +340,12 @@ back to H2, and later attempts to return to H3 stall again.
 The **TCP only** switch on the **Keeping Alive** screen (for all profiles) and
 in the server editor (per profile) rewrites the config before start
 (`TcpOnlyConfig`): `xhttp_h3` → `xhttp_h2`, `ws_h3` → `ws_h2` in
-`vless_mode`/`ss_mode`/`tcp_mode`/`udp_mode`, and `h3` → `h2` in `alpn=` of
-share links. It applies to structured profiles, share links, subscriptions and
-raw TOML overrides. UDP inside the tunnel (DNS, VoIP) is carried over the
-HTTP/2 connection. A change takes effect on the next connect.
+`owf_mode`/`vless_mode`/`ss_mode`/`tcp_mode`/`udp_mode`, and `h3` → `h2` in
+`alpn=` of share links (inserting `alpn=h2` on `owf://` links that omit `alpn=`,
+since OWF defaults to `xhttp_h3`). It applies to structured profiles, share
+links, `.toml`/`.txt` subscriptions and raw TOML overrides. UDP inside the
+tunnel (DNS, VoIP) is carried over the HTTP/2 connection. A change takes effect
+on the next connect.
 
 ### Network Rules and Wi-Fi automation
 

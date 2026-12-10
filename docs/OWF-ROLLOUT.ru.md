@@ -1,0 +1,279 @@
+# Runbook раскатки и отката OWF
+
+*English version: [OWF-ROLLOUT.md](OWF-ROLLOUT.md)*
+
+Операционный порядок внедрения OWF (Outline Wire Format,
+`[[endpoint]] kind = "owf"`, share-ссылки `owf://`, `transport = "owf"`) на парк
+серверов `outline-server` и клиентов `outline-client`, панель `outline-ui`
+и приложения для `Android`, `macOS` и `Windows` без простоев, с параллельным
+сохранением `VLESS`/`SS` и откатом клиента менее чем за 30 секунд.
+
+Все имена хостов и пути в документе условные (`relay-a.fleet.example`,
+`exit-a.fleet.example`, `example.com`, `<keys-dir>`, `__KEYS_PREFIX__`).
+
+Архитектурная спецификация:
+[`docs/superpowers/specs/2026-12-08-owf-framing-design.md`](superpowers/specs/2026-12-08-owf-framing-design.md).
+
+---
+
+## 1. Предварительные условия
+
+Перед включением `OWF` на любом узле проверьте три обязательных требования
+по всему парку:
+
+1. **Единая свежая сборка `outline-server` и `outline-client`.**
+   - На всех серверах и клиентах должна стоять сборка Фазы 4, чтобы обе стороны
+     поддерживали кодек OWF (`OPEN` / `OPEN_OK`, `H3 DATAGRAM`, `owf://`),
+     а узлы кластера совпадали по `OPEN_VERSION = 5` в `mesh_relay`
+     (`bins/outline-server/src/server/cluster/mesh/frame.rs`).
+   - Смешанные версии в mesh-кластере отвергают релей на этапе установления, не
+     теряя трафик: такие сессии обслуживаются локально на edge.
+2. **Синхронизация системного времени по NTP.**
+   - Для `Cookie`-токена `OWF` действует окно допуска **`±300 с`**.
+   - При рассинхроне часов сверх `±300 с` сервер отвергает куку и отдаёт
+     ответ `[http_fallback]` / `unmatched_route_response`. Клиент, получив
+     `200 OK` без валидного маркера `accept_tag`, пишет `WARN` с подсказкой
+     проверить `owf_secret` и системные часы и **не** спускается каскадно на
+     `owf_h2` / `owf_h1`.
+   - Перед раскаткой проверьте `timedatectl status` (или `chronyc tracking`) на
+     всех узлах.
+3. **Включённый `[session_resumption]` на серверах.**
+   - Чтобы кросс-транспортный `Resume` (`owf_h3 ↔ owf_h2 ↔ owf_h1`)
+     и кластерный `shared_resume` отдавали хвост downstream без дыр в потоке,
+     на серверах должна быть активна парковка с кольцом 64 КиБ:
+     ```toml
+     [session_resumption]
+     enabled = true
+     downlink_buffer_bytes = 65536
+     ```
+
+---
+
+## 2. Этап 1 — Поузловое обновление серверов (`outline-server`)
+
+Обновляйте **строго по одному серверному узлу за раз** (например, сначала
+`exit-a.fleet.example`, затем `relay-a.fleet.example`). Одновременный рестарт
+нескольких узлов во взаимной топологии рвёт смежные каналы.
+
+### 2.1. Генерация `owf_secret` для `[[users]]`
+
+Сгенерируйте 32-байтовый секрет в base64url без padding (43 символа) для
+каждой учётной записи:
+
+```bash
+openssl rand -base64 32 | tr '+/' '-_' | tr -d '='
+```
+
+Добавьте поле `owf_secret` в существующие записи `[[users]]`, **полностью
+сохранив действующие `vless_id` и `password`**, чтобы параллельно продолжали
+работать `VLESS` и `SS`:
+
+```toml
+[[users]]
+id = "alice"
+password = "<existing-ss-password>"
+vless_id = "<existing-vless-uuid>"
+owf_secret = "<43-char-base64url-secret>"
+```
+
+- В кластере (`[cluster]`) поле `id` пользователя должно совпадать на всех
+  узлах (по нему `mesh_relay` ключует парковки). Секрет `owf_secret` может быть
+  как единым на весь кластер, так и индивидуальным для каждого узла.
+
+### 2.2. Добавление `[[endpoint]] kind = "owf"` рядом с действующими носителями
+
+Добавьте эндпоинт `OWF` **рядом** с действующими `ws_vless` / `xhttp_vless` /
+`ws_ss` / `xhttp_ss`:
+
+```toml
+[[endpoint]]
+path = "/api/v1/sync"
+kind = "owf"
+cookie_name = "sid"   # опционально; по умолчанию "sid"
+```
+
+- **Не указывайте `padded = false`** для `kind = "owf"` — TLV-паддинг
+  `0..=256` Б и `EarlyShaper` включены всегда, а явный `padded = false`
+  отвергается валидатором конфига при старте сервера.
+- `cookie_name` должен быть корректным токеном RFC 6265 и не совпадать
+  с зарезервированным именем куки root-авторизации.
+
+### 2.3. Обновление `/opt/outline/access-keys/` и генерация подписок
+
+Обновите скрипты в `/opt/outline/access-keys/`, сначала выполните пробный
+прогон, затем боевую генерацию:
+
+```bash
+sudo python3 -B /opt/outline/access-keys/generate_keys.py --dry-run
+sudo python3 -B /opt/outline/access-keys/generate_keys.py --prune
+```
+
+Убедитесь в корректности результата (не выводите файлы целиком через `cat`,
+чтобы не засветить секреты):
+
+- `<user>.json` остаётся на `VLESS` для сторонних клиентов `Happ` / `Xray`.
+- `<user>.toml` ставит `owf://` первым носителем в цепочке каждого аплинка
+  (переключатель `[padding] enabled` определяется только не-OWF носителями;
+  OWF со встроенным паддингом остаётся в цепочке всегда).
+- `<user>.txt` получает ссылку `owf://` рядом с действующими ссылками.
+
+### 2.4. Проверка каждого обновлённого сервера до перехода к следующему
+
+Перезапустите `outline-server` на текущем узле и проведите три проверки перед
+тем, как переходить к следующему узлу:
+
+1. **Состояние сервиса:**
+   ```bash
+   systemctl is-active outline-server
+   ```
+2. **Проверка маскировки (неавторизованный запрос без куки):**
+   ```bash
+   curl -isk https://relay-a.fleet.example/api/v1/sync
+   ```
+   Убедитесь, что:
+   - код и тело ответа побайтово совпадают с `[http_fallback]` /
+     `unmatched_route_response`;
+   - в заголовках нет `x-padding` и прокси-кодов `409`, `410`, `503`, `505`.
+3. **Соседние узлы:** проверьте логи и метрики смежных узлов — не должно быть
+   просадок и лишних переключений.
+
+---
+
+## 3. Этап 2 — Поузловое переключение клиентов парка (`outline-client`)
+
+К Этапу 2 переходите **только после готовности всех серверов**. Переключайте
+**строго по одному клиентскому узлу за раз**.
+
+### 3.1. Резервная копия рабочего конфига
+
+Перед правкой сохраните копию рабочего `config.toml`:
+
+```bash
+cp -a /etc/outline-client/config.toml /etc/outline-client/config.toml.pre-owf
+```
+
+### 3.2. Перевод аплинков на `owf://`
+
+Переведите аплинки на каноническую ссылку `owf://`. На период наблюдения
+Фазы 4 допускается оставить `vless://` в `[[outline.uplinks.fallbacks]]`:
+
+```toml
+[[outline.uplinks]]
+name = "relay-a"
+group = "main"
+weight = 1.0
+link = "owf://<secret>@relay-a.fleet.example:443/api/v1/sync?sni=relay-a.fleet.example&fp=chrome#relay-a"
+
+  # Опционально на период наблюдения Фазы 4:
+  [[outline.uplinks.fallbacks]]
+  link = "vless://<uuid>@relay-a.fleet.example:443?type=xhttp&security=tls&alpn=h3&mode=stream-one&path=%2Flegacy%2Fxhttp"
+```
+
+- Параметр `?cookie=<name>` добавляйте только тогда, когда на серверном
+  эндпоинте задано имя куки, отличное от `"sid"`.
+- Параметры `?pad=` и `?padding=` в `owf://` запрещены и отклоняются на старте.
+
+### 3.3. Горячее применение и чеклист телеметрии
+
+Примените конфиг через control API (или перезапустите сервис, если менялись
+параметры сокетов/TUN):
+
+```bash
+curl -fsS -X POST http://127.0.0.1:9191/control/apply \
+  -H "Authorization: Bearer <control-token>"
+```
+
+Перед переходом к следующему клиенту проверьте телеметрию:
+
+1. **Топология (`GET /control/topology`):**
+   - `transport: "owf"`, `tcp_mode_effective: "xhttp_h3"` (или `"xhttp_h2"`,
+     если на канале режется UDP 443).
+2. **Память (`GET /control/alloc`):**
+   - убедитесь в отсутствии роста RSS `jemalloc` на рабочем трафике.
+3. **Логи и Prometheus-метрики:**
+   - нет `WARN` о рассинхроне часов, неверном `owf_secret` или отклонении
+     `accept_tag`;
+   - стабильное значение потерь носителя
+     (`outline_ws_uplink_carrier_loss_ratio` / `tcp_carrier_loss_ratio` в
+     `/control/topology`);
+   - серверный счётчик вытеснения запаркованного UDP
+     (`outline_ss_orphan_udp_dropped_total`) на нуле или в пределах штатных
+     единичных всплесков при миграции.
+
+---
+
+## 4. Этап 3 — Обновление `outline-ui` в k3s и клиентских приложений (`Android`, `macOS`, `Windows`)
+
+### 4.1. Сборка и развёртывание `outline-ui`
+
+1. Соберите фронтенд (Svelte 5):
+   ```bash
+   pnpm -C bins/outline-ui/frontend build
+   ```
+2. Соберите бинарь со встроенными ассетами (`--features embed-assets`):
+   ```bash
+   cargo build --release -p outline-ui --features embed-assets
+   ```
+   (Или используйте cross-алиасы `cargo ui-release-musl-aarch64` / `x86_64`.)
+3. Соберите Docker-образ **строго с `--provenance=false --sbom=false`** (иначе
+   OCI-image-index сносит еженедельный `registry-gc`):
+   ```bash
+   docker buildx build --platform linux/amd64,linux/arm64 \
+     --provenance=false --sbom=false \
+     -t <registry>/outline-ui:<tag> --push .
+   ```
+4. Обновите деплой в k3s и проверьте на `/ss` управление `owf_secret`,
+   эндпоинтами `kind = "owf"` (`cookie_name`), ссылками и QR-кодами `owf://`
+   в диалоге **Access links & subscriptions**, а на `/ws` — бейджи `owf/h3` в
+   `WireChain` и редактирование `owf://`-аплинков.
+
+### 4.2. Обновление приложений (`Android`, `macOS`, `Windows`)
+
+1. Обновите клиентские приложения `Android`, `macOS` и `Windows` до сборки
+   Фазы 4.
+2. Обновите подписки `.toml` / `.txt` на устройствах или импортируйте ссылки
+   `owf://` напрямую из буфера обмена / QR-кода.
+3. В сетях с блокировкой UDP 443 убедитесь, что переключатель **Только TCP**
+   переписывает `owf_mode = "xhttp_h3"` → `"xhttp_h2"` и подставляет `alpn=h2`
+   в ссылки `owf://`, сохраняя `[padding] enabled = true`.
+
+---
+
+## 5. Процедура мгновенного отката на `VLESS` (< 30 секунд)
+
+Поскольку серверы на протяжении всей Фазы 4 продолжают обслуживать `VLESS`
+и `SS` параллельно с `OWF`, откат любого проблемного клиентского узла **не
+требует касаться серверов**:
+
+### Откат узла `outline-client`
+
+```bash
+cp -a /etc/outline-client/config.toml.pre-owf /etc/outline-client/config.toml
+curl -fsS -X POST http://127.0.0.1:9191/control/apply \
+  -H "Authorization: Bearer <control-token>"
+# Либо полный рестарт сервиса:
+systemctl restart outline-client
+```
+
+Убедитесь через `GET /control/topology`, что прежние аплинки `vless` / `ss`
+поднялись и здоровы.
+
+### Мобильные и десктопные клиенты (`Android`, `macOS`, `Windows`)
+
+- Переключите активный профиль обратно на `vless://`-ссылку или прежний
+  профиль без изменений на стороне серверов.
+
+---
+
+## 6. Гейт перехода к Фазе 5
+
+Переход к Фазе 5 (удаление устаревших протоколов `SS2022`, `VLESS`, `ws_*`,
+`ORSM`/`ORDR` и `x-outline-*` из клиентского кода) разрешён **только при
+выполнении всех условий**:
+
+- **100 % серверов и клиентов парка** стабильно проработали на `OWF` не менее
+  **2–4 недель**.
+- Нет регрессий по потерям пакетов (`outline_ws_uplink_carrier_loss_ratio`),
+  переключениям (`outline_ss_orphan_udp_dropped_total`), нагрузке CPU и RSS
+  `jemalloc`.
+- Процедура отката конфига на `VLESS` за `< 30 с` проверена на живом узле.

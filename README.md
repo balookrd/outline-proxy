@@ -105,9 +105,10 @@ Mode aliases: `h1` / `http1` → `ws_h1`, `h2` → `ws_h2`, `h3` → `ws_h3`.
   headers or `ORSM`/`ORDR` frames, `DownlinkRing ≥ 64 KiB`, bounded `32`-packet
   / `64 KiB` parked UDP buffer, live-session preemption, and client
   `retire_for_migration`) as well as cluster `shared_resume` and
-  `home_affinity` over `mesh_relay` (`MeshProtocol::Owf`, `FLAG_OWF = 0x40`).
-  The `owf://` share-link format, dashboard/app integration and rollout are
-  planned for Phase 4.
+  `shared_resume` and `home_affinity` over `mesh_relay` (`MeshProtocol::Owf`,
+  `FLAG_OWF = 0x40`). Canonical `owf://` share links are supported end-to-end
+  in `outline-client`, `access-keys`, `outline-ui`, and the `Android`, `macOS`,
+  and `Windows` apps; see the [OWF rollout runbook](docs/OWF-ROLLOUT.md).
 
 Automatic fallback works per uplink, including mid-session: WebSocket descends
 `ws_h3 → ws_h1` (and explicit `ws_h2 → ws_h1`), XHTTP descends
@@ -122,7 +123,9 @@ generator [`access-keys`](access-keys/) emits an Outline access key
 the bundled `outline-client` client and has no Outline key; for each combined
 endpoint (`ws_ss` / `xhttp_ss`) the generator emits an `ss://…` share link
 (SIP002 userinfo) for that client instead. VLESS endpoints (`ws_vless` /
-`xhttp_vless`) get a `vless://…` share link.
+`xhttp_vless`) get a `vless://…` share link, and OWF endpoints (`kind = "owf"`)
+get an `owf://…` share link (`owf://<base64url(owf_secret)>@host:port/path?sni=...&fp=chrome`)
+for users with `owf_secret`.
 
 ## Layout
 
@@ -160,7 +163,8 @@ Cross-cutting topics under [`docs/`](docs/):
 [SS-UDP record framing over XHTTP](docs/XHTTP-UDP-RECORDS.md) ·
 [outbound IPv6 source selection](docs/OUTBOUND-IPV6.md) ·
 [server mesh cluster](docs/CLUSTER.md) ·
-[cluster deployment](docs/CLUSTER-DEPLOY.md).
+[cluster deployment](docs/CLUSTER-DEPLOY.md) ·
+[OWF rollout and rollback](docs/OWF-ROLLOUT.md).
 
 [`scripts/code-index.py`](scripts/code-index.py) generates a local structural
 map of the workspace (packages, files, top-level items); usage is in
