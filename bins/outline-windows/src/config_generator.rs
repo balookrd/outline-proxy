@@ -54,6 +54,12 @@ impl ConfigGenerator {
         } else {
             profile.transport.as_str()
         };
+        // OWF framing requires padding to remain enabled.
+        let effective_padding = if transport_str == "owf" {
+            true
+        } else {
+            profile.padding_enabled
+        };
 
         let uplink_name = if profile.name.trim().is_empty() {
             "primary"
@@ -89,7 +95,7 @@ impl ConfigGenerator {
         toml.push_str(&format!("link = \"{}\"\n\n", escape_toml(&link_str)));
 
         toml.push_str("[padding]\n");
-        toml.push_str(&format!("enabled = {}\n", profile.padding_enabled));
+        toml.push_str(&format!("enabled = {effective_padding}\n"));
 
         if effective_tcp_only {
             TcpOnlyConfig::apply(&toml)
@@ -200,26 +206,40 @@ impl TcpOnlyConfig {
 
     /// Rewrites `alpn=...` in a link string so that `h3` is eliminated.
     /// If no ALPN tokens remain after stripping `h3`, defaults to `h2`.
+    /// For `owf://` links without an explicit `alpn=` query parameter, inserts
+    /// `?alpn=h2` or `&alpn=h2` before any `#fragment` because `owf://` defaults
+    /// to the H3 ladder.
     pub fn enforce_link(link: &str) -> String {
-        let mut result = link.to_string();
+        let trimmed = link.trim();
+        if trimmed.is_empty() {
+            return link.to_string();
+        }
 
-        let search_patterns = ["?alpn=", "&alpn="];
-        for pattern in &search_patterns {
+        let (base, fragment) = match trimmed.find('#') {
+            Some(idx) => (&trimmed[..idx], &trimmed[idx..]),
+            None => (trimmed, ""),
+        };
+
+        let mut result = base.to_string();
+        let mut found_alpn = false;
+
+        for pattern in ["?alpn=", "&alpn="] {
             let mut search_from = 0;
-            while let Some(idx) = result[search_from..].find(pattern) {
+            while let Some(idx) = find_ascii_ci(&result[search_from..], pattern) {
+                found_alpn = true;
                 let abs_idx = search_from + idx;
                 let val_start = abs_idx + pattern.len();
                 let val_end = result[val_start..]
-                    .find(&['&', '#', '"', '\'', ' '][..])
+                    .find(&['&', '"', '\'', ' '][..])
                     .map(|end| val_start + end)
                     .unwrap_or(result.len());
 
-                let raw_alpn = &result[val_start..val_end];
-                let tokens: Vec<&str> =
-                    raw_alpn.split(',').map(str::trim).filter(|t| !t.is_empty()).collect();
-
-                let clean: Vec<&str> =
-                    tokens.into_iter().filter(|t| !t.eq_ignore_ascii_case("h3")).collect();
+                let raw_alpn = result[val_start..val_end].replace("%2C", ",").replace("%2c", ",");
+                let clean: Vec<&str> = raw_alpn
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty() && !t.eq_ignore_ascii_case("h3"))
+                    .collect();
 
                 let new_alpn = if clean.is_empty() {
                     "h2".to_string()
@@ -232,14 +252,44 @@ impl TcpOnlyConfig {
             }
         }
 
+        if !found_alpn && starts_with_ascii_ci(base, "owf://") {
+            let sep = if !base.contains('?') {
+                "?"
+            } else if base.ends_with('?') || base.ends_with('&') {
+                ""
+            } else {
+                "&"
+            };
+            result.push_str(sep);
+            result.push_str("alpn=h2");
+        }
+
+        result.push_str(fragment);
         result
     }
+}
+
+fn starts_with_ascii_ci(haystack: &str, prefix: &str) -> bool {
+    haystack
+        .get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+}
+
+fn find_ascii_ci(haystack: &str, needle: &str) -> Option<usize> {
+    if needle.is_empty() {
+        return Some(0);
+    }
+    let h = haystack.as_bytes();
+    let n = needle.as_bytes();
+    h.windows(n.len()).position(|w| w.eq_ignore_ascii_case(n))
 }
 
 fn is_h3_transport_line(trimmed: &str) -> bool {
     let prefixes = [
         "transport =",
         "transport=",
+        "owf_mode =",
+        "owf_mode=",
         "vless_mode =",
         "vless_mode=",
         "ss_mode =",
@@ -259,7 +309,12 @@ fn replace_h3_transport(line: &str) -> String {
 }
 
 fn is_link_line(trimmed: &str) -> bool {
-    (trimmed.starts_with("link =") || trimmed.starts_with("link=")) && trimmed.contains("alpn=")
+    let is_link_key = trimmed.starts_with("link =") || trimmed.starts_with("link=");
+    if !is_link_key {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower.contains("alpn=") || lower.contains("owf://")
 }
 
 fn replace_link_line(line: &str) -> String {
@@ -282,6 +337,6 @@ fn replace_link_line(line: &str) -> String {
     line.to_string()
 }
 
-fn escape_toml(s: &str) -> String {
+pub(crate) fn escape_toml(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }

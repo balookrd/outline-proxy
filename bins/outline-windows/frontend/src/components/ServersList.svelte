@@ -156,6 +156,9 @@
       return { text: 'ПОДПИСКА', bg: 'bg-amber-500/20 text-amber-300 border-amber-500/30' };
     }
     const t = (profile.transport || '').toLowerCase();
+    if (t === 'owf' || t.includes('owf')) {
+      return { text: 'OWF', bg: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30' };
+    }
     if (t.includes('vless')) {
       return { text: 'VLESS', bg: 'bg-indigo-500/20 text-indigo-300 border-indigo-500/30' };
     }
@@ -277,7 +280,8 @@
             <input
               type="text"
               bind:value={linkInput}
-              placeholder="vless://, ss://, outline:// или https://"
+              aria-label="Ссылка сервера или URL подписки"
+              placeholder="owf://, vless://, ss:// или https://"
               class="flex-1 px-3 py-1.5 text-xs rounded-xl border outline-none font-mono transition-colors
                 {theme === 'dark'
                   ? 'bg-neutral-900 border-neutral-700 text-neutral-200 focus:border-[#2563EB]'

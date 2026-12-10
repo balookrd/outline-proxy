@@ -1,4 +1,6 @@
-use crate::profile_store::{ProfileStore, ServerProfile};
+use crate::profile_store::{ProfileStore, ServerProfile, normalize_subscription_payload};
+
+const OWF_SECRET_A: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
 #[test]
 fn test_parse_vless_share_link() {
@@ -167,4 +169,154 @@ fn test_profile_store_persists_last_update_check_independently_of_settings() {
     let reloaded = ProfileStore::open(file_path).expect("reload store");
     assert_eq!(reloaded.settings().socks_port, 1088);
     assert_eq!(reloaded.last_update_check(), Some(1_700_000_123));
+}
+
+#[test]
+fn test_parse_owf_share_link() {
+    let link = format!(
+        "owf://{OWF_SECRET_A}@edge.example.com:443/api/v1/sync?sni=edge.example.com&fp=chrome#Tokyo%20OWF"
+    );
+    let profile = ServerProfile::from_link(&link).expect("should parse owf link");
+
+    assert_eq!(profile.name, "Tokyo OWF");
+    assert_eq!(profile.transport, "owf");
+    assert_eq!(profile.link, link);
+    assert!(profile.padding_enabled, "OWF profile must enable padding");
+    assert_eq!(profile.server_host(), Some("edge.example.com".to_string()));
+    assert!(!profile.is_subscription());
+}
+
+#[test]
+fn test_parse_outline_wrapped_owf_link_plain_and_base64() {
+    use base64::Engine;
+
+    let raw_owf =
+        format!("owf://{OWF_SECRET_A}@edge.example.com:443/api/v1/sync?fp=chrome#Wrapped%20OWF");
+    let plain_wrapped = format!("outline://{raw_owf}");
+    let p_plain = ServerProfile::from_link(&plain_wrapped).expect("plain outline://owf://");
+    assert_eq!(p_plain.transport, "owf");
+    assert_eq!(p_plain.name, "Wrapped OWF");
+    assert_eq!(p_plain.link, raw_owf);
+    assert!(p_plain.padding_enabled);
+    assert_eq!(p_plain.server_host(), Some("edge.example.com".to_string()));
+
+    let b64_payload = base64::engine::general_purpose::STANDARD.encode(raw_owf.as_bytes());
+    let b64_wrapped = format!("outline://{b64_payload}");
+    let p_b64 = ServerProfile::from_link(&b64_wrapped).expect("base64 outline://owf://");
+    assert_eq!(p_b64.transport, "owf");
+    assert_eq!(p_b64.name, "Wrapped OWF");
+    assert_eq!(p_b64.link, raw_owf);
+    assert!(p_b64.padding_enabled);
+    assert_eq!(p_b64.server_host(), Some("edge.example.com".to_string()));
+}
+
+#[test]
+fn test_from_link_rejects_invalid_owf_links() {
+    let invalid = [
+        "owf://".to_string(),
+        "owf://garbage".to_string(),
+        "owf://secret@".to_string(),
+        "owf://short@edge.example.com:443/api/v1/sync".to_string(),
+        format!("owf://{OWF_SECRET_A}:pass@edge.example.com:443/api/v1/sync"),
+        format!("owf://{OWF_SECRET_A}@edge.example.com/api/v1/sync"),
+        format!("owf://{OWF_SECRET_A}@edge.example.com:443"),
+        format!("owf://{OWF_SECRET_A}@edge.example.com:443/"),
+        format!("owf://{OWF_SECRET_A}@edge.example.com:443/api/v1/sync?pad=1"),
+        format!("owf://{OWF_SECRET_A}@edge.example.com:443/api/v1/sync?padding=false"),
+    ];
+
+    for link in &invalid {
+        assert!(
+            ServerProfile::from_link(link).is_err(),
+            "malformed owf link must be rejected: {link}"
+        );
+    }
+
+    let query_path =
+        format!("owf://{OWF_SECRET_A}@edge.example.com:443/?path=%2Fapi%2Fv1%2Fsync#QueryPath");
+    let parsed_qp = ServerProfile::from_link(&query_path).expect("owf with ?path= should parse");
+    assert_eq!(parsed_qp.transport, "owf");
+    assert_eq!(parsed_qp.name, "QueryPath");
+
+    let ipv6 = format!("owf://{OWF_SECRET_A}@[2001:db8::1]:8443/sync?fp=firefox#IPv6%20OWF");
+    let parsed_v6 = ServerProfile::from_link(&ipv6).expect("IPv6 owf should parse");
+    assert_eq!(parsed_v6.transport, "owf");
+    assert_eq!(parsed_v6.name, "IPv6 OWF");
+    assert!(parsed_v6.server_host().is_some());
+}
+
+#[test]
+fn test_server_host_extracts_from_cached_toml_owf_url() {
+    let profile = ServerProfile {
+        id: "owf-sub".into(),
+        name: "OWF Sub".into(),
+        transport: "subscription".into(),
+        link: "".into(),
+        padding_enabled: true,
+        tcp_only: false,
+        raw_toml_override: "".into(),
+        config_url: "".into(),
+        cached_toml: r#"
+[[outline.uplinks]]
+name = "edge"
+transport = "owf"
+owf_url = "https://owf.example.com:443/api/v1/sync"
+owf_mode = "xhttp_h3"
+"#
+        .into(),
+        updated_at: 0.0,
+    };
+
+    assert_eq!(profile.server_host(), Some("owf.example.com".to_string()));
+}
+
+#[test]
+fn test_normalize_subscription_payload_txt_base64_toml_and_html() {
+    use base64::Engine;
+
+    let owf_link = format!(
+        "owf://{OWF_SECRET_A}@edge.example.com:443/api/v1/sync?sni=edge.example.com&fp=chrome#Tokyo%20OWF"
+    );
+    let vless_link =
+        "vless://11111111-2222-3333-4444-555555555555@vless.example.com:443?type=ws#Seoul";
+    let ss_link = "ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpwYXNz@ss.example.com:8443#Frankfurt";
+
+    let plain_txt = format!("# comment\n\n{owf_link}\n{vless_link}\n{ss_link}\n");
+    let toml_from_plain = normalize_subscription_payload(&plain_txt)
+        .expect("plain txt subscription should normalize");
+
+    assert!(toml_from_plain.contains("[[outline.uplinks]]"));
+    assert!(toml_from_plain.contains("transport = \"owf\""));
+    assert!(toml_from_plain.contains("transport = \"vless\""));
+    assert!(toml_from_plain.contains("transport = \"ss\""));
+    assert!(toml_from_plain.contains(&format!("link = \"{owf_link}\"")));
+    assert!(toml_from_plain.contains("[padding]\nenabled = true"));
+    assert!(
+        !toml_from_plain.contains("[socks5]"),
+        "normalized subscription must not hardcode [socks5] port"
+    );
+
+    let b64_txt = base64::engine::general_purpose::STANDARD.encode(plain_txt.as_bytes());
+    let toml_from_b64 =
+        normalize_subscription_payload(&b64_txt).expect("base64 txt subscription should normalize");
+    assert!(toml_from_b64.contains("[[outline.uplinks]]"));
+    assert!(toml_from_b64.contains("transport = \"owf\""));
+
+    let ready_toml = "  # ready\n[tun]\npath = \"wintun\"\n\n[[outline.uplinks]]\nname = \"main\"\ntransport = \"owf\"\n";
+    let passthrough = normalize_subscription_payload(ready_toml).expect("TOML should pass through");
+    assert_eq!(passthrough, ready_toml);
+
+    for bad in [
+        "",
+        "   \n  ",
+        "<!doctype html><html><body>Cloudflare</body></html>",
+        "<html><body>502 Bad Gateway</body></html>",
+        "owf://garbage",
+        &format!("owf://{OWF_SECRET_A}@edge.example.com:443/api/v1/sync?pad=1"),
+    ] {
+        assert!(
+            normalize_subscription_payload(bad).is_err(),
+            "invalid subscription body must be rejected: {bad}"
+        );
+    }
 }
