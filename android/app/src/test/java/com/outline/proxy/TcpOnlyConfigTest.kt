@@ -208,6 +208,12 @@ class TcpOnlyConfigTest {
 
         val alreadyH2 = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/api/v1/sync?alpn=h2#Edge"
         assertEquals(alreadyH2, TcpOnlyConfig.enforceLink(alreadyH2))
+
+        val emptyAlpn = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/api/v1/sync?alpn=&fp=chrome#Edge"
+        assertEquals(
+            "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/api/v1/sync?alpn=h2&fp=chrome#Edge",
+            TcpOnlyConfig.enforceLink(emptyAlpn),
+        )
     }
 
     @Test

@@ -86,8 +86,9 @@ data class ServerProfile(
                 sb.append("link = \"").append(escapeTomlString(effectiveSsLink)).append("\"\n")
             }
         }
+        val effectivePadding = if (transport == "owf") true else paddingEnabled
         sb.append("\n[padding]\n")
-        sb.append("enabled = ").append(paddingEnabled).append("\n")
+        sb.append("enabled = ").append(effectivePadding).append("\n")
         return sb.toString()
     }
 
@@ -114,20 +115,23 @@ data class ServerProfile(
         private fun JSONObject.optStringOrDefault(key: String, default: String): String =
             optString(key, default) ?: default
 
-        fun fromJson(o: JSONObject): ServerProfile = ServerProfile(
-            id = o.optStringOrDefault("id", UUID.randomUUID().toString()),
-            name = o.optStringOrDefault("name", ""),
-            transport = o.optStringOrDefault("transport", "vless"),
-            owfLink = o.optStringOrDefault("owfLink", ""),
-            vlessLink = o.optStringOrDefault("vlessLink", ""),
-            ssLink = o.optStringOrDefault("ssLink", ""),
-            paddingEnabled = o.optBoolean("paddingEnabled", false),
-            tcpOnly = o.optBoolean("tcpOnly", false),
-            rawTomlOverride = o.optStringOrDefault("rawTomlOverride", ""),
-            configUrl = o.optStringOrDefault("configUrl", ""),
-            cachedToml = o.optStringOrDefault("cachedToml", ""),
-            updatedAt = o.optLong("updatedAt", 0L),
-        )
+        fun fromJson(o: JSONObject): ServerProfile {
+            val transport = o.optStringOrDefault("transport", "vless")
+            return ServerProfile(
+                id = o.optStringOrDefault("id", UUID.randomUUID().toString()),
+                name = o.optStringOrDefault("name", ""),
+                transport = transport,
+                owfLink = o.optStringOrDefault("owfLink", ""),
+                vlessLink = o.optStringOrDefault("vlessLink", ""),
+                ssLink = o.optStringOrDefault("ssLink", ""),
+                paddingEnabled = if (transport == "owf") true else o.optBoolean("paddingEnabled", false),
+                tcpOnly = o.optBoolean("tcpOnly", false),
+                rawTomlOverride = o.optStringOrDefault("rawTomlOverride", ""),
+                configUrl = o.optStringOrDefault("configUrl", ""),
+                cachedToml = o.optStringOrDefault("cachedToml", ""),
+                updatedAt = o.optLong("updatedAt", 0L),
+            )
+        }
 
         fun listToJson(profiles: List<ServerProfile>): String {
             val arr = JSONArray()

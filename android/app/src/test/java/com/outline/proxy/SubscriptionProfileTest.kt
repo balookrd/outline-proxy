@@ -79,10 +79,13 @@ class SubscriptionProfileTest {
         val defaultToml = profile.toToml(forceTcpOnly = false)
         assertTrue(defaultToml.contains("transport = \"owf\""))
         assertTrue(defaultToml.contains("link = \"$link\""))
+        assertTrue(defaultToml.contains("enabled = true"))
+        assertFalse(defaultToml.contains("enabled = false"))
         assertFalse(defaultToml.contains("alpn=h2"))
 
         val tcpOnlyToml = profile.toToml(forceTcpOnly = true)
         assertTrue(tcpOnlyToml.contains("transport = \"owf\""))
+        assertTrue(tcpOnlyToml.contains("enabled = true"))
         assertTrue(tcpOnlyToml.contains("link = \"owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/api/v1/sync?sni=edge.example.com&fp=chrome&alpn=h2#Edge\""))
     }
 
