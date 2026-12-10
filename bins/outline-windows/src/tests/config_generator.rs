@@ -1,5 +1,7 @@
-use crate::config_generator::ConfigGenerator;
-use crate::profile_store::ServerProfile;
+use crate::config_generator::{ConfigGenerator, TcpOnlyConfig};
+use crate::profile_store::{ServerProfile, normalize_subscription_payload};
+
+const OWF_SECRET_A: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
 #[test]
 fn test_generate_socks5_config_vless() {
@@ -141,4 +143,109 @@ mtu = 1500
     assert!(toml.contains("[tun]"));
     assert!(toml.contains("name = \"OutlineProxy\""));
     assert!(!toml.contains("path = \"utun\""));
+}
+
+#[test]
+fn test_generate_owf_config_forces_padding_and_tcp_only_alpn() {
+    let link = format!(
+        "owf://{OWF_SECRET_A}@edge.example.com:443/api/v1/sync?sni=edge.example.com&fp=chrome#Edge%20OWF"
+    );
+    let profile = ServerProfile {
+        id: "owf-1".into(),
+        name: "Edge OWF".into(),
+        transport: "owf".into(),
+        link: link.clone(),
+        padding_enabled: false, // OWF padding is mandatory even if field is false
+        tcp_only: false,
+        raw_toml_override: "".into(),
+        config_url: "".into(),
+        cached_toml: "".into(),
+        updated_at: 0.0,
+    };
+
+    let normal_toml = ConfigGenerator::generate(&profile, false, 1080, false);
+    assert!(normal_toml.contains("transport = \"owf\""));
+    assert!(normal_toml.contains(&format!("link = \"{link}\"")));
+    assert!(normal_toml.contains("[padding]\nenabled = true"));
+
+    let tcp_only_toml = ConfigGenerator::generate(&profile, true, 1080, false);
+    assert!(tcp_only_toml.contains("transport = \"owf\""));
+    assert!(tcp_only_toml.contains("[padding]\nenabled = true"));
+    assert!(tcp_only_toml.contains(
+        &format!("link = \"owf://{OWF_SECRET_A}@edge.example.com:443/api/v1/sync?sni=edge.example.com&fp=chrome&alpn=h2#Edge%20OWF\"")
+    ));
+}
+
+#[test]
+fn test_tcp_only_rewrites_owf_mode_and_owf_links() {
+    let raw_toml = format!(
+        r#"
+[[outline.uplinks]]
+name = "owf-direct"
+transport = "owf"
+owf_url = "https://owf.example.com:443/api/v1/sync"
+owf_mode = "xhttp_h3"
+
+[[outline.uplinks]]
+name = "owf-link"
+transport = "owf"
+link = "owf://{OWF_SECRET_A}@edge.example.com:443/api/v1/sync?sni=edge.example.com&fp=chrome#Edge"
+"#
+    );
+
+    let applied = TcpOnlyConfig::apply(&raw_toml);
+    assert!(applied.contains("owf_mode = \"xhttp_h2\""));
+    assert!(!applied.contains("owf_mode = \"xhttp_h3\""));
+    assert!(applied.contains(&format!(
+        "link = \"owf://{OWF_SECRET_A}@edge.example.com:443/api/v1/sync?sni=edge.example.com&fp=chrome&alpn=h2#Edge\""
+    )));
+
+    assert_eq!(
+        TcpOnlyConfig::enforce_link(&format!(
+            "owf://{OWF_SECRET_A}@edge.example.com:443/api/v1/sync#Edge"
+        )),
+        format!("owf://{OWF_SECRET_A}@edge.example.com:443/api/v1/sync?alpn=h2#Edge")
+    );
+    assert_eq!(
+        TcpOnlyConfig::enforce_link(&format!(
+            "owf://{OWF_SECRET_A}@edge.example.com:443/api/v1/sync?alpn=h3%2Ch2#Edge"
+        )),
+        format!("owf://{OWF_SECRET_A}@edge.example.com:443/api/v1/sync?alpn=h2#Edge")
+    );
+    assert_eq!(
+        TcpOnlyConfig::enforce_link(&format!(
+            "owf://{OWF_SECRET_A}@edge.example.com:443/api/v1/sync?alpn=h1#Edge"
+        )),
+        format!("owf://{OWF_SECRET_A}@edge.example.com:443/api/v1/sync?alpn=h1#Edge")
+    );
+    let plain_vless = "vless://11111111-2222-3333-4444-555555555555@example.com:443?type=ws#WS";
+    assert_eq!(TcpOnlyConfig::enforce_link(plain_vless), plain_vless);
+}
+
+#[test]
+fn test_normalized_txt_subscription_respects_custom_socks_port() {
+    let raw_txt = format!("owf://{OWF_SECRET_A}@edge.example.com:443/api/v1/sync?fp=chrome#Edge\n");
+    let cached_toml = normalize_subscription_payload(&raw_txt).expect("normalize txt subscription");
+    let profile = ServerProfile {
+        id: "sub-txt".into(),
+        name: "TXT Sub".into(),
+        transport: "subscription".into(),
+        link: "".into(),
+        padding_enabled: false,
+        tcp_only: true,
+        raw_toml_override: "".into(),
+        config_url: "https://sub.example.com/list.txt".into(),
+        cached_toml,
+        updated_at: 0.0,
+    };
+
+    let socks_toml = ConfigGenerator::generate(&profile, false, 1081, false);
+    assert!(socks_toml.contains("listen = \"127.0.0.1:1081\""));
+    assert!(!socks_toml.contains("127.0.0.1:1080"));
+    assert!(socks_toml.contains("alpn=h2"));
+
+    let tun_toml = ConfigGenerator::generate(&profile, false, 1081, true);
+    assert!(tun_toml.contains("listen = \"127.0.0.1:1081\""));
+    assert!(!tun_toml.contains("127.0.0.1:1080"));
+    assert!(tun_toml.contains("[tun]"));
 }

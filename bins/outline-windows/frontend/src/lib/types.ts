@@ -4,7 +4,7 @@
 export interface ServerProfile {
   id: string;
   name: string;
-  transport: 'vless' | 'ss' | 'subscription' | string;
+  transport: 'owf' | 'vless' | 'ss' | 'subscription' | string;
   link?: string;
   paddingEnabled?: boolean;
   padding_enabled?: boolean;

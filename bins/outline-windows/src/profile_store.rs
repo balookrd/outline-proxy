@@ -98,7 +98,7 @@ pub fn decode_base64_flexible(input: &str) -> Result<Vec<u8>> {
 pub struct ServerProfile {
     pub id: String,
     pub name: String,
-    pub transport: String, // "vless" | "ss" | "subscription"
+    pub transport: String, // "owf" | "vless" | "ss" | "subscription"
     #[serde(default)]
     pub link: String,
     #[serde(default)]
@@ -163,8 +163,12 @@ impl ServerProfile {
         if !self.cached_toml.is_empty() {
             for line in self.cached_toml.lines() {
                 let trimmed = line.trim();
-                if (trimmed.starts_with("link =") || trimmed.starts_with("link="))
-                    && let Some(host) = Self::extract_host(trimmed)
+                if (trimmed.starts_with("link =")
+                    || trimmed.starts_with("link=")
+                    || trimmed.starts_with("owf_url =")
+                    || trimmed.starts_with("owf_url="))
+                    && let Some(val) = extract_toml_kv_value(trimmed)
+                    && let Some(host) = Self::extract_host(val)
                 {
                     return Some(host);
                 }
@@ -198,7 +202,8 @@ impl ServerProfile {
         None
     }
 
-    /// Parses a share link (`vless://...`, `ss://...`, `outline://...`, `https://...`) into a `ServerProfile`.
+    /// Parses a share link (`owf://...`, `vless://...`, `ss://...`, `outline://...`, `https://...`)
+    /// into a `ServerProfile`.
     pub fn from_link(raw_link: &str) -> Result<Self> {
         let mut trimmed = raw_link.trim().to_string();
         if trimmed.is_empty() {
@@ -206,17 +211,15 @@ impl ServerProfile {
         }
 
         // Handle outline:// protocol wrappers
-        if let Some(rest) = trimmed.strip_prefix("outline://") {
+        if let Some(rest) = strip_prefix_ascii_ci(&trimmed, "outline://") {
             let rest_trimmed = rest.trim();
-            if rest_trimmed.starts_with("ss://") || rest_trimmed.starts_with("vless://") {
-                trimmed = rest_trimmed.to_string();
+            if has_supported_tunnel_scheme(rest_trimmed) {
+                trimmed = normalize_scheme_prefix(rest_trimmed);
             } else if let Ok(bytes) = decode_base64_flexible(rest_trimmed) {
                 if let Ok(decoded) = std::str::from_utf8(&bytes) {
                     let decoded_trimmed = decoded.trim();
-                    if decoded_trimmed.starts_with("ss://")
-                        || decoded_trimmed.starts_with("vless://")
-                    {
-                        trimmed = decoded_trimmed.to_string();
+                    if has_supported_tunnel_scheme(decoded_trimmed) {
+                        trimmed = normalize_scheme_prefix(decoded_trimmed);
                     } else {
                         trimmed = rest_trimmed.to_string();
                     }
@@ -226,6 +229,8 @@ impl ServerProfile {
             } else {
                 trimmed = rest_trimmed.to_string();
             }
+        } else {
+            trimmed = normalize_scheme_prefix(&trimmed);
         }
 
         // Subscriptions
@@ -244,12 +249,23 @@ impl ServerProfile {
             });
         }
 
-        let transport = if trimmed.starts_with("vless://") {
-            "vless".to_string()
-        } else if trimmed.starts_with("ss://") {
-            "ss".to_string()
+        let (transport, padding_enabled) = if trimmed.starts_with("owf://") {
+            validate_owf_share_link(&trimmed)?;
+            ("owf".to_string(), true)
+        } else if let Some(rest) = trimmed.strip_prefix("vless://") {
+            if rest.is_empty() {
+                bail!("vless:// link cannot be empty");
+            }
+            ("vless".to_string(), false)
+        } else if let Some(rest) = trimmed.strip_prefix("ss://") {
+            if rest.is_empty() {
+                bail!("ss:// link cannot be empty");
+            }
+            ("ss".to_string(), false)
         } else {
-            bail!("unsupported link scheme, expected vless://, ss://, outline:// or http(s)://");
+            bail!(
+                "unsupported link scheme, expected owf://, vless://, ss://, outline:// or http(s)://"
+            );
         };
 
         // Extract fragment name e.g. #MyServer
@@ -272,7 +288,7 @@ impl ServerProfile {
             name,
             transport,
             link: trimmed,
-            padding_enabled: false,
+            padding_enabled,
             tcp_only: false,
             raw_toml_override: String::new(),
             config_url: String::new(),
@@ -280,6 +296,86 @@ impl ServerProfile {
             updated_at: current_timestamp(),
         })
     }
+}
+
+fn strip_prefix_ascii_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    if s.len() >= prefix.len() && s[..prefix.len()].eq_ignore_ascii_case(prefix) {
+        Some(&s[prefix.len()..])
+    } else {
+        None
+    }
+}
+
+fn has_supported_tunnel_scheme(s: &str) -> bool {
+    strip_prefix_ascii_ci(s, "owf://").is_some()
+        || strip_prefix_ascii_ci(s, "vless://").is_some()
+        || strip_prefix_ascii_ci(s, "ss://").is_some()
+}
+
+fn normalize_scheme_prefix(s: &str) -> String {
+    for scheme in ["owf://", "vless://", "ss://", "https://", "http://"] {
+        if let Some(rest) = strip_prefix_ascii_ci(s, scheme) {
+            return format!("{scheme}{rest}");
+        }
+    }
+    s.to_string()
+}
+
+fn extract_toml_kv_value(line: &str) -> Option<&str> {
+    let (_, rhs) = line.split_once('=')?;
+    Some(rhs.trim().trim_matches('"').trim_matches('\''))
+}
+
+fn is_valid_owf_secret(secret: &str) -> bool {
+    use base64::Engine;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+    if secret.len() != 43
+        || !secret
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return false;
+    }
+    URL_SAFE_NO_PAD.decode(secret).is_ok_and(|bytes| bytes.len() == 32)
+}
+
+fn validate_owf_share_link(link: &str) -> Result<()> {
+    let base = link.split('#').next().unwrap_or(link);
+    let parsed = url::Url::parse(base).context("invalid owf:// share link URL")?;
+    if parsed.scheme() != "owf" {
+        bail!("owf:// share link must use owf scheme");
+    }
+    if parsed.password().is_some() {
+        bail!("owf:// share link must not contain a password");
+    }
+    let secret = percent_decode(parsed.username());
+    if !is_valid_owf_secret(&secret) {
+        bail!("owf:// share link requires a valid 43-char base64url 32-byte secret");
+    }
+    let host = parsed.host_str().unwrap_or("");
+    if host.is_empty() {
+        bail!("owf:// share link is missing host");
+    }
+    if parsed.port().filter(|&p| p > 0).is_none() {
+        bail!("owf:// share link is missing valid :port");
+    }
+
+    let mut has_query_path = false;
+    for (k, v) in parsed.query_pairs() {
+        if k.eq_ignore_ascii_case("pad") || k.eq_ignore_ascii_case("padding") {
+            bail!("owf:// share link does not support pad or padding parameters");
+        }
+        if k.eq_ignore_ascii_case("path") && !v.trim().is_empty() {
+            has_query_path = true;
+        }
+    }
+
+    let has_url_path = !parsed.path().is_empty() && parsed.path() != "/";
+    if !has_url_path && !has_query_path {
+        bail!("owf:// share link must specify a non-empty path");
+    }
+    Ok(())
 }
 
 /// Application settings for Outline Proxy Windows.
@@ -539,14 +635,147 @@ impl ProfileStore {
     }
 }
 
+/// Returns true if the body looks like an `outline-client` TOML configuration.
+fn looks_like_toml_config(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    const SECTION_HEADERS: &[&str] =
+        &["[tun]", "[socks5]", "[outline]", "[[outline.uplinks]]", "[[uplinks]]"];
+    trimmed
+        .lines()
+        .map(str::trim)
+        .any(|line| SECTION_HEADERS.contains(&line))
+}
+
+fn is_html_or_xml_response(trimmed: &str) -> bool {
+    let lower = trimmed.to_ascii_lowercase();
+    lower.contains("<!doctype html") || lower.contains("<html") || lower.starts_with("<?xml")
+}
+
+fn extract_share_links(text: &str) -> Result<Option<Vec<ServerProfile>>> {
+    let mut profiles = Vec::new();
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if strip_prefix_ascii_ci(line, "ssconf://").is_some() {
+            continue;
+        }
+        if !has_supported_tunnel_scheme(line) {
+            return Ok(None);
+        }
+        let profile = ServerProfile::from_link(line)?;
+        profiles.push(profile);
+    }
+    if profiles.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(profiles))
+    }
+}
+
+fn build_toml_from_links(profiles: &[ServerProfile]) -> String {
+    use std::collections::HashSet;
+
+    let mut lines = vec![
+        "[tun]".to_string(),
+        "name = \"OutlineProxy\"".to_string(),
+        "path = \"wintun\"".to_string(),
+        "mtu = 1500".to_string(),
+        "sniff_quic = true".to_string(),
+        String::new(),
+        "[tun.tcp]".to_string(),
+        "sniffing = true".to_string(),
+        String::new(),
+        "[[uplink_group]]".to_string(),
+        "name = \"default\"".to_string(),
+        "mode = \"active_passive\"".to_string(),
+        "routing_scope = \"global\"".to_string(),
+        "tun_wire_dial = true".to_string(),
+        String::new(),
+    ];
+
+    let mut used_names = HashSet::new();
+    for (idx, profile) in profiles.iter().enumerate() {
+        let trimmed_name = profile.name.trim();
+        let base_name = if trimmed_name.is_empty() {
+            format!("uplink-{}", idx + 1)
+        } else {
+            trimmed_name.to_string()
+        };
+        let mut candidate = base_name.clone();
+        let mut suffix = 2usize;
+        while !used_names.insert(candidate.clone()) {
+            candidate = format!("{base_name}-{suffix}");
+            suffix += 1;
+        }
+
+        lines.push("[[outline.uplinks]]".to_string());
+        lines.push(format!("name = \"{}\"", crate::config_generator::escape_toml(&candidate)));
+        lines.push("group = \"default\"".to_string());
+        lines.push(format!("transport = \"{}\"", profile.transport));
+        lines.push(format!("link = \"{}\"", crate::config_generator::escape_toml(&profile.link)));
+        lines.push(String::new());
+    }
+
+    if profiles.iter().any(|p| p.transport == "owf") {
+        lines.push("[padding]".to_string());
+        lines.push("enabled = true".to_string());
+        lines.push(String::new());
+    }
+
+    lines.join("\n")
+}
+
+/// Normalizes a subscription response body (TOML or plain/base64 `.txt` list of share links)
+/// into an `outline-client` TOML configuration, rejecting HTML/XML error pages and malformed links.
+pub fn normalize_subscription_payload(raw: &str) -> Result<String> {
+    let content = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        bail!("subscription response is empty");
+    }
+    if is_html_or_xml_response(trimmed) {
+        bail!("subscription response contains HTML/XML instead of configuration");
+    }
+    if looks_like_toml_config(trimmed) {
+        return Ok(content.to_string());
+    }
+    if let Some(profiles) = extract_share_links(trimmed)? {
+        return Ok(build_toml_from_links(&profiles));
+    }
+
+    let compact: String = trimmed.chars().filter(|c| !c.is_whitespace()).collect();
+    if let Ok(decoded_bytes) = decode_base64_flexible(&compact)
+        && let Ok(decoded) = std::str::from_utf8(&decoded_bytes)
+    {
+        let decoded_trimmed = decoded.strip_prefix('\u{feff}').unwrap_or(decoded).trim();
+        if !decoded_trimmed.is_empty() && !is_html_or_xml_response(decoded_trimmed) {
+            if looks_like_toml_config(decoded_trimmed) {
+                return Ok(decoded.to_string());
+            }
+            if let Some(profiles) = extract_share_links(decoded_trimmed)? {
+                return Ok(build_toml_from_links(&profiles));
+            }
+        }
+    }
+
+    bail!(
+        "unsupported subscription format: expected TOML config or list of owf://, vless://, ss:// links"
+    )
+}
+
 /// Helper for fetching subscriptions from remote servers.
 pub struct SubscriptionFetcher;
 
 impl SubscriptionFetcher {
-    /// Fetches the raw content of an HTTP(S) subscription.
+    /// Fetches and normalizes the content of an HTTP(S) subscription.
     ///
-    /// If the response body is valid base64 (common for V2Ray / Shadowsocks subscription links),
-    /// it attempts to decode it before returning.
+    /// Accepts ready TOML configs as well as plain-text or base64-encoded `.txt` lists
+    /// of `owf://`, `vless://`, and `ss://` share links. Rejects HTML/XML error pages.
     pub async fn fetch_subscription_content(url: &str) -> Result<String> {
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(15))
@@ -569,14 +798,7 @@ impl SubscriptionFetcher {
             .await
             .context("failed to read response body as text")?;
 
-        // Attempt base64 decoding if the body is base64-encoded
-        if let Ok(decoded_bytes) = decode_base64_flexible(body.trim())
-            && let Ok(decoded_str) = std::str::from_utf8(&decoded_bytes)
-        {
-            return Ok(decoded_str.to_string());
-        }
-
-        Ok(body)
+        normalize_subscription_payload(&body)
     }
 
     /// Updates the specified subscription profile in the store with freshly downloaded content.

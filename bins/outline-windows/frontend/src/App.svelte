@@ -118,32 +118,46 @@
       return 'Подписка';
     }
     const t = (activeProfile.transport || '').toLowerCase();
+    if (t === 'owf' || t.includes('owf')) return 'OWF';
     if (t.includes('vless')) return 'VLESS';
     if (t.includes('ss')) return 'Shadowsocks';
     return activeProfile.transport.toUpperCase();
   });
 
-  // Dynamic Carrier / Protocol computation matching macOS parity (e.g. ss/ws/h2, vless/xhttp/h3, ws/h3, xhttp/h2, ss/tcp)
+  // Dynamic Carrier / Protocol computation matching macOS parity (e.g. OWF/H3, ss/ws/h2, vless/xhttp/h3, ss/tcp)
   const carrierInfo = $derived.by(() => {
     if (!isRunning || !activeProfile) {
       return { tcp: '—', udp: '—' };
     }
 
     const isTcpOnly = settings.tcpOnly || activeProfile.tcpOnly;
-    const fullConfig = ((activeProfile.cachedToml || '') + (activeProfile.link || '')).toLowerCase();
+    const fullConfig = ((activeProfile.cachedToml || '') + '\n' + (activeProfile.link || '')).toLowerCase();
+    const transportLower = (activeProfile.transport || '').toLowerCase();
+    const isOwfConfig =
+      transportLower === 'owf' ||
+      fullConfig.includes('owf://') ||
+      fullConfig.includes('transport = "owf"') ||
+      fullConfig.includes('transport="owf"') ||
+      fullConfig.includes("transport = 'owf'") ||
+      fullConfig.includes("transport='owf'") ||
+      fullConfig.includes('owf_url');
 
-    // Determine primary protocol family: vless or ss
+    // Determine primary protocol family: owf, vless, or ss
     let family = 'vless';
-    const vlessIdx = fullConfig.indexOf('vless://');
-    const ssIdx = fullConfig.indexOf('ss://');
-    if (vlessIdx !== -1 && (ssIdx === -1 || vlessIdx < ssIdx)) {
-      family = 'vless';
-    } else if (ssIdx !== -1 && (vlessIdx === -1 || ssIdx < vlessIdx)) {
-      family = 'ss';
-    } else if ((activeProfile.transport || '').toLowerCase().includes('ss') || (activeProfile.transport || '').toLowerCase().includes('shadowsocks')) {
-      family = 'ss';
+    if (isOwfConfig) {
+      family = 'owf';
     } else {
-      family = 'vless';
+      const vlessIdx = fullConfig.indexOf('vless://');
+      const ssIdx = fullConfig.indexOf('ss://');
+      if (vlessIdx !== -1 && (ssIdx === -1 || vlessIdx < ssIdx)) {
+        family = 'vless';
+      } else if (ssIdx !== -1 && (vlessIdx === -1 || ssIdx < vlessIdx)) {
+        family = 'ss';
+      } else if (transportLower.includes('ss') || transportLower.includes('shadowsocks')) {
+        family = 'ss';
+      } else {
+        family = 'vless';
+      }
     }
 
     // Determine carrier HTTP version: h3, h2, h1
@@ -157,38 +171,42 @@
       fullConfig.includes('ws_h1') ||
       fullConfig.includes('xhttp_h1') ||
       fullConfig.includes('alpn=http%2f1.1') ||
-      fullConfig.includes('alpn=http/1.1')
+      fullConfig.includes('alpn=http/1.1') ||
+      fullConfig.includes('alpn=h1')
     ) {
       version = 'h1';
     }
 
-    // Determine submode carrier: xhttp, ws, or match family (matching explicit carrier markers for outline-client)
+    // Determine submode carrier: for OWF keep 'owf' directly so a 43-char base64url owf_secret
+    // containing "ws" by chance never triggers a false WS carrier label.
     let subMode = family;
-    const xhttpMatches = [
-      fullConfig.indexOf('type=xhttp'),
-      fullConfig.indexOf('xhttp_h'),
-      fullConfig.indexOf('transport = "xhttp'),
-      fullConfig.indexOf("transport = 'xhttp"),
-    ].filter((p) => p !== -1);
+    if (!isOwfConfig) {
+      const xhttpMatches = [
+        fullConfig.indexOf('type=xhttp'),
+        fullConfig.indexOf('xhttp_h'),
+        fullConfig.indexOf('transport = "xhttp'),
+        fullConfig.indexOf("transport = 'xhttp"),
+      ].filter((p) => p !== -1);
 
-    const wsMatches = [
-      fullConfig.indexOf('type=ws'),
-      fullConfig.indexOf('ws_h'),
-      fullConfig.indexOf('protocol=ws'),
-      fullConfig.indexOf('transport = "ws'),
-      fullConfig.indexOf("transport = 'ws"),
-    ].filter((p) => p !== -1);
+      const wsMatches = [
+        fullConfig.indexOf('type=ws'),
+        fullConfig.indexOf('ws_h'),
+        fullConfig.indexOf('protocol=ws'),
+        fullConfig.indexOf('transport = "ws'),
+        fullConfig.indexOf("transport = 'ws"),
+      ].filter((p) => p !== -1);
 
-    const firstXhttp = xhttpMatches.length > 0 ? Math.min(...xhttpMatches) : -1;
-    const firstWs = wsMatches.length > 0 ? Math.min(...wsMatches) : -1;
+      const firstXhttp = xhttpMatches.length > 0 ? Math.min(...xhttpMatches) : -1;
+      const firstWs = wsMatches.length > 0 ? Math.min(...wsMatches) : -1;
 
-    if (firstXhttp !== -1 && (firstWs === -1 || firstXhttp < firstWs)) {
-      subMode = 'xhttp';
-    } else if (firstWs !== -1 && (firstXhttp === -1 || firstWs < firstXhttp)) {
-      subMode = 'ws';
+      if (firstXhttp !== -1 && (firstWs === -1 || firstXhttp < firstWs)) {
+        subMode = 'xhttp';
+      } else if (firstWs !== -1 && (firstXhttp === -1 || firstWs < firstXhttp)) {
+        subMode = 'ws';
+      }
     }
 
-    // Inspect live logs for active dialed connection mode (e.g. mode="ws_h2" or mode="xhttp_h3")
+    // Inspect live logs for active dialed connection mode (e.g. mode="owf_h2s", mode="ws_h2", mode="xhttp_h3")
     for (let i = logs.length - 1; i >= Math.max(0, logs.length - 60); i--) {
       const line = logs[i];
       if (line.includes('conn_life') || line.includes('connection opened') || line.includes('mode="')) {
@@ -197,13 +215,30 @@
           const rawMode = modeMatch[1].toLowerCase();
           const parts = rawMode.split('_');
           if (parts.length === 2) {
-            subMode = parts[0];
-            version = isTcpOnly ? 'h2' : parts[1];
+            const rawVer = parts[1].startsWith('h3')
+              ? 'h3'
+              : parts[1].startsWith('h2')
+                ? 'h2'
+                : parts[1].startsWith('h1')
+                  ? 'h1'
+                  : parts[1];
+            if (family === 'owf' || parts[0] === 'owf') {
+              family = 'owf';
+              subMode = 'owf';
+            } else {
+              subMode = parts[0];
+            }
+            version = isTcpOnly && rawVer === 'h3' ? 'h2' : rawVer;
           }
-          if (line.includes('ss://') || line.includes('shadowsocks') || line.includes(':pss') || line.includes('pss')) {
+          if (line.includes('owf://') || line.includes('owf_h') || line.includes('powf')) {
+            family = 'owf';
+            subMode = 'owf';
+          } else if (line.includes('ss://') || line.includes('shadowsocks') || line.includes(':pss') || line.includes('pss')) {
             family = 'ss';
           } else if (line.includes('vless://') || line.includes('pvless') || line.includes('pxhttp')) {
-            family = 'vless';
+            if (family !== 'owf') {
+              family = 'vless';
+            }
           }
           break;
         }
@@ -217,7 +252,10 @@
     const subUpper = subMode.toUpperCase();
     const verUpper = version.toUpperCase();
 
-    if (subMode !== family) {
+    if (family === 'owf') {
+      tcpString = `OWF/${verUpper}`;
+      udpString = isTcpOnly ? '—' : `OWF/${verUpper}`;
+    } else if (subMode !== family) {
       // e.g. VLESS/XHTTP/H3 or SS/WS/H2
       tcpString = `${famUpper}/${subUpper}/${verUpper}`;
       udpString = isTcpOnly ? '—' : `${famUpper}/${subUpper}/${verUpper}`;
