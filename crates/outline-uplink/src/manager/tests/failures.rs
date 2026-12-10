@@ -191,7 +191,7 @@ async fn probe_wakeup_min_interval_is_2s_for_desktop_and_15s_for_mobile() {
 async fn target_connect_rejected_and_owf_config_rejected_do_not_increment_streak_or_flip_healthy() {
     use std::time::Duration;
 
-    use outline_transport::{OwfConfigRejected, TargetConnectRejected};
+    use outline_transport::{OwfConfigRejected, OwfUpstreamReset, TargetConnectRejected};
     use outline_wire::owf::OwfOpenStatus;
 
     use crate::config::{LoadBalancingMode, RoutingScope};
@@ -207,6 +207,12 @@ async fn target_connect_rejected_and_owf_config_rejected_do_not_increment_streak
         (
             "OwfConfigRejected",
             Box::new(|| anyhow::anyhow!("bad accept_tag").context(OwfConfigRejected)),
+        ),
+        (
+            "OwfUpstreamReset",
+            Box::new(|| {
+                anyhow::anyhow!("OWF stream reset by peer: UpstreamReset").context(OwfUpstreamReset)
+            }),
         ),
     ] {
         let mut lb = crate::tests::fallback::make_lb(Duration::from_secs(60));
