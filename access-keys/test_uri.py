@@ -262,6 +262,57 @@ class OwfUriTest(unittest.TestCase):
             "?security=none&fp=chrome&cookie=__Host-s#keys:alice-owf",
         )
 
+    def test_preserves_explicit_port_on_dns_and_ip_hosts(self):
+        self.assertEqual(
+            uri.owf_uri(
+                self.SECRET,
+                "localhost:8443",
+                "wss",
+                "/api/v1/sync",
+                "alice",
+                True,
+                cookie_name="__Host-sid",
+            ),
+            f"owf://{self.SECRET}@localhost:8443/api/v1/sync"
+            "?sni=localhost&fp=chrome&cookie=__Host-sid#localhost:alice-owf",
+        )
+        self.assertEqual(
+            uri.owf_uri(
+                self.SECRET,
+                "203.0.113.10:8443",
+                "wss",
+                "/api/v1/sync",
+                "alice",
+                True,
+            ),
+            f"owf://{self.SECRET}@203.0.113.10:8443/api/v1/sync"
+            "?fp=chrome#203.0.113.10:alice-owf",
+        )
+        self.assertEqual(
+            uri.owf_uri(
+                self.SECRET,
+                "[2001:db8::1]:8443",
+                "wss",
+                "/api/v1/sync",
+                "alice",
+                True,
+            ),
+            f"owf://{self.SECRET}@[2001:db8::1]:8443/api/v1/sync"
+            "?fp=chrome#2001:db8::1:alice-owf",
+        )
+        self.assertEqual(
+            uri.owf_uri(
+                self.SECRET,
+                "2001:db8::1",
+                "wss",
+                "/api/v1/sync",
+                "alice",
+                True,
+            ),
+            f"owf://{self.SECRET}@[2001:db8::1]:443/api/v1/sync"
+            "?fp=chrome#2001:db8::1:alice-owf",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
