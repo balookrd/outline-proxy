@@ -131,3 +131,11 @@ fn owf_carrier_broken_with_tls_close_notify_is_upstream_runtime_failure() {
     assert!(!is_ws_closed(&error));
     assert!(is_upstream_runtime_failure(&error));
 }
+
+#[test]
+fn owf_upstream_reset_is_not_upstream_runtime_failure() {
+    use outline_transport::OwfUpstreamReset;
+    let error = anyhow!("OWF stream reset by peer: UpstreamReset").context(OwfUpstreamReset);
+    assert!(!is_ws_closed(&error));
+    assert!(!is_upstream_runtime_failure(&error));
+}

@@ -198,3 +198,12 @@ fn plain_close_and_unrelated_errors_are_not_try_again() {
         "a non-1013 close code must NOT be classified as try-again",
     );
 }
+
+#[test]
+fn owf_upstream_reset_is_classified_as_per_target_without_carrier_reset() {
+    use outline_transport::OwfUpstreamReset;
+    let err = anyhow::anyhow!("OWF stream reset by peer: UpstreamReset").context(OwfUpstreamReset);
+    assert!(is_try_again_close(&err));
+    assert_eq!(classify_runtime_failure_cause(&err), "target_reset");
+    assert_eq!(classify_runtime_failure_signature(&err), "owf_upstream_reset");
+}
