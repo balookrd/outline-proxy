@@ -285,7 +285,7 @@ export function legWireChain(u: Uplink, leg: Leg): WireChainView {
 // the two known proxies. There is no correct combo hue to guess at in either
 // case, so 'neutral' renders as a plain muted square/chip (app.css's
 // `.wcombo-neutral`) instead of picking one of the 4 real combos at random.
-export type ComboKey = 'vlws' | 'vlxh' | 'ssws' | 'ssxh' | 'neutral';
+export type ComboKey = 'vlws' | 'vlxh' | 'ssws' | 'ssxh' | 'owf' | 'neutral';
 
 // (transport, tunnel) → combo key. `transport` is nullable here — unlike
 // WireLink's own always-a-string field — so call sites can pass a WireLink
@@ -295,6 +295,7 @@ export type ComboKey = 'vlws' | 'vlxh' | 'ssws' | 'ssxh' | 'neutral';
 // an untyped API boundary. Case-insensitive on transport, same as those.
 export function wireComboKey(link: { transport: string | null | undefined; tunnel: Tunnel }): ComboKey {
   const t = (link.transport ?? '').toLowerCase();
+  if (t === 'owf') return 'owf';
   if (link.tunnel === 'ws') {
     if (t === 'vless') return 'vlws';
     if (t === 'ss') return 'ssws';
@@ -306,7 +307,7 @@ export function wireComboKey(link: { transport: string | null | undefined; tunne
 }
 
 // Full (unabbreviated) proxy-layer name for the active chip's full text —
-// 'vless'/'ss', distinct from proxyLabel()'s deliberately-abbreviated 'vl'/
+// 'vless'/'ss'/'owf', distinct from proxyLabel()'s deliberately-abbreviated 'vl'/
 // 'ss' badge text used elsewhere ('ss' has no longer form to begin with —
 // owner: "ss=ss not SS" — so it is already its own full label too). Falls
 // back to the raw lowercased transport for anything else, same "don't
@@ -315,6 +316,7 @@ export function transportFullLabel(transport: string | null | undefined): string
   const v = (transport ?? '').toLowerCase();
   if (v === 'vless') return 'vless';
   if (v === 'ss') return 'ss';
+  if (v === 'owf') return 'owf';
   return v || '—';
 }
 
@@ -324,8 +326,12 @@ export function transportFullLabel(transport: string | null | undefined): string
 // whichever layers didn't resolve rather than fabricating them: "vless/h3"
 // for a bare carrier token with no tunnel, "vless" alone for a wire with no
 // mode info at all — mirrors legWireChain()'s own graceful-degradation shape.
+// OWF always uses HTTP/XHTTP framing without a separate tunnel token, so
+// `owf` + `xhttp_h3` collapses to `"owf/h3"`.
 export function wireFullText(link: WireLink): string {
-  return [transportFullLabel(link.transport), link.tunnel, link.carrier].filter((part): part is string => Boolean(part)).join('/');
+  const transport = transportFullLabel(link.transport);
+  const tunnel = transport === 'owf' ? null : link.tunnel;
+  return [transport, tunnel, link.carrier].filter((part): part is string => Boolean(part)).join('/');
 }
 
 // ── Single-column RTT / loss (the prototype collapses dashboard.html's

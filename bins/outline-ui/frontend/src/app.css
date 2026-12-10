@@ -53,6 +53,7 @@
   --vlxh: #e879f9;
   --ssws: #2dd4bf;
   --ssxh: #38bdf8;
+  --owf: #34d399;
   --h3: #22c55e;
   --h2: #f59e0b;
   --h1: #ef4444;
@@ -89,8 +90,9 @@
     --chip-warn-text: #b45309; --chip-warn-bg: color-mix(in srgb, #d97706 16%, #fff); --chip-warn-border: color-mix(in srgb, #d97706 42%, #fff);
     --chip-bad-text: #b91c1c; --chip-bad-bg: color-mix(in srgb, #dc2626 16%, #fff); --chip-bad-border: color-mix(in srgb, #dc2626 42%, #fff);
     --chip-info-text: #0369a1; --chip-info-bg: color-mix(in srgb, #0284c7 16%, #fff); --chip-info-border: color-mix(in srgb, #0284c7 42%, #fff);
+    --chip-owf-text: #065f46; --chip-owf-bg: color-mix(in srgb, #059669 16%, #fff); --chip-owf-border: color-mix(in srgb, #059669 42%, #fff);
     --chip-off-text: #334155;
-    --vlws: #7c3aed; --vlxh: #c026d3; --ssws: #0d9488; --ssxh: #0369a1; --h3: #16a34a; --h2: #d97706; --h1: #dc2626;
+    --vlws: #7c3aed; --vlxh: #c026d3; --ssws: #0d9488; --ssxh: #0369a1; --owf: #059669; --h3: #16a34a; --h2: #d97706; --h1: #dc2626;
     --series-1: #0284c7; --series-2: #16a34a; --series-3: #7c3aed; --series-4: #d97706;
     --chart-grid: rgba(15, 23, 42, 0.09); --chart-crosshair: rgba(15, 23, 42, 0.35);
   }
@@ -106,8 +108,9 @@
   --chip-warn-text: #b45309; --chip-warn-bg: color-mix(in srgb, #d97706 16%, #fff); --chip-warn-border: color-mix(in srgb, #d97706 42%, #fff);
   --chip-bad-text: #b91c1c; --chip-bad-bg: color-mix(in srgb, #dc2626 16%, #fff); --chip-bad-border: color-mix(in srgb, #dc2626 42%, #fff);
   --chip-info-text: #0369a1; --chip-info-bg: color-mix(in srgb, #0284c7 16%, #fff); --chip-info-border: color-mix(in srgb, #0284c7 42%, #fff);
+  --chip-owf-text: #065f46; --chip-owf-bg: color-mix(in srgb, #059669 16%, #fff); --chip-owf-border: color-mix(in srgb, #059669 42%, #fff);
   --chip-off-text: #334155;
-  --vlws: #7c3aed; --vlxh: #c026d3; --ssws: #0d9488; --ssxh: #0369a1; --h3: #16a34a; --h2: #d97706; --h1: #dc2626;
+  --vlws: #7c3aed; --vlxh: #c026d3; --ssws: #0d9488; --ssxh: #0369a1; --owf: #059669; --h3: #16a34a; --h2: #d97706; --h1: #dc2626;
   --series-1: #0284c7; --series-2: #16a34a; --series-3: #7c3aed; --series-4: #d97706;
   --chart-grid: rgba(15, 23, 42, 0.09); --chart-crosshair: rgba(15, 23, 42, 0.35);
 }
@@ -373,6 +376,7 @@ tbody tr:hover { background: color-mix(in srgb, var(--surface-3) 30%, transparen
 .chip.bad { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 35%, transparent); background: color-mix(in srgb, var(--danger) 12%, transparent); }
 .chip.off { color: var(--fg-dim); }
 .chip.info { color: var(--info); border-color: color-mix(in srgb, var(--info) 35%, transparent); background: color-mix(in srgb, var(--info) 12%, transparent); }
+.chip.owf { color: var(--owf); border-color: color-mix(in srgb, var(--owf) 35%, transparent); background: color-mix(in srgb, var(--owf) 12%, transparent); }
 /* Group-header declutter: "auto-failback: on" is still a static config
    toggle, not a live signal, but reads better with a hint of colour than the
    fully neutral mode/scope/cluster/fingerprint chips beside it — a FAINT
@@ -438,6 +442,7 @@ tbody tr:hover { background: color-mix(in srgb, var(--surface-3) 30%, transparen
 .wcombo-vlxh { --wcc: var(--vlxh); }
 .wcombo-ssws { --wcc: var(--ssws); }
 .wcombo-ssxh { --wcc: var(--ssxh); }
+.wcombo-owf { --wcc: var(--owf); }
 .wcombo-neutral { --wcc: var(--fg-dim); }
 .wcarrier-h3 { --wce: var(--h3); }
 .wcarrier-h2 { --wce: var(--h2); }
@@ -467,6 +472,8 @@ tbody tr:hover { background: color-mix(in srgb, var(--surface-3) 30%, transparen
 :root:not([data-theme="dark"]) .chip.bad { color: var(--chip-bad-text); background: var(--chip-bad-bg); border-color: var(--chip-bad-border); }
 :root[data-theme="light"] .chip.info,
 :root:not([data-theme="dark"]) .chip.info { color: var(--chip-info-text); background: var(--chip-info-bg); border-color: var(--chip-info-border); }
+:root[data-theme="light"] .chip.owf,
+:root:not([data-theme="dark"]) .chip.owf { color: var(--chip-owf-text); background: var(--chip-owf-bg); border-color: var(--chip-owf-border); }
 :root[data-theme="light"] .chip.off,
 :root:not([data-theme="dark"]) .chip.off { color: var(--chip-off-text); }
 :root[data-theme="light"] .chip.pos,
@@ -535,6 +542,7 @@ tbody tr:hover { background: color-mix(in srgb, var(--surface-3) 30%, transparen
 .wl-swatch.vlxh { background: var(--vlxh); }
 .wl-swatch.ssws { background: var(--ssws); }
 .wl-swatch.ssxh { background: var(--ssxh); }
+.wl-swatch.owf { background: var(--owf); }
 /* Mirrors the chip's own carrier accent (a coloured left edge on a neutral
    swatch), rather than a plain filled dot, so the legend teaches the actual
    visual cue instead of a different one. */
@@ -690,6 +698,7 @@ details.fieldset > .fieldrow + .fieldrow { margin-top: var(--sp-3); }
 .switch input:checked { background: var(--accent); border-color: var(--accent-dim); }
 .switch input::after { content: ""; position: absolute; width: 15px; height: 15px; border-radius: 50%; background: #fff; top: 1.5px; left: 2px; transition: left .18s; }
 .switch input:checked::after { left: 16px; }
+.switch input:disabled { opacity: .6; cursor: not-allowed; }
 .switch span, .switch label { min-width: 0; line-height: 1.4; overflow-wrap: break-word; }
 .btn.danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 45%, var(--border)); }
 .btn.danger:hover { background: color-mix(in srgb, var(--danger) 14%, transparent); }

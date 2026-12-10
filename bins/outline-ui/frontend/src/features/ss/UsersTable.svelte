@@ -133,7 +133,8 @@
             <div class="key-chips">
               {#if u.has_password}<span class="chip ok">SS</span>{/if}
               {#if u.has_vless_id}<span class="chip info">VLESS</span>{/if}
-              {#if !u.has_password && !u.has_vless_id}<span class="chip off">none</span>{/if}
+              {#if u.has_owf_secret}<span class="chip owf">OWF</span>{/if}
+              {#if !u.has_password && !u.has_vless_id && !u.has_owf_secret}<span class="chip off">none</span>{/if}
             </div>
           </td>
           {#if clusterMode && cu}
@@ -195,6 +196,7 @@
                         {node}: {nu.enabled ? 'active' : 'blocked'} · {nu.method ?? 'default'}
                         {#if nu.password_fp} · pw:{nu.password_fp.slice(0, 6)}{/if}
                         {#if nu.vless_id_fp} · vl:{nu.vless_id_fp.slice(0, 6)}{/if}
+                        {#if nu.owf_secret_fp} · owf:{nu.owf_secret_fp.slice(0, 6)}{/if}
                       </span>
                     {/each}
                   </div>

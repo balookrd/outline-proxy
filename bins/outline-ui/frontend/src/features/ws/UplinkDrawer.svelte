@@ -11,6 +11,8 @@
     validateFallbackForm,
     TRANSPORTS,
     MODES,
+    OWF_MODES,
+    type WireFields,
     type FallbackFormFields,
   } from '../../lib/uplinkForm';
   import { toast } from '../../lib/toast.svelte';
@@ -217,6 +219,50 @@
 </script>
 
 <div class="backdrop" class:open onclick={onBackdropClick} role="presentation"></div>
+{#snippet owfFieldset(prefix: string, wire: WireFields)}
+  <fieldset class="fieldset">
+    <legend>OWF</legend>
+    <div class="fieldrow">
+      <label for={`${prefix}-owf-url`}>OWF URL</label>
+      <input
+        id={`${prefix}-owf-url`}
+        class="field-mono"
+        type="text"
+        bind:value={wire.owfUrl}
+        autocomplete="off"
+        placeholder="https://example.com:443/api/v1/sync"
+      />
+    </div>
+    <div class="fieldrow">
+      <label for={`${prefix}-owf-mode`}>OWF Mode</label>
+      <select id={`${prefix}-owf-mode`} class="field-mono" bind:value={wire.owfMode}>
+        {#each OWF_MODES as m}<option value={m}>{m === '' ? '—' : m}</option>{/each}
+      </select>
+    </div>
+    <div class="fieldrow">
+      <label for={`${prefix}-owf-secret`}>OWF Secret</label>
+      <input
+        id={`${prefix}-owf-secret`}
+        class="field-mono"
+        type="text"
+        bind:value={wire.owfSecret}
+        autocomplete="off"
+        placeholder="43-char base64url"
+      />
+    </div>
+    <div class="fieldrow">
+      <label for={`${prefix}-owf-cookie-name`}>OWF Cookie name</label>
+      <input
+        id={`${prefix}-owf-cookie-name`}
+        class="field-mono"
+        type="text"
+        bind:value={wire.owfCookieName}
+        autocomplete="off"
+        placeholder="sid"
+      />
+    </div>
+  </fieldset>
+{/snippet}
 <aside class="drawer" class:open aria-hidden={!open}>
   <header>
     <h3>
@@ -254,7 +300,7 @@
       <label for="uplink-use-link">Use a share link</label>
     </div>
     <span class="hint">
-      One vless://… / ss://… link that encodes the whole wire (transport + carrier + creds),
+      One owf://… / vless://… / ss://… link that encodes the whole wire (transport + carrier + creds),
       expanded on load. Mutually exclusive with the explicit transport fields below.
     </span>
 
@@ -267,11 +313,11 @@
           type="text"
           bind:value={fields.link}
           autocomplete="off"
-          placeholder="vless://... or ss://..."
+          placeholder="owf://..., vless://... or ss://..."
           required={!editing}
         />
         <span class="hint">
-          vless:// or ss:// URI. Expands into the matching transport's fields on the server; mutually
+          owf://, vless://, or ss:// URI. Expands into the matching transport's fields on the server; mutually
           exclusive with transport/carrier fields, so they're hidden while this is on.
           {#if editing}Leave blank to keep the current link unchanged.{/if}
         </span>
@@ -283,6 +329,10 @@
           {#each TRANSPORTS as t}<option value={t}>{t}</option>{/each}
         </select>
       </div>
+
+      {#if fields.transport === 'owf'}
+        {@render owfFieldset('uplink', fields)}
+      {:else}
 
       <fieldset class="fieldset">
         <legend>TCP (transport=ss)</legend>
@@ -368,6 +418,7 @@
           <input id="uplink-vless-id" class="field-mono" type="text" bind:value={fields.vlessId} autocomplete="off" />
         </div>
       </fieldset>
+      {/if}
     {/if}
 
     <div class="fieldrow">
@@ -476,7 +527,7 @@
               <label for={`fb-${row.key}-use-link`}>Use a share link</label>
             </div>
             <span class="hint">
-              One vless://… / ss://… link that encodes this fallback's whole wire (transport +
+              One owf://… / vless://… / ss://… link that encodes this fallback's whole wire (transport +
               carrier + creds), expanded on load. Mutually exclusive with the explicit transport
               fields below.
             </span>
@@ -490,10 +541,10 @@
                   type="text"
                   bind:value={row.fields.link}
                   autocomplete="off"
-                  placeholder="vless://... or ss://..."
+                  placeholder="owf://..., vless://... or ss://..."
                 />
                 <span class="hint">
-                  vless:// or ss:// URI. Expands into the matching transport's fields on the server;
+                  owf://, vless://, or ss:// URI. Expands into the matching transport's fields on the server;
                   mutually exclusive with this fallback's transport/carrier fields.
                 </span>
               </div>
@@ -504,6 +555,10 @@
                   {#each TRANSPORTS as t}<option value={t}>{t}</option>{/each}
                 </select>
               </div>
+
+              {#if row.fields.transport === 'owf'}
+                {@render owfFieldset(`fb-${row.key}`, row.fields)}
+              {:else}
 
               <fieldset class="fieldset">
                 <legend>TCP (transport=ss)</legend>
@@ -590,6 +645,7 @@
                 </div>
                 <span class="hint">Not inherited from the parent — required when this fallback's transport is vless.</span>
               </fieldset>
+              {/if}
             {/if}
 
             <div class="fieldrow">

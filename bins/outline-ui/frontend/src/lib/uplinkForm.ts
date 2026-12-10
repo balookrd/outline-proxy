@@ -7,7 +7,7 @@ import type { UplinkConfig, FallbackConfig } from './types';
 // `UplinkPayload` accepts (bins/outline-client/src/http/control/
 // uplinks_crud/payload.rs). Task 8c adds the per-uplink `fallbacks[]`
 // repeatable sub-form (`FallbackPayload` in the same file).
-export const TRANSPORTS = ['ss', 'vless'] as const;
+export const TRANSPORTS = ['ss', 'vless', 'owf'] as const;
 
 // All four `*_mode` fields (tcp_mode/udp_mode/vless_mode/ss_mode) deserialize
 // into the same backend `TransportMode` enum (crates/outline-transport/src/
@@ -16,6 +16,9 @@ export const TRANSPORTS = ['ss', 'vless'] as const;
 // `tcp_mode`/`udp_mode`/`vless_mode`/`ss_mode` are the exact same
 // `Option<TransportMode>` type as the primary wire's.
 export const MODES = ['', 'ws_h1', 'ws_h2', 'ws_h3', 'xhttp_h1', 'xhttp_h2', 'xhttp_h3'] as const;
+
+// OWF carries traffic strictly over XHTTP framing (H3/H2/H1), never WebSocket.
+export const OWF_MODES = ['', 'xhttp_h3', 'xhttp_h2', 'xhttp_h1'] as const;
 
 // The wire-shape field set shared by the primary uplink and one of its
 // `fallbacks[]` entries — everything `FallbackPayload` accepts
@@ -51,6 +54,10 @@ export interface WireFields {
   ssWsUrl: string;
   ssXhttpUrl: string;
   ssMode: string;
+  owfUrl: string;
+  owfMode: string;
+  owfSecret: string;
+  owfCookieName: string;
   method: string;
   password: string;
   fwmark: number | null;
@@ -101,6 +108,10 @@ export function emptyWireFields(): WireFields {
     ssWsUrl: '',
     ssXhttpUrl: '',
     ssMode: '',
+    owfUrl: '',
+    owfMode: '',
+    owfSecret: '',
+    owfCookieName: '',
     method: '',
     password: '',
     fwmark: null,
@@ -163,6 +174,10 @@ function wireFieldsFromConfig(cfg: Record<string, unknown>): WireFields {
     ssWsUrl: typeof cfg.ss_ws_url === 'string' ? cfg.ss_ws_url : '',
     ssXhttpUrl: typeof cfg.ss_xhttp_url === 'string' ? cfg.ss_xhttp_url : '',
     ssMode: typeof cfg.ss_mode === 'string' ? cfg.ss_mode : '',
+    owfUrl: typeof cfg.owf_url === 'string' ? cfg.owf_url : '',
+    owfMode: typeof cfg.owf_mode === 'string' ? cfg.owf_mode : '',
+    owfSecret: typeof cfg.owf_secret === 'string' ? cfg.owf_secret : '',
+    owfCookieName: typeof cfg.owf_cookie_name === 'string' ? cfg.owf_cookie_name : '',
     method: typeof cfg.method === 'string' ? cfg.method : '',
     password: typeof cfg.password === 'string' ? cfg.password : '',
     fwmark: typeof cfg.fwmark === 'number' ? cfg.fwmark : null,
@@ -294,6 +309,10 @@ export function buildWireFields(fields: WireFields): Record<string, unknown> {
     if (fields.ssWsUrl.trim()) out.ss_ws_url = fields.ssWsUrl.trim();
     if (fields.ssXhttpUrl.trim()) out.ss_xhttp_url = fields.ssXhttpUrl.trim();
     if (fields.ssMode.trim()) out.ss_mode = fields.ssMode.trim();
+    if (fields.owfUrl.trim()) out.owf_url = fields.owfUrl.trim();
+    if (fields.owfMode.trim()) out.owf_mode = fields.owfMode.trim();
+    if (fields.owfSecret.trim()) out.owf_secret = fields.owfSecret.trim();
+    if (fields.owfCookieName.trim()) out.owf_cookie_name = fields.owfCookieName.trim();
     if (fields.method.trim()) out.method = fields.method.trim();
     if (fields.password.trim()) out.password = fields.password.trim();
   }

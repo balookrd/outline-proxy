@@ -42,6 +42,10 @@ export function generateVlessId(uuid: () => string = () => crypto.randomUUID()):
   return uuid();
 }
 
+export function generateOwfSecret(rand: RandomBytes = webCryptoBytes): string {
+  return bytesToBase64Url(rand(32));
+}
+
 // Plain-string/number form state for UserDrawer.svelte, kept framework-free
 // so the tricky part of Task 7 (edit-time null-reset semantics, create-time
 // validation) is unit-testable without mounting a Svelte component. `fwmark`
@@ -55,6 +59,7 @@ export interface UserFormFields {
   id: string;
   password: string;
   vlessId: string;
+  owfSecret: string;
   method: string;
   fwmark: number | null;
   aliases: string;
@@ -68,6 +73,7 @@ export function emptyUserFields(): UserFormFields {
     id: '',
     password: '',
     vlessId: '',
+    owfSecret: '',
     method: '',
     fwmark: null,
     aliases: '',
@@ -76,14 +82,15 @@ export function emptyUserFields(): UserFormFields {
 }
 
 // Edit-mode population from an existing user — matches dashboard.html's
-// openEditDrawer(id). Password/VLESS UUID are secrets the API never echoes
-// back, so they always start blank; leaving them blank on submit means
+// openEditDrawer(id). Password/VLESS UUID/OWF secret are secrets the API never
+// echoes back, so they always start blank; leaving them blank on submit means
 // "keep unchanged" (see buildUserPayload below), not "clear it".
 export function fieldsFromUser(user: User): UserFormFields {
   return {
     id: user.id,
     password: '',
     vlessId: '',
+    owfSecret: '',
     method: user.method ?? '',
     fwmark: user.fwmark ?? null,
     aliases: aliasesToText(user.aliases),
@@ -118,16 +125,17 @@ export function cloneUserFields(
 
   out.password = template.has_password ? (generatePassword(out.method, rand) ?? '') : '';
   out.vlessId = template.has_vless_id ? generateVlessId(uuid) : '';
+  out.owfSecret = template.has_owf_secret ? generateOwfSecret(rand) : '';
   return out;
 }
 
 // Matches saveUser()'s pre-submit guard: creating a user needs a credential
-// (password or vless_id) or the key is useless. Editing has no such
-// requirement — a PATCH can touch just `enabled`, a path, etc. without
+// (password, vless_id, or owf_secret) or the key is useless. Editing has no
+// such requirement — a PATCH can touch just `enabled`, method, etc. without
 // resending credentials.
 export function validateUserForm(fields: UserFormFields, editing: boolean): string | null {
-  if (!editing && !fields.password.trim() && !fields.vlessId.trim()) {
-    return 'password or vless_id is required.';
+  if (!editing && !fields.password.trim() && !fields.vlessId.trim() && !fields.owfSecret.trim()) {
+    return 'password, vless_id, or owf_secret is required.';
   }
   return null;
 }
@@ -135,9 +143,9 @@ export function validateUserForm(fields: UserFormFields, editing: boolean): stri
 // Matches ss/dashboard.html's payload(form, editing) exactly:
 //   - create: empty optional fields are simply omitted from the payload;
 //     `id` is included (trimmed).
-//   - edit: empty password/vless_id are omitted too — omission means "leave
-//     unchanged" server-side, since blanking a credential to null makes no
-//     sense. Empty method/fwmark are instead sent as an explicit
+//   - edit: empty password/vless_id/owf_secret are omitted too — omission
+//     means "leave unchanged" server-side, since blanking a credential to null
+//     makes no sense. Empty method/fwmark are instead sent as an explicit
 //     `null`, which the server treats as "reset to default". `id` is never
 //     sent on edit (immutable once created).
 //   - aliases: non-empty text parses to a name->CIDRs map (`{ name: [cidr,
@@ -161,6 +169,7 @@ export function buildUserPayload(fields: UserFormFields, editing: boolean): NewU
 
   keepUnlessProvided('password', fields.password);
   keepUnlessProvided('vless_id', fields.vlessId);
+  keepUnlessProvided('owf_secret', fields.owfSecret);
   resettable('method', fields.method);
 
   if (fields.fwmark !== null) out.fwmark = fields.fwmark;

@@ -19,7 +19,7 @@
     TUNING_PRESETS,
     buildPerNodePatch,
     buildSharedPatch,
-    inferEndpointKind,
+    normalizeEditableEndpoint,
     perNodeFromConfig,
     sharedFromConfig,
     splitListText,
@@ -570,7 +570,7 @@
     while (existing.has(candidate)) {
       candidate = `/ws-${idx++}`;
     }
-    currShared.endpoints.push({ path: candidate, kind: 'ws_ss', padded: false });
+    currShared.endpoints.push({ path: candidate, kind: 'ws_ss', padded: false, cookie_name: '' });
   }
 
   function removeEndpoint(index: number) {
@@ -896,12 +896,7 @@
                       fieldKey="endpoints"
                       {drift}
                       nodes={clusterNodes}
-                      extractValue={(c) =>
-                        (c.endpoints ?? []).map((ep) => ({
-                          path: ep.path,
-                          kind: inferEndpointKind(ep),
-                          padded: Boolean(ep.padded),
-                        }))}
+                      extractValue={(c) => (c.endpoints ?? []).map(normalizeEditableEndpoint)}
                       onAlign={(v) => {
                         currShared.endpoints = (v as EditableEndpoint[]).map((ep) => ({ ...ep }));
                       }}
@@ -952,19 +947,52 @@
                               id={`ep-kind-${idx}`}
                               class="field-mono"
                               bind:value={ep.kind}
+                              onchange={() => {
+                                if (ep.kind === 'owf') ep.padded = true;
+                              }}
                             >
                               {#each ENDPOINT_KIND_OPTIONS as opt (opt.kind)}
                                 <option value={opt.kind}>{opt.label}</option>
                               {/each}
                             </select>
                           </div>
+
+                          {#if ep.kind === 'owf'}
+                            <div class="fieldrow full-span">
+                              <label for={`ep-cookie-${idx}`}>Cookie name</label>
+                              <input
+                                id={`ep-cookie-${idx}`}
+                                type="text"
+                                class="field-mono"
+                                placeholder="sid"
+                                bind:value={ep.cookie_name}
+                                aria-describedby={`ep-cookie-hint-${idx}`}
+                              />
+                              <span id={`ep-cookie-hint-${idx}`} class="hint">
+                                Session cookie name for OWF framing (defaults to <code>sid</code> if empty).
+                              </span>
+                            </div>
+                          {/if}
                         </div>
 
                         <div class="subcard-foot">
-                          <label class="switch">
-                            <input type="checkbox" bind:checked={ep.padded} />
-                            <span>Padding enabled (<code>padded</code>)</span>
-                          </label>
+                          <div>
+                            <label class="switch">
+                              <input
+                                type="checkbox"
+                                checked={ep.kind === 'owf' ? true : ep.padded}
+                                disabled={ep.kind === 'owf'}
+                                aria-describedby={ep.kind === 'owf' ? `ep-padded-owf-hint-${idx}` : undefined}
+                                onchange={(e) => {
+                                  ep.padded = (e.currentTarget as HTMLInputElement).checked;
+                                }}
+                              />
+                              <span>Padding enabled (<code>padded</code>)</span>
+                            </label>
+                            {#if ep.kind === 'owf'}
+                              <span id={`ep-padded-owf-hint-${idx}`} class="hint">Always enabled for OWF endpoints.</span>
+                            {/if}
+                          </div>
                           <button
                             type="button"
                             class="btn danger sm"

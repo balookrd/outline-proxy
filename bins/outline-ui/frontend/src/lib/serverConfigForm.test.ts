@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import type { ServerConfigResponse } from './types';
 import {
+  ENDPOINT_KIND_OPTIONS,
   sharedFromConfig,
   perNodeFromConfig,
   buildSharedPatch,
@@ -74,7 +75,7 @@ describe('serverConfigForm', () => {
     curr.accessKeys.nodesText = '';
     curr.httpFallback.backend = '';
     curr.tuningOverrides.ws_data_channel_capacity = null;
-    curr.endpoints = [...curr.endpoints, { path: '/vless', kind: 'xhttp_vless', padded: true }];
+    curr.endpoints = [...curr.endpoints, { path: '/vless', kind: 'xhttp_vless', padded: true, cookie_name: '' }];
 
     const { patch, dirtySections } = buildSharedPatch(curr, init);
     expect(dirtySections).toEqual(['endpoints', 'http_fallback', 'access_keys', 'tuning']);
@@ -103,17 +104,17 @@ describe('serverConfigForm', () => {
   it('validates endpoint paths, public_scheme, and padding bounds', () => {
     const model = sharedFromConfig(sampleConfig);
     model.endpoints = [
-      { path: 'no-slash', kind: 'ws_ss', padded: false },
+      { path: 'no-slash', kind: 'ws_ss', padded: false, cookie_name: '' },
     ];
     expect(validateSharedSettings(model)).toContain("must start with '/'");
 
     model.endpoints = [
-      { path: '/dup', kind: 'ws_ss', padded: false },
-      { path: '/dup', kind: 'xhttp_ss', padded: false },
+      { path: '/dup', kind: 'ws_ss', padded: false, cookie_name: '' },
+      { path: '/dup', kind: 'xhttp_ss', padded: false, cookie_name: '' },
     ];
     expect(validateSharedSettings(model)).toContain('Duplicate endpoint path');
 
-    model.endpoints = [{ path: '/ok', kind: 'ws_ss', padded: false }];
+    model.endpoints = [{ path: '/ok', kind: 'ws_ss', padded: false, cookie_name: '' }];
     model.accessKeys.public_scheme = 'https' as any;
     expect(validateSharedSettings(model)).toContain('ws');
   });
@@ -132,5 +133,58 @@ describe('serverConfigForm', () => {
       { name: 'relay-b', shard_id: 0, mesh_addr: '198.51.100.11:9443' },
     ]);
     expect(dup.error).toContain('Duplicate shard_id');
+  });
+
+  it('supports OWF endpoints in ENDPOINT_KIND_OPTIONS, sharedFromConfig, and buildSharedPatch', () => {
+    expect(ENDPOINT_KIND_OPTIONS.some((o) => o.kind === 'owf')).toBe(true);
+
+    const cfgWithOwf: ServerConfigResponse = {
+      ...sampleConfig,
+      endpoints: [
+        {
+          path: '/api/v1/sync',
+          kind: 'owf' as never,
+          protocol: 'owf',
+          transport: 'owf',
+          padded: false, // server/form must enforce padded=true for owf
+          cookie_name: '__Host-s',
+        } as never,
+        {
+          path: '/api/v1/default',
+          kind: 'owf' as never,
+          protocol: 'owf',
+          transport: 'owf',
+          padded: true,
+          cookie_name: 'sid',
+        } as never,
+      ],
+    };
+
+    const init = sharedFromConfig(cfgWithOwf);
+    expect(init.endpoints[0]).toMatchObject({
+      path: '/api/v1/sync',
+      kind: 'owf',
+      padded: true,
+      cookie_name: '__Host-s',
+    });
+    expect(init.endpoints[1]).toMatchObject({
+      path: '/api/v1/default',
+      kind: 'owf',
+      padded: true,
+    });
+
+    const curr = structuredClone(init);
+    curr.endpoints = [
+      { path: '/api/v1/sync', kind: 'owf', padded: false, cookie_name: '__Host-custom' } as never,
+      { path: '/api/v1/default', kind: 'owf', padded: true, cookie_name: 'sid' } as never,
+      { path: '/api/v1/blank', kind: 'owf', padded: true, cookie_name: '   ' } as never,
+    ];
+    const { patch, dirtySections } = buildSharedPatch(curr, init);
+    expect(dirtySections).toContain('endpoints');
+    expect(patch.endpoints).toEqual([
+      { path: '/api/v1/sync', kind: 'owf', padded: true, cookie_name: '__Host-custom' },
+      { path: '/api/v1/default', kind: 'owf', padded: true },
+      { path: '/api/v1/blank', kind: 'owf', padded: true },
+    ]);
   });
 });

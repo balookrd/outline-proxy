@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   buildUserPayload, validateUserForm, fieldsFromUser, emptyUserFields,
-  generatePassword, generateVlessId, cloneUserFields,
+  generatePassword, generateVlessId, generateOwfSecret, cloneUserFields,
 } from './userForm';
 import type { User, ServerDefaults } from './types';
 
@@ -12,8 +12,8 @@ import type { User, ServerDefaults } from './types';
 // must never emit them.
 
 describe('validateUserForm', () => {
-  it('create requires password or vless_id', () => {
-    expect(validateUserForm(emptyUserFields(), false)).toBe('password or vless_id is required.');
+  it('create requires password, vless_id, or owf_secret', () => {
+    expect(validateUserForm(emptyUserFields(), false)).toBe('password, vless_id, or owf_secret is required.');
   });
   it('create passes with password only', () => {
     expect(validateUserForm({ ...emptyUserFields(), password: 'x' }, false)).toBeNull();
@@ -21,12 +21,12 @@ describe('validateUserForm', () => {
   it('create passes with vless_id only', () => {
     expect(validateUserForm({ ...emptyUserFields(), vlessId: 'x' }, false)).toBeNull();
   });
-  it('create fails when both are whitespace-only', () => {
+  it('create fails when credentials are whitespace-only', () => {
     expect(validateUserForm({ ...emptyUserFields(), password: '   ' }, false)).toBe(
-      'password or vless_id is required.',
+      'password, vless_id, or owf_secret is required.',
     );
   });
-  it('edit never requires password/vless_id', () => {
+  it('edit never requires password/vless_id/owf_secret', () => {
     expect(validateUserForm(emptyUserFields(), true)).toBeNull();
   });
 });
@@ -67,6 +67,7 @@ describe('buildUserPayload — create', () => {
       id: 'x',
       password: 'p',
       vlessId: 'v',
+      owfSecret: 'A'.repeat(43),
       method: 'aes-256-gcm',
       fwmark: 7,
       aliases: 'mobile = 10.0.0.0/8',
@@ -76,6 +77,7 @@ describe('buildUserPayload — create', () => {
       id: 'x',
       password: 'p',
       vless_id: 'v',
+      owf_secret: 'A'.repeat(43),
       method: 'aes-256-gcm',
       fwmark: 7,
       aliases: { mobile: ['10.0.0.0/8'] },
@@ -147,6 +149,7 @@ describe('fieldsFromUser', () => {
       id: 'u1',
       password: '',
       vlessId: '',
+      owfSecret: '',
       method: 'aes-256-gcm',
       fwmark: 5,
       aliases: 'mobile = 10.0.0.0/8\noffice = 192.0.2.0/24, 203.0.113.5',
@@ -160,6 +163,7 @@ describe('fieldsFromUser', () => {
       id: 'u2',
       password: '',
       vlessId: '',
+      owfSecret: '',
       method: '',
       fwmark: null,
       aliases: '',
@@ -174,6 +178,7 @@ describe('emptyUserFields', () => {
       id: '',
       password: '',
       vlessId: '',
+      owfSecret: '',
       method: '',
       fwmark: null,
       aliases: '',
@@ -306,5 +311,56 @@ describe('cloneUserFields with server defaults', () => {
     const out = cloneUserFields(template, null, fixedBytes, () => 'uuid-fixed');
     expect(out.method).toBe('');
     expect(out.password).toBe('');
+  });
+});
+
+describe('OWF user secret support', () => {
+  it('generateOwfSecret generates a 43-char URL-safe base64 secret without =, +, /', () => {
+    const secret = generateOwfSecret(fixedBytes);
+    expect(secret).toHaveLength(43);
+    expect(secret).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    const randSecret = generateOwfSecret();
+    expect(randSecret).toHaveLength(43);
+    expect(randSecret).toMatch(/^[A-Za-z0-9_-]{43}$/);
+  });
+
+  it('validateUserForm accepts create with owfSecret only', () => {
+    expect(
+      validateUserForm({ ...emptyUserFields(), owfSecret: 'A'.repeat(43) } as never, false),
+    ).toBeNull();
+  });
+
+  it('cloneUserFields generates fresh owfSecret only when template.has_owf_secret === true', () => {
+    const withOwf: User = { id: 'owf-tpl', enabled: true, has_owf_secret: true };
+    const clonedWithOwf = cloneUserFields(withOwf, null, fixedBytes, fixedUuid) as unknown as Record<string, unknown>;
+    expect(typeof clonedWithOwf.owfSecret).toBe('string');
+    expect(clonedWithOwf.owfSecret).toHaveLength(43);
+    expect(clonedWithOwf.password).toBe('');
+    expect(clonedWithOwf.vlessId).toBe('');
+
+    const withoutOwf: User = { id: 'pw-tpl', enabled: true, has_password: true, has_owf_secret: false };
+    const clonedWithoutOwf = cloneUserFields(withoutOwf, null, fixedBytes, fixedUuid) as unknown as Record<string, unknown>;
+    expect(clonedWithoutOwf.owfSecret).toBe('');
+  });
+
+  it('buildUserPayload sends owf_secret when set and omits empty owfSecret on edit', () => {
+    const createPayload = buildUserPayload(
+      { ...emptyUserFields(), id: 'owf-u', owfSecret: '  ' + 'B'.repeat(43) + '  ' } as never,
+      false,
+    );
+    expect(createPayload).toEqual({
+      id: 'owf-u',
+      owf_secret: 'B'.repeat(43),
+      enabled: true,
+    });
+
+    const editBlank = buildUserPayload(emptyUserFields(), true);
+    expect(editBlank).not.toHaveProperty('owf_secret');
+
+    const editRotated = buildUserPayload(
+      { ...emptyUserFields(), owfSecret: 'C'.repeat(43) } as never,
+      true,
+    );
+    expect(editRotated).toMatchObject({ owf_secret: 'C'.repeat(43) });
   });
 });

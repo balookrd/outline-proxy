@@ -329,7 +329,7 @@
       <p>
         {isCluster
           ? `Manage users and subscription links synchronously across cluster ${target?.name}.`
-          : 'Shadowsocks & VLESS access keys on the selected server.'}
+          : 'Shadowsocks, VLESS & OWF access keys on the selected server.'}
       </p>
     </div>
     <div class="toolbar">

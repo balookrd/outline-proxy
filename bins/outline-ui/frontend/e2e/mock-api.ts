@@ -196,13 +196,14 @@ export async function mockOutlineApi(page: Page, overrides: E2EMockOverride[] = 
     if (m && method === 'POST') {
       const name = decodeURIComponent(m[1]);
       const store = ssClusterUsers[name] ?? makeClusterUsersResponse(name);
-      const payload = body as { id: string; method?: string; enabled?: boolean };
+      const payload = body as { id: string; method?: string; enabled?: boolean; password?: string; vless_id?: string; owf_secret?: string };
       const nextUser: ClusterUser = {
         id: payload.id,
         enabled: payload.enabled ?? true,
         method: payload.method ?? null,
-        has_password: true,
-        has_vless_id: false,
+        has_password: Boolean(payload.password ?? true),
+        has_vless_id: Boolean(payload.vless_id),
+        has_owf_secret: Boolean(payload.owf_secret),
         sync_status: 'synced',
         present_on: [...store.members],
         missing_on: [],

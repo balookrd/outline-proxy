@@ -84,4 +84,37 @@ describe('Topology view (WS)', () => {
     expect(await screen.findByLabelText('Loss increasing')).toBeInTheDocument();
     expect(screen.getByLabelText('Loss decreasing')).toBeInTheDocument();
   });
+
+  it('renders .wcombo-owf.wcarrier-h3 chip with owf/h3 and OWF over HTTP/3 · active title', async () => {
+    const resp = makeTopologyResponse('beelink102', true);
+    const u0 = resp.topology!.instance!.groups![0].uplinks![0];
+    u0.transport = 'owf';
+    u0.tcp_mode = 'xhttp_h3';
+    u0.tcp_mode_effective = 'xhttp_h3';
+    u0.udp_mode = 'xhttp_h3';
+    u0.udp_mode_effective = 'xhttp_h3';
+    u0.configured_wire_chain = [
+      {
+        transport: 'owf',
+        tcp_mode: 'xhttp_h3',
+        tcp_mode_effective: 'xhttp_h3',
+        udp_mode: 'xhttp_h3',
+        udp_mode_effective: 'xhttp_h3',
+      },
+    ];
+
+    installFetchMock([
+      {
+        method: 'GET',
+        match: (c) => c.pathname === '/ws/dashboard/api/topology' && c.searchParams.get('instance') === 'beelink102',
+        handler: () => resp,
+      },
+    ]);
+    render(Topology);
+
+    const chips = await screen.findAllByText('owf/h3');
+    expect(chips.length).toBeGreaterThanOrEqual(1);
+    expect(chips[0]).toHaveClass('wchip-full', 'wcombo-owf', 'wcarrier-h3');
+    expect(chips[0]).toHaveAttribute('title', 'OWF over HTTP/3 · active');
+  });
 });
