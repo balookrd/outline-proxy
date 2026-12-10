@@ -209,6 +209,34 @@ def ss_xhttp_uri(
     )
 
 
+def _owf_authority_and_host(host: str, default_port: int) -> tuple[str, str]:
+    """Resolve `(authority, bare_host)` for OWF URIs, keeping explicit `host:port`."""
+    if host.startswith("["):
+        closing = host.find("]")
+        bare = host[1:closing] if closing != -1 else host[1:]
+        rest = host[closing + 1 :] if closing != -1 else ""
+        if rest.startswith(":") and rest[1:].isdigit():
+            return host, bare
+        return f"[{bare}]:{default_port}", bare
+
+    if ":" in host:
+        try:
+            ipaddress.IPv6Address(host)
+        except ValueError:
+            addr, _, port = host.rpartition(":")
+            if port.isdigit():
+                try:
+                    ipaddress.IPv6Address(addr)
+                except ValueError:
+                    return f"{addr}:{port}", addr
+                return f"[{addr}]:{port}", addr
+        else:
+            return f"[{host}]:{default_port}", host
+
+    normalized = normalize_host(host)
+    return authority_with_default_port(host, default_port), _strip_host_port(normalized)
+
+
 def owf_uri(
     owf_secret: str,
     host: str,
@@ -220,9 +248,8 @@ def owf_uri(
     fp: str = "chrome",
 ) -> str:
     """Canonical OWF share-link URI (`owf://...`)."""
-    fragment = carrier_label(host, label, "owf")
-    authority = authority_with_default_port(host, _default_port(scheme))
-    bare_host = _strip_host_port(normalize_host(host))
+    authority, bare_host = _owf_authority_and_host(host, _default_port(scheme))
+    fragment = carrier_label(authority, label, "owf")
     try:
         ipaddress.ip_address(bare_host)
         is_ip = True
