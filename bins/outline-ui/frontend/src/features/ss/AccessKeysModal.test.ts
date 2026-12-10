@@ -138,4 +138,34 @@ describe('AccessKeysModal', () => {
 
     expect(await screen.findByRole('alert')).toHaveTextContent('backend timeout');
   });
+
+  it('auto-selects App Config tab for owf-only users without outline_url', async () => {
+    installFetchMock([
+      {
+        method: 'GET',
+        match: '/ss/dashboard/api/clusters/cloud/users/owf-user/access-keys',
+        handler: () => ({
+          mode: 'single',
+          user_id: 'owf-user',
+          outline_url: null,
+          happ_url: null,
+          ws_url: 'https://keys.example.com/secret/owf-user.toml',
+          txt_url: 'https://keys.example.com/secret/owf-user.txt',
+          share_links: ['owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/api/v1/sync#owf-user'],
+          warnings: [],
+        }),
+      },
+    ]);
+
+    render(AccessKeysModal, {
+      props: {
+        open: true,
+        target: { kind: 'cluster', name: 'cloud' },
+        userId: 'owf-user',
+      },
+    });
+
+    expect(await screen.findByRole('img', { name: 'App Config subscription QR code' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'App Config' })).toHaveAttribute('aria-selected', 'true');
+  });
 });

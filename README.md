@@ -93,7 +93,7 @@ Mode aliases: `h1` / `http1` → `ws_h1`, `h2` → `ws_h2`, `h3` → `ws_h3`.
   `unmatched_route_response` without `505` or `x-padding`). H2 and H3 default
   to `stream-one` unless `?mode=packet-up` is specified. It carries VLESS
   (TCP + UDP) and Shadowsocks (forward-path TCP + UDP).
-- OWF (Outline Wire Format): server `[[endpoint]] kind = "owf"`
+- OWF (Outline Web Framing): server `[[endpoint]] kind = "owf"`
   (`cookie_name`, default `"sid"`, authenticated with per-user `owf_secret`),
   with always-on `0..=256` B padding and `EarlyShaper` on H2/H3 `stream-one`,
   plus H1 `packet-up` (`GET` + `POST /<seq>`). Client `transport = "owf"`
@@ -105,7 +105,7 @@ Mode aliases: `h1` / `http1` → `ws_h1`, `h2` → `ws_h2`, `h3` → `ws_h3`.
   headers or `ORSM`/`ORDR` frames, `DownlinkRing ≥ 64 KiB`, bounded `32`-packet
   / `64 KiB` parked UDP buffer, live-session preemption, and client
   `retire_for_migration`) as well as cluster `shared_resume` and
-  `shared_resume` and `home_affinity` over `mesh_relay` (`MeshProtocol::Owf`,
+  `home_affinity` over `mesh_relay` (`MeshProtocol::Owf`,
   `FLAG_OWF = 0x40`). Canonical `owf://` share links are supported end-to-end
   in `outline-client`, `access-keys`, `outline-ui`, and the `Android`, `macOS`,
   and `Windows` apps; see the [OWF rollout runbook](docs/OWF-ROLLOUT.md).

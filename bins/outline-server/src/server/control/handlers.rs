@@ -1228,7 +1228,7 @@ pub(super) async fn patch_config(
                     );
                 }
             }
-            if ep.kind == Some(EndpointKind::Owf) && !ep.padded {
+            if ep.kind == Some(EndpointKind::Owf) && ep.padded == Some(false) {
                 return error_response(
                     StatusCode::BAD_REQUEST,
                     format!(
@@ -1247,20 +1247,22 @@ pub(super) async fn patch_config(
             }
             if let Some(cookie_name) = ep.cookie_name.as_deref() {
                 let cname = cookie_name.trim();
-                if cname.is_empty() || !crate::config::is_valid_cookie_name(cname) {
-                    return error_response(
-                        StatusCode::BAD_REQUEST,
-                        format!("endpoints[{i}].cookie_name {cookie_name:?} is invalid"),
-                    );
-                }
-                if cname == crate::server::auth::ROOT_HTTP_AUTH_COOKIE_NAME {
-                    return error_response(
-                        StatusCode::BAD_REQUEST,
-                        format!(
-                            "endpoints[{i}].cookie_name must not equal reserved root auth cookie {:?}",
-                            crate::server::auth::ROOT_HTTP_AUTH_COOKIE_NAME
-                        ),
-                    );
+                if !cname.is_empty() {
+                    if !crate::config::is_valid_cookie_name(cname) {
+                        return error_response(
+                            StatusCode::BAD_REQUEST,
+                            format!("endpoints[{i}].cookie_name {cookie_name:?} is invalid"),
+                        );
+                    }
+                    if cname == crate::server::auth::ROOT_HTTP_AUTH_COOKIE_NAME {
+                        return error_response(
+                            StatusCode::BAD_REQUEST,
+                            format!(
+                                "endpoints[{i}].cookie_name must not equal reserved root auth cookie {:?}",
+                                crate::server::auth::ROOT_HTTP_AUTH_COOKIE_NAME
+                            ),
+                        );
+                    }
                 }
             }
         }

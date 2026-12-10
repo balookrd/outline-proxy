@@ -201,7 +201,7 @@ impl TcpOnlyConfig {
             result.pop();
         }
 
-        result
+        inject_implicit_owf_mode_h2(&result)
     }
 
     /// Rewrites `alpn=...` in a link string so that `h3` is eliminated.
@@ -267,6 +267,52 @@ impl TcpOnlyConfig {
         result.push_str(fragment);
         result
     }
+}
+
+fn inject_implicit_owf_mode_h2(toml: &str) -> String {
+    let lines: Vec<&str> = toml.split('\n').collect();
+    let mut out = Vec::with_capacity(lines.len() + 4);
+    let mut i = 0;
+    while i < lines.len() {
+        let mut end = i + 1;
+        while end < lines.len() && !lines[end].trim_start().starts_with('[') {
+            end += 1;
+        }
+        let mut has_owf_url = false;
+        let mut has_owf_mode = false;
+        let mut has_link = false;
+        for &line in &lines[i..end] {
+            let t = line.trim_start();
+            if t.starts_with('#') {
+                continue;
+            }
+            if t.starts_with("owf_url=") || t.starts_with("owf_url =") {
+                has_owf_url = true;
+            }
+            if t.starts_with("owf_mode=") || t.starts_with("owf_mode =") {
+                has_owf_mode = true;
+            }
+            if t.starts_with("link=") || t.starts_with("link =") {
+                has_link = true;
+            }
+        }
+        let mut injected = false;
+        for &line in &lines[i..end] {
+            out.push(line.to_string());
+            if has_owf_url && !has_owf_mode && !has_link && !injected {
+                let t = line.trim_start();
+                if !t.starts_with('#') && (t.starts_with("owf_url=") || t.starts_with("owf_url ="))
+                {
+                    let indent: String =
+                        line.chars().take_while(|&c| c == ' ' || c == '\t').collect();
+                    out.push(format!("{indent}owf_mode = \"xhttp_h2\""));
+                    injected = true;
+                }
+            }
+        }
+        i = end;
+    }
+    out.join("\n")
 }
 
 fn starts_with_ascii_ci(haystack: &str, prefix: &str) -> bool {

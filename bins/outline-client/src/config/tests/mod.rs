@@ -2803,4 +2803,68 @@ link = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@cloud1.example.com:443
     assert_eq!(only_uplink.transport, UplinkTransport::Owf);
     assert_eq!(only_uplink.owf_mode, outline_transport::TransportMode::XhttpH2);
     assert!(only_uplink.fallbacks.is_empty());
+
+    // Unnamed [[outline.uplinks]] with uppercase OWF:// link derives its name from #NAME,
+    // and plain http:// owf_url without owf_mode defaults to xhttp_h2.
+    let extra_path = tmp.path().join("owf_extra.toml");
+    std::fs::write(
+        &extra_path,
+        r#"[tun]
+path = "vpn"
+
+[[outline.uplinks]]
+link = "OWF://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/api/v1/sync#my-owf-edge"
+
+[[outline.uplinks]]
+name = "plain-owf"
+transport = "owf"
+owf_url = "http://127.0.0.1:8080/api/v1/sync"
+owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+"#,
+    )
+    .unwrap();
+    let extra_cfg = load_config(&extra_path, &args).await.unwrap();
+    assert_eq!(extra_cfg.groups[0].uplinks[0].name, "my-owf-edge");
+    assert_eq!(
+        extra_cfg.groups[0].uplinks[1].owf_mode,
+        outline_transport::TransportMode::XhttpH2
+    );
+
+    // Reserved or invalid owf_cookie_name and cleartext owf_mode = "xhttp_h3" must be rejected.
+    for bad_toml in [
+        r#"[tun]
+path = "vpn"
+[[outline.uplinks]]
+name = "bad-cookie"
+transport = "owf"
+owf_url = "https://edge.example.com:443/api/v1/sync"
+owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+owf_cookie_name = "auth_attempts"
+"#,
+        r#"[tun]
+path = "vpn"
+[[outline.uplinks]]
+name = "bad-cookie-space"
+transport = "owf"
+owf_url = "https://edge.example.com:443/api/v1/sync"
+owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+owf_cookie_name = "cf clearance"
+"#,
+        r#"[tun]
+path = "vpn"
+[[outline.uplinks]]
+name = "bad-plain-h3"
+transport = "owf"
+owf_url = "http://127.0.0.1:8080/api/v1/sync"
+owf_mode = "xhttp_h3"
+owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+"#,
+    ] {
+        let bad_path = tmp.path().join("bad_owf.toml");
+        std::fs::write(&bad_path, bad_toml).unwrap();
+        assert!(
+            load_config(&bad_path, &args).await.is_err(),
+            "expected config load error for:\n{bad_toml}"
+        );
+    }
 }

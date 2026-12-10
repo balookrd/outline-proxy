@@ -41,7 +41,11 @@ impl OwfShareLink {
     /// Parse an `owf://...` share-link URI.
     pub fn parse(input: &str) -> Result<Self> {
         let trimmed = input.trim();
-        if !trimmed.starts_with(&format!("{OWF_SCHEME}://")) {
+        let prefix = format!("{OWF_SCHEME}://");
+        if !trimmed
+            .get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(&prefix))
+        {
             bail!("owf share link must start with `owf://`");
         }
 
@@ -95,7 +99,9 @@ impl OwfShareLink {
             }
         }
 
-        let base_path = resolve_base_path(url.path(), params.first("path"))?;
+        let decoded_url_path = percent_decode(url.path())
+            .with_context(|| format!("invalid percent-encoding in owf path: {}", url.path()))?;
+        let base_path = resolve_base_path(&decoded_url_path, params.first("path"))?;
 
         let scheme = match params.first("security").map(|s| s.to_ascii_lowercase()).as_deref() {
             None | Some("") | Some("tls") => "https",
@@ -105,10 +111,22 @@ impl OwfShareLink {
             },
         };
 
+        let default_mode = if scheme == "http" {
+            TransportMode::XhttpH2
+        } else {
+            TransportMode::XhttpH3
+        };
         let (mode, explicit_alpn) = match params.first("alpn").map(|s| s.to_ascii_lowercase()) {
-            None => (TransportMode::XhttpH3, false),
+            None => (default_mode, false),
             Some(raw) => match first_alpn_token(Some(raw.as_str())) {
-                Some("h3") => (TransportMode::XhttpH3, true),
+                Some("h3") => {
+                    if scheme == "http" {
+                        bail!(
+                            "owf link alpn=h3 requires TLS (cannot be combined with security=none)"
+                        );
+                    }
+                    (TransportMode::XhttpH3, true)
+                },
                 Some("h2") => (TransportMode::XhttpH2, true),
                 Some("h1") | Some("http/1.1") => (TransportMode::XhttpH1, true),
                 Some(other) => {
@@ -144,6 +162,9 @@ impl OwfShareLink {
         let mut owf_url = Url::parse(&format!("{scheme}://{host}:{port}"))
             .context("failed to compose owf dial URL from share link")?;
         owf_url.set_path(&base_path);
+        if owf_url.path().trim_end_matches('/').is_empty() {
+            bail!("owf share link must have a non-empty normalized base path (e.g. /api/v1/sync)");
+        }
         if let Some(ref browser) = fp {
             owf_url.query_pairs_mut().append_pair("fp", browser);
         }
@@ -174,6 +195,11 @@ impl OwfShareLink {
             Url::parse(&format!("{OWF_SCHEME}://{}@{host}:{port}{base_path}", self.secret))
                 .expect("composed owf URI must be valid");
 
+        let default_mode = if scheme == "http" {
+            TransportMode::XhttpH2
+        } else {
+            TransportMode::XhttpH3
+        };
         let bare_host = host.trim_matches(['[', ']']);
         {
             let mut pairs = uri.query_pairs_mut();
@@ -182,7 +208,7 @@ impl OwfShareLink {
             } else if !bare_host.is_empty() && bare_host.parse::<IpAddr>().is_err() {
                 pairs.append_pair("sni", bare_host);
             }
-            if self.explicit_alpn || self.mode != TransportMode::XhttpH3 {
+            if self.explicit_alpn || self.mode != default_mode {
                 let alpn = match self.mode {
                     TransportMode::XhttpH3 => Some("h3"),
                     TransportMode::XhttpH2 => Some("h2"),
@@ -204,7 +230,8 @@ impl OwfShareLink {
             uri.set_query(None);
         }
         if let Some(ref name) = self.name {
-            uri.set_fragment(Some(name));
+            let escaped = name.replace('%', "%25").replace('#', "%23");
+            uri.set_fragment(Some(&escaped));
         }
 
         uri.into()

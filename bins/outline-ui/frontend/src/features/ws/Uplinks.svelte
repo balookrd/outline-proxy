@@ -253,7 +253,11 @@
     };
 
     if (cfg.link) add('share-link', 'info');
-    if (cfg.transport) add(String(cfg.transport), cfg.transport === 'owf' ? 'owf' : 'info');
+    if (cfg.transport) {
+      add(String(cfg.transport), cfg.transport === 'owf' ? 'owf' : 'info');
+    } else if (typeof cfg.link === 'string' && cfg.link.trim().toLowerCase().startsWith('owf://')) {
+      add('owf', 'owf');
+    }
 
     // Decompose every wire URL into its parts. `URL()` parses the authority
     // and query of any `scheme://…` (vless://, ss://, ws(s)://, http(s)://)

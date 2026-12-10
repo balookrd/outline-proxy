@@ -33,6 +33,7 @@ extract_valid_hosts() {
     if [ -n "$cfg" ] && [ -f "$cfg" ]; then
         local link_hosts url_hosts addr_hosts
         link_hosts=$(grep -E '^[[:space:]]*link[[:space:]]*=' "$cfg" 2>/dev/null \
+            | sed -E 's/[?#].*//' \
             | sed -E "s/.*@\[?([^]:/?#\"${sq}[:space:]]+)\]?.*/\1/" || true)
         url_hosts=$(grep -E '^[[:space:]]*(owf_url|(tcp_|udp_|vless_|ss_)?(ws|xhttp)_url)[[:space:]]*=' "$cfg" 2>/dev/null \
             | sed -E "s/.*:\/\/\[?([^]:/?#\"${sq}[:space:]]+)\]?.*/\1/" || true)

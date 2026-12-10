@@ -1265,10 +1265,14 @@ pub(super) async fn connect_owf_udp_stream(options: OwfDialOptions<'_>) -> Resul
 fn resolve_owf_url_fp_pin(
     url: &Url,
 ) -> Result<Option<&'static crate::fingerprint_profile::Profile>> {
-    let Some((_, raw)) = url.query_pairs().find(|(k, v)| k == "fp" && !v.trim().is_empty()) else {
+    let Some((_, raw)) = url.query_pairs().find(|(k, _)| k.eq_ignore_ascii_case("fp")) else {
         return Ok(None);
     };
-    let wanted = raw.trim().to_ascii_lowercase();
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let wanted = trimmed.to_ascii_lowercase();
     if !matches!(wanted.as_str(), "chrome" | "firefox" | "safari") {
         bail!("unsupported OWF fp={raw:?}; expected chrome, firefox, or safari");
     }
@@ -1300,6 +1304,11 @@ async fn connect_owf_with_kind(
                 options.cookie_name
             };
             let requested_mode = options.mode;
+            if requested_mode == TransportMode::XhttpH3
+                && !matches!(options.url.scheme(), "https" | "wss")
+            {
+                return Err(anyhow!(OwfConfigRejected).context("owf/h3 requires an https URL"));
+            }
             let effective_mode = match options.source {
                 DialSource::Probe => requested_mode,
                 DialSource::Traffic => {
@@ -1460,6 +1469,9 @@ async fn connect_owf_h3(
     is_udp: bool,
 ) -> Result<ConnectedOwfTcp> {
     let parsed = parse_owf_url(options.url)?;
+    if !parsed.use_tls {
+        return Err(anyhow!(OwfConfigRejected).context("owf/h3 requires an https URL"));
+    }
     let profile = crate::fingerprint_profile::select(options.url);
     let cookie_cache = match options.cookie_cache {
         Some(c) => c,

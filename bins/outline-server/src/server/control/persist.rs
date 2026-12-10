@@ -506,9 +506,17 @@ pub(super) struct EndpointPatch {
     pub path: String,
     #[serde(default)]
     pub kind: Option<EndpointKind>,
-    pub padded: bool,
+    #[serde(default)]
+    pub padded: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cookie_name: Option<String>,
+}
+
+impl EndpointPatch {
+    pub(super) fn effective_padded(&self) -> bool {
+        self.padded
+            .unwrap_or_else(|| self.kind.is_some_and(EndpointKind::is_owf))
+    }
 }
 
 #[derive(Debug)]
@@ -825,7 +833,7 @@ fn patch_toml_config(original: &str, patch: &ServerConfigPatch) -> Result<String
                                 let is_owf = tbl.get("kind").and_then(Item::as_str) == Some("owf");
                                 tbl.remove("padding");
                                 if !is_owf {
-                                    tbl.insert("padded", Item::Value(ep.padded.into()));
+                                    tbl.insert("padded", Item::Value(ep.effective_padded().into()));
                                 }
                                 if is_owf {
                                     match classify_legacy_owf_cookie(ep.cookie_name.as_deref()) {
@@ -851,7 +859,7 @@ fn patch_toml_config(original: &str, patch: &ServerConfigPatch) -> Result<String
                                     inline.get("kind").and_then(Value::as_str) == Some("owf");
                                 inline.remove("padding");
                                 if !is_owf {
-                                    inline.insert("padded", Value::from(ep.padded));
+                                    inline.insert("padded", Value::from(ep.effective_padded()));
                                 }
                                 if is_owf {
                                     match classify_legacy_owf_cookie(ep.cookie_name.as_deref()) {
@@ -907,7 +915,7 @@ fn replace_endpoints(doc: &mut DocumentMut, endpoints: &[EndpointPatch]) -> Resu
         tbl.insert("path", Item::Value(ep.path.trim().into()));
         tbl.insert("kind", Item::Value(kind_str.into()));
         if !kind.is_owf() {
-            tbl.insert("padded", Item::Value(ep.padded.into()));
+            tbl.insert("padded", Item::Value(ep.effective_padded().into()));
         }
         if kind.is_owf()
             && let Some(cookie_name) = ep

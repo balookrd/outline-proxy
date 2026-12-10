@@ -531,7 +531,7 @@ owf://<base64url(owf_secret)>@HOST:PORT/BASE_PATH?sni=HOST&fp=chrome#NAME
 | `HOST:PORT` (authority) | host + explicit `:port` (required) | `owf_url` host and port |
 | `/BASE_PATH` (or `?path=...`) | non-empty base path (trailing `/` stripped) | `owf_url` path |
 | `security=tls` (default) / `security=none` | TLS vs plain HTTP | `owf_url` scheme (`https://` / `http://`) |
-| `alpn=h3` (default) / `alpn=h2` / `alpn=h1` (`http/1.1`) | first token in `alpn=` | `owf_mode` (`xhttp_h3`, `xhttp_h2`, `xhttp_h1`) |
+| `alpn=h3` (default for TLS) / `alpn=h2` (default for `security=none`) / `alpn=h1` (`http/1.1`) | first token in `alpn=` | `owf_mode` (`xhttp_h3`, `xhttp_h2`, `xhttp_h1`) |
 | `fp=chrome` / `firefox` / `safari` | browser TLS/HTTP fingerprint pin | propagated as `?fp=` on `owf_url` |
 | `cookie=<name>` | RFC 6265 token (`"sid"` if omitted) | `owf_cookie_name` |
 | `sni=` / `host=` | must match authority host if present | validated against `HOST` |

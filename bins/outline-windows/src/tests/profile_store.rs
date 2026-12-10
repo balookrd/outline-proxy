@@ -238,10 +238,11 @@ fn test_from_link_rejects_invalid_owf_links() {
     assert_eq!(parsed_qp.transport, "owf");
     assert_eq!(parsed_qp.name, "QueryPath");
 
-    let ipv6 = format!("owf://{OWF_SECRET_A}@[2001:db8::1]:8443/sync?fp=firefox#IPv6%20OWF");
+    let ipv6 =
+        format!("owf://{OWF_SECRET_A}@[2001:db8::1]:8443/sync?fp=firefox#IPv6+OWF%0D%0ALine2");
     let parsed_v6 = ServerProfile::from_link(&ipv6).expect("IPv6 owf should parse");
     assert_eq!(parsed_v6.transport, "owf");
-    assert_eq!(parsed_v6.name, "IPv6 OWF");
+    assert_eq!(parsed_v6.name, "IPv6+OWF  Line2");
     assert!(parsed_v6.server_host().is_some());
 }
 
@@ -290,7 +291,10 @@ fn test_normalize_subscription_payload_txt_base64_toml_and_html() {
     assert!(toml_from_plain.contains("transport = \"vless\""));
     assert!(toml_from_plain.contains("transport = \"ss\""));
     assert!(toml_from_plain.contains(&format!("link = \"{owf_link}\"")));
-    assert!(toml_from_plain.contains("[padding]\nenabled = true"));
+    assert!(
+        !toml_from_plain.contains("[padding]"),
+        "normalized .txt subscription must not force global [padding] on plain VLESS/SS fallbacks:\n{toml_from_plain}"
+    );
     assert!(
         !toml_from_plain.contains("[socks5]"),
         "normalized subscription must not hardcode [socks5] port"

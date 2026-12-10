@@ -6,8 +6,8 @@
 
 Реальные имена узлов, домены и адреса в этом документе заменены условными: `fleet.example` — домен парка; `relay-a`…`relay-d` — промежуточные cloud-узлы; `exit-a`…`exit-e` — выходные узлы.
 
-Дизайн: [`docs/superpowers/specs/2026-08-11-access-keys-to-python-design.md`](../../docs/superpowers/specs/2026-08-11-access-keys-to-python-design.md),
-конфиг `outline-client` — [`docs/superpowers/specs/2026-08-15-ws-rust-config-generator-design.md`](../../docs/superpowers/specs/2026-08-15-ws-rust-config-generator-design.md).
+Дизайн: [`docs/superpowers/specs/2026-08-11-access-keys-to-python-design.md`](../docs/superpowers/specs/2026-08-11-access-keys-to-python-design.md),
+конфиг `outline-client` — [`docs/superpowers/specs/2026-08-15-ws-rust-config-generator-design.md`](../docs/superpowers/specs/2026-08-15-ws-rust-config-generator-design.md).
 
 | Файл | Условие | Содержимое |
 |---|---|---|
@@ -338,8 +338,10 @@ data plane, и клиент, у которого разом отвалились
 `owf://` (`builtin_padding = true`) несут встроенный неотключаемый паддинг и
 остаются в цепочке всегда, независимо от значения `[padding] enabled` (если в
 цепочке только `owf://`, `[padding] enabled = false`, так как у `owf` паддинг
-работает сам по себе). Отброшенные плоские legacy-пути генератор перечисляет
-строкой `warning:`.
+работает сам по себе). Когда цепочку возглавляет `owf://`, генератор ставит
+`shuffle_wires = false` (без `shuffle_timer`), чтобы `OWF` оставался основным
+носителем, а `vless://` / `ss://` работали строго как резервные фолбэки.
+Отброшенные плоские legacy-пути генератор перечисляет строкой `warning:`.
 
 Формат закреплён фикстурами в [`golden/expected-ws/`](golden/expected-ws/) — это
 побайтовые копии `both.toml` и `ss-only.toml` из `golden/expected/`. Что
@@ -354,7 +356,7 @@ data plane, и клиент, у которого разом отвалились
 python3 -B -m unittest discover -s access-keys -p "test_*.py"
 ```
 
-211 тестов, только stdlib, в сеть не ходят и за пределы временного каталога не
+212 тестов, только stdlib, в сеть не ходят и за пределы временного каталога не
 пишут. Весь корпус целиком сверяет `test_generate_keys.py::GoldenCorpusTest`, а
 по типам файлов — `test_uri.py` (включая `owf://`), `test_outline_yaml.py`
 (`.conf`), `test_artifacts.py` (`.conf` + `.txt`), `test_xray_json.py`

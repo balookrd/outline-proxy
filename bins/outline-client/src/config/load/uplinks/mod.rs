@@ -29,6 +29,7 @@ impl TryFrom<ResolvedUplinkInput> for UplinkConfig {
         let input_fallbacks = input.fallbacks.clone();
         let ResolvedUplinkInput {
             name,
+            name_is_default,
             transport,
             tcp_ws_url,
             tcp_xhttp_url,
@@ -110,6 +111,11 @@ impl TryFrom<ResolvedUplinkInput> for UplinkConfig {
             password,
             link,
         })?;
+        let name = if name_is_default {
+            wire.link_name.unwrap_or(name)
+        } else {
+            name
+        };
         let credentials = resolve_primary_credentials(
             &name,
             wire.transport,

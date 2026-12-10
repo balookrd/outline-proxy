@@ -178,6 +178,25 @@ class TcpOnlyConfigTest {
         val result = TcpOnlyConfig.apply(toml)
         assertFalse("must not contain xhttp_h3", result.contains("xhttp_h3"))
         assertTrue("must contain owf_mode = \"xhttp_h2\"", result.contains("owf_mode = \"xhttp_h2\""))
+
+        val implicitToml = """
+            [[outline.uplinks]]
+            name = "owf-implicit"
+            transport = "owf"
+            owf_url = "https://edge.example.com:443/api/v1/sync"
+            owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
+              [[outline.uplinks.fallbacks]]
+              transport = "owf"
+              owf_url = "https://fb.example.com:443/api/v1/sync"
+              owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        """.trimIndent()
+        val implicitResult = TcpOnlyConfig.apply(implicitToml)
+        assertEquals(
+            "must inject owf_mode = xhttp_h2 in both uplink and fallback",
+            2,
+            Regex("""owf_mode\s*=\s*"xhttp_h2"""").findAll(implicitResult).count(),
+        )
     }
 
     @Test

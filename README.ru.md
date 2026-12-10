@@ -92,7 +92,7 @@ UDP. По умолчанию TCP и UDP идут через раздельные
   `unmatched_route_response` без `505` и без `x-padding`). На H2 и H3 по
   умолчанию используется `stream-one` (если явно не задан `?mode=packet-up`).
   Несёт VLESS (TCP + UDP) и Shadowsocks (forward-путь TCP + UDP).
-- OWF (Outline Wire Format): серверный эндпоинт `[[endpoint]] kind = "owf"`
+- OWF (Outline Web Framing): серверный эндпоинт `[[endpoint]] kind = "owf"`
   (`cookie_name`, по умолчанию `"sid"`, аутентификация через `owf_secret`
   пользователя), со всегда активным паддингом `0..=256` Б и `EarlyShaper` поверх
   `stream-one` на H2/H3, а также `packet-up` (`GET` + `POST /<seq>`) на H1.

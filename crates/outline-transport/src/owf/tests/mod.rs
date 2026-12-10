@@ -4269,4 +4269,35 @@ async fn owf_url_fp_pin_chrome_sends_chrome_headers_and_strips_fp_from_request_t
         Err(e) => e,
     };
     assert!(err.to_string().contains("fp"), "unexpected error: {err:#}");
+
+    let plain_h3_url =
+        Url::parse(&format!("http://127.0.0.1:{}/api/v1/sync", addr.port())).unwrap();
+    let plain_h3_err = match tokio::time::timeout(
+        Duration::from_secs(1),
+        connect_owf_tcp(OwfDialOptions {
+            cache: &dns,
+            url: &plain_h3_url,
+            mode: TransportMode::XhttpH3,
+            source: DialSource::Probe,
+            network: DialNetworkOptions::default(),
+            target: TargetAddr::Domain("example.com".into(), 443),
+            auth_key: &auth_key,
+            cookie_name: "sid",
+            cookie_cache: Some(&cache),
+            resume_capable: false,
+            home_affinity: None,
+            resume: None,
+            on_session_id: None,
+        }),
+    )
+    .await
+    .expect("cleartext XhttpH3 dial must fail immediately without QUIC timeout")
+    {
+        Ok(_) => panic!("cleartext http:// with XhttpH3 must be rejected"),
+        Err(e) => e,
+    };
+    assert!(
+        plain_h3_err.to_string().contains("https"),
+        "unexpected cleartext H3 error: {plain_h3_err:#}"
+    );
 }

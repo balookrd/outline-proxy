@@ -330,10 +330,7 @@ impl ControlledTcpForwarder {
                     };
                     let down_fut = async move {
                         let mut buf = [0u8; 16_384];
-                        loop {
-                            let Ok(n) = s_read.read(&mut buf).await else {
-                                break;
-                            };
+                        while let Ok(n) = s_read.read(&mut buf).await {
                             if n == 0 {
                                 break;
                             }
@@ -411,6 +408,7 @@ async fn wait_gen_change(rx: &mut watch::Receiver<u64>, started: u64) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_owf_server_config(
     tcp_addr: SocketAddr,
     h3_addr: Option<SocketAddr>,

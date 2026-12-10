@@ -531,7 +531,7 @@ owf://<base64url(owf_secret)>@HOST:PORT/BASE_PATH?sni=HOST&fp=chrome#NAME
 | `HOST:PORT` (authority) | хост + явный `:port` (обязателен) | host и port в `owf_url` |
 | `/BASE_PATH` (или `?path=...`) | непустой base-путь (хвостовой `/` снимается) | path в `owf_url` |
 | `security=tls` (по умолчанию) / `security=none` | TLS или открытый HTTP | схема `owf_url` (`https://` / `http://`) |
-| `alpn=h3` (по умолчанию) / `alpn=h2` / `alpn=h1` (`http/1.1`) | первый токен `alpn=` | `owf_mode` (`xhttp_h3`, `xhttp_h2`, `xhttp_h1`) |
+| `alpn=h3` (по умолчанию для TLS) / `alpn=h2` (по умолчанию для `security=none`) / `alpn=h1` (`http/1.1`) | первый токен `alpn=` | `owf_mode` (`xhttp_h3`, `xhttp_h2`, `xhttp_h1`) |
 | `fp=chrome` / `firefox` / `safari` | профиль TLS/HTTP-отпечатка браузера | пробрасывается как `?fp=` в `owf_url` |
 | `cookie=<name>` | токен RFC 6265 (`"sid"`, если опущен) | `owf_cookie_name` |
 | `sni=` / `host=` | если задан, обязан совпадать с host из authority | сверяется с `HOST` |

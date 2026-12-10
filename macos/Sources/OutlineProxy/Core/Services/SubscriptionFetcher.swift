@@ -192,12 +192,6 @@ public enum SubscriptionFetcher {
             lines.append("")
         }
 
-        if links.contains(where: { $0.transport == "owf" }) {
-            lines.append("[padding]")
-            lines.append("enabled = true")
-            lines.append("")
-        }
-
         return lines.joined(separator: "\n")
     }
 }

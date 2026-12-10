@@ -196,6 +196,7 @@ fn run_generate_keys_and_verify(
 
 fn run_share_link_scenario(
     h3_on_same_port: bool,
+    expected_effective_mode: &str,
     transform_link: impl FnOnce(&str) -> String,
 ) -> Result<(String, String), BoxError> {
     let dir = TempDir::new()?;
@@ -258,6 +259,19 @@ fn run_share_link_scenario(
     assert_eq!(udp_reply.as_slice(), udp_payload, "UDP echo payload mismatch");
     assert!(!echo.udp_sources().is_empty(), "UDP traffic never reached echo upstream");
 
+    let topo = get_topology(control, CONTROL_TOKEN)?;
+    let uplink = &topo.raw()["instance"]["groups"][0]["uplinks"][0];
+    assert_eq!(
+        uplink["transport"].as_str(),
+        Some("owf"),
+        "expected transport=owf in /control/topology: {uplink}"
+    );
+    assert_eq!(
+        uplink["tcp_mode_effective"].as_str(),
+        Some(expected_effective_mode),
+        "unexpected tcp_mode_effective in /control/topology: {uplink}"
+    );
+
     let client_logs = client.logs()?;
     let server_logs = server.logs()?;
     client.stop()?;
@@ -272,7 +286,7 @@ fn e2e_access_keys_generated_owf_share_link_carries_tcp_and_udp() -> Result<(), 
         return Ok(());
     }
 
-    let (client_logs, _server_logs) = run_share_link_scenario(true, str::to_owned)?;
+    let (client_logs, _server_logs) = run_share_link_scenario(true, "xhttp_h3", str::to_owned)?;
     assert!(
         !client_logs.contains("OWF h3 dial failed"),
         "expected H3 dial to succeed without falling back to H2; client logs:\n{client_logs}"
@@ -287,7 +301,7 @@ fn e2e_owf_share_link_alpn_h2_forces_tcp_only_ladder() -> Result<(), BoxError> {
         return Ok(());
     }
 
-    let (client_logs, _server_logs) = run_share_link_scenario(false, |link| {
+    let (client_logs, _server_logs) = run_share_link_scenario(false, "xhttp_h2", |link| {
         let (base, fragment) = link
             .split_once('#')
             .expect("generated owf share link must contain #fragment");

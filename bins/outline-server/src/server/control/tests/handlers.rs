@@ -192,7 +192,7 @@ fn server_config_patch_deserializes_extended_fields() {
     };
     assert_eq!(endpoints.len(), 1);
     assert_eq!(endpoints[0].path, "/ss-ws");
-    assert!(endpoints[0].padded);
+    assert_eq!(endpoints[0].padded, Some(true));
 }
 
 #[test]
@@ -415,11 +415,21 @@ vless_id = "11111111-1111-4111-8111-111111111111"
         ]
     }))
     .unwrap();
-    let resp2 = patch_config(State(state), Json(bad_cookie)).await;
+    let resp2 = patch_config(State(state.clone()), Json(bad_cookie)).await;
     assert_eq!(resp2.status(), StatusCode::BAD_REQUEST);
     let body2 = axum::body::to_bytes(resp2.into_body(), 64 * 1024).await.unwrap();
     let msg2 = String::from_utf8_lossy(&body2);
     assert!(msg2.contains("cookie_name"), "expected cookie_name error, got: {msg2}");
+
+    // 3. Omitting `padded` on kind = "owf" defaults to true, and empty `cookie_name: ""` resets to default.
+    let owf_default_padded: ServerConfigPatch = serde_json::from_value(serde_json::json!({
+        "endpoints": [
+            { "path": "/api/v1/sync", "kind": "owf", "cookie_name": "" }
+        ]
+    }))
+    .unwrap();
+    let resp3 = patch_config(State(state), Json(owf_default_padded)).await;
+    assert_eq!(resp3.status(), StatusCode::OK);
 
     let _ = std::fs::remove_dir_all(tmp_dir);
 }

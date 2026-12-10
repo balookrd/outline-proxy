@@ -85,9 +85,26 @@ fn alpn_security_path_fallback_and_ipv6_literal_are_supported() {
     ))
     .unwrap();
     assert_eq!(plain.owf_url.scheme(), "http");
+    assert_eq!(plain.mode, TransportMode::XhttpH2);
+    assert!(!plain.explicit_alpn);
     assert_eq!(plain.owf_url.as_str(), "http://example.com:8080/api/v1/sync");
     assert!(plain.to_uri().contains("security=none"));
+    assert!(!plain.to_uri().contains("alpn="));
     assert_eq!(OwfShareLink::parse(&plain.to_uri()).unwrap(), plain);
+
+    let upper_scheme = OwfShareLink::parse(&format!(
+        "OWF://{SECRET_A}@example.com:443/api/v1/sync#Edge%20%25100%2541"
+    ))
+    .unwrap();
+    assert_eq!(upper_scheme.name.as_deref(), Some("Edge %100%41"));
+    assert_eq!(OwfShareLink::parse(&upper_scheme.to_uri()).unwrap(), upper_scheme);
+
+    let pct_frag = OwfShareLink::parse(&format!(
+        "owf://{SECRET_A}@example.com:443/api/v1/sync#100%25dead_node%2541"
+    ))
+    .unwrap();
+    assert_eq!(pct_frag.name.as_deref(), Some("100%dead_node%41"));
+    assert_eq!(OwfShareLink::parse(&pct_frag.to_uri()).unwrap(), pct_frag);
 
     let ipv6 = OwfShareLink::parse(&format!("owf://{SECRET_A}@[2001:db8::1]:8443/sync?fp=firefox"))
         .unwrap();
@@ -133,8 +150,28 @@ fn rejects_malformed_owf_links() {
         // Unsupported security / alpn
         format!("owf://{SECRET_A}@example.com:443/api/v1/sync?security=reality"),
         format!("owf://{SECRET_A}@example.com:443/api/v1/sync?alpn=h4"),
+        format!("owf://{SECRET_A}@example.com:8080/api/v1/sync?security=none&alpn=h3"),
+        // Dot-segment paths collapsing to root and percent-encoded whitespace in URL path
+        format!("owf://{SECRET_A}@example.com:443/?path=%2F."),
+        format!("owf://{SECRET_A}@example.com:443/api/.."),
+        format!("owf://{SECRET_A}@example.com:443/api/v1/sync%20bad"),
     ];
     for uri in cases {
         assert!(OwfShareLink::parse(&uri).is_err(), "expected error for {uri}");
     }
+
+    assert!(
+        crate::SsShareLink::parse(
+            "SS://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpwYXNz@example.com:443?type=ws#Edge"
+        )
+        .is_ok(),
+        "SS:// uppercase scheme must parse per RFC 3986"
+    );
+    assert!(
+        crate::VlessShareLink::parse(
+            "VLESS://11111111-2222-3333-4444-555555555555@example.com:443?type=ws#Edge"
+        )
+        .is_ok(),
+        "VLESS:// uppercase scheme must parse per RFC 3986"
+    );
 }

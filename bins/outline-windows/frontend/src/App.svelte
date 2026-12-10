@@ -131,7 +131,13 @@
     }
 
     const isTcpOnly = settings.tcpOnly || activeProfile.tcpOnly;
-    const fullConfig = ((activeProfile.cachedToml || '') + '\n' + (activeProfile.link || '')).toLowerCase();
+    const fullConfig = (
+      (activeProfile.rawTomlOverride || '') +
+      '\n' +
+      (activeProfile.cachedToml || '') +
+      '\n' +
+      (activeProfile.link || '')
+    ).toLowerCase();
     const transportLower = (activeProfile.transport || '').toLowerCase();
     const isOwfConfig =
       transportLower === 'owf' ||
@@ -162,7 +168,24 @@
 
     // Determine carrier HTTP version: h3, h2, h1
     let version = isTcpOnly ? 'h2' : 'h3';
-    if (fullConfig.includes('alpn=h3') || fullConfig.includes('xhttp_h3') || fullConfig.includes('ws_h3')) {
+    if (isOwfConfig) {
+      const owfScope = fullConfig
+        .split('\n')
+        .filter((l) => l.includes('owf://') || l.includes('owf_mode'))
+        .join('\n');
+      if (
+        owfScope.includes('alpn=h1') ||
+        owfScope.includes('alpn=http%2f1.1') ||
+        owfScope.includes('alpn=http/1.1') ||
+        owfScope.includes('xhttp_h1')
+      ) {
+        version = 'h1';
+      } else if (isTcpOnly || owfScope.includes('alpn=h2') || owfScope.includes('xhttp_h2')) {
+        version = 'h2';
+      } else {
+        version = 'h3';
+      }
+    } else if (fullConfig.includes('alpn=h3') || fullConfig.includes('xhttp_h3') || fullConfig.includes('ws_h3')) {
       version = isTcpOnly ? 'h2' : 'h3';
     } else if (fullConfig.includes('alpn=h2') || fullConfig.includes('http/2') || fullConfig.includes('xhttp_h2') || fullConfig.includes('ws_h2')) {
       version = 'h2';
@@ -222,8 +245,15 @@
                 : parts[1].startsWith('h1')
                   ? 'h1'
                   : parts[1];
-            if (family === 'owf' || parts[0] === 'owf') {
+            if (parts[0] === 'owf') {
               family = 'owf';
+              subMode = 'owf';
+            } else if (parts[0] === 'ws') {
+              if (family === 'owf') {
+                family = fullConfig.includes('vless://') ? 'vless' : 'ss';
+              }
+              subMode = 'ws';
+            } else if (family === 'owf') {
               subMode = 'owf';
             } else {
               subMode = parts[0];
@@ -235,10 +265,10 @@
             subMode = 'owf';
           } else if (line.includes('ss://') || line.includes('shadowsocks') || line.includes(':pss') || line.includes('pss')) {
             family = 'ss';
+            if (subMode === 'owf') subMode = 'xhttp';
           } else if (line.includes('vless://') || line.includes('pvless') || line.includes('pxhttp')) {
-            if (family !== 'owf') {
-              family = 'vless';
-            }
+            family = 'vless';
+            if (subMode === 'owf') subMode = 'xhttp';
           }
           break;
         }
@@ -254,7 +284,7 @@
 
     if (family === 'owf') {
       tcpString = `OWF/${verUpper}`;
-      udpString = isTcpOnly ? '—' : `OWF/${verUpper}`;
+      udpString = `OWF/${verUpper}`;
     } else if (subMode !== family) {
       // e.g. VLESS/XHTTP/H3 or SS/WS/H2
       tcpString = `${famUpper}/${subUpper}/${verUpper}`;

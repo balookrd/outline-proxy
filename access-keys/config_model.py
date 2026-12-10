@@ -20,7 +20,9 @@ DEFAULT_METHOD = "chacha20-ietf-poly1305"
 DEFAULT_SCHEME = "wss"
 DEFAULT_EXTENSION = ".yaml"
 DEFAULT_OWF_COOKIE_NAME = "sid"
+RESERVED_ROOT_AUTH_COOKIE_NAME = "auth_attempts"
 _OWF_SECRET_RE = re.compile(r"^[A-Za-z0-9_-]{43}$")
+_COOKIE_TOKEN_RE = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
 
 # nginx serves the artifacts from here on every node in the fleet
 # (`root /var/www/html` in sites-available/default), which is what makes a
@@ -310,11 +312,20 @@ def load(path: str | Path) -> ServerConfig:
                 )
             padded = True
             raw_cookie = entry.get("cookie_name")
-            cookie_name = (
-                raw_cookie.strip()
-                if isinstance(raw_cookie, str) and raw_cookie.strip()
-                else DEFAULT_OWF_COOKIE_NAME
-            )
+            if raw_cookie is None:
+                cookie_name = DEFAULT_OWF_COOKIE_NAME
+            else:
+                if not isinstance(raw_cookie, str) or not _COOKIE_TOKEN_RE.match(raw_cookie):
+                    raise SystemExit(
+                        f'{path}: [[endpoint]] {ep_path!r} has invalid OWF cookie_name {raw_cookie!r}: '
+                        "must be a non-empty RFC 6265 token"
+                    )
+                if raw_cookie == RESERVED_ROOT_AUTH_COOKIE_NAME:
+                    raise SystemExit(
+                        f'{path}: [[endpoint]] {ep_path!r} OWF cookie_name must not equal '
+                        f"reserved root auth cookie {RESERVED_ROOT_AUTH_COOKIE_NAME!r}"
+                    )
+                cookie_name = raw_cookie
         else:
             padded = bool(entry.get("padded", False))
             cookie_name = DEFAULT_OWF_COOKIE_NAME

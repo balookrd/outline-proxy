@@ -393,6 +393,8 @@ class OwfWsTomlTest(unittest.TestCase):
         self.assertFalse(doc["padding"]["enabled"])
         uplink = doc["outline"]["uplinks"][0]
         self.assertTrue(uplink["link"].startswith("owf://"))
+        self.assertFalse(uplink["shuffle_wires"])
+        self.assertNotIn("shuffle_timer", uplink)
         self.assertIn("cookie=__Host-s", uplink["link"])
         fallbacks = [fb["link"] for fb in uplink["fallbacks"]]
         self.assertEqual(len(fallbacks), 5)

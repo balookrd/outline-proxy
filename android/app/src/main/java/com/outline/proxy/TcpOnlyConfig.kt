@@ -69,6 +69,48 @@ object TcpOnlyConfig {
             "$prefix$rewritten$suffix"
         }
 
-        return result
+        return injectImplicitOwfModeH2(result)
+    }
+
+    /**
+     * Structured OWF blocks (`owf_url = ...` without `owf_mode` and without `link`)
+     * default to `xhttp_h3` in `outline-client`. Inject `owf_mode = "xhttp_h2"`
+     * immediately after `owf_url` in any TOML table that omits `owf_mode`.
+     */
+    private fun injectImplicitOwfModeH2(toml: String): String {
+        val lines = toml.split('\n')
+        val out = ArrayList<String>(lines.size + 4)
+        var i = 0
+        while (i < lines.size) {
+            var end = i + 1
+            while (end < lines.size && !lines[end].trimStart().startsWith("[")) {
+                end++
+            }
+            var hasOwfUrl = false
+            var hasOwfMode = false
+            var hasLink = false
+            for (k in i until end) {
+                val t = lines[k].trimStart()
+                if (t.startsWith("#")) continue
+                if (t.startsWith("owf_url=") || t.startsWith("owf_url =")) hasOwfUrl = true
+                if (t.startsWith("owf_mode=") || t.startsWith("owf_mode =")) hasOwfMode = true
+                if (t.startsWith("link=") || t.startsWith("link =")) hasLink = true
+            }
+            var injected = false
+            for (k in i until end) {
+                val line = lines[k]
+                out.add(line)
+                if (hasOwfUrl && !hasOwfMode && !hasLink && !injected) {
+                    val t = line.trimStart()
+                    if (!t.startsWith("#") && (t.startsWith("owf_url=") || t.startsWith("owf_url ="))) {
+                        val indent = line.takeWhile { it == ' ' || it == '\t' }
+                        out.add("${indent}owf_mode = \"xhttp_h2\"")
+                        injected = true
+                    }
+                }
+            }
+            i = end
+        }
+        return out.joinToString("\n")
     }
 }
