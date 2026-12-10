@@ -78,7 +78,7 @@ public struct ServerProfile: Identifiable, Codable, Equatable, Sendable {
         if lower.hasPrefix("owf://") {
             transport = "owf"
             trimmed = "owf://" + String(trimmed.dropFirst("owf://".count))
-            if hasDisallowedOwfPadParam(trimmed) {
+            if !isValidOwfShareLink(trimmed) {
                 return nil
             }
         } else if lower.hasPrefix("vless://") {
@@ -112,19 +112,48 @@ public struct ServerProfile: Identifiable, Codable, Equatable, Sendable {
         )
     }
 
-    private static func hasDisallowedOwfPadParam(_ link: String) -> Bool {
+    private static func isValidOwfShareLink(_ link: String) -> Bool {
         let base = link.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? link
-        guard let qIndex = base.firstIndex(of: "?") else { return false }
-        let query = base[base.index(after: qIndex)...]
-        for pair in query.split(separator: "&") {
-            let key = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).first?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .lowercased() ?? ""
-            if key == "pad" || key == "padding" {
-                return true
-            }
+        guard let components = URLComponents(string: base),
+              components.scheme?.lowercased() == "owf",
+              components.password == nil,
+              let secret = components.user,
+              isValidOwfSecret(secret),
+              let host = components.host,
+              sanitizeHost(host) != nil,
+              let port = components.port,
+              (1...65535).contains(port) else {
+            return false
         }
-        return false
+
+        let queryItems = components.queryItems ?? []
+        let hasDisallowedPad = queryItems.contains { item in
+            let name = item.name.lowercased()
+            return name == "pad" || name == "padding"
+        }
+        if hasDisallowedPad {
+            return false
+        }
+
+        let hasExplicitPathParam = queryItems.contains { item in
+            item.name.lowercased() == "path" &&
+                !(item.value?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        }
+        return (!components.path.isEmpty && components.path != "/") || hasExplicitPathParam
+    }
+
+    private static func isValidOwfSecret(_ secret: String) -> Bool {
+        guard secret.count == 43,
+              secret.range(of: "^[A-Za-z0-9_-]{43}$", options: .regularExpression) != nil else {
+            return false
+        }
+        let standard = secret
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/") + "="
+        guard let data = Data(base64Encoded: standard), data.count == 32 else {
+            return false
+        }
+        return true
     }
 
     private static func extractRemark(from link: String) -> String? {

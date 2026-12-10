@@ -236,6 +236,7 @@ public final class ServersWindowController: NSWindowController, NSTableViewDataS
         input.placeholderString = "owf://..., vless://..., ss://... или https://..."
         input.setAccessibilityLabel("Ссылка сервера или URL подписки")
         alert.accessoryView = input
+        alert.window.initialFirstResponder = input
 
         alert.addButton(withTitle: "Добавить")
         alert.addButton(withTitle: "Отмена")

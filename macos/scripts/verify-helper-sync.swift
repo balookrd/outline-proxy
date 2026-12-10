@@ -59,6 +59,28 @@ enum VerifyHelperSync {
         let disallowedOwfPadding = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@owf.fleet.example:443/api/v1/sync?padding=false"
         assertTrue(ServerProfile.from(link: disallowedOwfPadding) == nil, "owf:// with padding= must be rejected")
 
+        for invalidOwf in [
+            "owf://",
+            "owf://garbage",
+            "owf://secret@",
+            "owf://short@owf.fleet.example:443/api/v1/sync",
+            "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA:pass@owf.fleet.example:443/api/v1/sync",
+            "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@owf.fleet.example/api/v1/sync",
+            "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@owf.fleet.example:443",
+            "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@owf.fleet.example:443/"
+        ] {
+            assertTrue(ServerProfile.from(link: invalidOwf) == nil, "malformed owf:// link must be rejected: \(invalidOwf)")
+        }
+
+        let ipv6Owf = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@[2001:db8::1]:8443/sync?fp=firefox#IPv6"
+        guard let ipv6Profile = ServerProfile.from(link: ipv6Owf) else {
+            fputs("FAIL: ServerProfile.from(link:) returned nil for IPv6 owf://\n", stderr)
+            exit(1)
+        }
+        assertEq(ipv6Profile.transport, "owf", "IPv6 owf:// transport must be owf")
+        assertEq(ipv6Profile.serverHost, "2001:db8::1", "IPv6 owf:// serverHost must match")
+        assertEq(ipv6Profile.name, "IPv6", "IPv6 owf:// name must match fragment")
+
         let owfSubToml = """
         [[outline.uplinks]]
         name = "owf-sub"
