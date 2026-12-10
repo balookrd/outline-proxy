@@ -353,3 +353,73 @@ password = "pw-alice"
 
     let _ = std::fs::remove_dir_all(tmp_dir);
 }
+
+#[tokio::test]
+async fn patch_config_rejects_owf_with_padded_false_and_cookie_on_non_owf() {
+    use axum::{Json, extract::State, http::StatusCode};
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "outline-handlers-owf-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let cfg_path = tmp_dir.join("config.toml");
+    let initial = r#"
+[server]
+listen = "127.0.0.1:443"
+cert_path = "cert.pem"
+key_path = "key.pem"
+
+[server.h3]
+listen = "127.0.0.1:443"
+
+[[users]]
+id = "alice"
+owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+vless_id = "11111111-1111-4111-8111-111111111111"
+"#;
+    std::fs::write(&cfg_path, initial).unwrap();
+
+    let mut cfg = crate::config::parse_and_validate(initial).unwrap();
+    cfg.config_path = Some(cfg_path);
+    let cfg = Arc::new(cfg);
+    let manager = Arc::new(crate::server::control::manager::manager_for((*cfg).clone()));
+    let state = ControlState {
+        manager,
+        config: cfg,
+        token: Arc::from("tok"),
+        access_keys: None,
+    };
+
+    // 1. kind = "owf" with padded = false -> 400 BAD_REQUEST mentioning padded.
+    let owf_unpadded: ServerConfigPatch = serde_json::from_value(serde_json::json!({
+        "endpoints": [
+            { "path": "/api/v1/sync", "kind": "owf", "padded": false }
+        ]
+    }))
+    .unwrap();
+    let resp = patch_config(State(state.clone()), Json(owf_unpadded)).await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let body = axum::body::to_bytes(resp.into_body(), 64 * 1024).await.unwrap();
+    let msg = String::from_utf8_lossy(&body);
+    assert!(msg.contains("padded"), "expected padded error, got: {msg}");
+
+    // 2. cookie_name on kind = "ws_vless" -> 400 BAD_REQUEST.
+    let bad_cookie: ServerConfigPatch = serde_json::from_value(serde_json::json!({
+        "endpoints": [
+            { "path": "/vless", "kind": "ws_vless", "padded": false, "cookie_name": "sid2" }
+        ]
+    }))
+    .unwrap();
+    let resp2 = patch_config(State(state), Json(bad_cookie)).await;
+    assert_eq!(resp2.status(), StatusCode::BAD_REQUEST);
+    let body2 = axum::body::to_bytes(resp2.into_body(), 64 * 1024).await.unwrap();
+    let msg2 = String::from_utf8_lossy(&body2);
+    assert!(msg2.contains("cookie_name"), "expected cookie_name error, got: {msg2}");
+
+    let _ = std::fs::remove_dir_all(tmp_dir);
+}

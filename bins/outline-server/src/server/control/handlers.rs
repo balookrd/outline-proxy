@@ -1228,6 +1228,23 @@ pub(super) async fn patch_config(
                     );
                 }
             }
+            if ep.kind == Some(EndpointKind::Owf) && !ep.padded {
+                return error_response(
+                    StatusCode::BAD_REQUEST,
+                    format!(
+                        "endpoints[{i}].padded cannot be false for kind = \"owf\" \
+                         (OWF padding is always enabled)"
+                    ),
+                );
+            }
+            if ep.kind.is_some_and(|k| !k.is_owf())
+                && ep.cookie_name.as_deref().is_some_and(|s| !s.trim().is_empty())
+            {
+                return error_response(
+                    StatusCode::BAD_REQUEST,
+                    format!("endpoints[{i}].cookie_name is only valid for kind = \"owf\""),
+                );
+            }
             if let Some(cookie_name) = ep.cookie_name.as_deref() {
                 let cname = cookie_name.trim();
                 if cname.is_empty() || !crate::config::is_valid_cookie_name(cname) {

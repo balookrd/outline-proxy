@@ -178,7 +178,7 @@ def build_user_links_payload(
     if urls:
         user_artifacts["txt"] = "\n".join(urls) + "\n"
 
-    share_links = [link for link in urls if link.startswith(("ss://", "vless://"))]
+    share_links = [link for link in urls if link.startswith(("owf://", "ss://", "vless://"))]
 
     return {
         "user": user.name,

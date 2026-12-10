@@ -367,5 +367,62 @@ class WarningsTest(unittest.TestCase):
             self.assertNotIn(UUID, line)
 
 
+class OwfWsTomlTest(unittest.TestCase):
+    VALID_SECRET = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
+    def _owf_user(self, password="pw-alice", vless_id=UUID):
+        return User(
+            name="alice",
+            filename="alice",
+            password=password,
+            method="chacha20-ietf-poly1305",
+            vless_id=vless_id,
+            owf_secret=self.VALID_SECRET,
+        )
+
+    def test_owf_is_primary_wire_and_keeps_plain_fallbacks_with_padding_off(self):
+        user = self._owf_user()
+        eps = FULL_EPS + (Endpoint("/api/v1/sync", "owf", True, cookie_name="__Host-s"),)
+        server = make_server(
+            users=[user],
+            endpoints=eps,
+            resumption=SessionResumption(enabled=True, downlink_buffer_bytes=65536),
+            cluster_enabled=True,
+        )
+        doc = tomllib.loads(gen.build_config(user, NODES, server))
+        self.assertFalse(doc["padding"]["enabled"])
+        uplink = doc["outline"]["uplinks"][0]
+        self.assertTrue(uplink["link"].startswith("owf://"))
+        self.assertIn("cookie=__Host-s", uplink["link"])
+        fallbacks = [fb["link"] for fb in uplink["fallbacks"]]
+        self.assertEqual(len(fallbacks), 5)
+        self.assertTrue(any(link.startswith("vless://") for link in fallbacks))
+        self.assertTrue(any(link.startswith("ss://") for link in fallbacks))
+        # Must not emit a false warning about dropped plain paths.
+        self.assertEqual(gen.config_warnings(user, server), [])
+
+    def test_owf_keeps_padded_fallbacks_when_padding_is_on(self):
+        user = self._owf_user()
+        eps = ALL_PADDED_EPS + (Endpoint("/api/v1/sync", "owf", True),)
+        server = make_server(users=[user], endpoints=eps)
+        doc = tomllib.loads(gen.build_config(user, NODES, server))
+        self.assertTrue(doc["padding"]["enabled"])
+        uplink = doc["outline"]["uplinks"][0]
+        self.assertTrue(uplink["link"].startswith("owf://"))
+        self.assertNotIn("cookie=", uplink["link"])
+        self.assertEqual(len(uplink["fallbacks"]), 5)
+
+    def test_owf_only_user_produces_valid_single_leg_config(self):
+        user = self._owf_user(password=None, vless_id=None)
+        eps = FULL_EPS + (Endpoint("/api/v1/sync", "owf", True),)
+        server = make_server(users=[user], endpoints=eps)
+        self.assertTrue(gen.has_wires(user, server))
+        doc = tomllib.loads(gen.build_config(user, NODES, server))
+        self.assertFalse(doc["padding"]["enabled"])
+        uplink = doc["outline"]["uplinks"][0]
+        self.assertTrue(uplink["link"].startswith("owf://"))
+        self.assertNotIn("fallbacks", uplink)
+
+
 if __name__ == "__main__":
     unittest.main()

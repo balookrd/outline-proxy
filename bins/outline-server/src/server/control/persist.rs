@@ -822,15 +822,21 @@ fn patch_toml_config(original: &str, patch: &ServerConfigPatch) -> Result<String
                     for ep in endpoints {
                         for tbl in aot.iter_mut() {
                             if tbl.get("path").and_then(Item::as_str) == Some(&ep.path) {
+                                let is_owf = tbl.get("kind").and_then(Item::as_str) == Some("owf");
                                 tbl.remove("padding");
-                                tbl.insert("padded", Item::Value(ep.padded.into()));
-                                if let Some(cookie_name) = ep
-                                    .cookie_name
-                                    .as_deref()
-                                    .map(str::trim)
-                                    .filter(|s| !s.is_empty())
-                                {
-                                    tbl.insert("cookie_name", Item::Value(cookie_name.into()));
+                                if !is_owf {
+                                    tbl.insert("padded", Item::Value(ep.padded.into()));
+                                }
+                                if is_owf {
+                                    match classify_legacy_owf_cookie(ep.cookie_name.as_deref()) {
+                                        LegacyCookieAction::Keep => {},
+                                        LegacyCookieAction::Remove => {
+                                            tbl.remove("cookie_name");
+                                        },
+                                        LegacyCookieAction::Set(name) => {
+                                            tbl.insert("cookie_name", Item::Value(name.into()));
+                                        },
+                                    }
                                 }
                             }
                         }
@@ -841,15 +847,22 @@ fn patch_toml_config(original: &str, patch: &ServerConfigPatch) -> Result<String
                             if let Some(inline) = val.as_inline_table_mut()
                                 && inline.get("path").and_then(Value::as_str) == Some(&ep.path)
                             {
+                                let is_owf =
+                                    inline.get("kind").and_then(Value::as_str) == Some("owf");
                                 inline.remove("padding");
-                                inline.insert("padded", Value::from(ep.padded));
-                                if let Some(cookie_name) = ep
-                                    .cookie_name
-                                    .as_deref()
-                                    .map(str::trim)
-                                    .filter(|s| !s.is_empty())
-                                {
-                                    inline.insert("cookie_name", Value::from(cookie_name));
+                                if !is_owf {
+                                    inline.insert("padded", Value::from(ep.padded));
+                                }
+                                if is_owf {
+                                    match classify_legacy_owf_cookie(ep.cookie_name.as_deref()) {
+                                        LegacyCookieAction::Keep => {},
+                                        LegacyCookieAction::Remove => {
+                                            inline.remove("cookie_name");
+                                        },
+                                        LegacyCookieAction::Set(name) => {
+                                            inline.insert("cookie_name", Value::from(name));
+                                        },
+                                    }
                                 }
                             }
                         }
@@ -860,6 +873,23 @@ fn patch_toml_config(original: &str, patch: &ServerConfigPatch) -> Result<String
     }
 
     Ok(doc.to_string())
+}
+
+enum LegacyCookieAction<'a> {
+    Keep,
+    Remove,
+    Set(&'a str),
+}
+
+fn classify_legacy_owf_cookie(cookie_name: Option<&str>) -> LegacyCookieAction<'_> {
+    let Some(trimmed) = cookie_name.map(str::trim).filter(|s| !s.is_empty()) else {
+        return LegacyCookieAction::Keep;
+    };
+    if trimmed == outline_wire::owf::DEFAULT_COOKIE_NAME {
+        LegacyCookieAction::Remove
+    } else {
+        LegacyCookieAction::Set(trimmed)
+    }
 }
 
 fn replace_endpoints(doc: &mut DocumentMut, endpoints: &[EndpointPatch]) -> Result<()> {
@@ -876,9 +906,15 @@ fn replace_endpoints(doc: &mut DocumentMut, endpoints: &[EndpointPatch]) -> Resu
         let mut tbl = Table::new();
         tbl.insert("path", Item::Value(ep.path.trim().into()));
         tbl.insert("kind", Item::Value(kind_str.into()));
-        tbl.insert("padded", Item::Value(ep.padded.into()));
-        if let Some(cookie_name) =
-            ep.cookie_name.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        if !kind.is_owf() {
+            tbl.insert("padded", Item::Value(ep.padded.into()));
+        }
+        if kind.is_owf()
+            && let Some(cookie_name) = ep
+                .cookie_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && *s != outline_wire::owf::DEFAULT_COOKIE_NAME)
         {
             tbl.insert("cookie_name", Item::Value(cookie_name.into()));
         }

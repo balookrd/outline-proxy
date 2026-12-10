@@ -104,28 +104,33 @@ class Wire:
     for the padding warnings. `padded` is the endpoint's own flag: the client's
     `[padding]` switch is global, so the chain is filtered to a single padding
     class (see `padding_enabled`) rather than mixing padded and plain wires.
+    `builtin_padding` is true for protocols like OWF whose padding is built into
+    the wire format independently of the client's `[padding]` toggle.
     """
 
     link: str
     path: str
     padded: bool
+    builtin_padding: bool = False
 
 
 def build_wires(user: User, node: str, server: ServerConfig) -> list[Wire]:
     """The uplink's carrier chain for one node, best carrier first.
 
-    One `Wire` per matching endpoint, in a fixed carrier order: xhttp stream-one
-    rides QUIC full-duplex and is our best carrier; ws is the same proxy
-    protocol on a different carrier family; the SS wires are a different proxy
-    protocol entirely, so they survive a block aimed at VLESS; packet-up is the
-    most compatible and the most expensive, hence last resort.
+    One `Wire` per matching endpoint, in a fixed carrier order: OWF leads when
+    present; xhttp stream-one rides QUIC full-duplex and is our best legacy
+    carrier; ws is the same proxy protocol on a different carrier family; the SS
+    wires are a different proxy protocol entirely, so they survive a block aimed
+    at VLESS; packet-up is the most compatible and the most expensive, hence
+    last resort.
 
-    Carriers come from the server's `[[endpoint]]` list: VLESS kinds need
-    `user.vless_id`, SS kinds need `user.password`. Combined SS (`ws_ss` /
-    `xhttp_ss`) and VLESS (`ws_vless` / `xhttp_vless`) endpoints join the chain;
-    the split SS legs (`ws_ss_tcp` / `ws_ss_udp`) have no share link — `ss://`
-    only expands to a combined path — so they never do. Each wire carries its
-    endpoint's `padded` flag.
+    Carriers come from the server's `[[endpoint]]` list: OWF kinds need
+    `user.owf_secret`, VLESS kinds need `user.vless_id`, SS kinds need
+    `user.password`. Combined SS (`ws_ss` / `xhttp_ss`), VLESS (`ws_vless` /
+    `xhttp_vless`), and OWF (`owf`) endpoints join the chain; the split SS legs
+    (`ws_ss_tcp` / `ws_ss_udp`) have no share link — `ss://` only expands to a
+    combined path — so they never do. Each wire carries its endpoint's `padded`
+    flag.
 
     ALPN does not multiply wires the way it multiplies xray outbounds: outline-client
     reads the first token as the requested mode and downgrades inside the wire
@@ -134,6 +139,25 @@ def build_wires(user: User, node: str, server: ServerConfig) -> list[Wire]:
     scheme = server.access_keys.public_scheme
     has_h3 = server.alpn_has_h3
     wires: list[Wire] = []
+
+    if user.owf_secret is not None:
+        for endpoint in endpoints_of_kind(server, "owf"):
+            wires.append(
+                Wire(
+                    uri.owf_uri(
+                        user.owf_secret,
+                        node,
+                        scheme,
+                        endpoint.path,
+                        user.name,
+                        has_h3,
+                        cookie_name=endpoint.cookie_name,
+                    ),
+                    endpoint.path,
+                    True,
+                    builtin_padding=True,
+                )
+            )
 
     if user.vless_id:
         for endpoint in endpoints_of_kind(server, "xhttp_vless"):
@@ -252,17 +276,21 @@ def node_name(node: str) -> str:
 def padding_enabled(user: User, server: ServerConfig) -> bool:
     """Whether the generated client turns carrier padding on.
 
-    "Only padded, if any": when any wire the user could dial is padded, the
-    client keeps only the padded wires (see `build_config`) and switches padding
-    on; otherwise every wire is plain and the switch stays off. The client
-    `[padding]` knob is global — no per-wire override — and padding is
-    config-synchronised rather than negotiated, so a chain must never mix padded
-    and plain carriers.
+    "Only padded, if any": when any non-builtin-padding wire the user could dial
+    is padded, the client keeps only the padded (and builtin-padding) wires (see
+    `build_config`) and switches padding on; otherwise every legacy wire is
+    plain and the switch stays off. The client `[padding]` knob is global — no
+    per-wire override — and padding is config-synchronised rather than
+    negotiated, so a chain must never mix padded and plain legacy carriers.
 
     Padded-ness is a property of the server's endpoints, identical across nodes,
     so a single synthetic node answers it.
     """
-    return any(wire.padded for wire in build_wires(user, "node.invalid", server))
+    return any(
+        wire.padded
+        for wire in build_wires(user, "node.invalid", server)
+        if not wire.builtin_padding
+    )
 
 
 def config_warnings(user: User, server: ServerConfig) -> list[str]:
@@ -294,7 +322,11 @@ def config_warnings(user: User, server: ServerConfig) -> list[str]:
 
     if padding_enabled(user, server):
         dropped = sorted(
-            {wire.path for wire in build_wires(user, "node.invalid", server) if not wire.padded}
+            {
+                wire.path
+                for wire in build_wires(user, "node.invalid", server)
+                if not wire.padded and not wire.builtin_padding
+            }
         )
         if dropped:
             out.append(
@@ -317,9 +349,10 @@ def build_config(user: User, nodes: Sequence[str], server: ServerConfig) -> str 
     for node in nodes:
         wires = build_wires(user, node, server)
         # Global client switch: a padded chain drops its plain fallbacks so the
-        # server's padded and plain decoders are never crossed.
+        # server's padded and plain decoders are never crossed. Wires with
+        # builtin_padding (such as OWF) keep working regardless of `[padding]`.
         if pad:
-            wires = [wire for wire in wires if wire.padded]
+            wires = [wire for wire in wires if wire.padded or wire.builtin_padding]
         if wires:
             chains.append((node, wires))
     if not chains:

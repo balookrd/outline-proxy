@@ -192,5 +192,76 @@ class BuilderTest(unittest.TestCase):
         )
 
 
+class OwfUriTest(unittest.TestCase):
+    HOST = "keys.example.com"
+    SECRET = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
+    def test_canonical_wss_with_h3_and_default_cookie(self):
+        self.assertEqual(
+            uri.owf_uri(self.SECRET, self.HOST, "wss", "/api/v1/sync", "alice", True),
+            f"owf://{self.SECRET}@keys.example.com:443/api/v1/sync"
+            "?sni=keys.example.com&fp=chrome#keys:alice-owf",
+        )
+
+    def test_custom_cookie_is_emitted_and_sid_is_omitted(self):
+        self.assertEqual(
+            uri.owf_uri(
+                self.SECRET,
+                self.HOST,
+                "wss",
+                "/api/v1/sync",
+                "alice",
+                True,
+                cookie_name="__Host-s",
+            ),
+            f"owf://{self.SECRET}@keys.example.com:443/api/v1/sync"
+            "?sni=keys.example.com&fp=chrome&cookie=__Host-s#keys:alice-owf",
+        )
+        default_uri = uri.owf_uri(
+            self.SECRET,
+            self.HOST,
+            "wss",
+            "/api/v1/sync",
+            "alice",
+            True,
+            cookie_name="sid",
+        )
+        self.assertNotIn("cookie=", default_uri)
+
+    def test_adds_alpn_h2_when_h3_disabled(self):
+        self.assertEqual(
+            uri.owf_uri(self.SECRET, self.HOST, "wss", "/api/v1/sync", "alice", False),
+            f"owf://{self.SECRET}@keys.example.com:443/api/v1/sync"
+            "?sni=keys.example.com&fp=chrome&alpn=h2#keys:alice-owf",
+        )
+
+    def test_omits_sni_for_ip_literals(self):
+        ipv4 = uri.owf_uri(self.SECRET, "203.0.113.10", "wss", "/api/v1/sync", "alice", True)
+        self.assertEqual(
+            ipv4,
+            f"owf://{self.SECRET}@203.0.113.10:443/api/v1/sync?fp=chrome#203.0.113.10:alice-owf",
+        )
+        ipv6 = uri.owf_uri(self.SECRET, "[2001:db8::1]", "wss", "/api/v1/sync", "alice", True)
+        self.assertEqual(
+            ipv6,
+            f"owf://{self.SECRET}@[2001:db8::1]:443/api/v1/sync?fp=chrome#2001:db8::1:alice-owf",
+        )
+
+    def test_cleartext_ws_scheme(self):
+        self.assertEqual(
+            uri.owf_uri(
+                self.SECRET,
+                self.HOST,
+                "ws",
+                "/api/v1/sync",
+                "alice",
+                False,
+                cookie_name="__Host-s",
+            ),
+            f"owf://{self.SECRET}@keys.example.com:80/api/v1/sync"
+            "?security=none&fp=chrome&cookie=__Host-s#keys:alice-owf",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

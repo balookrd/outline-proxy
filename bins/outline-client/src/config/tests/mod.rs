@@ -2649,3 +2649,158 @@ async fn load_config_accepts_owf_share_link_and_legacy_top_level_owf_fields() {
     assert_eq!(u.fallbacks[0].transport, outline_uplink::UplinkTransport::Owf);
     assert_eq!(u.fallbacks[0].owf_mode, outline_transport::TransportMode::XhttpH1);
 }
+
+#[cfg(feature = "tun")]
+#[tokio::test]
+async fn generated_owf_and_legacy_toml_loads_in_client() {
+    let tmp = TempDir::new().unwrap();
+    let args = super::Args::parse_from(["test", "--tun-name", "tun0"]);
+
+    let combined_path = tmp.path().join("combined.toml");
+    std::fs::write(
+        &combined_path,
+        r#"# outline-client client config for the Android app.
+# Generated for user alice — do not edit by hand.
+
+[tun]
+path = "vpn"
+mtu = 1500
+
+[tun.tcp]
+sniffing = true
+carrier_migration = true
+
+[padding]
+enabled = false
+
+[[uplink_group]]
+name = "main"
+mode = "active_passive"
+routing_scope = "global"
+shared_resume = true
+reselect_interval = "6h"
+tun_wire_dial = true
+health_weighted_selection = true
+
+[outline.probe]
+interval_secs = 300
+timeout_secs = 10
+min_failures = 2
+attempts = 1
+endpoint_check = true
+endpoint_check_timeout_ms = 2000
+
+[outline.probe.dns]
+server = "1.1.1.1"
+port = 53
+name = "google.com"
+
+[outline.probe.tls]
+targets = [
+  "www.instagram.com",
+  "www.youtube.com",
+]
+
+[[outline.uplinks]]
+name = "cloud1"
+group = "main"
+weight = 1.0
+shuffle_wires = true
+shuffle_timer = "42m"
+link = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@cloud1.example.com:443/api/v1/sync?sni=cloud1.example.com&fp=chrome&cookie=__Host-s#cloud1:alice-owf"
+
+  [[outline.uplinks.fallbacks]]
+  link = "vless://22222222-2222-4222-8222-222222222222@cloud1.example.com:443?type=xhttp&mode=stream-one&security=tls&alpn=h3%2Ch2&path=%2FGLOBAL%2Fxhttp&encryption=none#cloud1:alice-vless-xhttp-stream-one"
+
+  [[outline.uplinks.fallbacks]]
+  link = "ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpwdy1hbGljZQ@cloud1.example.com:443?type=ws&security=tls&alpn=h3%2Ch2%2Chttp%2F1.1&path=%2FGLOBAL%2Fss#cloud1:alice-ss-ws"
+"#,
+    )
+    .unwrap();
+
+    let cfg = load_config(&combined_path, &args).await.unwrap();
+    assert!(!cfg.padding.enabled);
+    let group = cfg.groups.iter().find(|g| g.name == "main").unwrap();
+    assert!(group.load_balancing.shared_resume);
+    let uplink = &group.uplinks[0];
+    assert!(uplink.shuffle_wires);
+    assert_eq!(uplink.fallbacks.len(), 2);
+
+    // `shuffle_wires = true` may promote any fallback to primary; verify the
+    // full wire set (1 Owf + 1 Vless + 1 Ss) and the OWF wire's cookie_name.
+    let mut transports = vec![uplink.transport];
+    transports.extend(uplink.fallbacks.iter().map(|fb| fb.transport));
+    assert!(transports.contains(&UplinkTransport::Owf));
+    assert!(transports.contains(&UplinkTransport::Vless));
+    assert!(transports.contains(&UplinkTransport::Ss));
+    let owf_cookie = if uplink.transport == UplinkTransport::Owf {
+        &uplink.owf_cookie_name
+    } else {
+        &uplink
+            .fallbacks
+            .iter()
+            .find(|fb| fb.transport == UplinkTransport::Owf)
+            .unwrap()
+            .owf_cookie_name
+    };
+    assert_eq!(owf_cookie, "__Host-s");
+
+    // Single-leg OWF-only config produced by ws_toml.py also loads cleanly.
+    let owf_only_path = tmp.path().join("owf_only.toml");
+    std::fs::write(
+        &owf_only_path,
+        r#"[tun]
+path = "vpn"
+mtu = 1500
+
+[tun.tcp]
+sniffing = true
+carrier_migration = true
+
+[padding]
+enabled = false
+
+[[uplink_group]]
+name = "main"
+mode = "active_passive"
+routing_scope = "global"
+shared_resume = false
+reselect_interval = "6h"
+tun_wire_dial = true
+health_weighted_selection = true
+
+[outline.probe]
+interval_secs = 300
+timeout_secs = 10
+min_failures = 2
+attempts = 1
+endpoint_check = true
+endpoint_check_timeout_ms = 2000
+
+[outline.probe.dns]
+server = "1.1.1.1"
+port = 53
+name = "google.com"
+
+[outline.probe.tls]
+targets = [
+  "www.instagram.com",
+]
+
+[[outline.uplinks]]
+name = "cloud1"
+group = "main"
+weight = 1.0
+shuffle_wires = true
+shuffle_timer = "42m"
+link = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@cloud1.example.com:443/api/v1/sync?sni=cloud1.example.com&fp=chrome&alpn=h2#cloud1:alice-owf"
+"#,
+    )
+    .unwrap();
+
+    let owf_only_cfg = load_config(&owf_only_path, &args).await.unwrap();
+    let only_uplink = &owf_only_cfg.groups[0].uplinks[0];
+    assert_eq!(only_uplink.transport, UplinkTransport::Owf);
+    assert_eq!(only_uplink.owf_mode, outline_transport::TransportMode::XhttpH2);
+    assert!(only_uplink.fallbacks.is_empty());
+}
