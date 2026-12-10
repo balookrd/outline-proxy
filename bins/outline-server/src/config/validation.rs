@@ -294,31 +294,7 @@ impl Config {
     }
 }
 
-pub(crate) fn is_valid_cookie_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.bytes().all(|b| {
-            b.is_ascii_graphic()
-                && !matches!(
-                    b,
-                    b'(' | b')'
-                        | b'<'
-                        | b'>'
-                        | b'@'
-                        | b','
-                        | b';'
-                        | b':'
-                        | b'\\'
-                        | b'"'
-                        | b'/'
-                        | b'['
-                        | b']'
-                        | b'?'
-                        | b'='
-                        | b'{'
-                        | b'}'
-                )
-        })
-}
+pub(crate) use outline_wire::owf::is_valid_cookie_name;
 
 #[cfg(test)]
 #[path = "tests/validation.rs"]

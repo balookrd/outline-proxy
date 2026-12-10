@@ -502,10 +502,9 @@ where
 }
 
 /// Run `f` as a dial that pinned `profile` (the dial path's own
-/// [`with_dial_profile`] keeps an outer pin), so a test can drive a whole dial
-/// with one chosen browser.
-#[cfg(test)]
-pub(crate) async fn with_pinned_profile<F>(profile: Option<&'static Profile>, f: F) -> F::Output
+/// [`with_dial_profile`] keeps an outer pin), so callers and tests can drive
+/// a whole dial with one chosen browser.
+pub async fn with_pinned_profile<F>(profile: Option<&'static Profile>, f: F) -> F::Output
 where
     F: std::future::Future,
 {

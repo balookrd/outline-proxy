@@ -2,8 +2,9 @@ use http::{HeaderMap, HeaderValue, header::COOKIE};
 
 use crate::owf::{
     AcceptMarkerCheck, COOKIE_MAX_SKEW_SECS, DEFAULT_COOKIE_NAME, OwfAuthKey, OwfSecret,
-    build_accept_marker_frame, compute_accept_tag, encode_cookie_token, normalize_authority,
-    verify_accept_marker_prefix, verify_cookie_headers,
+    RESERVED_ROOT_AUTH_COOKIE_NAME, build_accept_marker_frame, compute_accept_tag,
+    encode_cookie_token, is_valid_cookie_name, normalize_authority, verify_accept_marker_prefix,
+    verify_cookie_headers,
 };
 
 #[test]
@@ -164,4 +165,20 @@ fn accept_marker_roundtrip_and_rejects_html_empty_and_binary_0x01_blobs_within_6
     wrong[0] = 0x01;
     wrong[1] = 20;
     assert_eq!(verify_accept_marker_prefix(&wrong, &tag), AcceptMarkerCheck::Rejected);
+}
+
+#[test]
+fn cookie_name_validation_and_reserved_root_auth() {
+    assert_eq!(RESERVED_ROOT_AUTH_COOKIE_NAME, "auth_attempts");
+    assert!(is_valid_cookie_name("sid"));
+    assert!(is_valid_cookie_name("__Host-sid"));
+    assert!(is_valid_cookie_name("cf_clearance"));
+    assert!(is_valid_cookie_name(RESERVED_ROOT_AUTH_COOKIE_NAME));
+
+    assert!(!is_valid_cookie_name(""));
+    assert!(!is_valid_cookie_name("cf clearance"));
+    assert!(!is_valid_cookie_name("a;b"));
+    assert!(!is_valid_cookie_name("a=b"));
+    assert!(!is_valid_cookie_name("bad\x01name"));
+    assert!(!is_valid_cookie_name("bad\x7fname"));
 }

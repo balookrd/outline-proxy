@@ -1301,3 +1301,137 @@ fn uplink_and_fallback_dscp_inheritance_boundaries_and_validation() {
         .unwrap_err();
     assert!(format!("{err:#}").contains("0..=63"), "unexpected fallback err: {err:#}");
 }
+
+// ── OWF share-link (`link = "owf://…"`) ────────────────────────────────────────
+
+const OWF_SECRET_B64: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+#[test]
+fn owf_share_link_expands_into_owf_uplink() {
+    let section = link_only_section(
+        "owf-share",
+        &format!(
+            "owf://{OWF_SECRET_B64}@example.com:443/api/v1/sync?sni=example.com&fp=chrome&cookie=__Host-sess#edge-1"
+        ),
+    );
+    let cfg = resolve(section).expect("owf share link should resolve");
+
+    assert_eq!(cfg.transport, UplinkTransport::Owf);
+    assert_eq!(
+        cfg.owf_mode,
+        if cfg!(feature = "h3") {
+            TransportMode::XhttpH3
+        } else {
+            TransportMode::XhttpH2
+        }
+    );
+    assert_eq!(
+        cfg.owf_url.as_ref().map(|u| u.as_str()),
+        Some("https://example.com/api/v1/sync?fp=chrome")
+    );
+    assert_eq!(cfg.owf_cookie_name, "__Host-sess");
+    assert_eq!(
+        cfg.owf_secret.as_ref().map(|s| s.to_base64url()),
+        Some(OWF_SECRET_B64.to_string())
+    );
+
+    #[cfg(not(feature = "h3"))]
+    {
+        let explicit_h3 = link_only_section(
+            "owf-explicit-h3",
+            &format!("owf://{OWF_SECRET_B64}@example.com:443/api/v1/sync?alpn=h3"),
+        );
+        let err = resolve(explicit_h3).expect_err("explicit alpn=h3 without h3 feature must fail");
+        assert!(format!("{err:#}").contains("h3"), "unexpected error: {err:#}");
+    }
+}
+
+#[test]
+fn owf_share_link_fallback_resolves_under_vless_and_owf_parents() {
+    let owf_fb = link_only_fallback(&format!(
+        "owf://{OWF_SECRET_B64}@fb.example.com:443/api/v1/sync?alpn=h2&fp=firefox"
+    ));
+
+    // Under VLESS parent
+    let vless_cfg = resolve(vless_uplink_section(
+        "vless-parent",
+        "https://cdn.example.com/xhttp",
+        vec![owf_fb.clone()],
+    ))
+    .expect("owf share link fallback under VLESS parent should resolve");
+    assert_eq!(vless_cfg.fallbacks.len(), 1);
+    let fb = &vless_cfg.fallbacks[0];
+    assert_eq!(fb.transport, UplinkTransport::Owf);
+    assert_eq!(fb.owf_mode, TransportMode::XhttpH2);
+    assert_eq!(
+        fb.owf_url.as_ref().map(|u| u.as_str()),
+        Some("https://fb.example.com/api/v1/sync?fp=firefox")
+    );
+    assert_eq!(fb.owf_cookie_name, "sid");
+    assert_eq!(
+        fb.owf_secret.as_ref().map(|s| s.to_base64url()),
+        Some(OWF_SECRET_B64.to_string())
+    );
+
+    // Under OWF parent
+    let mut owf_parent = link_only_section(
+        "owf-parent",
+        &format!("owf://{OWF_SECRET_B64}@primary.example.com:443/api/v1/sync?alpn=h2"),
+    );
+    owf_parent.fallbacks = Some(vec![owf_fb]);
+    let owf_cfg =
+        resolve(owf_parent).expect("owf share link fallback under OWF parent should resolve");
+    assert_eq!(owf_cfg.fallbacks.len(), 1);
+    assert_eq!(owf_cfg.fallbacks[0].transport, UplinkTransport::Owf);
+    assert_eq!(owf_cfg.fallbacks[0].owf_mode, TransportMode::XhttpH2);
+}
+
+#[test]
+fn owf_share_link_rejects_conflicting_fields_and_mismatched_transport() {
+    let base_link = format!("owf://{OWF_SECRET_B64}@example.com:443/api/v1/sync");
+
+    let mut with_url = link_only_section("bad-url", &base_link);
+    with_url.owf_url = Some(Url::parse("https://other.example.com/sync").unwrap());
+    assert!(format!("{:#}", resolve(with_url).unwrap_err()).contains("owf_url"));
+
+    let mut with_secret = link_only_section("bad-secret", &base_link);
+    with_secret.owf_secret = Some(OWF_SECRET_B64.to_string());
+    assert!(format!("{:#}", resolve(with_secret).unwrap_err()).contains("owf_secret"));
+
+    let mut with_mode = link_only_section("bad-mode", &base_link);
+    with_mode.owf_mode = Some(TransportMode::XhttpH2);
+    assert!(format!("{:#}", resolve(with_mode).unwrap_err()).contains("owf_mode"));
+
+    let mut with_cookie = link_only_section("bad-cookie", &base_link);
+    with_cookie.owf_cookie_name = Some("custom".to_string());
+    assert!(format!("{:#}", resolve(with_cookie).unwrap_err()).contains("owf_cookie_name"));
+
+    let mut with_vless_id = link_only_section("bad-vless-id", &base_link);
+    with_vless_id.vless_id = Some(VLESS_UUID.to_string());
+    assert!(format!("{:#}", resolve(with_vless_id).unwrap_err()).contains("vless_id"));
+
+    let mut with_vless_transport = link_only_section("bad-transport", &base_link);
+    with_vless_transport.transport = Some(UplinkTransport::Vless);
+    assert!(format!("{:#}", resolve(with_vless_transport).unwrap_err()).contains("transport=owf"));
+}
+
+#[test]
+fn vless_and_ss_share_links_reject_explicit_owf_fields() {
+    let vless_link = format!("vless://{VLESS_UUID}@vless.example.com:443?type=ws&security=tls");
+    let mut vless_with_url = link_only_section("vless-owf-url", &vless_link);
+    vless_with_url.owf_url = Some(Url::parse("https://example.com/sync").unwrap());
+    assert!(format!("{:#}", resolve(vless_with_url).unwrap_err()).contains("owf_url"));
+
+    let mut vless_with_secret = link_only_section("vless-owf-secret", &vless_link);
+    vless_with_secret.owf_secret = Some(OWF_SECRET_B64.to_string());
+    assert!(format!("{:#}", resolve(vless_with_secret).unwrap_err()).contains("owf_secret"));
+
+    let ss_link = format!("ss://{SS_USERINFO}@ss.example.com:443?type=ws&security=tls");
+    let mut ss_with_url = link_only_section("ss-owf-url", &ss_link);
+    ss_with_url.owf_url = Some(Url::parse("https://example.com/sync").unwrap());
+    assert!(format!("{:#}", resolve(ss_with_url).unwrap_err()).contains("owf_url"));
+
+    let mut ss_with_secret = link_only_section("ss-owf-secret", &ss_link);
+    ss_with_secret.owf_secret = Some(OWF_SECRET_B64.to_string());
+    assert!(format!("{:#}", resolve(ss_with_secret).unwrap_err()).contains("owf_secret"));
+}

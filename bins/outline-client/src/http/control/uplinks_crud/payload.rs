@@ -35,12 +35,16 @@ pub(crate) struct UplinkPayload {
     pub(crate) ss_ws_url: Option<String>,
     pub(crate) ss_xhttp_url: Option<String>,
     pub(crate) ss_mode: Option<String>,
-    /// Share-link URI (`vless://…` or `ss://…`); expanded into the matching
-    /// transport's fields at load time (`vless_*` for VLESS, combined-path
-    /// `ss_*` + `method`/`password` for SS). Mutually exclusive with the
-    /// matching transport's explicit fields. The `share_link` alias keeps API
-    /// ergonomics close to other VPN tooling where the field is commonly named
-    /// that way.
+    pub(crate) owf_url: Option<String>,
+    pub(crate) owf_mode: Option<String>,
+    pub(crate) owf_secret: Option<String>,
+    pub(crate) owf_cookie_name: Option<String>,
+    /// Share-link URI (`owf://…`, `vless://…`, or `ss://…`); expanded into the
+    /// matching transport's fields at load time (`owf_*` for OWF, `vless_*` for
+    /// VLESS, combined-path `ss_*` + `method`/`password` for SS). Mutually
+    /// exclusive with the matching transport's explicit fields. The `share_link`
+    /// alias keeps API ergonomics close to other VPN tooling where the field is
+    /// commonly named that way.
     #[serde(alias = "share_link")]
     pub(crate) link: Option<String>,
     pub(crate) method: Option<String>,
@@ -56,6 +60,7 @@ pub(crate) struct UplinkPayload {
     pub(crate) ipv6_first: Option<bool>,
     pub(crate) ipv4_only: Option<bool>,
     pub(crate) vless_id: Option<String>,
+    pub(crate) fingerprint_profile: Option<String>,
     pub(crate) shuffle_wires: Option<bool>,
     pub(crate) shuffle_timer: Option<String>,
     pub(crate) padding: Option<bool>,
@@ -80,11 +85,11 @@ pub(crate) struct UplinkPayload {
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct FallbackPayload {
-    /// `ss` / `vless`. Optional when `link` is set — the URI scheme picks the
-    /// transport, mirroring `[[outline.uplinks.fallbacks]]` in the TOML.
+    /// `ss` / `vless` / `owf`. Optional when `link` is set — the URI scheme
+    /// picks the transport, mirroring `[[outline.uplinks.fallbacks]]` in the TOML.
     pub(crate) transport: Option<String>,
-    /// Share-link URI for this wire (`vless://…` / `ss://…`). Same semantics
-    /// as `UplinkPayload::link`, applied to a single fallback wire.
+    /// Share-link URI for this wire (`owf://…` / `vless://…` / `ss://…`). Same
+    /// semantics as `UplinkPayload::link`, applied to a single fallback wire.
     #[serde(alias = "share_link")]
     pub(crate) link: Option<String>,
     pub(crate) tcp_ws_url: Option<String>,
@@ -99,6 +104,10 @@ pub(crate) struct FallbackPayload {
     pub(crate) ss_ws_url: Option<String>,
     pub(crate) ss_xhttp_url: Option<String>,
     pub(crate) ss_mode: Option<String>,
+    pub(crate) owf_url: Option<String>,
+    pub(crate) owf_mode: Option<String>,
+    pub(crate) owf_secret: Option<String>,
+    pub(crate) owf_cookie_name: Option<String>,
     pub(crate) method: Option<String>,
     pub(crate) password: Option<String>,
     pub(crate) fwmark: Option<u32>,
@@ -107,6 +116,7 @@ pub(crate) struct FallbackPayload {
     pub(crate) ipv6_first: Option<bool>,
     pub(crate) ipv4_only: Option<bool>,
     pub(crate) vless_id: Option<String>,
+    pub(crate) fingerprint_profile: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -203,6 +213,10 @@ pub(super) fn payload_to_table(payload: &UplinkPayload) -> Table {
     set_str(&mut tbl, "ss_ws_url", payload.ss_ws_url.as_deref());
     set_str(&mut tbl, "ss_xhttp_url", payload.ss_xhttp_url.as_deref());
     set_str(&mut tbl, "ss_mode", payload.ss_mode.as_deref());
+    set_str(&mut tbl, "owf_url", payload.owf_url.as_deref());
+    set_str(&mut tbl, "owf_mode", payload.owf_mode.as_deref());
+    set_str(&mut tbl, "owf_secret", payload.owf_secret.as_deref());
+    set_str(&mut tbl, "owf_cookie_name", payload.owf_cookie_name.as_deref());
     set_str(&mut tbl, "link", payload.link.as_deref());
     set_str(&mut tbl, "method", payload.method.as_deref());
     set_str(&mut tbl, "password", payload.password.as_deref());
@@ -225,6 +239,7 @@ pub(super) fn payload_to_table(payload: &UplinkPayload) -> Table {
         tbl.insert("ipv4_only", Item::Value(Value::from(v)));
     }
     set_str(&mut tbl, "vless_id", payload.vless_id.as_deref());
+    set_str(&mut tbl, "fingerprint_profile", payload.fingerprint_profile.as_deref());
     if let Some(v) = payload.shuffle_wires {
         tbl.insert("shuffle_wires", Item::Value(Value::from(v)));
     }
@@ -269,6 +284,10 @@ fn fallbacks_to_array(fallbacks: &[FallbackPayload]) -> ArrayOfTables {
         set_str(&mut sub, "ss_ws_url", fb.ss_ws_url.as_deref());
         set_str(&mut sub, "ss_xhttp_url", fb.ss_xhttp_url.as_deref());
         set_str(&mut sub, "ss_mode", fb.ss_mode.as_deref());
+        set_str(&mut sub, "owf_url", fb.owf_url.as_deref());
+        set_str(&mut sub, "owf_mode", fb.owf_mode.as_deref());
+        set_str(&mut sub, "owf_secret", fb.owf_secret.as_deref());
+        set_str(&mut sub, "owf_cookie_name", fb.owf_cookie_name.as_deref());
         set_str(&mut sub, "method", fb.method.as_deref());
         set_str(&mut sub, "password", fb.password.as_deref());
         if let Some(fw) = fb.fwmark {
@@ -287,6 +306,7 @@ fn fallbacks_to_array(fallbacks: &[FallbackPayload]) -> ArrayOfTables {
             sub.insert("ipv4_only", Item::Value(Value::from(v)));
         }
         set_str(&mut sub, "vless_id", fb.vless_id.as_deref());
+        set_str(&mut sub, "fingerprint_profile", fb.fingerprint_profile.as_deref());
         arr.push(sub);
     }
     arr
@@ -340,6 +360,18 @@ pub(super) fn merge_patch_into_table(tbl: &mut Table, patch: &UplinkPayload) {
     if let Some(v) = patch.ss_mode.as_deref() {
         set_str(tbl, "ss_mode", Some(v));
     }
+    if let Some(v) = patch.owf_url.as_deref() {
+        set_str(tbl, "owf_url", Some(v));
+    }
+    if let Some(v) = patch.owf_mode.as_deref() {
+        set_str(tbl, "owf_mode", Some(v));
+    }
+    if let Some(v) = patch.owf_secret.as_deref() {
+        set_str(tbl, "owf_secret", Some(v));
+    }
+    if let Some(v) = patch.owf_cookie_name.as_deref() {
+        set_str(tbl, "owf_cookie_name", Some(v));
+    }
     if let Some(v) = patch.link.as_deref() {
         set_str(tbl, "link", Some(v));
     }
@@ -375,6 +407,9 @@ pub(super) fn merge_patch_into_table(tbl: &mut Table, patch: &UplinkPayload) {
     }
     if let Some(v) = patch.vless_id.as_deref() {
         set_str(tbl, "vless_id", Some(v));
+    }
+    if let Some(v) = patch.fingerprint_profile.as_deref() {
+        set_str(tbl, "fingerprint_profile", Some(v));
     }
     if let Some(v) = patch.shuffle_wires {
         tbl.insert("shuffle_wires", Item::Value(Value::from(v)));
@@ -429,7 +464,7 @@ fn redact_link_or_url(s: &str) -> String {
     if let Some((schema, rest)) = s.split_once("://") {
         if let Some((_userinfo, host_and_beyond)) = rest.split_once('@') {
             format!("{schema}://[REDACTED]@{host_and_beyond}")
-        } else if schema == "ss" {
+        } else if matches!(schema, "ss" | "owf") {
             format!("{schema}://[REDACTED]")
         } else {
             s.to_string()
@@ -439,14 +474,14 @@ fn redact_link_or_url(s: &str) -> String {
     }
 }
 
-/// Redact sensitive secrets (passwords, UUIDs, private keys, link credentials)
+/// Redact sensitive secrets (passwords, UUIDs, OWF secrets, private keys, link credentials)
 /// in an uplink's JSON representation so `GET /control/uplinks` does not leak them.
 pub(crate) fn redact_uplink_config_json(value: &mut serde_json::Value) {
     match value {
         serde_json::Value::Object(map) => {
             for (key, val) in map.iter_mut() {
                 match key.as_str() {
-                    "password" | "vless_id" | "uuid" | "key" | "private_key" => {
+                    "password" | "vless_id" | "owf_secret" | "uuid" | "key" | "private_key" => {
                         *val = serde_json::Value::String("[REDACTED]".to_string());
                     },
                     "link" | "share_link" => {
@@ -455,7 +490,8 @@ pub(crate) fn redact_uplink_config_json(value: &mut serde_json::Value) {
                         }
                     },
                     "tcp_ws_url" | "tcp_xhttp_url" | "udp_ws_url" | "udp_xhttp_url"
-                    | "vless_ws_url" | "vless_xhttp_url" | "ss_ws_url" | "ss_xhttp_url" => {
+                    | "vless_ws_url" | "vless_xhttp_url" | "ss_ws_url" | "ss_xhttp_url"
+                    | "owf_url" => {
                         if let Some(s) = val.as_str()
                             && s.contains('@')
                         {

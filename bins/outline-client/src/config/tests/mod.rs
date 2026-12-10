@@ -2579,3 +2579,73 @@ async fn load_config_applies_padding_cover_bounds_defaults_and_overrides() {
     assert_eq!(cfg.padding.cover_max_frames, 8);
     assert_eq!(cfg.padding.cover_backoff_percent, 100);
 }
+
+#[tokio::test]
+async fn load_config_accepts_owf_share_link_and_legacy_top_level_owf_fields() {
+    let tmp = TempDir::new().unwrap();
+    let default_args = super::Args::parse_from(["test"]);
+
+    // 1. Inline [outline] link = "owf://..."
+    let inline_path = tmp.path().join("inline_owf.toml");
+    std::fs::write(
+        &inline_path,
+        r#"
+        [socks5]
+        listen = "127.0.0.1:1080"
+
+        [outline]
+        link = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@example.com:443/api/v1/sync?sni=example.com&fp=chrome&alpn=h2"
+        "#,
+    )
+    .unwrap();
+    let cfg = load_config(&inline_path, &default_args).await.unwrap();
+    assert_eq!(cfg.groups[0].uplinks[0].transport, outline_uplink::UplinkTransport::Owf);
+    assert_eq!(
+        cfg.groups[0].uplinks[0].owf_url.as_ref().map(|u| u.as_str()),
+        Some("https://example.com/api/v1/sync?fp=chrome")
+    );
+
+    // 2. Legacy top-level owf_* fields
+    let legacy_path = tmp.path().join("legacy_owf.toml");
+    std::fs::write(
+        &legacy_path,
+        r#"
+        transport = "owf"
+        owf_url = "https://example.com:443/api/v1/sync"
+        owf_mode = "xhttp_h2"
+        owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        owf_cookie_name = "__Host-sid"
+
+        [socks5]
+        listen = "127.0.0.1:1080"
+        "#,
+    )
+    .unwrap();
+    let cfg = load_config(&legacy_path, &default_args).await.unwrap();
+    assert_eq!(cfg.groups[0].uplinks[0].transport, outline_uplink::UplinkTransport::Owf);
+    assert_eq!(cfg.groups[0].uplinks[0].owf_cookie_name, "__Host-sid");
+
+    // 3. Explicit [[outline.uplinks]] with fallback link = "owf://..."
+    let uplink_path = tmp.path().join("uplink_owf.toml");
+    std::fs::write(
+        &uplink_path,
+        r#"
+        [socks5]
+        listen = "127.0.0.1:1080"
+
+        [[outline.uplinks]]
+        name = "edge"
+        link = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@example.com:443/api/v1/sync?alpn=h2"
+
+        [[outline.uplinks.fallbacks]]
+        link = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@fb.example.com:443/api/v1/sync?alpn=h1&fp=firefox"
+        "#,
+    )
+    .unwrap();
+    let cfg = load_config(&uplink_path, &default_args).await.unwrap();
+    let u = &cfg.groups[0].uplinks[0];
+    assert_eq!(u.transport, outline_uplink::UplinkTransport::Owf);
+    assert_eq!(u.fallbacks.len(), 1);
+    assert_eq!(u.fallbacks[0].transport, outline_uplink::UplinkTransport::Owf);
+    assert_eq!(u.fallbacks[0].owf_mode, outline_transport::TransportMode::XhttpH1);
+}

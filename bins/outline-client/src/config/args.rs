@@ -79,7 +79,10 @@ pub struct Args {
     )]
     pub vless_mode: Option<TransportMode>,
 
-    /// Configure an uplink from a single share-link URI. A `vless://…`
+    /// Configure an uplink from a single share-link URI. An `owf://…`
+    /// link (`owf://<base64url(owf_secret)>@HOST:PORT/BASE_PATH?sni=...&fp=...`)
+    /// sets `transport = "owf"` and is mutually exclusive with `owf_url` /
+    /// `owf_secret` / `owf_mode` / `owf_cookie_name`. A `vless://…`
     /// link (`vless://UUID@HOST:PORT?type=ws|xhttp|quic&...`) sets
     /// `transport = "vless"` and is mutually exclusive with `--vless-id` /
     /// `--vless-ws-url` / `--vless-xhttp-url` / `--vless-mode`. An `ss://…`
