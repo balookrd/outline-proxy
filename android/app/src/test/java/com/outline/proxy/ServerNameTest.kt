@@ -62,4 +62,27 @@ class ServerNameTest {
         org.junit.Assert.assertFalse(toml.contains("\n[injected]\n"))
         org.junit.Assert.assertTrue(toml.contains("name = \"injected\\\"\\n[[malicious]]\\nkey = \\\"value\""))
     }
+    @Test fun owfLinkNameDerivationAndHostParsing() {
+        val withRemark = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/api/v1/sync?sni=edge.example.com&fp=chrome#Edge"
+        assertEquals("Edge", ServerProfile.remarkOf(withRemark))
+        assertEquals("edge.example.com", ServerProfile.hostOf(withRemark))
+        assertEquals("Edge", ServerProfile.deriveName(withRemark))
+
+        val withoutRemark = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/api/v1/sync?sni=edge.example.com&fp=chrome"
+        assertNull(ServerProfile.remarkOf(withoutRemark))
+        assertEquals("edge.example.com", ServerProfile.hostOf(withoutRemark))
+        assertEquals("edge.example.com", ServerProfile.deriveName(withoutRemark))
+
+        val ipv6 = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@[2001:db8::1]:443/api/v1/sync"
+        assertEquals("2001:db8::1", ServerProfile.hostOf(ipv6))
+    }
+    @Test fun carrierLabelFormatsOwfWithoutXhttpAndPreservesLegacyFamilies() {
+        assertEquals("owf/h3", carrierLabel("owf", "xhttp_h3"))
+        assertEquals("owf/h2", carrierLabel("owf", "xhttp_h2"))
+        assertEquals("owf/h1", carrierLabel("owf", "xhttp_h1"))
+        assertEquals("owf/h3", carrierLabel("OWF", "xhttp_h3"))
+        assertEquals("vless/xhttp/h3", carrierLabel("vless", "xhttp_h3"))
+        assertEquals("ss/ws/h2", carrierLabel("ss", "ws_h2"))
+        assertEquals("—", carrierLabel("owf", null))
+    }
 }

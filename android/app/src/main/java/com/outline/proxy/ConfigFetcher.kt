@@ -23,6 +23,114 @@ object ConfigValidation {
         if (text.isBlank()) return false
         return text.contains("[tun]") || text.contains("[[outline.uplinks]]")
     }
+
+    /**
+     * Normalize a fetched subscription body into an outline-client TOML config.
+     *
+     * - Valid TOML (`[tun]` / `[[outline.uplinks]]`) is returned unchanged.
+     * - A `.txt` subscription containing `owf://`, `vless://`, or `ss://` share
+     *   links (either plain text or Base64-encoded, skipping blank lines, `#`
+     *   comments, and `ssconf://` lines) is converted into a complete client TOML.
+     * - HTML error pages and arbitrary non-config bodies return `null`.
+     */
+    fun normalizeSubscriptionBody(text: String): String? {
+        if (text.isBlank()) return null
+        if (looksLikeConfig(text)) return text
+
+        val links = extractShareLinks(text)
+            ?: decodeBase64(text)?.let(::extractShareLinks)
+            ?: return null
+
+        return buildTomlFromLinks(links)
+    }
+
+    private fun extractShareLinks(text: String): List<Pair<String, String>>? {
+        val links = mutableListOf<Pair<String, String>>()
+        for (rawLine in text.lines()) {
+            val line = rawLine.trim()
+            if (line.isEmpty() || line.startsWith("#")) continue
+            if (line.startsWith("ssconf://", ignoreCase = true)) continue
+            val transport = when {
+                line.startsWith("owf://", ignoreCase = true) -> "owf"
+                line.startsWith("vless://", ignoreCase = true) -> "vless"
+                line.startsWith("ss://", ignoreCase = true) -> "ss"
+                else -> return null
+            }
+            val normalized = transport + line.substring(transport.length)
+            links.add(transport to normalized)
+        }
+        return links.takeIf { it.isNotEmpty() }
+    }
+
+    private fun buildTomlFromLinks(links: List<Pair<String, String>>): String {
+        val sb = StringBuilder()
+        sb.append("[tun]\n")
+        sb.append("path = \"vpn\"\n")
+        sb.append("mtu = ").append(ServerProfile.TUN_MTU).append("\n\n")
+        sb.append("[tun.tcp]\n")
+        sb.append("sniffing = true\n\n")
+        sb.append("[[uplink_group]]\n")
+        sb.append("name = \"default\"\n")
+        sb.append("mode = \"active_passive\"\n")
+        sb.append("routing_scope = \"global\"\n")
+        sb.append("tun_wire_dial = true\n\n")
+
+        val usedNames = HashSet<String>()
+        for ((index, entry) in links.withIndex()) {
+            val (transport, link) = entry
+            val baseName = ServerProfile.deriveName(link)?.takeIf { it.isNotBlank() }
+                ?: "uplink-${index + 1}"
+            var candidate = baseName
+            var suffix = 2
+            while (!usedNames.add(candidate)) {
+                candidate = "$baseName-$suffix"
+                suffix++
+            }
+            sb.append("[[outline.uplinks]]\n")
+            sb.append("name = \"").append(ServerProfile.escapeTomlString(candidate)).append("\"\n")
+            sb.append("group = \"default\"\n")
+            sb.append("transport = \"").append(transport).append("\"\n")
+            sb.append("link = \"").append(ServerProfile.escapeTomlString(link)).append("\"\n\n")
+        }
+        return sb.toString().trimEnd() + "\n"
+    }
+
+    /** Pure-Kotlin RFC 4648 Base64 (standard and URL-safe, padding optional) for minSdk 24+ and JVM tests. */
+    private fun decodeBase64(input: String): String? {
+        val compact = buildString(input.length) {
+            for (ch in input) {
+                if (!ch.isWhitespace()) append(ch)
+            }
+        }
+        if (compact.isEmpty() || compact.length % 4 == 1) return null
+        val out = ByteArray((compact.length * 3) / 4 + 3)
+        var outLen = 0
+        var buf = 0
+        var bits = 0
+        var seenPad = false
+        for (ch in compact) {
+            if (ch == '=') {
+                seenPad = true
+                continue
+            }
+            if (seenPad) return null
+            val v = when (ch) {
+                in 'A'..'Z' -> ch.code - 'A'.code
+                in 'a'..'z' -> ch.code - 'a'.code + 26
+                in '0'..'9' -> ch.code - '0'.code + 52
+                '+', '-' -> 62
+                '/', '_' -> 63
+                else -> return null
+            }
+            buf = (buf shl 6) or v
+            bits += 6
+            if (bits >= 8) {
+                bits -= 8
+                out[outLen++] = ((buf shr bits) and 0xFF).toByte()
+            }
+        }
+        return String(out, 0, outLen, Charsets.UTF_8)
+    }
 }
 
 /** Outcome of a subscription fetch; never throws to the caller. */
@@ -83,13 +191,14 @@ object ConfigFetcher {
                 String(buffer, 0, read, Charsets.UTF_8)
             }
 
-            if (!ConfigValidation.looksLikeConfig(body)) {
+            val normalized = ConfigValidation.normalizeSubscriptionBody(body)
+            if (normalized == null) {
                 Log.w(TAG, "fetch ${mask(url)} -> body is not a config")
                 return@withContext FetchResult.Failure("response is not a config")
             }
 
-            Log.i(TAG, "fetch ${mask(url)} -> ok, ${body.length} chars")
-            FetchResult.Success(body)
+            Log.i(TAG, "fetch ${mask(url)} -> ok, ${normalized.length} chars")
+            FetchResult.Success(normalized)
         } catch (e: Exception) {
             Log.w(TAG, "fetch ${mask(url)} failed: ${e.javaClass.simpleName}")
             FetchResult.Failure(e.message ?: e.javaClass.simpleName)

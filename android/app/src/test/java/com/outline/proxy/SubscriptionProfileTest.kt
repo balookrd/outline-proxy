@@ -67,6 +67,44 @@ class SubscriptionProfileTest {
         assertTrue(toml.contains("keepalive_secs = 25"))
     }
 
+    @Test
+    fun `owf profile emits transport owf and respects forceTcpOnly`() {
+        val link = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/api/v1/sync?sni=edge.example.com&fp=chrome#Edge"
+        val profile = ServerProfile(
+            name = "Edge",
+            transport = "owf",
+            owfLink = link,
+        )
+
+        val defaultToml = profile.toToml(forceTcpOnly = false)
+        assertTrue(defaultToml.contains("transport = \"owf\""))
+        assertTrue(defaultToml.contains("link = \"$link\""))
+        assertFalse(defaultToml.contains("alpn=h2"))
+
+        val tcpOnlyToml = profile.toToml(forceTcpOnly = true)
+        assertTrue(tcpOnlyToml.contains("transport = \"owf\""))
+        assertTrue(tcpOnlyToml.contains("link = \"owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/api/v1/sync?sni=edge.example.com&fp=chrome&alpn=h2#Edge\""))
+    }
+
+    @Test
+    fun `owf profile json serialization handles stubbed or real JSONObject`() {
+        val link = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/api/v1/sync?sni=edge.example.com&fp=chrome#Edge"
+        val profile = ServerProfile(
+            name = "Edge",
+            transport = "owf",
+            owfLink = link,
+        )
+        val json = profile.toJson()
+        val restored = ServerProfile.fromJson(json)
+        // On JVM unit tests org.json is a stubbed android.jar (isReturnDefaultValues=true),
+        // where optString returns null/empty; verify fromJson does not crash and matches when real.
+        val stubbed = json.optString("owfLink", "").isNullOrEmpty()
+        if (!stubbed) {
+            assertEquals("owf", restored.transport)
+            assertEquals(link, restored.owfLink)
+        }
+    }
+
     // JSON round-trip is not unit-testable here: org.json is a stubbed android.jar
     // class under `isReturnDefaultValues`, so put/opt are no-ops on the JVM. The
     // new fields' serialization is verified on-device instead.

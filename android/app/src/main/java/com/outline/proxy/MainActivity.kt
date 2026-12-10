@@ -15,6 +15,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -29,6 +31,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -61,6 +64,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.toMutableStateList
 import androidx.compose.ui.Alignment
@@ -69,6 +73,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -686,31 +693,57 @@ private fun formatAge(updatedAt: Long): String {
     }
 }
 
+private fun detectTransportFromLink(input: String): String? {
+    val trimmed = input.trim()
+    return when {
+        trimmed.startsWith("owf://", ignoreCase = true) -> "owf"
+        trimmed.startsWith("vless://", ignoreCase = true) -> "vless"
+        trimmed.startsWith("ss://", ignoreCase = true) -> "ss"
+        else -> null
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ProfileEditorDialog(
     initial: ServerProfile,
     onDismiss: () -> Unit,
     onConfirm: (ServerProfile) -> Unit,
 ) {
-    var name by remember { mutableStateOf(initial.name) }
-    var transport by remember { mutableStateOf(initial.transport) }
-    var vlessLink by remember { mutableStateOf(initial.vlessLink) }
-    var ssLink by remember { mutableStateOf(initial.ssLink) }
-    var paddingEnabled by remember { mutableStateOf(initial.paddingEnabled) }
-    var tcpOnly by remember { mutableStateOf(initial.tcpOnly) }
-    var rawOverride by remember { mutableStateOf(initial.rawTomlOverride) }
-    var configUrl by remember { mutableStateOf(initial.configUrl) }
+    var name by rememberSaveable(initial.id) { mutableStateOf(initial.name) }
+    var transport by rememberSaveable(initial.id) { mutableStateOf(initial.transport) }
+    var owfLink by rememberSaveable(initial.id) { mutableStateOf(initial.owfLink) }
+    var vlessLink by rememberSaveable(initial.id) { mutableStateOf(initial.vlessLink) }
+    var ssLink by rememberSaveable(initial.id) { mutableStateOf(initial.ssLink) }
+    var paddingEnabled by rememberSaveable(initial.id) { mutableStateOf(initial.paddingEnabled) }
+    var tcpOnly by rememberSaveable(initial.id) { mutableStateOf(initial.tcpOnly) }
+    var rawOverride by rememberSaveable(initial.id) { mutableStateOf(initial.rawTomlOverride) }
+    var configUrl by rememberSaveable(initial.id) { mutableStateOf(initial.configUrl) }
     var fetching by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
     val scope = rememberCoroutineScope()
     val isSubscription = configUrl.isNotBlank()
+    val isOwf = transport == "owf"
+
+    fun onLinkChange(newValue: String) {
+        val detected = detectTransportFromLink(newValue)
+        if (detected != null && detected != transport) {
+            transport = detected
+        }
+        when (detected ?: transport) {
+            "owf" -> owfLink = newValue
+            "vless" -> vlessLink = newValue
+            else -> ssLink = newValue
+        }
+    }
 
     fun save() {
         // Blank Name → derive from the link the user pasted: its #remark, else host.
         val derivedName = name.ifBlank {
             val src = when {
                 configUrl.isNotBlank() -> configUrl
+                transport == "owf" -> owfLink
                 transport == "vless" -> vlessLink
                 else -> ssLink
             }
@@ -719,9 +752,10 @@ private fun ProfileEditorDialog(
         val base = initial.copy(
             name = derivedName,
             transport = transport,
+            owfLink = owfLink,
             vlessLink = vlessLink,
             ssLink = ssLink,
-            paddingEnabled = paddingEnabled,
+            paddingEnabled = if (isOwf) true else paddingEnabled,
             tcpOnly = tcpOnly,
             rawTomlOverride = rawOverride,
             configUrl = configUrl.trim(),
@@ -763,7 +797,7 @@ private fun ProfileEditorDialog(
         dismissButton = { TextButton(onClick = onDismiss, enabled = !fetching) { Text(stringResource(R.string.btn_cancel)) } },
         title = { Text(stringResource(R.string.dlg_server_title)) },
         text = {
-            Column {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 OutlinedTextField(name, { name = it }, label = { Text(stringResource(R.string.dlg_name)) }, modifier = Modifier.fillMaxWidth())
 
                 OutlinedTextField(
@@ -787,35 +821,70 @@ private fun ProfileEditorDialog(
                 // With a subscription URL the config comes from the network, so
                 // the manual transport fields would be dead inputs — hide them.
                 if (!isSubscription) {
-                    Row(modifier = Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        RadioButton(selected = transport == "vless", onClick = { transport = "vless" })
-                        Text(stringResource(R.string.dlg_transport_vless), modifier = Modifier.padding(end = 16.dp))
-                        RadioButton(selected = transport == "ss", onClick = { transport = "ss" })
-                        Text(stringResource(R.string.dlg_transport_ss))
+                    val transports = listOf(
+                        "owf" to R.string.dlg_transport_owf,
+                        "vless" to R.string.dlg_transport_vless,
+                        "ss" to R.string.dlg_transport_ss,
+                    )
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp).selectableGroup(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        transports.forEach { (value, labelRes) ->
+                            Row(
+                                modifier = Modifier
+                                    .selectable(
+                                        selected = transport == value,
+                                        onClick = { transport = value },
+                                        role = Role.RadioButton,
+                                    )
+                                    .padding(vertical = 4.dp, horizontal = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                RadioButton(selected = transport == value, onClick = null)
+                                Text(
+                                    stringResource(labelRes),
+                                    modifier = Modifier.padding(start = 4.dp),
+                                )
+                            }
+                        }
                     }
 
-                    if (transport == "vless") {
-                        OutlinedTextField(
-                            vlessLink, { vlessLink = it },
-                            label = { Text(stringResource(R.string.dlg_vless_link)) },
-                            modifier = Modifier.fillMaxWidth(),
+                    val (currentLink, linkLabelRes) = when (transport) {
+                        "owf" -> owfLink to R.string.dlg_owf_link
+                        "vless" -> vlessLink to R.string.dlg_vless_link
+                        else -> ssLink to R.string.dlg_ss_link
+                    }
+                    OutlinedTextField(
+                        value = currentLink,
+                        onValueChange = ::onLinkChange,
+                        label = { Text(stringResource(linkLabelRes)) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    val paddingLabel = stringResource(R.string.dlg_padding)
+                    Row(modifier = Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            paddingLabel,
+                            color = if (isOwf) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f),
                         )
-                    } else {
-                        OutlinedTextField(
-                            ssLink, { ssLink = it },
-                            label = { Text(stringResource(R.string.dlg_ss_link)) },
-                            modifier = Modifier.fillMaxWidth(),
+                        Switch(
+                            checked = if (isOwf) true else paddingEnabled,
+                            onCheckedChange = { paddingEnabled = it },
+                            enabled = !isOwf,
+                            modifier = Modifier.semantics { contentDescription = paddingLabel },
                         )
                     }
 
+                    val tcpOnlyLabel = stringResource(R.string.dlg_tcp_only)
                     Row(modifier = Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(stringResource(R.string.dlg_padding), modifier = Modifier.weight(1f))
-                        Switch(checked = paddingEnabled, onCheckedChange = { paddingEnabled = it })
-                    }
-
-                    Row(modifier = Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(stringResource(R.string.dlg_tcp_only), modifier = Modifier.weight(1f))
-                        Switch(checked = tcpOnly, onCheckedChange = { tcpOnly = it })
+                        Text(tcpOnlyLabel, modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = tcpOnly,
+                            onCheckedChange = { tcpOnly = it },
+                            modifier = Modifier.semantics { contentDescription = tcpOnlyLabel },
+                        )
                     }
 
                     OutlinedTextField(
