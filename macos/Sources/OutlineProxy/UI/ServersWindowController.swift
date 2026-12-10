@@ -173,7 +173,9 @@ public final class ServersWindowController: NSWindowController, NSTableViewDataS
     }
 
     @objc private func handleProfilesChanged() {
-        reloadProfiles()
+        DispatchQueue.main.async { [weak self] in
+            self?.reloadProfiles()
+        }
     }
 
     @objc private func handleThemeChanged() {

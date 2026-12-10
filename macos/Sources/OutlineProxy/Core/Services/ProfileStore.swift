@@ -46,8 +46,7 @@ public final class ProfileStore: @unchecked Sendable {
         selectedId = id
         saveInternal()
         lock.unlock()
-        NotificationCenter.default.post(name: NSNotification.Name("ProfilesChanged"), object: nil)
-        onProfilesChanged?()
+        notifyProfilesChanged()
     }
 
     public func addProfile(_ profile: ServerProfile) {
@@ -58,8 +57,7 @@ public final class ProfileStore: @unchecked Sendable {
         }
         saveInternal()
         lock.unlock()
-        NotificationCenter.default.post(name: NSNotification.Name("ProfilesChanged"), object: nil)
-        onProfilesChanged?()
+        notifyProfilesChanged()
     }
 
     public func updateProfile(_ profile: ServerProfile) {
@@ -72,9 +70,10 @@ public final class ProfileStore: @unchecked Sendable {
         }
         lock.unlock()
         if updated {
-            NotificationCenter.default.post(name: NSNotification.Name("ProfilesChanged"), object: nil)
+            notifyProfilesChanged()
+        } else {
+            onProfilesChanged?()
         }
-        onProfilesChanged?()
     }
 
     public func removeProfile(id: String) {
@@ -85,8 +84,19 @@ public final class ProfileStore: @unchecked Sendable {
         }
         saveInternal()
         lock.unlock()
-        NotificationCenter.default.post(name: NSNotification.Name("ProfilesChanged"), object: nil)
-        onProfilesChanged?()
+        notifyProfilesChanged()
+    }
+
+    private func notifyProfilesChanged() {
+        let notify = {
+            NotificationCenter.default.post(name: NSNotification.Name("ProfilesChanged"), object: nil)
+            self.onProfilesChanged?()
+        }
+        if Thread.isMainThread {
+            notify()
+        } else {
+            DispatchQueue.main.async(execute: notify)
+        }
     }
 
     private struct StorageData: Codable {
