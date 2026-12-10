@@ -176,14 +176,21 @@ async fn fallback_200_ok_html_empty_or_0x01_blob_aborts_before_sending_open_and_
 }
 
 #[cfg(feature = "h3")]
+async fn bind_same_udp_tcp_port() -> (std::net::UdpSocket, TcpListener, u16) {
+    for _ in 0..64 {
+        let udp = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("udp bind");
+        let port = udp.local_addr().unwrap().port();
+        if let Ok(tcp) = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await {
+            return (udp, tcp, port);
+        }
+    }
+    panic!("failed to bind a loopback port free for both UDP and TCP");
+}
+
+#[cfg(feature = "h3")]
 async fn h3_fallback_rejection_skips_h2(auth_key: &OwfAuthKey) {
-    // Bind a TCP listener representing H2 fallback port? Wait: H3 and H2 share host:port!
-    // So we bind BOTH a UDP socket (for QUIC/H3) and a TCP listener (for H2) on the SAME port!
-    let udp = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("udp bind");
-    let port = udp.local_addr().unwrap().port();
-    let h2_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
-        .await
-        .expect("tcp bind same port");
+    // Bind BOTH a UDP socket (for QUIC/H3) and a TCP listener (for H2) on the SAME port!
+    let (udp, h2_listener, port) = bind_same_udp_tcp_port().await;
     let h2_hits = Arc::new(AtomicUsize::new(0));
     let h2_hits_srv = Arc::clone(&h2_hits);
     let _h2_guard = AbortOnDrop::new(tokio::spawn(async move {
@@ -1176,11 +1183,7 @@ async fn connect_owf_tcp_uses_xhttp_h1_from_cache_and_probe_bypasses_it() {
 
     #[cfg(feature = "h3")]
     {
-        let udp = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("udp bind");
-        let port = udp.local_addr().unwrap().port();
-        let tcp_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
-            .await
-            .expect("tcp bind same port");
+        let (udp, tcp_listener, port) = bind_same_udp_tcp_port().await;
 
         let (cert_der, server_config) = test_quic_server_config();
         crate::tls::install_test_tls_root(cert_der.clone());
