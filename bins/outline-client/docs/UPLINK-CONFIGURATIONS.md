@@ -1984,7 +1984,7 @@ WS / XHTTP dials can mix in browser-style identification headers
 (`User-Agent`, `Accept-*`, Sec-CH-UA family, Sec-Fetch-*) so a passive
 DPI rule keying on "WS upgrade missing User-Agent" stops separating
 this client from real browser traffic. The catalog ships six profiles:
-Chrome 157 (macOS, Linux, Android), Firefox 159 (macOS, Linux),
+Chrome 158 (macOS, Linux, Android), Firefox 161 (macOS, Linux),
 Safari 27 (macOS). There is no Windows client, so there is no Windows
 pool.
 
@@ -1996,8 +1996,9 @@ Firefox; Android — Chrome; any other OS uses the Linux pool. The strategies be
 family does not vary by OS: Chrome on Android sends the desktop Chromium
 ClientHello, confirmed by measurement on 2026-10-30 (Chrome Android
 156.0.8078.73 on Android 17 matches desktop Chrome 156 byte for byte,
-trust anchors included). Chrome 157 (the drift monitor's run of
-2026-11-04) changed only the `User-Agent` and `sec-ch-ua` against 156.
+trust anchors included). Chrome 157 (2026-11-04), Firefox 160 (2026-11-17),
+and Chrome 158 / Firefox 161 (the drift monitor's run of 2026-12-07)
+changed only `User-Agent` and `sec-ch-ua` against 156/159.
 0-RTT is not aligned with the browsers.
 
 The headers follow the request the carrier really makes, as Chrome 156,
@@ -2125,9 +2126,9 @@ fingerprint_profile_pin = "chrome"   # chrome | firefox | safari
 ```
 
 The value is a browser without a version: the client uses that browser's
-current profile from its OS pool (on Linux today `chrome-157-linux`), so a
+current profile from its OS pool (on Linux today `chrome-158-linux`), so a
 profile refresh in a new release does not touch the config. Versioned names
-(`chrome-157-linux`) are rejected. The pin applies wherever the effective
+(`chrome-158-linux`) are rejected. The pin applies wherever the effective
 strategy is `process_stable`; other strategies ignore it. A browser missing
 from the OS pool (`safari` on Linux, `firefox` on Android) or an unknown value
 fails the config load. Older binaries reject the key

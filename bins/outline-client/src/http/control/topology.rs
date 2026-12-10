@@ -247,8 +247,8 @@ struct ControlUplinkTopology {
     /// they had before this field landed.
     #[serde(skip_serializing_if = "is_none_strategy")]
     fingerprint_profile_strategy: String,
-    /// Active profile name (`chrome-157-macos`, `firefox-160-linux`,
-    /// `safari-27-macos`, `chrome-157-android`, …) for the uplink's
+    /// Active profile name (`chrome-158-macos`, `firefox-161-linux`,
+    /// `safari-27-macos`, `chrome-158-android`, …) for the uplink's
     /// primary dial URL under the effective strategy. The dashboard
     /// renders this directly inside the FP chip so the operator sees
     /// the actual identity on the wire instead of just the strategy
