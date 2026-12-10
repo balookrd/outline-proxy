@@ -2,13 +2,13 @@ import Foundation
 
 /// A saved server profile for Outline Proxy macOS.
 ///
-/// Models both manual links (VLESS / Shadowsocks) and HTTPS config subscriptions,
+/// Models manual links (OWF / VLESS / Shadowsocks) and HTTPS config subscriptions,
 /// matching the Android model.
 public struct ServerProfile: Identifiable, Codable, Equatable, Sendable {
     public var id: String
     public var name: String
-    public var transport: String // "vless" | "ss"
-    public var link: String      // vless://... or ss://...
+    public var transport: String // "owf" | "vless" | "ss"
+    public var link: String      // owf://..., vless://... or ss://...
     public var paddingEnabled: Bool
     public var tcpOnly: Bool
     public var rawTomlOverride: String
@@ -50,7 +50,8 @@ public struct ServerProfile: Identifiable, Codable, Equatable, Sendable {
         name = try container.decode(String.self, forKey: .name)
         transport = try container.decode(String.self, forKey: .transport)
         link = try container.decode(String.self, forKey: .link)
-        paddingEnabled = try container.decodeIfPresent(Bool.self, forKey: .paddingEnabled) ?? false
+        let decodedPadding = try container.decodeIfPresent(Bool.self, forKey: .paddingEnabled) ?? false
+        paddingEnabled = (transport.lowercased() == "owf") ? true : decodedPadding
         tcpOnly = try container.decodeIfPresent(Bool.self, forKey: .tcpOnly) ?? false
         rawTomlOverride = try container.decodeIfPresent(String.self, forKey: .rawTomlOverride) ?? ""
         configUrl = try container.decodeIfPresent(String.self, forKey: .configUrl) ?? ""
@@ -62,23 +63,31 @@ public struct ServerProfile: Identifiable, Codable, Equatable, Sendable {
         !configUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    /// Parses a share link (`ss://...`, `vless://...`, `outline://...`) into a profile.
+    /// Parses a share link (`owf://...`, `ss://...`, `vless://...`, `outline://...`) or HTTPS subscription URL into a profile.
     public static func from(link: String) -> ServerProfile? {
         var trimmed = link.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return nil }
 
         // Support outline:// protocol wrappers if present
         if trimmed.lowercased().hasPrefix("outline://") {
-            // Some outline links wrap ss:// or access keys
             trimmed = String(trimmed.dropFirst("outline://".count))
         }
 
-        var transport = "vless"
-        if trimmed.lowercased().hasPrefix("vless://") {
+        let lower = trimmed.lowercased()
+        let transport: String
+        if lower.hasPrefix("owf://") {
+            transport = "owf"
+            trimmed = "owf://" + String(trimmed.dropFirst("owf://".count))
+            if hasDisallowedOwfPadParam(trimmed) {
+                return nil
+            }
+        } else if lower.hasPrefix("vless://") {
             transport = "vless"
-        } else if trimmed.lowercased().hasPrefix("ss://") {
+            trimmed = "vless://" + String(trimmed.dropFirst("vless://".count))
+        } else if lower.hasPrefix("ss://") {
             transport = "ss"
-        } else if trimmed.lowercased().hasPrefix("https://") {
+            trimmed = "ss://" + String(trimmed.dropFirst("ss://".count))
+        } else if lower.hasPrefix("https://") {
             // Subscription URL (HTTPS only)
             return ServerProfile(
                 name: "Подписка",
@@ -88,25 +97,46 @@ public struct ServerProfile: Identifiable, Codable, Equatable, Sendable {
             return nil
         }
 
-        // Try extracting fragment name (e.g. #ServerName)
-        var name = "Сервер"
-        if let hashIndex = trimmed.firstIndex(of: "#") {
-            let fragment = String(trimmed[trimmed.index(after: hashIndex)...])
-            if let decoded = fragment.removingPercentEncoding, !decoded.isEmpty {
-                name = decoded
-            } else if !fragment.isEmpty {
-                name = fragment
-            }
+        let name: String
+        if let remark = extractRemark(from: trimmed) {
+            name = remark
         } else {
-            // Derive fallback name from host
             name = extractHost(from: trimmed) ?? (transport.uppercased() + " сервер")
         }
 
         return ServerProfile(
             name: name,
             transport: transport,
-            link: trimmed
+            link: trimmed,
+            paddingEnabled: transport == "owf"
         )
+    }
+
+    private static func hasDisallowedOwfPadParam(_ link: String) -> Bool {
+        let base = link.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? link
+        guard let qIndex = base.firstIndex(of: "?") else { return false }
+        let query = base[base.index(after: qIndex)...]
+        for pair in query.split(separator: "&") {
+            let key = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).first?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased() ?? ""
+            if key == "pad" || key == "padding" {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func extractRemark(from link: String) -> String? {
+        guard let hashIndex = link.lastIndex(of: "#") else { return nil }
+        let fragment = String(link[link.index(after: hashIndex)...])
+        guard !fragment.isEmpty else { return nil }
+        let decoded = fragment.removingPercentEncoding ?? fragment
+        let cleaned = decoded
+            .replacingOccurrences(of: "\r", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? nil : cleaned
     }
 
     public var serverHost: String? {
@@ -116,7 +146,8 @@ public struct ServerProfile: Identifiable, Codable, Equatable, Sendable {
         if !cachedToml.isEmpty {
             for line in cachedToml.components(separatedBy: .newlines) {
                 let trimmed = line.trimmingCharacters(in: .whitespaces)
-                if trimmed.hasPrefix("link =") || trimmed.hasPrefix("link=") {
+                if trimmed.hasPrefix("link =") || trimmed.hasPrefix("link=") ||
+                    trimmed.hasPrefix("owf_url =") || trimmed.hasPrefix("owf_url=") {
                     if let host = ServerProfile.extractHost(from: trimmed) {
                         return host
                     }
@@ -157,13 +188,34 @@ public struct ServerProfile: Identifiable, Codable, Equatable, Sendable {
     }
 
     public static func extractHost(from urlStr: String) -> String? {
-        guard let atIndex = urlStr.lastIndex(of: "@") else { return nil }
-        let afterAt = urlStr[urlStr.index(after: atIndex)...]
-        let hostPort = afterAt.prefix {
-            $0 != "?" && $0 != "#" && $0 != "/" && $0 != "\"" && $0 != "'" && !$0.isWhitespace
+        var working = urlStr
+        let hasScheme: Bool
+        if let schemeRange = working.range(of: "://") {
+            working = String(working[schemeRange.upperBound...])
+            hasScheme = true
+        } else {
+            guard working.contains("@") else { return nil }
+            hasScheme = false
         }
-        guard let hostSub = hostPort.split(separator: ":").first else { return nil }
-        let rawHost = String(hostSub)
+
+        if let qOrHash = working.firstIndex(where: { $0 == "?" || $0 == "#" }) {
+            working = String(working[..<qOrHash])
+        }
+        if let atIndex = working.lastIndex(of: "@") {
+            working = String(working[working.index(after: atIndex)...])
+        } else if !hasScheme {
+            return nil
+        }
+
+        let hostPort = working.prefix {
+            $0 != "/" && $0 != "\"" && $0 != "'" && !$0.isWhitespace
+        }
+        let rawHost: String
+        if hostPort.hasPrefix("["), let closeIdx = hostPort.firstIndex(of: "]") {
+            rawHost = String(hostPort[hostPort.index(after: hostPort.startIndex)..<closeIdx])
+        } else {
+            rawHost = String(hostPort.prefix { $0 != ":" })
+        }
         return sanitizeHost(rawHost)
     }
 }

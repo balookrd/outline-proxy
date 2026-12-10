@@ -63,7 +63,7 @@ func testTomlSanitization() {
     assertTrue(escaped.contains("\\\""), "escapeToml must escape quotes as \\\"")
 
     let allowedTransports: Set<String> = [
-        "vless", "ss", "xhttp_h2", "xhttp_h3", "ws_h2", "ws_h3"
+        "owf", "vless", "ss", "xhttp_h2", "xhttp_h3", "ws_h2", "ws_h3"
     ]
     func sanitizeTransport(_ transport: String) -> String {
         let trimmed = transport.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -71,6 +71,7 @@ func testTomlSanitization() {
         return "vless"
     }
 
+    assertEq(sanitizeTransport("owf"), "owf", "OWF transport allowed")
     assertEq(sanitizeTransport("xhttp_h3"), "xhttp_h3", "Valid transport allowed")
     assertEq(sanitizeTransport("ws_h2"), "ws_h2", "Valid transport allowed")
     assertEq(sanitizeTransport("vless\n[injected]"), "vless", "Malicious transport falls back to vless")
@@ -187,6 +188,13 @@ func testTunRunnerScript() {
     server_addr = "198.51.100.7:9000"
 
     [[outline.uplinks]]
+    link = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@owf-link.example.com:443/api/v1/sync?sni=owf-link.example.com&fp=chrome#OWF"
+
+    [[outline.uplinks]]
+    owf_url = "https://owf-direct.example.com:443/api/v1/sync"
+    vless_xhttp_url = "https://xhttp-direct.example.com:443/xh"
+
+    [[outline.uplinks]]
     link = "vless://uuid@-flag-injection.example.com:443?type=ws"
     """
     try! sampleToml.write(to: tmpCfg, atomically: true, encoding: .utf8)
@@ -204,10 +212,148 @@ func testTunRunnerScript() {
     assertTrue(hosts.contains("203.0.113.10"), "Must extract host from link without port before closing quote, got: \(hosts)")
     assertTrue(hosts.contains("ws.example.com"), "Must extract host from ws_url, got: \(hosts)")
     assertTrue(hosts.contains("198.51.100.7"), "Must extract host from server_addr, got: \(hosts)")
+    assertTrue(hosts.contains("owf-link.example.com"), "Must extract host from owf:// link, got: \(hosts)")
+    assertTrue(hosts.contains("owf-direct.example.com"), "Must extract host from owf_url, got: \(hosts)")
+    assertTrue(hosts.contains("xhttp-direct.example.com"), "Must extract host from vless_xhttp_url, got: \(hosts)")
     assertTrue(!hosts.contains("-flag-injection.example.com"), "Must reject host starting with `-`, got: \(hosts)")
     assertTrue(!hosts.contains("-badhost.example.com"), "Must reject raw server_host starting with `-`, got: \(hosts)")
 
     print("   [OK] tun-runner.sh BSD compatibility and host extraction passed")
+}
+
+// 6. Real SubscriptionFetcher & ConfigGenerator OWF / .txt Subscription Test
+func testSubscriptionNormalizationAndConfigGenerator() {
+    print("-> Testing SubscriptionFetcher (.txt / base64 / TOML) and ConfigGenerator OWF...")
+    let scriptDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    let sourcesDir = scriptDir.deletingLastPathComponent().appendingPathComponent("Sources/OutlineProxy")
+    let tmpDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("sub-norm-test-\(UUID().uuidString)", isDirectory: true)
+    try! FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+    let driverURL = tmpDir.appendingPathComponent("driver.swift")
+    let binURL = tmpDir.appendingPathComponent("sub-norm-test")
+
+    let driverCode = #"""
+    import Foundation
+
+    func fail(_ msg: String) -> Never {
+        fputs("FAIL: \(msg)\n", stderr)
+        exit(1)
+    }
+
+    @main
+    enum Driver {
+        static func main() {
+            // 1. ConfigGenerator must allow "owf" transport and keep padding enabled for owf
+            if ConfigGenerator.sanitizeTransport("owf") != "owf" {
+                fail("ConfigGenerator.sanitizeTransport(\"owf\") must return \"owf\"")
+            }
+            let owfProfile = ServerProfile(
+                name: "OWF Edge",
+                transport: "owf",
+                link: "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@owf.fleet.example:443/api/v1/sync?sni=owf.fleet.example&fp=chrome#OWF"
+            )
+            let generated = ConfigGenerator.generateConfig(for: owfProfile, mode: .socks5, socksPort: 1080, forceTcpOnly: false)
+            if !generated.contains("transport = \"owf\"") {
+                fail("Generated config must contain transport = \"owf\"")
+            }
+            if !generated.contains("enabled = true") {
+                fail("Generated OWF config must enforce [padding] enabled = true")
+            }
+
+            // 2. Plain .txt subscription with comments, ssconf://, owf://, vless://, ss://
+            let plainTxt = """
+            # Comment line
+            ssconf://sub.example.com/legacy
+
+            owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@owf.fleet.example:443/api/v1/sync?sni=owf.fleet.example&fp=chrome#OWF%20Primary
+            vless://11111111-1111-1111-1111-111111111111@vless.fleet.example:443?type=xhttp#VLESS
+            ss://YWVzLTI1Ni1nY206cGFzcw@ss.fleet.example:443#SS
+            """
+            guard let plainToml = SubscriptionFetcher.normalizeSubscriptionBody(plainTxt) else {
+                fail("Plain .txt subscription must normalize to TOML")
+            }
+            if !plainToml.contains("[[outline.uplinks]]") ||
+               !plainToml.contains("transport = \"owf\"") ||
+               !plainToml.contains("transport = \"vless\"") ||
+               !plainToml.contains("transport = \"ss\"") {
+                fail("Normalized plain .txt TOML missing expected uplinks: \(plainToml)")
+            }
+
+            // 3. Base64-encoded .txt subscription
+            let b64 = Data(plainTxt.utf8).base64EncodedString()
+            guard let b64Toml = SubscriptionFetcher.normalizeSubscriptionBody(b64) else {
+                fail("Base64 .txt subscription must normalize to TOML")
+            }
+            if !b64Toml.contains("[[outline.uplinks]]") || !b64Toml.contains("owf://") {
+                fail("Normalized base64 TOML missing expected OWF uplink")
+            }
+
+            // 4. Real TOML subscription preserved
+            let validToml = """
+            [outline]
+            [[outline.uplinks]]
+            name = "edge"
+            transport = "owf"
+            owf_url = "https://owf.fleet.example:443/api/v1/sync"
+            """
+            if SubscriptionFetcher.normalizeSubscriptionBody(validToml) == nil {
+                fail("Valid TOML subscription must be accepted")
+            }
+
+            // 5. Reject HTML, garbage, and plain URL with ?sni= (false `=` check)
+            let html = "<!DOCTYPE html><html><body>Just a moment...</body></html>"
+            if SubscriptionFetcher.normalizeSubscriptionBody(html) != nil {
+                fail("HTML body must be rejected")
+            }
+            let garbage = "not-a-config-key = just-some-random-text"
+            if SubscriptionFetcher.normalizeSubscriptionBody(garbage) != nil {
+                fail("Arbitrary key=value garbage without TOML sections must be rejected")
+            }
+            let strayUrl = "https://example.com/login?sni=example.com"
+            if SubscriptionFetcher.normalizeSubscriptionBody(strayUrl) != nil {
+                fail("Stray URL with ?sni= must be rejected")
+            }
+        }
+    }
+    """#
+    try! driverCode.write(to: driverURL, atomically: true, encoding: .utf8)
+
+    let compileArgs = [
+        sourcesDir.appendingPathComponent("Core/Models/ProxyMode.swift").path,
+        sourcesDir.appendingPathComponent("Core/Models/ServerProfile.swift").path,
+        sourcesDir.appendingPathComponent("Core/Services/TcpOnlyConfig.swift").path,
+        sourcesDir.appendingPathComponent("Core/Services/ProfileStore.swift").path,
+        sourcesDir.appendingPathComponent("Core/Services/ConfigGenerator.swift").path,
+        sourcesDir.appendingPathComponent("Core/Services/SubscriptionFetcher.swift").path,
+        driverURL.path,
+        "-o", binURL.path
+    ]
+
+    let compProc = Process()
+    compProc.executableURL = URL(fileURLWithPath: "/usr/bin/swiftc")
+    compProc.arguments = compileArgs
+    let compPipe = Pipe()
+    compProc.standardOutput = compPipe
+    compProc.standardError = compPipe
+    try! compProc.run()
+    let compData = compPipe.fileHandleForReading.readDataToEndOfFile()
+    compProc.waitUntilExit()
+    let compOut = String(data: compData, encoding: .utf8) ?? ""
+    assertEq(compProc.terminationStatus, 0, "swiftc compile for SubscriptionFetcher test failed:\n\(compOut)")
+
+    let runProc = Process()
+    runProc.executableURL = binURL
+    let runPipe = Pipe()
+    runProc.standardOutput = runPipe
+    runProc.standardError = runPipe
+    try! runProc.run()
+    let runData = runPipe.fileHandleForReading.readDataToEndOfFile()
+    runProc.waitUntilExit()
+    let runOut = String(data: runData, encoding: .utf8) ?? ""
+    assertEq(runProc.terminationStatus, 0, "SubscriptionFetcher / ConfigGenerator OWF test failed:\n\(runOut)")
+    print("   [OK] SubscriptionFetcher and ConfigGenerator OWF checks passed")
 }
 
 // Run all tests
@@ -216,4 +362,5 @@ testTomlSanitization()
 testHostSanitization()
 testAssetSanitization()
 testTunRunnerScript()
+testSubscriptionNormalizationAndConfigGenerator()
 print("\nALL SECURITY TESTS PASSED SUCCESSFULLY!")

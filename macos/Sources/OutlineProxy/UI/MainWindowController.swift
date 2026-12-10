@@ -1192,34 +1192,47 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
 
         let isTcpOnly = AppState.shared.tcpOnly || profile.tcpOnly
-        let transportFamily = profile.transport.uppercased() // VLESS / SS / XHTTP / WS
+        let fullConfig = (profile.cachedToml + "\n" + profile.link).lowercased()
+        let isOwf = profile.transport.lowercased() == "owf"
+            || fullConfig.contains("owf://")
+            || fullConfig.contains("transport = \"owf\"")
+            || fullConfig.contains("transport=\"owf\"")
+            || fullConfig.contains("transport = 'owf'")
+            || fullConfig.contains("transport='owf'")
+            || fullConfig.contains("owf_url")
+        let transportFamily = isOwf ? "OWF" : profile.transport.uppercased() // OWF / VLESS / SS / XHTTP / WS
 
         // Determine mode and HTTP version (H3, H2, H1)
         var carrierMode = isTcpOnly ? "H2" : "H3"
-        let fullConfig = (profile.cachedToml + profile.link).lowercased()
         if fullConfig.contains("alpn=h3") {
             carrierMode = isTcpOnly ? "H2" : "H3"
-        } else if fullConfig.contains("alpn=h2") || fullConfig.contains("http/2") {
+        } else if fullConfig.contains("alpn=h2") || fullConfig.contains("http/2") || fullConfig.contains("xhttp_h2") || fullConfig.contains("ws_h2") {
             carrierMode = "H2"
         } else if fullConfig.contains("http/1.1") || fullConfig.contains("ws_h1") || fullConfig.contains("xhttp_h1") || fullConfig.contains("alpn=http%2f1.1") || fullConfig.contains("alpn=http/1.1") {
             carrierMode = "H1"
         }
 
-        // Submode (e.g. XHTTP or WS)
-        let subMode: String
-        if fullConfig.contains("xhttp") {
-            subMode = "XHTTP"
-        } else if fullConfig.contains("ws") {
-            subMode = "WS"
-        } else {
-            subMode = transportFamily
-        }
-
         let tcpString: String
-        if subMode == transportFamily {
-            tcpString = "\(transportFamily)/\(carrierMode)"
+        if isOwf {
+            // Fix OWF carrier display directly; do not scan fullConfig for "ws"
+            // because a 43-char base64url owf_secret can contain "ws" by chance.
+            tcpString = "OWF/\(carrierMode)"
         } else {
-            tcpString = "\(transportFamily)/\(subMode)/\(carrierMode)"
+            // Submode (e.g. XHTTP or WS)
+            let subMode: String
+            if fullConfig.contains("xhttp") {
+                subMode = "XHTTP"
+            } else if fullConfig.contains("ws") {
+                subMode = "WS"
+            } else {
+                subMode = transportFamily
+            }
+
+            if subMode == transportFamily {
+                tcpString = "\(transportFamily)/\(carrierMode)"
+            } else {
+                tcpString = "\(transportFamily)/\(subMode)/\(carrierMode)"
+            }
         }
 
         tcpCarrierLabel.stringValue = tcpString

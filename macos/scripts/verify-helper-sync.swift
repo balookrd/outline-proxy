@@ -35,6 +35,78 @@ enum VerifyHelperSync {
         )
         print("   [OK] ServerProfile host checks passed")
 
+        print("-> Testing OWF ServerProfile parsing & serverHost...")
+        let owfLink = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@owf.fleet.example:443/api/v1/sync?sni=owf.fleet.example&fp=chrome#OWF%20Edge"
+        guard let owfProfile = ServerProfile.from(link: owfLink) else {
+            fputs("FAIL: ServerProfile.from(link:) returned nil for owf://\n", stderr)
+            exit(1)
+        }
+        assertEq(owfProfile.transport, "owf", "owf:// transport must be owf")
+        assertEq(owfProfile.name, "OWF Edge", "owf:// fragment name must be percent-decoded")
+        assertEq(owfProfile.serverHost, "owf.fleet.example", "owf:// serverHost must match host")
+        assertTrue(owfProfile.paddingEnabled, "owf:// profile must have paddingEnabled = true")
+
+        guard let wrappedOwf = ServerProfile.from(link: "outline://\(owfLink)") else {
+            fputs("FAIL: ServerProfile.from(link:) returned nil for outline://owf://\n", stderr)
+            exit(1)
+        }
+        assertEq(wrappedOwf.transport, "owf", "outline://owf:// transport must be owf")
+        assertEq(wrappedOwf.name, "OWF Edge", "outline://owf:// name must match fragment")
+        assertEq(wrappedOwf.serverHost, "owf.fleet.example", "outline://owf:// serverHost must match host")
+
+        let disallowedOwfPad = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@owf.fleet.example:443/api/v1/sync?pad=1"
+        assertTrue(ServerProfile.from(link: disallowedOwfPad) == nil, "owf:// with pad= must be rejected")
+        let disallowedOwfPadding = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@owf.fleet.example:443/api/v1/sync?padding=false"
+        assertTrue(ServerProfile.from(link: disallowedOwfPadding) == nil, "owf:// with padding= must be rejected")
+
+        let owfSubToml = """
+        [[outline.uplinks]]
+        name = "owf-sub"
+        transport = "owf"
+        owf_url = "https://owf.fleet.example:443/api/v1/sync"
+        """
+        let owfSubProfile = ServerProfile(
+            name: "OWF Sub",
+            configUrl: "https://sub.example.com/config.toml",
+            cachedToml: owfSubToml
+        )
+        assertEq(
+            owfSubProfile.serverHost,
+            "owf.fleet.example",
+            "subscription serverHost must extract host from owf_url"
+        )
+        print("   [OK] OWF ServerProfile checks passed")
+
+        print("-> Testing TcpOnlyConfig OWF link and TOML enforcement...")
+        let owfWithoutAlpn = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@owf.fleet.example:443/api/v1/sync?sni=owf.fleet.example&fp=chrome#Edge"
+        assertEq(
+            TcpOnlyConfig.enforceLink(owfWithoutAlpn),
+            "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@owf.fleet.example:443/api/v1/sync?sni=owf.fleet.example&fp=chrome&alpn=h2#Edge",
+            "TcpOnlyConfig.enforceLink must append alpn=h2 before #fragment on owf:// without alpn="
+        )
+        let owfNoQuery = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@owf.fleet.example:443/api/v1/sync#Edge"
+        assertEq(
+            TcpOnlyConfig.enforceLink(owfNoQuery),
+            "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@owf.fleet.example:443/api/v1/sync?alpn=h2#Edge",
+            "TcpOnlyConfig.enforceLink must insert ?alpn=h2 before #fragment when no query string"
+        )
+        let owfToml = """
+        [[outline.uplinks]]
+        owf_url = "https://owf.fleet.example:443/api/v1/sync"
+        owf_mode = "xhttp_h3"
+        link = "\(owfWithoutAlpn)"
+        """
+        let enforcedOwfToml = TcpOnlyConfig.apply(to: owfToml)
+        assertTrue(
+            enforcedOwfToml.contains(#"owf_mode = "xhttp_h2""#),
+            "TcpOnlyConfig.apply must replace owf_mode = \"xhttp_h3\" with \"xhttp_h2\""
+        )
+        assertTrue(
+            enforcedOwfToml.contains("&alpn=h2#Edge"),
+            "TcpOnlyConfig.apply must enforce alpn=h2 on embedded owf:// links"
+        )
+        print("   [OK] TcpOnlyConfig OWF checks passed")
+
         print("-> Testing PrivilegedHelperManager SHA-256 sync detection...")
         let tmpDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("helper-sync-test-\(UUID().uuidString)", isDirectory: true)
