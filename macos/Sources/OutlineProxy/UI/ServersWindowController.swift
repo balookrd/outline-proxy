@@ -230,10 +230,11 @@ public final class ServersWindowController: NSWindowController, NSTableViewDataS
     @objc private func addAction() {
         let alert = NSAlert()
         alert.messageText = "Добавить сервер или подписку"
-        alert.informativeText = "Вставьте ссылку vless://, ss:// или URL подписки https://:"
+        alert.informativeText = "Вставьте ссылку owf://, vless://, ss:// (или outline://) либо URL подписки https:// (.toml или .txt):"
 
         let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 440, height: 24))
-        input.placeholderString = "vless://... или https://..."
+        input.placeholderString = "owf://..., vless://..., ss://... или https://..."
+        input.setAccessibilityLabel("Ссылка сервера или URL подписки")
         alert.accessoryView = input
 
         alert.addButton(withTitle: "Добавить")
@@ -241,9 +242,24 @@ public final class ServersWindowController: NSWindowController, NSTableViewDataS
 
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         let text = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
+        guard !text.isEmpty else {
+            showWarningAlert(
+                title: "Поле ссылки пустое",
+                message: "Вставьте ссылку owf://, vless://, ss:// или URL подписки https:// и попробуйте снова."
+            )
+            return
+        }
 
-        if text.hasPrefix("http://") || text.hasPrefix("https://") {
+        let lower = text.lowercased()
+        if lower.hasPrefix("http://") {
+            showWarningAlert(
+                title: "Небезопасный URL подписки",
+                message: "Подписки по незащищённому протоколу http:// не поддерживаются. Используйте URL, начинающийся с https://."
+            )
+            return
+        }
+
+        if lower.hasPrefix("https://") {
             let profile = ServerProfile(
                 name: "Подписка",
                 transport: "vless",
@@ -252,24 +268,40 @@ public final class ServersWindowController: NSWindowController, NSTableViewDataS
             )
             ProfileStore.shared.addProfile(profile)
             Task { [weak self] in
-                if let updated = try? await SubscriptionFetcher.updateSubscription(profile) {
+                do {
+                    let updated = try await SubscriptionFetcher.updateSubscription(profile)
                     await MainActor.run {
                         ProfileStore.shared.updateProfile(updated)
                         self?.reloadProfiles()
+                    }
+                } catch {
+                    await MainActor.run {
+                        self?.showWarningAlert(
+                            title: "Не удалось загрузить подписку",
+                            message: "\(error.localizedDescription)\n\nПрофиль сохранён — проверьте URL или подключение к сети и повторите обновление."
+                        )
                     }
                 }
             }
         } else if let profile = ServerProfile.from(link: text) {
             ProfileStore.shared.addProfile(profile)
         } else {
-            let errorAlert = NSAlert()
-            errorAlert.messageText = "Не удалось распознать ссылку. Поддерживаются ссылки vless://, ss:// и URL подписок https://"
-            errorAlert.alertStyle = .warning
-            errorAlert.addButton(withTitle: "OK")
-            errorAlert.runModal()
+            showWarningAlert(
+                title: "Не удалось распознать ссылку",
+                message: "Поддерживаются ссылки owf://, vless://, ss:// (включая outline://) и URL подписок https://. Проверьте формат ссылки (для owf:// параметры pad/padding не допускаются) и попробуйте снова."
+            )
             return
         }
         reloadProfiles()
+    }
+
+    private func showWarningAlert(title: String, message: String) {
+        let errorAlert = NSAlert()
+        errorAlert.messageText = title
+        errorAlert.informativeText = message
+        errorAlert.alertStyle = .warning
+        errorAlert.addButton(withTitle: "OK")
+        errorAlert.runModal()
     }
 
     @objc private func renameAction() {

@@ -31,14 +31,14 @@ extract_valid_hosts() {
     local sq="'"
 
     if [ -n "$cfg" ] && [ -f "$cfg" ]; then
-        local link_hosts ws_hosts addr_hosts
+        local link_hosts url_hosts addr_hosts
         link_hosts=$(grep -E '^[[:space:]]*link[[:space:]]*=' "$cfg" 2>/dev/null \
             | sed -E "s/.*@\[?([^]:/?#\"${sq}[:space:]]+)\]?.*/\1/" || true)
-        ws_hosts=$(grep -E '^[[:space:]]*(tcp_|udp_)?ws_url[[:space:]]*=' "$cfg" 2>/dev/null \
+        url_hosts=$(grep -E '^[[:space:]]*(owf_url|(tcp_|udp_|vless_|ss_)?(ws|xhttp)_url)[[:space:]]*=' "$cfg" 2>/dev/null \
             | sed -E "s/.*:\/\/\[?([^]:/?#\"${sq}[:space:]]+)\]?.*/\1/" || true)
         addr_hosts=$(grep -E '^[[:space:]]*server_addr[[:space:]]*=' "$cfg" 2>/dev/null \
             | sed -E "s/^[^=]*=[[:space:]]*[\"${sq}]\[?([^]:/?#\"${sq}[:space:]]+)\]?.*/\1/" || true)
-        raw_hosts=$(printf '%s\n%s\n%s\n' "$link_hosts" "$ws_hosts" "$addr_hosts")
+        raw_hosts=$(printf '%s\n%s\n%s\n' "$link_hosts" "$url_hosts" "$addr_hosts")
     fi
 
     if [ -n "$extra_host" ]; then

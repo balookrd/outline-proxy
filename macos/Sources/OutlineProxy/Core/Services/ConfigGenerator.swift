@@ -47,6 +47,8 @@ public enum ConfigGenerator {
         let linkStr = effectiveTcpOnly ? TcpOnlyConfig.enforceLink(profile.link) : profile.link
         let rawTransport = effectiveTcpOnly ? (profile.transport == "xhttp_h3" ? "xhttp_h2" : (profile.transport == "ws_h3" ? "ws_h2" : profile.transport)) : profile.transport
         let transportStr = sanitizeTransport(rawTransport)
+        // OWF framing requires padding to remain enabled.
+        let effectivePadding = (transportStr == "owf") ? true : profile.paddingEnabled
 
         toml += """
         [h2]
@@ -62,14 +64,14 @@ public enum ConfigGenerator {
         link = "\(escapeToml(linkStr))"
 
         [padding]
-        enabled = \(profile.paddingEnabled)
+        enabled = \(effectivePadding)
 
         """
         return effectiveTcpOnly ? TcpOnlyConfig.apply(to: toml) : toml
     }
 
     private static let allowedTransports: Set<String> = [
-        "vless", "ss", "xhttp_h2", "xhttp_h3", "ws_h2", "ws_h3"
+        "owf", "vless", "ss", "xhttp_h2", "xhttp_h3", "ws_h2", "ws_h3"
     ]
 
     public static func sanitizeTransport(_ transport: String) -> String {
