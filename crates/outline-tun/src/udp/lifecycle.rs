@@ -543,7 +543,20 @@ impl TunUdpEngine {
                         // the reader, and retry once.
                         drop(reader.take());
                         let _ = transport.retire_for_migration().await;
-                        report_udp_runtime_failure(&manager, uplink_index, &error).await;
+                        match ReaderStop::classify(&error) {
+                            ReaderStop::CarrierFailure => {
+                                report_udp_runtime_failure(&manager, uplink_index, &error).await;
+                            },
+                            ReaderStop::PayloadIntegrity(cause) => {
+                                manager.report_payload_integrity_failure(
+                                    uplink_index,
+                                    TransportKind::Udp,
+                                    cause,
+                                    &error,
+                                );
+                            },
+                            ReaderStop::CleanClose | ReaderStop::NonCarrierClose => {},
+                        }
                         match select_candidate_and_connect(
                             &manager,
                             &remote_target,
@@ -1110,12 +1123,24 @@ pub(super) enum ReaderStop {
     /// error. The one shape that says something about the carrier, and the
     /// only one that escalates.
     CarrierFailure,
+    /// Per-target / per-stream OWF rejection or reset (`OwfUpstreamReset`,
+    /// `TargetConnectRejected`, `OwfServerReset`, `OwfConfigRejected`,
+    /// `OwfH1FlowCapReached`) delivered over a healthy carrier.
+    NonCarrierClose,
 }
 
 impl ReaderStop {
     pub(super) fn classify(error: &anyhow::Error) -> Self {
         if is_clean_ws_close(error) {
             return Self::CleanClose;
+        }
+        if outline_transport::is_owf_upstream_reset(error)
+            || outline_transport::is_target_connect_rejected(error)
+            || outline_transport::is_owf_server_reset(error)
+            || outline_transport::is_owf_config_rejected(error)
+            || outline_transport::is_owf_h1_flow_cap_reached(error)
+        {
+            return Self::NonCarrierClose;
         }
         match payload_integrity_cause(error) {
             Some(cause) => Self::PayloadIntegrity(cause),
@@ -1132,7 +1157,7 @@ impl ReaderStop {
     /// The flow-close reason recorded on `tun_flows_closed_total`.
     pub(super) fn close_reason(&self) -> &'static str {
         match self {
-            Self::CleanClose => "closed",
+            Self::CleanClose | Self::NonCarrierClose => "closed",
             Self::PayloadIntegrity(_) => "payload_error",
             Self::CarrierFailure => "read_error",
         }
@@ -1151,6 +1176,12 @@ impl ReaderStop {
 /// detection path, robust to added context layers). A *dirty* read error
 /// returns `false` and escalates as before.
 fn is_clean_ws_close(error: &anyhow::Error) -> bool {
+    if error
+        .chain()
+        .any(|cause| cause.downcast_ref::<outline_transport::OwfCarrierBroken>().is_some())
+    {
+        return false;
+    }
     if error.chain().any(|cause| cause.downcast_ref::<WsClosed>().is_some()) {
         return true;
     }

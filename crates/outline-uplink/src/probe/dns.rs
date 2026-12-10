@@ -5,7 +5,7 @@
 
 use std::fmt;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -105,6 +105,7 @@ pub(super) async fn run_dns_probe(
     effective_udp_mode: TransportMode,
     warm_slot: Option<&WarmUdpProbeSlot>,
     budget: Duration,
+    owf_carrier_confirmed: Option<Arc<AtomicBool>>,
 ) -> Result<(bool, Option<TransportMode>)> {
     let started = Instant::now();
     let deadline = started + budget.saturating_sub(FRESH_DIAL_SLACK);
@@ -125,6 +126,7 @@ pub(super) async fn run_dns_probe(
             true,
             &mut used_warm,
             &phase,
+            owf_carrier_confirmed.as_deref(),
         );
         let error = match timeout(warm_budget, attempt).await {
             Ok(Ok(outcome)) => return Ok(outcome),
@@ -157,6 +159,7 @@ pub(super) async fn run_dns_probe(
         false,
         &mut used_warm,
         &phase,
+        owf_carrier_confirmed.as_deref(),
     );
     let result = match timeout_at(deadline, attempt).await {
         Ok(result) => result,
@@ -186,6 +189,7 @@ async fn run_dns_probe_once(
     allow_warm: bool,
     used_warm: &mut bool,
     phase: &PhaseMark,
+    owf_carrier_confirmed: Option<&AtomicBool>,
 ) -> Result<(bool, Option<TransportMode>)> {
     let dns_server = probe.target_addr()?;
     let query = build_dns_query(&probe.name);
@@ -498,6 +502,9 @@ async fn run_dns_probe_once(
                         .with_context(|| TransportOperation::Connect {
                             target: format!("DNS probe OWF stream for uplink {}", uplink.name),
                         })?;
+                        if let Some(flag) = owf_carrier_confirmed {
+                            flag.store(true, Ordering::Release);
+                        }
                         (connected.transport, connected.downgraded_from)
                     };
                     (t, downgraded, true)

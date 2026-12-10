@@ -10,6 +10,7 @@
 
 use std::net::IpAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, anyhow, bail};
 use tokio::sync::Semaphore;
@@ -24,6 +25,7 @@ use crate::manager::probe::warm_tcp::{self, WarmTcpProbe, WarmTcpProbeSlot};
 use super::metrics::BytesRecorder;
 use super::transport::{close_probe_tcp_writer, connect_probe_tcp};
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn run_http_probe(
     cache: &DnsCache,
     group: &str,
@@ -32,6 +34,7 @@ pub(super) async fn run_http_probe(
     dial_limit: Arc<Semaphore>,
     effective_tcp_mode: TransportMode,
     warm_slot: Option<&WarmTcpProbeSlot>,
+    owf_carrier_confirmed: Option<Arc<AtomicBool>>,
 ) -> Result<(bool, Option<TransportMode>)> {
     if url.scheme() != "http" {
         bail!("only http:// probe URLs are supported (use [outline.probe.tls] for TLS)");
@@ -91,6 +94,9 @@ pub(super) async fn run_http_probe(
                 dial_limit,
             )
             .await?;
+            if let Some(flag) = owf_carrier_confirmed.as_ref() {
+                flag.store(true, Ordering::Release);
+            }
             (w, r, downgraded, true)
         },
     };

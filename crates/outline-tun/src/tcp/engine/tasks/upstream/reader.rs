@@ -216,7 +216,11 @@ impl TunTcpEngine {
                         // can switch to a backup uplink or fall back to H2/H1.
                         // Clean WebSocket closes (FIN, Close frame) do not
                         // indicate an uplink problem and are not reported.
-                        let carrier_died = !upstream_reader.closed_cleanly();
+                        let carrier_died = !upstream_reader.closed_cleanly()
+                            && !outline_transport::is_owf_upstream_reset(&error)
+                            && !outline_transport::is_target_connect_rejected(&error)
+                            && !outline_transport::is_owf_server_reset(&error)
+                            && !outline_transport::is_owf_config_rejected(&error);
                         if carrier_died {
                             sync_reader_session_id(&flow, &upstream_reader).await;
                             let (uplink_index, flow_manager) = {

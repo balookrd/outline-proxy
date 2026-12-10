@@ -17,6 +17,7 @@ mod ws;
 mod tests;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::Result;
@@ -43,6 +44,14 @@ pub(crate) use self::http::build_http_probe_request;
 
 pub(crate) fn is_expected_standby_probe_failure(error: &anyhow::Error) -> bool {
     crate::error_classify::is_expected_standby_probe_failure(error)
+}
+
+fn is_non_carrier_owf_probe_error(err: &anyhow::Error) -> bool {
+    outline_transport::is_owf_config_rejected(err)
+        || outline_transport::is_owf_h1_flow_cap_reached(err)
+        || outline_transport::is_owf_upstream_reset(err)
+        || outline_transport::is_owf_server_reset(err)
+        || outline_transport::is_target_connect_rejected(err)
 }
 
 /// Outcome of a single transport plane's (TCP or UDP) probe cycle.
@@ -166,7 +175,8 @@ async fn run_tcp_probe(
     // (measured by the app stage below) must not reach it. A live warm pipe
     // counts as proof the same handshake still works this cycle.
     let has_app_probe = probe.tls.is_some() || probe.http.is_some() || probe.tcp.is_some();
-    let (carrier_ok, carrier_probe_ran) = if ws_warm_elided {
+    let mut forced_transport_ok: Option<bool> = None;
+    let (mut carrier_ok, mut carrier_probe_ran) = if ws_warm_elided {
         (true, true)
     } else if probe.ws.enabled
         && matches!(uplink.transport, UplinkTransport::Vless | UplinkTransport::Ss)
@@ -212,28 +222,27 @@ async fn run_tcp_probe(
                 downgraded_from = downgraded_from.or(marker);
                 (true, true)
             },
+            Err(err) if outline_transport::is_owf_h1_flow_cap_reached(&err) => {
+                forced_transport_ok = Some(true);
+                (true, true)
+            },
+            Err(err) if outline_transport::is_owf_config_rejected(&err) => {
+                forced_transport_ok = Some(false);
+                (true, true)
+            },
             Err(_) => (false, true),
         }
     } else {
         // No dedicated carrier probe this cycle — fold the decision into the
-        // app stage below (legacy behaviour when `[probe.ws] enabled = false`).
+        // app stage below (or extract it from the OWF app probe's dial step).
         (true, false)
     };
 
     // ── App / data-path stage ───────────────────────────────────────────
-    // Reachability through the tunnel to a real product edge. Failures here
-    // (dead/slow exit, silent upstream after ClientHello) mark the plane
-    // unhealthy and drive wire-failover, but leave the carrier alone.
-    // Skipped entirely when the carrier is already known down: an app
-    // handshake cannot succeed over a dead carrier, and spending it would
-    // just burn a doomed dial.
-    // TLS handshake-only sub-probe takes precedence over the application-level
-    // HTTP/TCP variants: when configured, it most closely reproduces the
-    // user-flow `chunk0_timeout` failure mode (silent upstream after
-    // ClientHello) so health flips fire on the right signal. Mutually
-    // exclusive with `[probe.http]` / `[probe.tcp]` for the same reason
-    // those two are: only one application-level probe runs per cycle to
-    // bound the per-cycle handshake count.
+    let owf_carrier_flag =
+        (probe.ws.enabled && uplink.transport == UplinkTransport::Owf && has_app_probe)
+            .then(|| Arc::new(AtomicBool::new(false)));
+    let mut app_err: Option<anyhow::Error> = None;
     let app_ok: Option<bool> = if !carrier_ok {
         Some(false)
     } else if let Some(tls_probe) = &probe.tls {
@@ -251,6 +260,7 @@ async fn run_tcp_probe(
                 target_spec,
                 Arc::clone(&dial_limit),
                 effective_tcp_mode,
+                owf_carrier_flag.clone(),
             ),
         );
         match attempt.await {
@@ -258,7 +268,10 @@ async fn run_tcp_probe(
                 downgraded_from = downgraded_from.or(marker);
                 Some(ok)
             },
-            Err(_) => Some(false),
+            Err(err) => {
+                app_err = Some(err);
+                Some(false)
+            },
         }
     } else if let Some(http_probe) = &probe.http {
         let url = http_probe.next_url();
@@ -276,6 +289,7 @@ async fn run_tcp_probe(
                 Arc::clone(&dial_limit),
                 effective_tcp_mode,
                 warm_tcp_slot.as_ref(),
+                owf_carrier_flag.clone(),
             ),
         );
         match attempt.await {
@@ -283,7 +297,10 @@ async fn run_tcp_probe(
                 downgraded_from = downgraded_from.or(marker);
                 Some(ok)
             },
-            Err(_) => Some(false),
+            Err(err) => {
+                app_err = Some(err);
+                Some(false)
+            },
         }
     } else if let Some(tcp_probe) = &probe.tcp {
         let attempt = run_stage(
@@ -299,6 +316,7 @@ async fn run_tcp_probe(
                 tcp_probe,
                 Arc::clone(&dial_limit),
                 effective_tcp_mode,
+                owf_carrier_flag.clone(),
             ),
         );
         match attempt.await {
@@ -306,7 +324,10 @@ async fn run_tcp_probe(
                 downgraded_from = downgraded_from.or(marker);
                 Some(ok)
             },
-            Err(_) => Some(false),
+            Err(err) => {
+                app_err = Some(err);
+                Some(false)
+            },
         }
     } else {
         // Only a WS carrier probe (or nothing) configured: no separate data
@@ -314,16 +335,16 @@ async fn run_tcp_probe(
         None
     };
 
-    // No app sub-probe ran: latency is meaningful only when *some* probe
-    // (carrier or app) actually dialled. Mirror the pre-split contract where
-    // a pure ws-probe reported elapsed time and a fully-unconfigured probe
-    // reported `None`.
+    if let Some(flag) = owf_carrier_flag.as_ref() {
+        carrier_probe_ran = true;
+        carrier_ok = app_ok == Some(true)
+            || flag.load(Ordering::Acquire)
+            || app_err.as_ref().is_some_and(is_non_carrier_owf_probe_error);
+    }
+
     let any_probe_ran = carrier_probe_ran || app_ok.is_some();
     let latency = any_probe_ran.then(|| started.elapsed());
-    let transport_ok = app_ok.unwrap_or(carrier_ok);
-    // When no dedicated carrier probe ran, there is no independent carrier
-    // signal — mirror it from transport health so an app failure still caps
-    // the carrier exactly as it did before the split.
+    let transport_ok = forced_transport_ok.unwrap_or_else(|| app_ok.unwrap_or(carrier_ok));
     let carrier_ok = if carrier_probe_ran { carrier_ok } else { transport_ok };
 
     PlaneProbe {
@@ -373,7 +394,8 @@ async fn run_udp_probe(
             peek_matches(slot, effective_udp_mode)
         });
     // ── Carrier-liveness stage (UDP/QUIC handshake to our uplink server) ──
-    let (carrier_ok, carrier_probe_ran) = if ws_warm_elided {
+    let mut forced_transport_ok: Option<bool> = None;
+    let (mut carrier_ok, mut carrier_probe_ran) = if ws_warm_elided {
         (true, true)
     } else if probe.ws.enabled
         && matches!(uplink.transport, UplinkTransport::Vless | UplinkTransport::Ss)
@@ -419,6 +441,14 @@ async fn run_udp_probe(
                 downgraded_from = downgraded_from.or(marker);
                 (true, true)
             },
+            Err(err) if outline_transport::is_owf_h1_flow_cap_reached(&err) => {
+                forced_transport_ok = Some(true);
+                (true, true)
+            },
+            Err(err) if outline_transport::is_owf_config_rejected(&err) => {
+                forced_transport_ok = Some(false);
+                (true, true)
+            },
             Err(_) => (false, true),
         }
     } else {
@@ -426,6 +456,12 @@ async fn run_udp_probe(
     };
 
     // ── App / data-path stage (DNS round-trip through the tunnel) ────────
+    let owf_carrier_flag = (probe.ws.enabled
+        && uplink.transport == UplinkTransport::Owf
+        && !ws_warm_elided
+        && probe.dns.is_some())
+    .then(|| Arc::new(AtomicBool::new(false)));
+    let mut app_err: Option<anyhow::Error> = None;
     let app_ok: Option<bool> = if !carrier_ok {
         Some(false)
     } else if let Some(dns_probe) = &probe.dns {
@@ -446,6 +482,7 @@ async fn run_udp_probe(
                 // Split between a warm transport that may be dead and the
                 // fresh redial (see `run_dns_probe`).
                 probe.timeout,
+                owf_carrier_flag.clone(),
             ),
         );
         match attempt.await {
@@ -453,15 +490,25 @@ async fn run_udp_probe(
                 downgraded_from = downgraded_from.or(marker);
                 Some(ok)
             },
-            Err(_) => Some(false),
+            Err(err) => {
+                app_err = Some(err);
+                Some(false)
+            },
         }
     } else {
         None
     };
 
+    if let Some(flag) = owf_carrier_flag.as_ref() {
+        carrier_probe_ran = true;
+        carrier_ok = app_ok == Some(true)
+            || flag.load(Ordering::Acquire)
+            || app_err.as_ref().is_some_and(is_non_carrier_owf_probe_error);
+    }
+
     let any_probe_ran = carrier_probe_ran || app_ok.is_some();
     let latency = any_probe_ran.then(|| started.elapsed());
-    let transport_ok = app_ok.unwrap_or(carrier_ok);
+    let transport_ok = forced_transport_ok.unwrap_or_else(|| app_ok.unwrap_or(carrier_ok));
     let carrier_ok = if carrier_probe_ran { carrier_ok } else { transport_ok };
 
     PlaneProbe {

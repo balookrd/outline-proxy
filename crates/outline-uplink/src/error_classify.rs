@@ -4,8 +4,9 @@ use std::io::ErrorKind;
 use anyhow::Error;
 use outline_transport::{
     DownstreamThrottle, OversizedUdpDatagram, OwfConfigRejected, OwfH1FlowCapReached,
-    OwfUpstreamReset, TargetConnectRejected, TransportOperation, TryAgain, WsClosed, contains_any,
-    find_io_error_kind, find_typed, is_transport_level_disconnect, lower_error,
+    OwfServerReset, OwfUpstreamReset, TargetConnectRejected, TransportOperation, TryAgain,
+    WsClosed, contains_any, find_io_error_kind, find_typed, is_transport_level_disconnect,
+    lower_error,
 };
 use outline_wire::ss2022::Ss2022Error;
 use shadowsocks_crypto::CryptoError;
@@ -65,6 +66,7 @@ pub(crate) fn is_try_again_close(error: &Error) -> bool {
         || find_typed::<OwfConfigRejected>(error).is_some()
         || find_typed::<OwfH1FlowCapReached>(error).is_some()
         || find_typed::<OwfUpstreamReset>(error).is_some()
+        || find_typed::<OwfServerReset>(error).is_some()
     {
         return true;
     }
@@ -91,6 +93,9 @@ pub(crate) fn classify_runtime_failure_cause(error: &Error) -> &'static str {
     }
     if find_typed::<OwfUpstreamReset>(error).is_some() {
         return "target_reset";
+    }
+    if find_typed::<OwfServerReset>(error).is_some() {
+        return "server_reset";
     }
     // Typed: WebSocket close frame.
     if find_typed::<WsClosed>(error).is_some() {
@@ -180,6 +185,9 @@ pub(crate) fn classify_runtime_failure_signature(error: &Error) -> &'static str 
     }
     if find_typed::<OwfUpstreamReset>(error).is_some() {
         return "owf_upstream_reset";
+    }
+    if find_typed::<OwfServerReset>(error).is_some() {
+        return "owf_server_reset";
     }
     // Typed: WebSocket closed cleanly.
     if find_typed::<WsClosed>(error).is_some() {

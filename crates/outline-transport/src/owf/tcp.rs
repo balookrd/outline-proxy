@@ -39,16 +39,68 @@ use crate::request_headers::{CarrierSlots, HttpVersion, RequestKind, browser_hea
 use crate::resumption::SessionId;
 use crate::xhttp::authority_for;
 use crate::{
-    OwfCarrierBroken, OwfConfigRejected, OwfUpstreamReset, TargetConnectRejected,
-    TransportOperation, xhttp_mode_cache,
+    OwfCarrierBroken, OwfConfigRejected, OwfServerReset, OwfUpstreamReset, TargetConnectRejected,
+    TransportOperation, WsClosed, xhttp_mode_cache,
 };
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum OwfTerminalCause {
+    CleanFin,
+    UpstreamReset,
+    ServerReset(OwfResetCode),
+    TargetRejected(OwfOpenStatus),
+}
+
+#[derive(Default)]
+pub(super) struct OwfTerminalState {
+    cause: parking_lot::Mutex<Option<OwfTerminalCause>>,
+}
+
+impl OwfTerminalState {
+    pub(super) fn set(&self, cause: OwfTerminalCause) {
+        let mut guard = self.cause.lock();
+        if guard.is_none() {
+            *guard = Some(cause);
+        }
+    }
+
+    pub(super) fn get(&self) -> Option<OwfTerminalCause> {
+        *self.cause.lock()
+    }
+
+    pub(super) fn writer_error(
+        &self,
+        context: &str,
+        raw_err: Option<anyhow::Error>,
+    ) -> anyhow::Error {
+        match self.get() {
+            Some(OwfTerminalCause::CleanFin) => {
+                anyhow!("{context}: OWF stream closed by FIN").context(WsClosed)
+            },
+            Some(OwfTerminalCause::UpstreamReset) => {
+                anyhow!("{context}: OWF upstream target reset").context(OwfUpstreamReset)
+            },
+            Some(OwfTerminalCause::ServerReset(code)) => {
+                anyhow!("{context}: OWF server reset ({code:?})").context(OwfServerReset(code))
+            },
+            Some(OwfTerminalCause::TargetRejected(status)) => {
+                anyhow!("{context}: OWF OPEN_OK rejected ({status:?})")
+                    .context(TargetConnectRejected(status))
+            },
+            None => match raw_err {
+                Some(err) => err.context(context.to_owned()).context(OwfCarrierBroken),
+                None => anyhow!("{context}").context(OwfCarrierBroken),
+            },
+        }
+    }
+}
 
 fn peer_reset_error(context: impl std::fmt::Display, code: OwfResetCode) -> anyhow::Error {
     let err = anyhow!("{context}: {code:?}");
-    if code == OwfResetCode::UpstreamReset {
-        err.context(OwfUpstreamReset)
-    } else {
-        err
+    match code {
+        OwfResetCode::UpstreamReset => err.context(OwfUpstreamReset),
+        OwfResetCode::Abort | OwfResetCode::ResourceLimit => err.context(OwfServerReset(code)),
+        OwfResetCode::ProtocolError => err,
     }
 }
 
@@ -142,7 +194,6 @@ struct H3StreamLifetime {
     _send_request: h3::client::SendRequest<h3_quinn::OpenStreams, Bytes>,
     _carrier: Option<Arc<dyn crate::CarrierLossCounters>>,
     send_half: tokio::sync::Mutex<Option<Box<H3SendHalf>>>,
-    upstream_reset: std::sync::atomic::AtomicBool,
 }
 
 #[cfg(feature = "h3")]
@@ -217,6 +268,7 @@ pub(super) struct OwfReaderResumeInit {
     pub(super) issued_session: Arc<OnceLock<SessionId>>,
     pub(super) on_session_id: Option<Arc<dyn Fn(SessionId) + Send + Sync>>,
     pub(super) expect_resume_hit: bool,
+    pub(super) terminal: Arc<OwfTerminalState>,
 }
 
 /// Client-side OWF TCP uplink writer.
@@ -231,6 +283,7 @@ pub struct OwfTcpWriter {
     kind: WriterKind,
     finished: bool,
     issued_session: Arc<OnceLock<SessionId>>,
+    terminal: Arc<OwfTerminalState>,
     _lifetime: Option<Arc<crate::UpstreamTransportGuard>>,
 }
 
@@ -241,6 +294,7 @@ impl OwfTcpWriter {
         shaper: Option<EarlyShaper>,
         open: OwfOpenInit,
         issued_session: Arc<OnceLock<SessionId>>,
+        terminal: Arc<OwfTerminalState>,
     ) -> Self {
         Self {
             sink: Some(sink),
@@ -249,6 +303,7 @@ impl OwfTcpWriter {
             kind,
             finished: false,
             issued_session,
+            terminal,
             _lifetime: None,
         }
     }
@@ -257,8 +312,16 @@ impl OwfTcpWriter {
         h1_guard: Arc<super::h1::OwfH1FlowLifetime>,
         open: OwfOpenInit,
         issued_session: Arc<OnceLock<SessionId>>,
+        terminal: Arc<OwfTerminalState>,
     ) -> Self {
-        Self::from_parts(WriterSink::H1 { h1_guard }, WriterKind::H1, None, open, issued_session)
+        Self::from_parts(
+            WriterSink::H1 { h1_guard },
+            WriterKind::H1,
+            None,
+            open,
+            issued_session,
+            terminal,
+        )
     }
 
     fn new_h2(
@@ -266,6 +329,7 @@ impl OwfTcpWriter {
         h2_session: Arc<PooledH2Session>,
         open: OwfOpenInit,
         issued_session: Arc<OnceLock<SessionId>>,
+        terminal: Arc<OwfTerminalState>,
     ) -> Self {
         let shaper = (!open.is_udp).then(|| {
             EarlyShaper::new(ShapeDirection::ClientToServer, true, &mut draw_in(&mut rand::rng()))
@@ -276,6 +340,7 @@ impl OwfTcpWriter {
             shaper,
             open,
             issued_session,
+            terminal,
         )
     }
 
@@ -284,8 +349,20 @@ impl OwfTcpWriter {
         h3_guard: Arc<H3StreamLifetime>,
         open: OwfOpenInit,
         issued_session: Arc<OnceLock<SessionId>>,
+        terminal: Arc<OwfTerminalState>,
     ) -> Self {
-        Self::from_parts(WriterSink::H3 { h3_guard }, WriterKind::H3, None, open, issued_session)
+        Self::from_parts(
+            WriterSink::H3 { h3_guard },
+            WriterKind::H3,
+            None,
+            open,
+            issued_session,
+            terminal,
+        )
+    }
+
+    pub(super) fn shared_terminal(&self) -> Arc<OwfTerminalState> {
+        Arc::clone(&self.terminal)
     }
 
     /// Returns the server-issued `SessionId` once `OPEN_OK` has been parsed by
@@ -401,14 +478,14 @@ impl OwfTcpWriter {
         };
 
         let Some(WriterSink::H1 { h1_guard }) = self.sink.as_ref() else {
-            bail!("OWF H1 writer sink missing");
+            return Err(self.terminal.writer_error("OWF H1 writer sink missing", None));
         };
         let h1_guard = Arc::clone(h1_guard);
         for post_bytes in posts {
             h1_guard
                 .send_post(post_bytes, false)
                 .await
-                .context(OwfCarrierBroken)?;
+                .map_err(|err| self.terminal.writer_error("OWF H1 send_post failed", Some(err)))?;
         }
         Ok(())
     }
@@ -446,13 +523,13 @@ impl OwfTcpWriter {
         };
 
         let Some(WriterSink::H2 { frame_tx, .. }) = self.sink.as_mut() else {
-            bail!("OWF H2 writer sink missing");
+            return Err(self.terminal.writer_error("OWF H2 writer sink missing", None));
         };
         for rec in records {
             frame_tx
                 .send(Ok(Frame::data(rec.freeze())))
                 .await
-                .map_err(|_| anyhow!("OWF H2 request body closed").context(OwfCarrierBroken))?;
+                .map_err(|_| self.terminal.writer_error("OWF H2 request body closed", None))?;
         }
         Ok(())
     }
@@ -482,24 +559,20 @@ impl OwfTcpWriter {
         };
 
         let Some(WriterSink::H3 { h3_guard }) = self.sink.as_mut() else {
-            bail!("OWF H3 writer sink missing");
+            return Err(self.terminal.writer_error("OWF H3 writer sink missing", None));
         };
         let mut guard = h3_guard.send_half.lock().await;
         let Some(send_half) = guard.as_mut() else {
-            if h3_guard.upstream_reset.load(std::sync::atomic::Ordering::Acquire) {
-                return Err(anyhow!("OWF H3 writer sink closed after upstream reset")
-                    .context(OwfUpstreamReset));
-            }
-            bail!("OWF H3 writer sink closed");
+            return Err(self.terminal.writer_error("OWF H3 writer sink closed", None));
         };
         if !buf.is_empty()
             && let Err(err) = send_half.send_data(buf).await
         {
             let _ = crate::h3::vendored::finish_send_side_without_grease(send_half).await;
             *guard = None;
-            return Err(anyhow!(err))
-                .context("OWF H3 send_data failed")
-                .context(OwfCarrierBroken);
+            return Err(self
+                .terminal
+                .writer_error("OWF H3 send_data failed", Some(anyhow!(err))));
         }
         Ok(())
     }
@@ -536,9 +609,14 @@ impl OwfTcpWriter {
                     encode_frame_into(&OwfFrame::Pad(pad_len), &mut current);
                 }
                 let Some(WriterSink::H1 { h1_guard }) = self.sink.as_ref() else {
-                    bail!("OWF H1 writer sink missing");
+                    return Err(self.terminal.writer_error("OWF H1 writer sink missing", None));
                 };
-                Arc::clone(h1_guard).send_post(current.freeze(), false).await
+                Arc::clone(h1_guard)
+                    .send_post(current.freeze(), false)
+                    .await
+                    .map_err(|err| {
+                        self.terminal.writer_error("OWF H1 UDP send_post failed", Some(err))
+                    })
             },
             WriterKind::H2 => {
                 let mut frames = Vec::with_capacity(2);
@@ -549,13 +627,12 @@ impl OwfTcpWriter {
                 let records =
                     OwfFrameEncoder::pack_h2_frames(&frames, H2_DATA_PAYLOAD_MAX, pad_len);
                 let Some(WriterSink::H2 { frame_tx, .. }) = self.sink.as_mut() else {
-                    bail!("OWF H2 writer sink missing");
+                    return Err(self.terminal.writer_error("OWF H2 writer sink missing", None));
                 };
                 for rec in records {
-                    frame_tx
-                        .send(Ok(Frame::data(rec.freeze())))
-                        .await
-                        .map_err(|_| anyhow!("OWF H2 request body closed"))?;
+                    frame_tx.send(Ok(Frame::data(rec.freeze()))).await.map_err(|_| {
+                        self.terminal.writer_error("OWF H2 request body closed", None)
+                    })?;
                 }
                 Ok(())
             },
@@ -570,16 +647,18 @@ impl OwfTcpWriter {
                     encode_frame_into(&OwfFrame::Pad(pad_len), &mut current);
                 }
                 let Some(WriterSink::H3 { h3_guard }) = self.sink.as_mut() else {
-                    bail!("OWF H3 writer sink missing");
+                    return Err(self.terminal.writer_error("OWF H3 writer sink missing", None));
                 };
                 let mut guard = h3_guard.send_half.lock().await;
                 let Some(send_half) = guard.as_mut() else {
-                    bail!("OWF H3 writer sink closed");
+                    return Err(self.terminal.writer_error("OWF H3 writer sink closed", None));
                 };
                 if let Err(err) = send_half.send_data(current.freeze()).await {
                     let _ = crate::h3::vendored::finish_send_side_without_grease(send_half).await;
                     *guard = None;
-                    return Err(anyhow!(err)).context("OWF H3 UDP send_data failed");
+                    return Err(self
+                        .terminal
+                        .writer_error("OWF H3 UDP send_data failed", Some(anyhow!(err))));
                 }
                 Ok(())
             },
@@ -605,7 +684,15 @@ impl OwfTcpWriter {
         let fin_bytes = out.freeze();
 
         match self.sink.take() {
-            Some(WriterSink::H1 { h1_guard }) => h1_guard.send_post(fin_bytes, true).await,
+            Some(WriterSink::H1 { h1_guard }) => {
+                if let Err(err) = h1_guard.send_post(fin_bytes, true).await {
+                    if self.terminal.get() == Some(OwfTerminalCause::CleanFin) {
+                        return Ok(());
+                    }
+                    return Err(self.terminal.writer_error("OWF H1 finish failed", Some(err)));
+                }
+                Ok(())
+            },
             Some(WriterSink::H2 { frame_tx, .. }) => {
                 let _ = frame_tx.send(Ok(Frame::data(fin_bytes))).await;
                 drop(frame_tx);
@@ -615,18 +702,32 @@ impl OwfTcpWriter {
             Some(WriterSink::H3 { h3_guard }) => {
                 let mut guard = h3_guard.send_half.lock().await;
                 let Some(mut send_half) = guard.take() else {
-                    return Ok(());
+                    return match self.terminal.get() {
+                        Some(OwfTerminalCause::CleanFin) | None => Ok(()),
+                        Some(_) => {
+                            Err(self.terminal.writer_error("OWF H3 writer sink closed", None))
+                        },
+                    };
                 };
                 if let Err(err) = send_half.send_data(fin_bytes).await {
                     let _ =
                         crate::h3::vendored::finish_send_side_without_grease(&mut send_half).await;
-                    return Err(anyhow!(err)).context("OWF H3 FIN send_data failed");
+                    if self.terminal.get() == Some(OwfTerminalCause::CleanFin) {
+                        return Ok(());
+                    }
+                    return Err(self
+                        .terminal
+                        .writer_error("OWF H3 FIN send_data failed", Some(anyhow!(err))));
                 }
-                send_half
-                    .finish()
-                    .await
-                    .map_err(|err| anyhow!(err))
-                    .context("OWF H3 finish failed")
+                if let Err(err) = send_half.finish().await {
+                    if self.terminal.get() == Some(OwfTerminalCause::CleanFin) {
+                        return Ok(());
+                    }
+                    return Err(self
+                        .terminal
+                        .writer_error("OWF H3 finish failed", Some(anyhow!(err))));
+                }
+                Ok(())
             },
             None => Ok(()),
         }
@@ -684,10 +785,25 @@ pub struct OwfTcpReader {
     on_session_id: Option<Arc<dyn Fn(SessionId) + Send + Sync>>,
     expect_resume_hit: bool,
     resume_hit_state: Option<OwfClientResumeState>,
+    terminal: Arc<OwfTerminalState>,
     _lifetime: Option<Arc<crate::UpstreamTransportGuard>>,
 }
 
 impl OwfTcpReader {
+    fn record_clean_fin(&mut self) {
+        self.eof = true;
+        self.terminal.set(OwfTerminalCause::CleanFin);
+    }
+
+    fn record_reset(&self, code: OwfResetCode) {
+        match code {
+            OwfResetCode::UpstreamReset => self.terminal.set(OwfTerminalCause::UpstreamReset),
+            OwfResetCode::Abort | OwfResetCode::ResourceLimit => {
+                self.terminal.set(OwfTerminalCause::ServerReset(code));
+            },
+            OwfResetCode::ProtocolError => {},
+        }
+    }
     /// Returns `true` if the stream observed a clean `FIN`/EOF.
     pub fn closed_cleanly(&self) -> bool {
         self.eof
@@ -740,6 +856,7 @@ impl OwfTcpReader {
             on_session_id: resume.on_session_id,
             expect_resume_hit: resume.expect_resume_hit,
             resume_hit_state: None,
+            terminal: resume.terminal,
             _lifetime: None,
         }
     }
@@ -977,6 +1094,7 @@ impl OwfTcpReader {
                             return Ok(open_ok);
                         },
                         other => {
+                            self.terminal.set(OwfTerminalCause::TargetRejected(other));
                             self.abort_stream_no_reset().await;
                             return Err(anyhow!("OWF OPEN_OK rejected: {:?}", other)
                                 .context(TargetConnectRejected(other)));
@@ -984,14 +1102,7 @@ impl OwfTcpReader {
                     }
                 },
                 Ok(Some(OwfFrame::Reset(code))) => {
-                    if code == OwfResetCode::UpstreamReset {
-                        #[cfg(feature = "h3")]
-                        if let ReaderSource::H3 { h3_guard, .. } = &self.source {
-                            h3_guard
-                                .upstream_reset
-                                .store(true, std::sync::atomic::Ordering::Release);
-                        }
-                    }
+                    self.record_reset(code);
                     self.abort_stream_no_reset().await;
                     return Err(peer_reset_error("OWF stream reset before OPEN_OK", code));
                 },
@@ -1109,6 +1220,8 @@ impl OwfTcpReader {
                     bail!("OWF downlink replay interrupted by FIN ({remaining} bytes remaining)");
                 },
                 Ok(Some(OwfFrame::Reset(code))) => {
+                    self.record_reset(code);
+                    self.abort_stream_no_reset().await;
                     return Err(peer_reset_error(
                         format_args!(
                             "OWF downlink replay interrupted ({remaining} bytes remaining)"
@@ -1167,17 +1280,24 @@ impl OwfTcpReader {
                     self.eof = true;
                     return Ok(());
                 },
-                Ok(None) => match self.recv_raw_chunk().await? {
-                    Some(chunk) => {
+                Ok(None) => match self.recv_raw_chunk().await {
+                    Ok(Some(chunk)) => {
                         self.read_buf.extend_from_slice(&chunk);
                     },
-                    None => {
-                        if !self.read_buf.is_empty() {
+                    Ok(None) => {
+                        if !self.read_buf.is_empty() && !wait_for_stream_end {
                             bail!("OWF {stream_label} stream ended with truncated bytes after FIN");
                         }
                         self.eof = true;
                         return Ok(());
                     },
+                    Err(_) if wait_for_stream_end => {
+                        // Logical OWF Fin was already decoded cleanly; ignore transport-tail
+                        // errors/resets while draining trailing stream bytes.
+                        self.eof = true;
+                        return Ok(());
+                    },
+                    Err(err) => return Err(err),
                 },
                 Err(err) => {
                     self.abort_stream_with_reset(OwfResetCode::ProtocolError).await;
@@ -1199,10 +1319,12 @@ impl OwfTcpReader {
                 Ok(Some(OwfFrame::Pad(_))) => continue,
                 Ok(Some(OwfFrame::Udp { target, payload })) => return Ok(Some((target, payload))),
                 Ok(Some(OwfFrame::Fin)) => {
+                    self.record_clean_fin();
                     self.drain_post_fin("UDP", true).await?;
                     return Ok(None);
                 },
                 Ok(Some(OwfFrame::Reset(code))) => {
+                    self.record_reset(code);
                     return Err(peer_reset_error("OWF UDP stream reset by peer", code));
                 },
                 Ok(Some(_other)) => {
@@ -1247,10 +1369,12 @@ impl OwfTcpReader {
                 Ok(Some(OwfFrame::Pad(_))) => continue,
                 Ok(Some(OwfFrame::Data(data))) => return Ok(Some(data)),
                 Ok(Some(OwfFrame::Fin)) => {
+                    self.record_clean_fin();
                     self.drain_post_fin("TCP", false).await?;
                     return Ok(None);
                 },
                 Ok(Some(OwfFrame::Reset(code))) => {
+                    self.record_reset(code);
                     return Err(peer_reset_error("OWF stream reset by peer", code));
                 },
                 Ok(Some(_other)) => {
@@ -1613,9 +1737,9 @@ async fn connect_owf_h3(
                 _send_request: carrier.send_request,
                 _carrier: carrier.carrier,
                 send_half: tokio::sync::Mutex::new(Some(Box::new(send_half))),
-                upstream_reset: std::sync::atomic::AtomicBool::new(false),
             });
             let issued_session = Arc::new(OnceLock::new());
+            let terminal = Arc::new(OwfTerminalState::default());
             let writer = OwfTcpWriter::new_h3(
                 Arc::clone(&h3_guard),
                 OwfOpenInit {
@@ -1627,6 +1751,7 @@ async fn connect_owf_h3(
                     dgram_capable,
                 },
                 Arc::clone(&issued_session),
+                Arc::clone(&terminal),
             );
             let reader = OwfTcpReader::new_h3(
                 recv_half,
@@ -1637,6 +1762,7 @@ async fn connect_owf_h3(
                     issued_session,
                     on_session_id,
                     expect_resume_hit: resume.is_some(),
+                    terminal,
                 },
             );
             Ok(ConnectedOwfTcp {
@@ -1868,6 +1994,7 @@ async fn connect_owf_h2(
             }
 
             let issued_session = Arc::new(OnceLock::new());
+            let terminal = Arc::new(OwfTerminalState::default());
             let writer = OwfTcpWriter::new_h2(
                 frame_tx.clone(),
                 Arc::clone(&carrier._session),
@@ -1880,6 +2007,7 @@ async fn connect_owf_h2(
                     dgram_capable: false,
                 },
                 Arc::clone(&issued_session),
+                Arc::clone(&terminal),
             );
             let reader = OwfTcpReader::new_h2(
                 body,
@@ -1892,6 +2020,7 @@ async fn connect_owf_h2(
                     issued_session,
                     on_session_id,
                     expect_resume_hit: resume.is_some(),
+                    terminal,
                 },
             );
             Ok(ConnectedOwfTcp {

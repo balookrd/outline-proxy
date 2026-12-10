@@ -9,6 +9,8 @@ use crate::udp::AllUdpUplinksFailed;
 const EXTERNAL_WS_CLOSE_STRINGS: &[&str] = &[
     "connection reset without closing handshake",
     "peer closed connection without sending tls close_notify",
+    "applicationclose: h3_no_error",
+    "h3_no_error",
 ];
 
 pub(crate) fn is_ws_closed(error: &Error) -> bool {

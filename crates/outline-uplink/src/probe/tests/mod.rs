@@ -267,3 +267,29 @@ async fn owf_probe_with_ws_only_checks_reachability_and_fails_on_dead_port() {
     assert!(!outcome.tcp_ok, "OWF probe must fail on unreachable port");
     assert!(!outcome.tcp_carrier_ok, "OWF probe must report carrier failure on dead port");
 }
+
+#[test]
+fn non_carrier_owf_probe_errors_do_not_demote_carrier() {
+    use outline_transport::{
+        OwfConfigRejected, OwfH1FlowCapReached, OwfServerReset, OwfUpstreamReset,
+        TargetConnectRejected,
+    };
+    use outline_wire::owf::{OwfOpenStatus, OwfResetCode};
+
+    for err in [
+        anyhow!("bad cookie").context(OwfConfigRejected),
+        anyhow!("h1 cap").context(OwfH1FlowCapReached),
+        anyhow!("upstream reset").context(OwfUpstreamReset),
+        anyhow!("server abort").context(OwfServerReset(OwfResetCode::Abort)),
+        anyhow!("connect refused").context(TargetConnectRejected(OwfOpenStatus::ConnectRefused)),
+    ] {
+        assert!(
+            crate::probe::is_non_carrier_owf_probe_error(&err),
+            "must not demote carrier: {err:#}"
+        );
+    }
+    assert!(
+        !crate::probe::is_non_carrier_owf_probe_error(&anyhow!("L4 connection timed out")),
+        "plain L4/carrier error must still fail carrier_ok"
+    );
+}

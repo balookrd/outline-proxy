@@ -3,8 +3,9 @@ use socks5_proto::Socks5Error;
 
 use crate::client_io::ClientIo;
 use outline_transport::{
-    OwfCarrierBroken, OwfUpstreamReset, WsClosed, contains_any, find_typed,
-    is_transport_level_disconnect, lower_error,
+    OwfCarrierBroken, WsClosed, contains_any, find_typed, is_owf_config_rejected,
+    is_owf_h1_flow_cap_reached, is_owf_server_reset, is_owf_upstream_reset,
+    is_target_connect_rejected, is_transport_level_disconnect, lower_error,
 };
 
 /// Return true if the error originated from a client-side read operation.
@@ -61,7 +62,11 @@ pub(crate) fn is_upstream_runtime_failure(error: &Error) -> bool {
     !is_client_read_failure(error)
         && !is_client_write_failure(error)
         && !is_ws_closed(error)
-        && find_typed::<OwfUpstreamReset>(error).is_none()
+        && !is_owf_upstream_reset(error)
+        && !is_owf_server_reset(error)
+        && !is_target_connect_rejected(error)
+        && !is_owf_config_rejected(error)
+        && !is_owf_h1_flow_cap_reached(error)
 }
 
 #[cfg(test)]

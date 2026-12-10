@@ -5,6 +5,7 @@
 
 use std::net::IpAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result};
 use tokio::sync::Semaphore;
@@ -24,6 +25,7 @@ pub(super) async fn run_tcp_tunnel_probe(
     probe: &TcpProbeConfig,
     dial_limit: Arc<Semaphore>,
     effective_tcp_mode: TransportMode,
+    owf_carrier_confirmed: Option<Arc<AtomicBool>>,
 ) -> Result<(bool, Option<TransportMode>)> {
     let target = if let Ok(ip) = probe.host.parse::<IpAddr>() {
         match ip {
@@ -49,6 +51,9 @@ pub(super) async fn run_tcp_tunnel_probe(
         dial_limit,
     )
     .await?;
+    if let Some(flag) = owf_carrier_confirmed.as_ref() {
+        flag.store(true, Ordering::Release);
+    }
 
     let bytes = BytesRecorder {
         group,
