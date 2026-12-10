@@ -3,6 +3,8 @@
 pub mod cookie_cache;
 pub(crate) mod h1;
 pub(crate) mod h2_pool;
+#[cfg(feature = "h3")]
+pub(crate) mod h3_pool;
 pub mod tcp;
 pub mod udp;
 

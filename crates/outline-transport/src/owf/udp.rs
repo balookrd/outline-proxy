@@ -300,12 +300,21 @@ impl OwfUdpTransport {
 
         #[cfg(feature = "h3")]
         if let Some((ref conn, qsid)) = active.h3_dgram {
+            const H3_TRANSPORT: &str = outline_metrics::H3_ENDPOINT_KIND_OWF;
             if !active.dgram_gate.load(Ordering::Acquire) {
                 outline_metrics::record_udp_h3_datagram_fallback(
-                    "up", "xhttp_h3", "owf", "unarmed",
+                    "up",
+                    H3_TRANSPORT,
+                    "owf",
+                    "unarmed",
                 );
             } else if matches!(wire_target, Some(TargetAddr::Domain(..))) {
-                outline_metrics::record_udp_h3_datagram_fallback("up", "xhttp_h3", "owf", "domain");
+                outline_metrics::record_udp_h3_datagram_fallback(
+                    "up",
+                    H3_TRANSPORT,
+                    "owf",
+                    "domain",
+                );
             } else if let Some(max_dgram) = conn.max_datagram_size() {
                 let mut out = Vec::with_capacity(64 + payload.len());
                 match encode_owf_h3_datagram(
@@ -318,7 +327,7 @@ impl OwfUdpTransport {
                 ) {
                     Ok(()) => match conn.send_datagram(Bytes::from(out)) {
                         Ok(()) => {
-                            outline_metrics::record_udp_h3_datagram("up", "xhttp_h3", "owf");
+                            outline_metrics::record_udp_h3_datagram("up", H3_TRANSPORT, "owf");
                             return Ok(());
                         },
                         Err(err) => {
@@ -327,14 +336,17 @@ impl OwfUdpTransport {
                                 _ => "send_failed",
                             };
                             outline_metrics::record_udp_h3_datagram_fallback(
-                                "up", "xhttp_h3", "owf", reason,
+                                "up",
+                                H3_TRANSPORT,
+                                "owf",
+                                reason,
                             );
                         },
                     },
                     Err(_) => {
                         outline_metrics::record_udp_h3_datagram_fallback(
                             "up",
-                            "xhttp_h3",
+                            H3_TRANSPORT,
                             "owf",
                             "too_large",
                         );
@@ -343,7 +355,7 @@ impl OwfUdpTransport {
             } else {
                 outline_metrics::record_udp_h3_datagram_fallback(
                     "up",
-                    "xhttp_h3",
+                    H3_TRANSPORT,
                     "owf",
                     "too_large",
                 );
@@ -804,7 +816,10 @@ fn spawn_owf_udp_reader(
                     Inbound::Stream(res) => {
                         if matches!(res, Ok(Some(_))) && dgram_negotiated {
                             outline_metrics::record_udp_h3_datagram_fallback(
-                                "down", "xhttp_h3", "owf", "stream",
+                                "down",
+                                outline_metrics::H3_ENDPOINT_KIND_OWF,
+                                "owf",
+                                "stream",
                             );
                         }
                         res
@@ -817,7 +832,11 @@ fn spawn_owf_udp_reader(
                         let qsid = h3_dgram.as_ref().map(|d| d.quarter_stream_id).unwrap_or(0);
                         match decode_owf_h3_datagram_body(qsid, &raw) {
                             Ok(dec) => {
-                                outline_metrics::record_udp_h3_datagram("down", "xhttp_h3", "owf");
+                                outline_metrics::record_udp_h3_datagram(
+                                    "down",
+                                    outline_metrics::H3_ENDPOINT_KIND_OWF,
+                                    "owf",
+                                );
                                 Ok(Some((dec.target, dec.payload)))
                             },
                             Err(_) => {

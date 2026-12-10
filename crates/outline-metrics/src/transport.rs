@@ -41,6 +41,8 @@ pub fn record_carrier_writer_termination(writer: &'static str, reason: &'static 
 pub const H3_ENDPOINT_KIND_WS: &str = "ws_h3";
 /// Label for endpoints dialed by an XHTTP-over-H3 session.
 pub const H3_ENDPOINT_KIND_XHTTP: &str = "xhttp_h3";
+/// Label for endpoints dialed by an OWF-over-H3 session.
+pub const H3_ENDPOINT_KIND_OWF: &str = "owf_h3";
 
 /// A QUIC client endpoint was bound. Paired with
 /// [`record_h3_endpoint_closed`] by an RAII guard in `outline-transport`, so
@@ -293,7 +295,8 @@ pub fn record_dropped_malformed_udp_packet(cause: &'static str) {
 }
 
 /// One UDP packet carried as an HTTP/3 datagram. `direction` is `"up"` /
-/// `"down"`, `transport` `"ws_h3"` / `"xhttp_h3"`, `proto` `"ss"` / `"vless"`.
+/// `"down"`, `transport` `"ws_h3"` / `"xhttp_h3"` / `"owf_h3"`, `proto`
+/// `"ss"` / `"vless"` / `"owf"`.
 pub fn record_udp_h3_datagram(
     direction: &'static str,
     transport: &'static str,

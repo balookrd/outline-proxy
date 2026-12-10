@@ -93,7 +93,7 @@ pub(super) fn build(registry: &Registry) -> CoreFields {
         IntCounterVec,
         "outline_ws_udp_h3_datagrams_total",
         "UDP packets carried as HTTP/3 datagrams (RFC 9297) on a negotiated \
-         session, by direction, transport (ws_h3 / xhttp_h3) and proto (ss / vless).",
+         session, by direction, transport (ws_h3 / xhttp_h3 / owf_h3) and proto (ss / vless / owf).",
         ["direction", "transport", "proto"]
     );
     let udp_h3_datagram_fallback_total = register_labeled!(
@@ -135,7 +135,7 @@ pub(super) fn build(registry: &Registry) -> CoreFields {
         registry,
         "outline_ws_quic_path_mtu_bytes",
         "Path MTU of HTTP/3 connections that carry UDP datagrams, sampled every \
-         10 s per connection (not at close), by transport (ws_h3 / xhttp_h3). A \
+         10 s per connection (not at close), by transport (ws_h3 / xhttp_h3 / owf_h3). A \
          sample at 1200 after a black hole is what pushes UDP packets of roughly \
          1100+ bytes onto the stream.",
         [1200.0, 1250.0, 1280.0, 1300.0, 1350.0, 1380.0, 1400.0, 1420.0, 1440.0, 1452.0, 1500.0],

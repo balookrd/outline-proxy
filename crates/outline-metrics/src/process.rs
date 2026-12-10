@@ -90,10 +90,14 @@ pub fn init() {
     for cause in ["parse", "reassembly"] {
         let _ = METRICS.udp_malformed_dropped_total.with_label_values(&[cause]);
     }
-    for transport in ["ws_h3", "xhttp_h3"] {
+    for (transport, protos) in [
+        ("ws_h3", &["ss", "vless"][..]),
+        ("xhttp_h3", &["ss", "vless"][..]),
+        ("owf_h3", &["owf"][..]),
+    ] {
         for direction in ["up", "down"] {
-            for proto in ["ss", "vless"] {
-                let labels = [direction, transport, proto];
+            for proto in protos {
+                let labels = [direction, transport, *proto];
                 let _ = METRICS.udp_h3_datagrams_total.with_label_values(&labels);
                 let reasons: &[&str] = if direction == "up" {
                     &["unarmed", "too_large", "send_failed"]
@@ -103,7 +107,7 @@ pub fn init() {
                 for reason in reasons {
                     let _ = METRICS
                         .udp_h3_datagram_fallback_total
-                        .with_label_values(&[direction, transport, proto, reason]);
+                        .with_label_values(&[direction, transport, *proto, reason]);
                 }
             }
         }

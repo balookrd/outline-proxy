@@ -1634,7 +1634,7 @@ async fn connect_owf_h3(
     )?;
     let expected_tag = compute_accept_tag(options.auth_key, &cookie_nonce);
 
-    let open_on = |carrier: crate::xhttp::h3_pool::PooledCarrier,
+    let open_on = |carrier: super::h3_pool::PooledCarrier,
                    target: TargetAddr,
                    resume_capable: bool,
                    home_affinity: Option<SessionId>| {
@@ -1777,7 +1777,7 @@ async fn connect_owf_h3(
 
     enum Step {
         Opened(Box<ConnectedOwfTcp>),
-        Redial(crate::xhttp::h3_pool::ReusedCarrier, SocketAddr),
+        Redial(super::h3_pool::ReusedCarrier, SocketAddr),
     }
 
     let first = async {
@@ -1796,7 +1796,7 @@ async fn connect_owf_h3(
             })
         })?;
 
-        let acquired = crate::xhttp::h3_pool::acquire(
+        let acquired = super::h3_pool::acquire(
             server_addr,
             &parsed.host,
             parsed.port,
@@ -1853,7 +1853,7 @@ async fn connect_owf_h3(
     };
 
     let retry = async {
-        let fresh = crate::xhttp::h3_pool::redial(
+        let fresh = super::h3_pool::redial(
             stale,
             server_addr,
             &parsed.host,

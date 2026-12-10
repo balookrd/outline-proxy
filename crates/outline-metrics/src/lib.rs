@@ -58,8 +58,8 @@ pub use self::session::{SessionTracker, track_session};
 pub use self::snapshot::render_prometheus;
 #[cfg(feature = "prometheus")]
 pub use self::transport::{
-    DIRECT_GROUP_LABEL, DIRECT_UPLINK_LABEL, FlowBytesCounter, H3_ENDPOINT_KIND_WS,
-    H3_ENDPOINT_KIND_XHTTP, UdpFlowCounters, add_bytes, add_probe_bytes,
+    DIRECT_GROUP_LABEL, DIRECT_UPLINK_LABEL, FlowBytesCounter, H3_ENDPOINT_KIND_OWF,
+    H3_ENDPOINT_KIND_WS, H3_ENDPOINT_KIND_XHTTP, UdpFlowCounters, add_bytes, add_probe_bytes,
     add_transport_connects_active, add_udp_datagram, add_uplink_open_connections,
     add_upstream_transports_active, direct_tcp_bytes, direct_udp_counters, flow_bytes_counter,
     record_carrier_writer_termination, record_dropped_malformed_udp_packet,
