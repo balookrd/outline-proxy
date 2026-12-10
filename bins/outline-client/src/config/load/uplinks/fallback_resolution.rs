@@ -43,7 +43,9 @@ fn apply_link<'a>(
 ) -> Result<(Cow<'a, FallbackSection>, UplinkTransport)> {
     let Some(raw_link) = section.link.as_deref() else {
         let transport = section.transport.ok_or_else(|| {
-            anyhow!("uplink {parent_name}: fallbacks[{idx}] requires `transport` (`ss` or `vless`)")
+            anyhow!(
+                "uplink {parent_name}: fallbacks[{idx}] requires `transport` (`ss`, `vless`, or `owf`)"
+            )
         })?;
         return Ok((Cow::Borrowed(section), transport));
     };
@@ -65,6 +67,10 @@ fn apply_link<'a>(
             ss_ws_url: section.ss_ws_url.is_some(),
             ss_xhttp_url: section.ss_xhttp_url.is_some(),
             ss_mode: section.ss_mode.is_some(),
+            owf_url: section.owf_url.is_some(),
+            owf_mode: section.owf_mode.is_some(),
+            owf_secret: section.owf_secret.is_some(),
+            owf_cookie_name: section.owf_cookie_name.is_some(),
             vless_id: section.vless_id.is_some(),
             method: section.method.is_some(),
             password: section.password.is_some(),
@@ -79,6 +85,10 @@ fn apply_link<'a>(
     expanded.ss_ws_url = expansion.ss_ws_url;
     expanded.ss_xhttp_url = expansion.ss_xhttp_url;
     expanded.ss_mode = expansion.ss_mode;
+    expanded.owf_url = expansion.owf_url;
+    expanded.owf_mode = expansion.owf_mode;
+    expanded.owf_secret = expansion.owf_secret;
+    expanded.owf_cookie_name = expansion.owf_cookie_name;
     expanded.vless_id = expansion.vless_id;
     if expansion.cipher.is_some() {
         expanded.method = expansion.cipher;

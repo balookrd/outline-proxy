@@ -16,6 +16,37 @@ const COOKIE_MAC_DOMAIN: &[u8] = b"owf-cookie-v1";
 const ACCEPT_TAG_DOMAIN: &[u8] = b"owf-accept-v1";
 const COOKIE_TOKEN_RAW_LEN: usize = 8 + 4 + 16;
 
+/// Cookie name reserved by `outline-server` root HTTP auth rate-limiting.
+/// Must match `ROOT_HTTP_AUTH_COOKIE_NAME` in `outline-server`.
+pub const RESERVED_ROOT_AUTH_COOKIE_NAME: &str = "auth_attempts";
+
+/// Returns `true` when `name` is a non-empty RFC 6265 cookie-name token.
+pub fn is_valid_cookie_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.bytes().all(|b| {
+            b.is_ascii_graphic()
+                && !matches!(
+                    b,
+                    b'(' | b')'
+                        | b'<'
+                        | b'>'
+                        | b'@'
+                        | b','
+                        | b';'
+                        | b':'
+                        | b'\\'
+                        | b'"'
+                        | b'/'
+                        | b'['
+                        | b']'
+                        | b'?'
+                        | b'='
+                        | b'{'
+                        | b'}'
+                )
+        })
+}
+
 /// Errors returned when parsing an [`OwfSecret`] from base64url.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum OwfKeyError {

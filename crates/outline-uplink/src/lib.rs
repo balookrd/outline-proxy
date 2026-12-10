@@ -7,6 +7,7 @@ pub mod config;
 pub mod dial;
 mod error_classify;
 mod loss;
+pub mod owf_share_link;
 
 mod manager;
 mod penalty;
@@ -28,6 +29,7 @@ pub use config::{
     TargetAddr, TcpProbeConfig, TlsProbeConfig, TlsProbeTarget, TransportMode, UplinkConfig,
     UplinkGroupConfig, UplinkTransport, VlessUdpMuxLimits, WsProbeConfig,
 };
+pub use owf_share_link::OwfShareLink;
 pub use share_link::VlessShareLink;
 pub use ss_share_link::SsShareLink;
 #[cfg(test)]

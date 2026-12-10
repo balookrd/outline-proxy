@@ -1039,3 +1039,174 @@ fn uplink_and_fallback_dscp_round_trip_and_clear_null() {
     merge_patch_into_table(&mut tbl, &clear_patch);
     assert!(tbl.get("dscp").is_none());
 }
+
+#[test]
+fn redact_uplink_config_json_hides_owf_secret_and_owf_link_in_uplink_and_fallbacks() {
+    let mut config = serde_json::json!({
+        "name": "owf-edge",
+        "group": "core",
+        "transport": "owf",
+        "owf_secret": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "owf_url": "https://user:pass@example.com:443/api/v1/sync",
+        "link": "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@example.com:443/api/v1/sync",
+        "fallbacks": [
+            {
+                "transport": "owf",
+                "owf_secret": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+                "link": "owf://BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB@example.com:443/api/v1/sync"
+            }
+        ]
+    });
+
+    redact_uplink_config_json(&mut config);
+
+    assert_eq!(config["owf_secret"], "[REDACTED]");
+    assert_eq!(config["owf_url"], "https://[REDACTED]@example.com:443/api/v1/sync");
+    assert_eq!(config["link"], "owf://[REDACTED]@example.com:443/api/v1/sync");
+    assert_eq!(config["fallbacks"][0]["owf_secret"], "[REDACTED]");
+    assert_eq!(config["fallbacks"][0]["link"], "owf://[REDACTED]@example.com:443/api/v1/sync");
+}
+
+#[tokio::test]
+async fn control_uplinks_http_supports_owf_link_explicit_owf_and_redaction() {
+    use clap::Parser;
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use crate::http::control::server::{ControlState, handle_connection};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg_path = tmp.path().join("config.toml");
+    tokio::fs::write(
+        &cfg_path,
+        r#"[socks5]
+listen = "127.0.0.1:1080"
+
+[[uplink_group]]
+name = "core"
+
+[[outline.uplinks]]
+name = "seed-owf-link"
+group = "core"
+link = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@example.com:443/api/v1/sync"
+
+[[outline.uplinks.fallbacks]]
+link = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@example.com:443/api/v1/sync"
+
+[[outline.uplinks]]
+name = "seed-owf-explicit"
+group = "core"
+transport = "owf"
+owf_url = "https://example.com:443/api/v1/sync"
+owf_mode = "xhttp_h2"
+owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+owf_cookie_name = "sid"
+
+[[outline.uplinks.fallbacks]]
+transport = "owf"
+owf_url = "https://example.com:443/api/v1/sync"
+owf_mode = "xhttp_h1"
+owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+owf_cookie_name = "__Host-fb"
+"#,
+    )
+    .await
+    .unwrap();
+
+    let args = crate::config::Args::parse_from(["test"]);
+    let loaded = crate::config::load_config(&cfg_path, &args).await.unwrap();
+    let registry = outline_uplink::UplinkRegistry::new_for_test(loaded.groups).unwrap();
+
+    let state = Arc::new(ControlState {
+        token: "token".to_string(),
+        uplinks: registry,
+        config_path: Some(cfg_path.clone()),
+        config_write_lock: tokio::sync::Mutex::new(()),
+        apply: None,
+    });
+
+    async fn http_req(state: Arc<ControlState>, method: &str, body: &str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            handle_connection(stream, state).await.unwrap();
+        });
+        let raw = format!(
+            "{method} /control/uplinks HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer token\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        client.write_all(raw.as_bytes()).await.unwrap();
+        let mut resp = Vec::new();
+        client.read_to_end(&mut resp).await.unwrap();
+        srv.await.unwrap();
+        String::from_utf8(resp).unwrap()
+    }
+
+    // 1. GET /control/uplinks masks owf_secret and owf:// links on both uplink and fallbacks[].
+    let get_resp = http_req(Arc::clone(&state), "GET", "").await;
+    assert!(get_resp.contains("200 OK"), "{get_resp}");
+    let (_, body_str) = get_resp.split_once("\r\n\r\n").unwrap();
+    let list_json: serde_json::Value = serde_json::from_str(body_str).unwrap();
+    let uplinks = list_json["uplinks"].as_array().unwrap();
+
+    let link_entry = uplinks
+        .iter()
+        .find(|u| u["name"] == "seed-owf-link")
+        .expect("seed-owf-link present");
+    assert_eq!(link_entry["config"]["link"], "owf://[REDACTED]@example.com:443/api/v1/sync");
+    assert_eq!(
+        link_entry["config"]["fallbacks"][0]["link"],
+        "owf://[REDACTED]@example.com:443/api/v1/sync"
+    );
+
+    let explicit_entry = uplinks
+        .iter()
+        .find(|u| u["name"] == "seed-owf-explicit")
+        .expect("seed-owf-explicit present");
+    assert_eq!(explicit_entry["config"]["owf_secret"], "[REDACTED]");
+    assert_eq!(explicit_entry["config"]["fallbacks"][0]["owf_secret"], "[REDACTED]");
+
+    // 2. POST /control/uplinks with link: "owf://..."
+    let post_link = http_req(
+        Arc::clone(&state),
+        "POST",
+        r#"{"group":"core","uplink":{"name":"owf-by-link","link":"owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@example.com:443/api/v1/sync?alpn=h2&fp=chrome","fingerprint_profile":"stable"}}"#,
+    )
+    .await;
+    assert!(post_link.contains("202 Accepted"), "{post_link}");
+
+    // 3. POST /control/uplinks with explicit owf_* fields
+    let post_explicit = http_req(
+        Arc::clone(&state),
+        "POST",
+        r#"{"group":"core","uplink":{"name":"owf-by-fields","transport":"owf","owf_url":"https://example.com:443/api/v1/sync","owf_mode":"xhttp_h2","owf_secret":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","owf_cookie_name":"__Host-owf","fallbacks":[{"transport":"owf","owf_url":"https://fb.example.com:443/api/v1/sync","owf_mode":"xhttp_h1","owf_secret":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","owf_cookie_name":"__Host-fb"}]}}"#,
+    )
+    .await;
+    assert!(post_explicit.contains("202 Accepted"), "{post_explicit}");
+
+    // 4. PATCH /control/uplinks with link: "owf://..." and with explicit owf_* fields
+    let patch_link = http_req(
+        Arc::clone(&state),
+        "PATCH",
+        r#"{"group":"core","name":"owf-by-link","patch":{"link":"owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge2.example.com:443/api/v1/sync?alpn=h1","fingerprint_profile":"random"}}"#,
+    )
+    .await;
+    assert!(patch_link.contains("202 Accepted"), "{patch_link}");
+
+    let patch_explicit = http_req(
+        Arc::clone(&state),
+        "PATCH",
+        r#"{"group":"core","name":"owf-by-fields","patch":{"owf_url":"https://edge3.example.com:443/api/v1/sync","owf_mode":"xhttp_h1","owf_secret":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","owf_cookie_name":"__Host-v2"}}"#,
+    )
+    .await;
+    assert!(patch_explicit.contains("202 Accepted"), "{patch_explicit}");
+
+    let rendered = tokio::fs::read_to_string(&cfg_path).await.unwrap();
+    assert!(rendered.contains("edge2.example.com"), "{rendered}");
+    assert!(rendered.contains("edge3.example.com"), "{rendered}");
+    assert!(rendered.contains("__Host-v2"), "{rendered}");
+}

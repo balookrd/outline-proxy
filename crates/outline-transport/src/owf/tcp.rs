@@ -1262,12 +1262,36 @@ pub(super) async fn connect_owf_udp_stream(options: OwfDialOptions<'_>) -> Resul
     connect_owf_with_kind(options, true).await
 }
 
+fn resolve_owf_url_fp_pin(
+    url: &Url,
+) -> Result<Option<&'static crate::fingerprint_profile::Profile>> {
+    let Some((_, raw)) = url.query_pairs().find(|(k, v)| k == "fp" && !v.trim().is_empty()) else {
+        return Ok(None);
+    };
+    let wanted = raw.trim().to_ascii_lowercase();
+    if !matches!(wanted.as_str(), "chrome" | "firefox" | "safari") {
+        bail!("unsupported OWF fp={raw:?}; expected chrome, firefox, or safari");
+    }
+    match crate::fingerprint_profile::resolve_pin(&wanted) {
+        Ok(profile) => Ok(Some(profile)),
+        Err(err) => {
+            tracing::warn!(
+                fp = %wanted,
+                error = %err,
+                "OWF ?fp= browser pin is unavailable on this OS; falling back to default fingerprint strategy"
+            );
+            Ok(None)
+        },
+    }
+}
+
 async fn connect_owf_with_kind(
     options: OwfDialOptions<'_>,
     is_udp: bool,
 ) -> Result<ConnectedOwfTcp> {
     let url = options.url;
-    crate::fingerprint_profile::with_dial_profile(
+    let fp_pin = resolve_owf_url_fp_pin(url)?;
+    let dial_fut = crate::fingerprint_profile::with_dial_profile(
         url,
         Box::pin(async move {
             let cookie_name = if options.cookie_name.is_empty() {
@@ -1298,8 +1322,12 @@ async fn connect_owf_with_kind(
             connected.downgraded_from = (actual_mode != requested_mode).then_some(requested_mode);
             Ok(connected)
         }),
-    )
-    .await
+    );
+    if let Some(pin) = fp_pin {
+        crate::fingerprint_profile::with_pinned_profile(Some(pin), dial_fut).await
+    } else {
+        dial_fut.await
+    }
 }
 
 pub(super) struct ParsedUrl {

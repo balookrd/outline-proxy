@@ -6,9 +6,9 @@ pub mod datagram;
 pub mod frames;
 
 pub use cookie::{
-    AcceptMarkerCheck, OwfAuthKey, OwfKeyError, OwfSecret, build_accept_marker_frame,
-    compute_accept_tag, encode_cookie_token, normalize_authority, verify_accept_marker_prefix,
-    verify_cookie_headers,
+    AcceptMarkerCheck, OwfAuthKey, OwfKeyError, OwfSecret, RESERVED_ROOT_AUTH_COOKIE_NAME,
+    build_accept_marker_frame, compute_accept_tag, encode_cookie_token, is_valid_cookie_name,
+    normalize_authority, verify_accept_marker_prefix, verify_cookie_headers,
 };
 pub use datagram::{
     DGRAM_FLAG_HAS_ADDR, DGRAM_FLAG_HAS_PAD, OwfDatagramDecodeError, OwfDatagramEncodeError,

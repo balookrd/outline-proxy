@@ -4142,3 +4142,131 @@ async fn reader_returns_eof_on_server_fin_while_response_body_stays_open_for_hal
         .unwrap();
     assert_eq!(got, b"part1-part2");
 }
+
+#[tokio::test]
+async fn owf_url_fp_pin_chrome_sends_chrome_headers_and_strips_fp_from_request_target() {
+    let auth_key = test_auth_key();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let auth_srv = auth_key.clone();
+
+    let (seen_tx, seen_rx) = tokio::sync::oneshot::channel::<(String, Option<String>)>();
+    let seen_tx = Arc::new(tokio::sync::Mutex::new(Some(seen_tx)));
+
+    let _srv = AbortOnDrop::new(tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.expect("accept");
+        let svc = service_fn(move |req: Request<Incoming>| {
+            let auth = auth_srv.clone();
+            let seen_tx = Arc::clone(&seen_tx);
+            async move {
+                let target = req
+                    .uri()
+                    .path_and_query()
+                    .map(|pq| pq.as_str().to_owned())
+                    .unwrap_or_else(|| req.uri().path().to_owned());
+                let ua = req
+                    .headers()
+                    .get(http::header::USER_AGENT)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned);
+                if let Some(tx) = seen_tx.lock().await.take() {
+                    let _ = tx.send((target, ua));
+                }
+
+                let now_sec = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs();
+                let (_user, nonce) = verify_cookie_headers(
+                    req.headers(),
+                    "sid",
+                    &format!("127.0.0.1:{}", addr.port()),
+                    "/api/v1/sync",
+                    now_sec,
+                    std::iter::once(&auth),
+                )
+                .expect("valid cookie");
+
+                let (tx, rx) = mpsc::channel::<Bytes>(4);
+                let marker = build_accept_marker_frame(&auth, &nonce, &[0u8; 4]);
+                tx.send(marker).await.unwrap();
+                let body_stream = futures_util::stream::unfold(rx, |mut rx| async move {
+                    rx.recv()
+                        .await
+                        .map(|b| (Ok::<_, std::convert::Infallible>(Frame::data(b)), rx))
+                });
+                let resp_body: BoxBody<Bytes, std::convert::Infallible> =
+                    StreamBody::new(body_stream).boxed();
+                Ok::<_, std::convert::Infallible>(
+                    Response::builder().status(StatusCode::OK).body(resp_body).unwrap(),
+                )
+            }
+        });
+        let _ = H2ServerBuilder::new(TokioExecutor::new())
+            .serve_connection(TokioIo::new(stream), svc)
+            .await;
+    }));
+
+    let url =
+        Url::parse(&format!("http://127.0.0.1:{}/api/v1/sync?fp=chrome", addr.port())).unwrap();
+    let dns = DnsCache::default();
+    let cache = OwfCookieCache::new();
+    let _conn = crate::fingerprint_profile::with_strategy_override(
+        crate::fingerprint_profile::Strategy::None,
+        connect_owf_tcp(OwfDialOptions {
+            cache: &dns,
+            url: &url,
+            mode: TransportMode::XhttpH2,
+            source: DialSource::Traffic,
+            network: DialNetworkOptions::default(),
+            target: TargetAddr::Domain("example.com".into(), 443),
+            auth_key: &auth_key,
+            cookie_name: "sid",
+            cookie_cache: Some(&cache),
+            resume_capable: false,
+            home_affinity: None,
+            resume: None,
+            on_session_id: None,
+        }),
+    )
+    .await
+    .expect("connect_owf_tcp with ?fp=chrome");
+
+    let (target, ua) = tokio::time::timeout(Duration::from_secs(2), seen_rx)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(target, "/api/v1/sync", "request target must not include ?fp=chrome");
+    let expected_chrome_ua = crate::fingerprint_profile::resolve_pin("chrome")
+        .expect("chrome profile on host OS")
+        .user_agent;
+    assert_eq!(
+        ua.as_deref(),
+        Some(expected_chrome_ua),
+        "Chrome User-Agent must be sent even under Strategy::None"
+    );
+
+    let bad_url =
+        Url::parse(&format!("http://127.0.0.1:{}/api/v1/sync?fp=edge", addr.port())).unwrap();
+    let err = match connect_owf_tcp(OwfDialOptions {
+        cache: &dns,
+        url: &bad_url,
+        mode: TransportMode::XhttpH2,
+        source: DialSource::Traffic,
+        network: DialNetworkOptions::default(),
+        target: TargetAddr::Domain("example.com".into(), 443),
+        auth_key: &auth_key,
+        cookie_name: "sid",
+        cookie_cache: Some(&cache),
+        resume_capable: false,
+        home_affinity: None,
+        resume: None,
+        on_session_id: None,
+    })
+    .await
+    {
+        Ok(_) => panic!("unsupported ?fp=edge must fail"),
+        Err(e) => e,
+    };
+    assert!(err.to_string().contains("fp"), "unexpected error: {err:#}");
+}

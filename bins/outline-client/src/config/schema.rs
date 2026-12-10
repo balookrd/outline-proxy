@@ -39,12 +39,14 @@ pub(crate) struct ConfigFile {
     pub(super) owf_mode: Option<TransportMode>,
     pub(super) owf_secret: Option<String>,
     pub(super) owf_cookie_name: Option<String>,
-    /// Share-link URI. A `vless://UUID@HOST:PORT?...#NAME` link expands into
-    /// the matching `vless_id` / dial URL / `vless_mode` (`transport = "vless"`);
-    /// an `ss://BASE64(method:password)@HOST:PORT?...#NAME` link expands into
-    /// the combined-path `ss_*_url` / `ss_mode` / `method` / `password`
-    /// (`transport = "ss"`). The scheme selects which. Mutually exclusive with
-    /// the explicit fields of the matching transport. See
+    /// Share-link URI. An `owf://<base64url(owf_secret)>@HOST:PORT/BASE_PATH?...#NAME`
+    /// link expands into `owf_url` / `owf_secret` / `owf_mode` /
+    /// `owf_cookie_name` (`transport = "owf"`); a `vless://UUID@HOST:PORT?...#NAME`
+    /// link expands into the matching `vless_id` / dial URL / `vless_mode`
+    /// (`transport = "vless"`); an `ss://BASE64(method:password)@HOST:PORT?...#NAME`
+    /// link expands into the combined-path `ss_*_url` / `ss_mode` / `method` /
+    /// `password` (`transport = "ss"`). The scheme selects which. Mutually
+    /// exclusive with the explicit fields of the matching transport. See
     /// docs/UPLINK-CONFIGURATIONS.md "VLESS share-link URIs" / "SS share-link URIs".
     pub(super) link: Option<String>,
     pub(super) method: Option<CipherKind>,
@@ -224,9 +226,9 @@ pub(crate) struct OutlineSection {
     pub(super) owf_mode: Option<TransportMode>,
     pub(super) owf_secret: Option<String>,
     pub(super) owf_cookie_name: Option<String>,
-    /// Share-link URI (`vless://…` or `ss://…`). Same semantics as
+    /// Share-link URI (`owf://…`, `vless://…`, or `ss://…`). Same semantics as
     /// `ConfigFile::link`; provided here so the inline-uplink shape can carry
-    /// a one-line VLESS or SS config.
+    /// a one-line OWF, VLESS, or SS config.
     pub(super) link: Option<String>,
     pub(super) method: Option<CipherKind>,
     pub(super) password: Option<String>,
@@ -461,13 +463,15 @@ pub(crate) struct UplinkSection {
     pub(crate) owf_mode: Option<TransportMode>,
     pub(crate) owf_secret: Option<String>,
     pub(crate) owf_cookie_name: Option<String>,
-    /// Share-link URI. A `vless://UUID@HOST:PORT?...#NAME` link expands into
-    /// the matching `vless_id` / dial URL / `vless_mode` (`transport = "vless"`);
-    /// an `ss://BASE64(method:password)@HOST:PORT?...#NAME` link expands into
-    /// the combined-path `ss_*_url` / `ss_mode` / `method` / `password`
-    /// (`transport = "ss"`). Mutually exclusive with the matching transport's
-    /// explicit fields. See docs/UPLINK-CONFIGURATIONS.md "VLESS share-link
-    /// URIs" / "SS share-link URIs".
+    /// Share-link URI. An `owf://<base64url(owf_secret)>@HOST:PORT/BASE_PATH?...#NAME`
+    /// link expands into `owf_url` / `owf_secret` / `owf_mode` /
+    /// `owf_cookie_name` (`transport = "owf"`); a `vless://UUID@HOST:PORT?...#NAME`
+    /// link expands into the matching `vless_id` / dial URL / `vless_mode`
+    /// (`transport = "vless"`); an `ss://BASE64(method:password)@HOST:PORT?...#NAME`
+    /// link expands into the combined-path `ss_*_url` / `ss_mode` / `method` /
+    /// `password` (`transport = "ss"`). Mutually exclusive with the matching
+    /// transport's explicit fields. See docs/UPLINK-CONFIGURATIONS.md "VLESS
+    /// share-link URIs" / "SS share-link URIs".
     pub(crate) link: Option<String>,
     pub(crate) method: Option<CipherKind>,
     pub(crate) password: Option<String>,
@@ -605,14 +609,14 @@ pub(crate) struct FallbackSection {
     pub(crate) owf_mode: Option<TransportMode>,
     pub(crate) owf_secret: Option<String>,
     pub(crate) owf_cookie_name: Option<String>,
-    /// Share-link URI for this wire. A `vless://UUID@HOST:PORT?...` link
-    /// expands into `vless_id` / `vless_*_url` / `vless_mode`; an
-    /// `ss://BASE64(method:password)@HOST:PORT?...` link expands into the
-    /// combined-path `ss_*_url` / `ss_mode` plus `method` / `password`. The
-    /// scheme also supplies `transport`. Mutually exclusive with the explicit
-    /// wire fields; `#NAME` is ignored (identity belongs to the parent
-    /// uplink). See `docs/UPLINK-CONFIGURATIONS.md` "Per-uplink fallback
-    /// transports".
+    /// Share-link URI for this wire. An `owf://<base64url(owf_secret)>@HOST:PORT/BASE_PATH?...`
+    /// link expands into `owf_url` / `owf_secret` / `owf_mode` / `owf_cookie_name`;
+    /// a `vless://UUID@HOST:PORT?...` link expands into `vless_id` / `vless_*_url` /
+    /// `vless_mode`; an `ss://BASE64(method:password)@HOST:PORT?...` link expands
+    /// into the combined-path `ss_*_url` / `ss_mode` plus `method` / `password`.
+    /// The scheme also supplies `transport`. Mutually exclusive with the explicit
+    /// wire fields; `#NAME` is ignored (identity belongs to the parent uplink).
+    /// See `docs/UPLINK-CONFIGURATIONS.md` "Per-uplink fallback transports".
     pub(crate) link: Option<String>,
     pub(crate) method: Option<CipherKind>,
     pub(crate) password: Option<String>,

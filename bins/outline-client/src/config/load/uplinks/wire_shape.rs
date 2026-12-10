@@ -2,7 +2,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use url::Url;
 
 use outline_transport::TransportMode;
-use outline_uplink::{SsShareLink, UplinkTransport, VlessShareLink};
+use outline_uplink::{OwfShareLink, SsShareLink, UplinkTransport, VlessShareLink};
 use shadowsocks_crypto::CipherKind;
 
 pub(super) struct PrimaryWireInput<'a> {
@@ -79,6 +79,10 @@ pub(super) struct LinkConflictFields {
     pub(super) ss_ws_url: bool,
     pub(super) ss_xhttp_url: bool,
     pub(super) ss_mode: bool,
+    pub(super) owf_url: bool,
+    pub(super) owf_mode: bool,
+    pub(super) owf_secret: bool,
+    pub(super) owf_cookie_name: bool,
     pub(super) vless_id: bool,
     pub(super) method: bool,
     pub(super) password: bool,
@@ -93,12 +97,31 @@ pub(super) struct LinkExpansion {
     pub(super) ss_ws_url: Option<Url>,
     pub(super) ss_xhttp_url: Option<Url>,
     pub(super) ss_mode: Option<TransportMode>,
+    pub(super) owf_url: Option<Url>,
+    pub(super) owf_mode: Option<TransportMode>,
+    pub(super) owf_secret: Option<String>,
+    pub(super) owf_cookie_name: Option<String>,
     pub(super) vless_id: Option<String>,
     pub(super) cipher: Option<CipherKind>,
     pub(super) password: Option<String>,
 }
 
-/// Expand a `vless://` / `ss://` share link into wire fields.
+fn reject_conflicting_fields(
+    context: &str,
+    scheme_label: &str,
+    checks: &[(bool, &str)],
+) -> Result<()> {
+    for &(set, field) in checks {
+        if set {
+            bail!(
+                "{context}: `{field}` is mutually exclusive with {scheme_label} `link`; remove one"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Expand an `owf://` / `vless://` / `ss://` share link into wire fields.
 ///
 /// Shared by the primary wire (`[[outline.uplinks]] link`) and the fallback
 /// pre-pass (`[[outline.uplinks.fallbacks]] link`) so both surfaces agree on
@@ -112,34 +135,95 @@ pub(super) fn expand_share_link(
     conflicts: LinkConflictFields,
 ) -> Result<LinkExpansion> {
     let trimmed = link.trim();
-    if trimmed.starts_with("ss://") {
+    if trimmed.starts_with("owf://") {
+        let parsed = OwfShareLink::parse(trimmed)
+            .with_context(|| format!("{context}: invalid owf share link"))?;
+        reject_conflicting_fields(
+            context,
+            "an `owf://`",
+            &[
+                (conflicts.owf_url, "owf_url"),
+                (conflicts.owf_mode, "owf_mode"),
+                (conflicts.owf_secret, "owf_secret"),
+                (conflicts.owf_cookie_name, "owf_cookie_name"),
+                (conflicts.vless_id, "vless_id"),
+                (conflicts.vless_ws_url, "vless_ws_url"),
+                (conflicts.vless_xhttp_url, "vless_xhttp_url"),
+                (conflicts.vless_mode, "vless_mode"),
+                (conflicts.ss_ws_url, "ss_ws_url"),
+                (conflicts.ss_xhttp_url, "ss_xhttp_url"),
+                (conflicts.ss_mode, "ss_mode"),
+                (conflicts.tcp_ws_url, "tcp_ws_url"),
+                (conflicts.tcp_xhttp_url, "tcp_xhttp_url"),
+                (conflicts.tcp_mode, "tcp_mode"),
+                (conflicts.udp_ws_url, "udp_ws_url"),
+                (conflicts.udp_xhttp_url, "udp_xhttp_url"),
+                (conflicts.udp_mode, "udp_mode"),
+            ],
+        )?;
+        match declared {
+            None | Some(UplinkTransport::Owf) => {},
+            Some(other) => bail!(
+                "{context}: an `owf://` `link` only applies to transport=owf, but transport={other} was set"
+            ),
+        }
+        // Without `h3` compiled in, an `owf://` link with no explicit `?alpn=`
+        // starts at the top of the available ladder (`xhttp_h2`), whereas an
+        // explicit `?alpn=h3` still triggers the normal `requires the h3 feature` gate.
+        #[cfg(not(feature = "h3"))]
+        let owf_mode = if !parsed.explicit_alpn && parsed.mode == TransportMode::XhttpH3 {
+            TransportMode::XhttpH2
+        } else {
+            parsed.mode
+        };
+        #[cfg(feature = "h3")]
+        let owf_mode = parsed.mode;
+        Ok(LinkExpansion {
+            transport: UplinkTransport::Owf,
+            vless_ws_url: None,
+            vless_xhttp_url: None,
+            vless_mode: None,
+            ss_ws_url: None,
+            ss_xhttp_url: None,
+            ss_mode: None,
+            owf_url: Some(parsed.owf_url),
+            owf_mode: Some(owf_mode),
+            owf_secret: Some(parsed.secret),
+            owf_cookie_name: Some(parsed.cookie_name),
+            vless_id: None,
+            cipher: None,
+            password: None,
+        })
+    } else if trimmed.starts_with("ss://") {
         let parsed = SsShareLink::parse(trimmed)
             .with_context(|| format!("{context}: invalid ss share link"))?;
         // An `ss://` link carries a combined-path carrier *and* the
         // credentials, so it conflicts with every explicit wire field.
-        for (set, field) in [
-            (conflicts.vless_id, "vless_id"),
-            (conflicts.vless_ws_url, "vless_ws_url"),
-            (conflicts.vless_xhttp_url, "vless_xhttp_url"),
-            (conflicts.vless_mode, "vless_mode"),
-            (conflicts.ss_ws_url, "ss_ws_url"),
-            (conflicts.ss_xhttp_url, "ss_xhttp_url"),
-            (conflicts.ss_mode, "ss_mode"),
-            (conflicts.method, "method"),
-            (conflicts.password, "password"),
-            (conflicts.tcp_ws_url, "tcp_ws_url"),
-            (conflicts.tcp_xhttp_url, "tcp_xhttp_url"),
-            (conflicts.tcp_mode, "tcp_mode"),
-            (conflicts.udp_ws_url, "udp_ws_url"),
-            (conflicts.udp_xhttp_url, "udp_xhttp_url"),
-            (conflicts.udp_mode, "udp_mode"),
-        ] {
-            if set {
-                bail!(
-                    "{context}: `{field}` is mutually exclusive with an `ss://` `link`; remove one"
-                );
-            }
-        }
+        reject_conflicting_fields(
+            context,
+            "an `ss://`",
+            &[
+                (conflicts.vless_id, "vless_id"),
+                (conflicts.vless_ws_url, "vless_ws_url"),
+                (conflicts.vless_xhttp_url, "vless_xhttp_url"),
+                (conflicts.vless_mode, "vless_mode"),
+                (conflicts.ss_ws_url, "ss_ws_url"),
+                (conflicts.ss_xhttp_url, "ss_xhttp_url"),
+                (conflicts.ss_mode, "ss_mode"),
+                (conflicts.owf_url, "owf_url"),
+                (conflicts.owf_mode, "owf_mode"),
+                (conflicts.owf_secret, "owf_secret"),
+                (conflicts.owf_cookie_name, "owf_cookie_name"),
+                (conflicts.method, "method"),
+                (conflicts.password, "password"),
+                (conflicts.tcp_ws_url, "tcp_ws_url"),
+                (conflicts.tcp_xhttp_url, "tcp_xhttp_url"),
+                (conflicts.tcp_mode, "tcp_mode"),
+                (conflicts.udp_ws_url, "udp_ws_url"),
+                (conflicts.udp_xhttp_url, "udp_xhttp_url"),
+                (conflicts.udp_mode, "udp_mode"),
+            ],
+        )?;
         match declared {
             None | Some(UplinkTransport::Ss) => {},
             Some(other) => bail!(
@@ -154,6 +238,10 @@ pub(super) fn expand_share_link(
             ss_ws_url: parsed.ss_ws_url,
             ss_xhttp_url: parsed.ss_xhttp_url,
             ss_mode: Some(parsed.mode),
+            owf_url: None,
+            owf_mode: None,
+            owf_secret: None,
+            owf_cookie_name: None,
             vless_id: None,
             cipher: Some(parsed.cipher),
             password: Some(parsed.password),
@@ -161,25 +249,29 @@ pub(super) fn expand_share_link(
     } else {
         let parsed = VlessShareLink::parse(trimmed)
             .with_context(|| format!("{context}: invalid vless share link"))?;
-        for (set, field) in [
-            (conflicts.vless_id, "vless_id"),
-            (conflicts.vless_ws_url, "vless_ws_url"),
-            (conflicts.vless_xhttp_url, "vless_xhttp_url"),
-            (conflicts.vless_mode, "vless_mode"),
-            (conflicts.ss_ws_url, "ss_ws_url"),
-            (conflicts.ss_xhttp_url, "ss_xhttp_url"),
-            (conflicts.ss_mode, "ss_mode"),
-            (conflicts.tcp_ws_url, "tcp_ws_url"),
-            (conflicts.tcp_xhttp_url, "tcp_xhttp_url"),
-            (conflicts.tcp_mode, "tcp_mode"),
-            (conflicts.udp_ws_url, "udp_ws_url"),
-            (conflicts.udp_xhttp_url, "udp_xhttp_url"),
-            (conflicts.udp_mode, "udp_mode"),
-        ] {
-            if set {
-                bail!("{context}: `{field}` is mutually exclusive with `link`; remove one");
-            }
-        }
+        reject_conflicting_fields(
+            context,
+            "a",
+            &[
+                (conflicts.vless_id, "vless_id"),
+                (conflicts.vless_ws_url, "vless_ws_url"),
+                (conflicts.vless_xhttp_url, "vless_xhttp_url"),
+                (conflicts.vless_mode, "vless_mode"),
+                (conflicts.ss_ws_url, "ss_ws_url"),
+                (conflicts.ss_xhttp_url, "ss_xhttp_url"),
+                (conflicts.ss_mode, "ss_mode"),
+                (conflicts.owf_url, "owf_url"),
+                (conflicts.owf_mode, "owf_mode"),
+                (conflicts.owf_secret, "owf_secret"),
+                (conflicts.owf_cookie_name, "owf_cookie_name"),
+                (conflicts.tcp_ws_url, "tcp_ws_url"),
+                (conflicts.tcp_xhttp_url, "tcp_xhttp_url"),
+                (conflicts.tcp_mode, "tcp_mode"),
+                (conflicts.udp_ws_url, "udp_ws_url"),
+                (conflicts.udp_xhttp_url, "udp_xhttp_url"),
+                (conflicts.udp_mode, "udp_mode"),
+            ],
+        )?;
         match declared {
             None | Some(UplinkTransport::Vless) => {},
             Some(other) => bail!(
@@ -194,6 +286,10 @@ pub(super) fn expand_share_link(
             ss_ws_url: None,
             ss_xhttp_url: None,
             ss_mode: None,
+            owf_url: None,
+            owf_mode: None,
+            owf_secret: None,
+            owf_cookie_name: None,
             vless_id: Some(parsed.uuid),
             cipher: None,
             password: None,
@@ -217,21 +313,20 @@ pub(super) fn resolve_primary_wire_shape(input: PrimaryWireInput<'_>) -> Result<
         mut ss_ws_url,
         mut ss_xhttp_url,
         mut ss_mode,
-        owf_url,
-        owf_mode,
-        owf_secret,
-        owf_cookie_name,
+        mut owf_url,
+        mut owf_mode,
+        mut owf_secret,
+        mut owf_cookie_name,
         mut vless_id,
         mut cipher,
         mut password,
         link,
     } = input;
 
-    // `link = "vless://..."` / `"ss://..."` populates the matching transport
-    // fields from a single share-link URI. We do this before the
-    // transport-default fold so a bare `link` entry implies its transport
-    // (`vless` for `vless://`, `ss` for `ss://`) without the user saying so
-    // twice. The scheme picks the parser.
+    // `link = "owf://..."` / `"vless://..."` / `"ss://..."` populates the
+    // matching transport fields from a single share-link URI. We do this
+    // before the transport-default fold so a bare `link` entry implies its
+    // transport (`owf`, `vless`, or `ss`) without the user saying so twice.
     let transport = if let Some(raw_link) = link.as_deref() {
         let expansion = expand_share_link(
             &format!("uplink {name}"),
@@ -250,6 +345,10 @@ pub(super) fn resolve_primary_wire_shape(input: PrimaryWireInput<'_>) -> Result<
                 ss_ws_url: ss_ws_url.is_some(),
                 ss_xhttp_url: ss_xhttp_url.is_some(),
                 ss_mode: ss_mode.is_some(),
+                owf_url: owf_url.is_some(),
+                owf_mode: owf_mode.is_some(),
+                owf_secret: owf_secret.is_some(),
+                owf_cookie_name: owf_cookie_name.is_some(),
                 vless_id: vless_id.is_some(),
                 method: cipher.is_some(),
                 password: password.is_some(),
@@ -261,6 +360,10 @@ pub(super) fn resolve_primary_wire_shape(input: PrimaryWireInput<'_>) -> Result<
         ss_ws_url = expansion.ss_ws_url;
         ss_xhttp_url = expansion.ss_xhttp_url;
         ss_mode = expansion.ss_mode;
+        owf_url = expansion.owf_url;
+        owf_mode = expansion.owf_mode;
+        owf_secret = expansion.owf_secret;
+        owf_cookie_name = expansion.owf_cookie_name;
         vless_id = expansion.vless_id;
         if expansion.cipher.is_some() {
             cipher = expansion.cipher;
