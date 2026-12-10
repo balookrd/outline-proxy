@@ -954,8 +954,22 @@ async fn owf_h2_headers_and_accept_marker_share_single_tls_record() -> Result<()
     tokio::spawn(async move {
         let _ = conn.await;
     });
-    // Let TLS 1.3 NewSessionTicket / initial SETTINGS settle before recording.
-    tokio::time::sleep(Duration::from_millis(30)).await;
+    // Complete a warm-up request/response round-trip so TLS 1.3 NewSessionTicket
+    // and HTTP/2 SETTINGS/SETTINGS-ACK frames are fully flushed before recording.
+    let (_warmup_tx, warmup_rx) =
+        mpsc::channel::<Result<Frame<Bytes>, std::convert::Infallible>>(1);
+    drop(_warmup_tx);
+    let warmup_body =
+        StreamBody::new(Box::pin(futures_util::stream::unfold(warmup_rx, |mut rx| async move {
+            rx.recv().await.map(|item| (item, rx))
+        })))
+        .boxed();
+    let warmup_req = hyper::Request::builder()
+        .method(Method::GET)
+        .uri(format!("https://localhost:{}/warmup", addr.port()))
+        .body(warmup_body)?;
+    let mut warmup_resp = sender.send_request(warmup_req).await?;
+    while warmup_resp.frame().await.is_some() {}
     *recording.lock().unwrap() = true;
 
     let authority = format!("localhost:{}", addr.port());
@@ -967,7 +981,8 @@ async fn owf_h2_headers_and_accept_marker_share_single_tls_record() -> Result<()
     let (_tx, rx) = mpsc::channel::<Result<Frame<Bytes>, std::convert::Infallible>>(4);
     let body = StreamBody::new(Box::pin(futures_util::stream::unfold(rx, |mut rx| async move {
         rx.recv().await.map(|item| (item, rx))
-    })));
+    })))
+    .boxed();
     let req = hyper::Request::builder()
         .method(Method::POST)
         .uri(format!("https://{authority}{OWF_PATH}"))
