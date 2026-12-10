@@ -302,7 +302,27 @@ func testSubscriptionNormalizationAndConfigGenerator() {
                 fail("Valid TOML subscription must be accepted")
             }
 
-            // 5. Reject HTML, garbage, and plain URL with ?sni= (false `=` check)
+            // 5. Custom socksPort must apply to normalized .txt subscription in both socks5 and tun modes
+            let subProfile = ServerProfile(
+                name: "TXT Sub",
+                configUrl: "https://sub.example.com/list.txt",
+                cachedToml: plainToml
+            )
+            let socksCustom = ConfigGenerator.generateConfig(for: subProfile, mode: .socks5, socksPort: 1081, forceTcpOnly: false)
+            if !socksCustom.contains("listen = \"127.0.0.1:1081\"") || socksCustom.contains("127.0.0.1:1080") {
+                fail("Normalized .txt subscription must respect custom socksPort=1081 in socks5 mode:\n\(socksCustom)")
+            }
+            let tunCustom = ConfigGenerator.generateConfig(for: subProfile, mode: .tun, socksPort: 1081, forceTcpOnly: false)
+            if !tunCustom.contains("listen = \"127.0.0.1:1081\"") || tunCustom.contains("127.0.0.1:1080") || !tunCustom.contains("path = \"utun\"") {
+                fail("Normalized .txt subscription must respect custom socksPort=1081 in tun mode:\n\(tunCustom)")
+            }
+
+            // 6. Reject malformed owf:// links in .txt subscriptions, HTML, garbage, and plain URL with ?sni= (false `=` check)
+            for malformedOwf in ["owf://", "owf://garbage", "owf://secret@"] {
+                if SubscriptionFetcher.normalizeSubscriptionBody(malformedOwf) != nil {
+                    fail("Malformed owf:// line in .txt subscription must be rejected: \(malformedOwf)")
+                }
+            }
             let html = "<!DOCTYPE html><html><body>Just a moment...</body></html>"
             if SubscriptionFetcher.normalizeSubscriptionBody(html) != nil {
                 fail("HTML body must be rejected")

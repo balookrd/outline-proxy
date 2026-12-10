@@ -157,9 +157,6 @@ public enum SubscriptionFetcher {
 
     private static func buildTomlFromLinks(_ links: [(transport: String, link: String)]) -> String {
         var lines: [String] = [
-            "[socks5]",
-            "listen = \"127.0.0.1:1080\"",
-            "",
             "[tun]",
             "path = \"utun\"",
             "mtu = 1500",
