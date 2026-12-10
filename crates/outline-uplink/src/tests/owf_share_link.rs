@@ -141,7 +141,7 @@ fn rejects_malformed_owf_links() {
         format!("owf://{SECRET_A}@example.com:443/api/v1/sync?host=evil.example"),
         // Unknown or versioned fp
         format!("owf://{SECRET_A}@example.com:443/api/v1/sync?fp=edge"),
-        format!("owf://{SECRET_A}@example.com:443/api/v1/sync?fp=chrome-157"),
+        format!("owf://{SECRET_A}@example.com:443/api/v1/sync?fp=chrome-158"),
         // Reserved cookie
         format!("owf://{SECRET_A}@example.com:443/api/v1/sync?cookie=auth_attempts"),
         // Rejected ?pad / ?padding

@@ -520,10 +520,10 @@ fn by_name(name: &str) -> &'static Profile {
 fn per_os_pools_have_the_decided_members() {
     assert_eq!(
         names(ProfileOs::MacOs),
-        ["chrome-157-macos", "firefox-160-macos", "safari-27-macos"]
+        ["chrome-158-macos", "firefox-161-macos", "safari-27-macos"]
     );
-    assert_eq!(names(ProfileOs::Linux), ["chrome-157-linux", "firefox-160-linux"]);
-    assert_eq!(names(ProfileOs::Android), ["chrome-157-android"]);
+    assert_eq!(names(ProfileOs::Linux), ["chrome-158-linux", "firefox-161-linux"]);
+    assert_eq!(names(ProfileOs::Android), ["chrome-158-android"]);
 }
 
 #[test]
@@ -604,17 +604,17 @@ fn user_agent_and_client_hints_agree_with_profile_os() {
     }
 }
 
-const CHROME_UA_TAIL: &str = "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0";
+const CHROME_UA_TAIL: &str = "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0";
 const CHROME_HINTS: &str =
-    "\"Not-A.Brand\";v=\"99\", \"Google Chrome\";v=\"157\", \"Chromium\";v=\"157\"";
+    "\"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"Google Chrome\";v=\"158\"";
 
 #[test]
-fn chrome_157_values_match_the_measurement() {
+fn chrome_158_values_match_the_measurement() {
     let ua = |os: &str, tail: &str| format!("Mozilla/5.0 ({os}) {CHROME_UA_TAIL} {tail}");
     for (name, os_part, tail) in [
-        ("chrome-157-macos", "Macintosh; Intel Mac OS X 10_15_7", "Safari/537.36"),
-        ("chrome-157-linux", "X11; Linux x86_64", "Safari/537.36"),
-        ("chrome-157-android", "Linux; Android 10; K", "Mobile Safari/537.36"),
+        ("chrome-158-macos", "Macintosh; Intel Mac OS X 10_15_7", "Safari/537.36"),
+        ("chrome-158-linux", "X11; Linux x86_64", "Safari/537.36"),
+        ("chrome-158-android", "Linux; Android 10; K", "Mobile Safari/537.36"),
     ] {
         let p = by_name(name);
         assert_eq!(p.user_agent, ua(os_part, tail), "{name}");
@@ -626,15 +626,15 @@ fn chrome_157_values_match_the_measurement() {
 }
 
 #[test]
-fn firefox_160_values_match_the_measurement() {
+fn firefox_161_values_match_the_measurement() {
     for (name, ua) in [
         (
-            "firefox-160-macos",
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:160.0) Gecko/20100101 Firefox/160.0",
+            "firefox-161-macos",
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:161.0) Gecko/20100101 Firefox/161.0",
         ),
         (
-            "firefox-160-linux",
-            "Mozilla/5.0 (X11; Linux x86_64; rv:160.0) Gecko/20100101 Firefox/160.0",
+            "firefox-161-linux",
+            "Mozilla/5.0 (X11; Linux x86_64; rv:161.0) Gecko/20100101 Firefox/161.0",
         ),
     ] {
         let p = by_name(name);
@@ -683,12 +683,12 @@ fn per_host_seed_is_pinned_across_toolchains() {
 #[test]
 fn profile_weights_match_the_decided_shares() {
     let w = |n| by_name(n).weight;
-    assert_eq!((w("chrome-157-linux"), w("firefox-160-linux")), (70, 30));
+    assert_eq!((w("chrome-158-linux"), w("firefox-161-linux")), (70, 30));
     assert_eq!(
-        (w("chrome-157-macos"), w("safari-27-macos"), w("firefox-160-macos")),
+        (w("chrome-158-macos"), w("safari-27-macos"), w("firefox-161-macos")),
         (60, 30, 10)
     );
-    assert_eq!(w("chrome-157-android"), 100);
+    assert_eq!(w("chrome-158-android"), 100);
     assert!(PROFILES.iter().all(|p| p.weight > 0), "a zero weight is a dead profile");
 }
 
@@ -717,12 +717,12 @@ fn weighted_pick_tracks_the_weights() {
 #[test]
 fn weighted_pick_maps_seed_edges_to_pool_edges() {
     use crate::fingerprint_profile::pick;
-    assert_eq!(pick(ProfileOs::Linux, 0).name, "chrome-157-linux");
-    assert_eq!(pick(ProfileOs::Linux, u64::MAX).name, "firefox-160-linux");
+    assert_eq!(pick(ProfileOs::Linux, 0).name, "chrome-158-linux");
+    assert_eq!(pick(ProfileOs::Linux, u64::MAX).name, "firefox-161-linux");
     // 0.70 * 2^64 is the Chrome/Firefox boundary on Linux.
     let boundary = (u128::from(u64::MAX) * 70 / 100) as u64;
-    assert_eq!(pick(ProfileOs::Linux, boundary - (1 << 20)).name, "chrome-157-linux");
-    assert_eq!(pick(ProfileOs::Linux, boundary + (1 << 20)).name, "firefox-160-linux");
+    assert_eq!(pick(ProfileOs::Linux, boundary - (1 << 20)).name, "chrome-158-linux");
+    assert_eq!(pick(ProfileOs::Linux, boundary + (1 << 20)).name, "firefox-161-linux");
 }
 
 #[test]
@@ -731,29 +731,29 @@ fn current_fleet_hostnames_split_between_chrome_and_firefox() {
     // re-rolls the fleet; update together with the plan's table.
     use crate::fingerprint_profile::pick;
     let at = |h: &str| pick(ProfileOs::Linux, stable_seed(h.as_bytes())).name;
-    assert_eq!(at("NanoPi-NEO3-Plus"), "firefox-160-linux");
-    assert_eq!(at("Beelink-T4-Pro"), "firefox-160-linux");
-    assert_eq!(at("cloud1.fleet.example"), "chrome-157-linux");
-    assert_eq!(at("cloud2.fleet.example"), "chrome-157-linux");
+    assert_eq!(at("NanoPi-NEO3-Plus"), "firefox-161-linux");
+    assert_eq!(at("Beelink-T4-Pro"), "firefox-161-linux");
+    assert_eq!(at("cloud1.fleet.example"), "chrome-158-linux");
+    assert_eq!(at("cloud2.fleet.example"), "chrome-158-linux");
 }
 
 #[test]
 fn resolve_pin_maps_a_browser_to_its_profile_in_the_os_pool() {
     let linux = |b| resolve_pin_for_os(b, ProfileOs::Linux).unwrap().name;
-    assert_eq!(linux("firefox"), "firefox-160-linux");
+    assert_eq!(linux("firefox"), "firefox-161-linux");
     // Case and surrounding whitespace are tolerated, like the strategy key.
-    assert_eq!(linux(" Chrome "), "chrome-157-linux");
+    assert_eq!(linux(" Chrome "), "chrome-158-linux");
     assert_eq!(resolve_pin_for_os("safari", ProfileOs::MacOs).unwrap().name, "safari-27-macos");
     assert_eq!(
         resolve_pin_for_os("chrome", ProfileOs::Android).unwrap().name,
-        "chrome-157-android"
+        "chrome-158-android"
     );
 }
 
 #[test]
 fn resolve_pin_rejects_versioned_names_unknown_browsers_and_foreign_os() {
     // A versioned name would stop resolving at the next PROFILES refresh.
-    let err = resolve_pin_for_os("chrome-157-linux", ProfileOs::Linux)
+    let err = resolve_pin_for_os("chrome-158-linux", ProfileOs::Linux)
         .unwrap_err()
         .to_string();
     assert!(err.contains("chrome, firefox or safari"), "{err}");
@@ -783,7 +783,7 @@ fn each_os_pool_has_at_most_one_profile_per_browser() {
 
 #[test]
 fn pin_overrides_only_process_stable() {
-    let pin = by_name("chrome-157-linux");
+    let pin = by_name("chrome-158-linux");
     let url = Url::parse("wss://pinned.test/").unwrap();
     let os = ProfileOs::Linux;
     assert_eq!(

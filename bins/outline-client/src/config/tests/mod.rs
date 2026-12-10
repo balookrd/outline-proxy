@@ -1783,7 +1783,7 @@ async fn load_config_resolves_fingerprint_profile_pin_for_the_host_os() {
 #[tokio::test]
 async fn load_config_rejects_a_versioned_fingerprint_profile_pin() {
     // Versioned names would break at the next profile refresh; only the browser is accepted.
-    let err = load_with_top_level("fingerprint_profile_pin = \"chrome-157-linux\"")
+    let err = load_with_top_level("fingerprint_profile_pin = \"chrome-158-linux\"")
         .await
         .unwrap_err();
     assert!(format!("{err:#}").contains("chrome, firefox or safari"), "{err:#}");
