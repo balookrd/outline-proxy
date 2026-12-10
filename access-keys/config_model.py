@@ -9,6 +9,9 @@ produces artifacts that look right and dial a path the server does not serve.
 
 from __future__ import annotations
 
+import base64
+import binascii
+import re
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -16,6 +19,8 @@ from pathlib import Path, PurePosixPath
 DEFAULT_METHOD = "chacha20-ietf-poly1305"
 DEFAULT_SCHEME = "wss"
 DEFAULT_EXTENSION = ".yaml"
+DEFAULT_OWF_COOKIE_NAME = "sid"
+_OWF_SECRET_RE = re.compile(r"^[A-Za-z0-9_-]{43}$")
 
 # nginx serves the artifacts from here on every node in the fleet
 # (`root /var/www/html` in sites-available/default), which is what makes a
@@ -60,6 +65,7 @@ class User:
     password: str | None
     method: str
     vless_id: str | None
+    owf_secret: str | None = None
 
 
 @dataclass(frozen=True)
@@ -68,7 +74,7 @@ class Endpoint:
 
     Mirrors the server's `EndpointConfig`. `kind` is the snake_case tag the TOML
     carries — `ws_ss`, `ws_ss_tcp`, `ws_ss_udp`, `ws_vless`, `xhttp_ss`,
-    `xhttp_ss_tcp`, `xhttp_ss_udp`, `xhttp_vless`. The combined SS kinds
+    `xhttp_ss_tcp`, `xhttp_ss_udp`, `xhttp_vless`, `owf`. The combined SS kinds
     (`ws_ss` / `xhttp_ss`) carry both legs on one path; the `*_tcp` / `*_udp`
     kinds are the split legs.
 
@@ -82,6 +88,7 @@ class Endpoint:
     path: str
     kind: str
     padded: bool
+    cookie_name: str = DEFAULT_OWF_COOKIE_NAME
 
 
 @dataclass(frozen=True)
@@ -179,6 +186,35 @@ def _derive_url_base(public_host: str, public_scheme: str, write_dir: str | None
     return f"{scheme}://{public_host}/{relative}"
 
 
+def _validate_owf_secret(raw: object, config_path: str | Path, user_name: str) -> str:
+    """Validate a 32-byte unpadded base64url OWF secret matching Rust OwfSecret::from_base64url."""
+    if not isinstance(raw, str):
+        raise SystemExit(
+            f"{config_path}: user {user_name!r} owf_secret must be a string"
+        )
+    trimmed = raw.strip()
+    if not _OWF_SECRET_RE.fullmatch(trimmed):
+        raise SystemExit(
+            f"{config_path}: user {user_name!r} has invalid owf_secret "
+            "(expected 43-char unpadded base64url)"
+        )
+    try:
+        decoded = base64.urlsafe_b64decode(trimmed + "=")
+    except (ValueError, binascii.Error) as exc:
+        raise SystemExit(
+            f"{config_path}: user {user_name!r} has invalid owf_secret: {exc}"
+        ) from exc
+    if (
+        len(decoded) != 32
+        or base64.urlsafe_b64encode(decoded).decode("ascii").rstrip("=") != trimmed
+    ):
+        raise SystemExit(
+            f"{config_path}: user {user_name!r} has invalid owf_secret "
+            "(must decode to exactly 32 canonical bytes)"
+        )
+    return trimmed
+
+
 def load(path: str | Path) -> ServerConfig:
     with open(path, "rb") as handle:
         raw = tomllib.load(handle)
@@ -234,8 +270,18 @@ def load(path: str | Path) -> ServerConfig:
         if not entry.get("enabled", True):
             disabled_users.add(name)
             continue
-        if entry.get("password") is None and entry.get("vless_id") is None:
+        raw_owf_secret = entry.get("owf_secret")
+        if (
+            entry.get("password") is None
+            and entry.get("vless_id") is None
+            and raw_owf_secret is None
+        ):
             continue
+        owf_secret = (
+            _validate_owf_secret(raw_owf_secret, path, name)
+            if raw_owf_secret is not None
+            else None
+        )
 
         users.append(
             User(
@@ -244,6 +290,7 @@ def load(path: str | Path) -> ServerConfig:
                 password=entry.get("password"),
                 method=entry.get("method") or default_method,
                 vless_id=entry.get("vless_id"),
+                owf_secret=owf_secret,
             )
         )
 
@@ -251,11 +298,29 @@ def load(path: str | Path) -> ServerConfig:
     # per-endpoint flag now, so there is no `[padding] paths` list to read.
     endpoints: list[Endpoint] = []
     for entry in raw.get("endpoint", []):
-        path = entry.get("path")
+        ep_path = entry.get("path")
         kind = entry.get("kind")
-        if not path or not kind:
+        if not ep_path or not kind:
             continue
-        endpoints.append(Endpoint(path=path, kind=kind, padded=bool(entry.get("padded", False))))
+        if kind == "owf":
+            if "padded" in entry and not bool(entry["padded"]):
+                raise SystemExit(
+                    f'{path}: [[endpoint]] {ep_path!r} with kind = "owf" '
+                    "cannot have padded = false"
+                )
+            padded = True
+            raw_cookie = entry.get("cookie_name")
+            cookie_name = (
+                raw_cookie.strip()
+                if isinstance(raw_cookie, str) and raw_cookie.strip()
+                else DEFAULT_OWF_COOKIE_NAME
+            )
+        else:
+            padded = bool(entry.get("padded", False))
+            cookie_name = DEFAULT_OWF_COOKIE_NAME
+        endpoints.append(
+            Endpoint(path=ep_path, kind=kind, padded=padded, cookie_name=cookie_name)
+        )
 
     resumption_section = raw.get("session_resumption", {})
 

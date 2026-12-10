@@ -192,5 +192,57 @@ class UrlHelpersTest(unittest.TestCase):
         self.assertFalse(any(line.startswith("ssconf://") for line in lines))
 
 
+class OwfArtifactsTest(unittest.TestCase):
+    VALID_SECRET = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
+    def setUp(self):
+        base = cm.load(GOLDEN)
+        self.owf_ep = cm.Endpoint("/api/v1/sync", "owf", True, cookie_name="__Host-s")
+        self.server = replace(base, endpoints=base.endpoints + (self.owf_ep,))
+        self.owf_only = cm.User(
+            name="owf-only",
+            filename="owf-only",
+            password=None,
+            method=cm.DEFAULT_METHOD,
+            vless_id=None,
+            owf_secret=self.VALID_SECRET,
+        )
+        self.combined = replace(
+            next(u for u in base.users if u.name == "both"),
+            owf_secret=self.VALID_SECRET,
+        )
+
+    def test_owf_only_user_gets_owf_url_and_no_json_or_happ_url(self):
+        self.assertFalse(artifacts.has_subscription(self.owf_only, self.server))
+        self.assertIsNone(artifacts.happ_url(self.owf_only, self.server))
+        self.assertIsNone(artifacts.outline_url(self.owf_only, self.server.access_keys))
+        self.assertEqual(
+            artifacts.ws_url(self.owf_only, self.server),
+            "https://keys.example.com/SECRET/owf-only.toml",
+        )
+        self.assertEqual(
+            artifacts.txt_url(self.owf_only, self.server),
+            "https://keys.example.com/SECRET/owf-only.txt",
+        )
+        urls = artifacts.user_urls(self.owf_only, self.server)
+        self.assertEqual(
+            urls,
+            [
+                f"owf://{self.VALID_SECRET}@keys.example.com:443/api/v1/sync"
+                "?sni=keys.example.com&fp=chrome&cookie=__Host-s#keys:owf-only-owf"
+            ],
+        )
+
+    def test_combined_user_includes_owf_in_legacy_artifacts_and_user_urls(self):
+        legacy = artifacts.legacy_artifacts(self.combined, self.server)
+        owf_arts = [a for a in legacy if a.name == "both-owf"]
+        self.assertEqual(len(owf_arts), 1)
+        self.assertTrue(owf_arts[0].content.startswith("owf://"))
+        urls = artifacts.user_urls(self.combined, self.server)
+        self.assertTrue(any(u.startswith("owf://") for u in urls))
+        self.assertTrue(any(u.startswith("vless://") for u in urls))
+        self.assertTrue(any(u.startswith("ss://") for u in urls))
+
+
 if __name__ == "__main__":
     unittest.main()

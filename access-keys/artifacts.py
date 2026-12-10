@@ -130,6 +130,24 @@ def legacy_artifacts(user: User, server: ServerConfig) -> list[Artifact]:
     if outline is not None:
         out.append(Artifact(user.filename, outline))
 
+    if user.owf_secret is not None:
+        for endpoint in endpoints_of_kind(server, "owf"):
+            out.append(
+                Artifact(
+                    f"{user.filename}-owf",
+                    uri.owf_uri(
+                        user.owf_secret,
+                        host,
+                        scheme,
+                        endpoint.path,
+                        user.name,
+                        has_h3,
+                        cookie_name=endpoint.cookie_name,
+                    )
+                    + "\n",
+                )
+            )
+
     if user.password is not None:
         for endpoint in endpoints_of_kind(server, "ws_ss"):
             out.append(
@@ -218,6 +236,6 @@ def user_urls(user: User, server: ServerConfig) -> list[str]:
     lines.extend(
         artifact.content.rstrip("\n")
         for artifact in legacy_artifacts(user, server)
-        if artifact.content.startswith(("ss://", "vless://"))
+        if artifact.content.startswith(("owf://", "ss://", "vless://"))
     )
     return lines

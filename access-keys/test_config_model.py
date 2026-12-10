@@ -382,5 +382,84 @@ password = "pw"
         self.assertEqual(server.disabled_users, frozenset({"off"}))
 
 
+class OwfConfigModelTest(unittest.TestCase):
+    VALID_SECRET = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
+    def load_body(self, body):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.toml"
+            path.write_text(body, encoding="utf-8")
+            return cm.load(path)
+
+    def test_loads_owf_only_user_and_owf_endpoint(self):
+        server = self.load_body(
+            f"""
+[access_keys]
+public_host = "keys.example.com"
+
+[[endpoint]]
+path = "/api/v1/sync"
+kind = "owf"
+
+[[endpoint]]
+path = "/api/v2/sync"
+kind = "owf"
+cookie_name = "__Host-s"
+
+[[users]]
+id = "owf-only"
+owf_secret = "{self.VALID_SECRET}"
+"""
+        )
+        self.assertEqual(len(server.users), 1)
+        user = server.users[0]
+        self.assertEqual(user.name, "owf-only")
+        self.assertIsNone(user.password)
+        self.assertIsNone(user.vless_id)
+        self.assertEqual(user.owf_secret, self.VALID_SECRET)
+        self.assertEqual(len(server.endpoints), 2)
+        self.assertTrue(server.endpoints[0].padded)
+        self.assertEqual(server.endpoints[0].cookie_name, "sid")
+        self.assertEqual(server.endpoints[1].cookie_name, "__Host-s")
+
+    def test_rejects_invalid_owf_secret(self):
+        for bad_secret in (
+            "too-short",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",  # padded
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA!",  # non-base64url
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB",  # 44 chars
+        ):
+            with self.subTest(secret=bad_secret):
+                with self.assertRaises(SystemExit):
+                    self.load_body(
+                        f"""
+[access_keys]
+public_host = "keys.example.com"
+
+[[users]]
+id = "bad"
+owf_secret = "{bad_secret}"
+"""
+                    )
+
+    def test_rejects_owf_endpoint_with_padded_false(self):
+        with self.assertRaises(SystemExit):
+            self.load_body(
+                f"""
+[access_keys]
+public_host = "keys.example.com"
+
+[[endpoint]]
+path = "/api/v1/sync"
+kind = "owf"
+padded = false
+
+[[users]]
+id = "alice"
+owf_secret = "{self.VALID_SECRET}"
+"""
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -529,5 +529,69 @@ class PruneAndJsonReportTest(unittest.TestCase):
         self.assertIn("not found", err_missing.getvalue())
 
 
+class OwfGenerateKeysTest(unittest.TestCase):
+    VALID_SECRET = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
+    def _owf_config(self, tmp: str) -> Path:
+        base = GOLDEN.read_text(encoding="utf-8")
+        owf_section = f"""
+[[endpoint]]
+path = "/api/v1/sync"
+kind = "owf"
+
+[[users]]
+id = "owf-only"
+owf_secret = "{self.VALID_SECRET}"
+
+[[users]]
+id = "owf-plus"
+password = "pw-plus"
+vless_id = "33333333-3333-4333-8333-333333333333"
+owf_secret = "{self.VALID_SECRET}"
+"""
+        cfg = Path(tmp) / "config.toml"
+        cfg.write_text(base + owf_section, encoding="utf-8")
+        return cfg
+
+    def test_links_json_for_owf_only_and_owf_plus_users(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = self._owf_config(tmp)
+
+            buf_only = io.StringIO()
+            with contextlib.redirect_stdout(buf_only):
+                rc = gk.main(["--config", str(cfg), "--user", "owf-only", "--links-json"])
+            self.assertEqual(rc, 0)
+            p_only = json.loads(buf_only.getvalue())
+            self.assertIsNone(p_only["happ_url"])
+            self.assertIsNone(p_only["outline_url"])
+            self.assertEqual(p_only["ws_url"], "https://keys.example.com/SECRET/owf-only.toml")
+            self.assertEqual(p_only["txt_url"], "https://keys.example.com/SECRET/owf-only.txt")
+            self.assertEqual(len(p_only["share_links"]), 1)
+            self.assertTrue(p_only["share_links"][0].startswith("owf://"))
+            self.assertNotIn("json", p_only["artifacts"])
+            self.assertNotIn("conf", p_only["artifacts"])
+            self.assertIn("toml", p_only["artifacts"])
+            self.assertIn("txt", p_only["artifacts"])
+
+            buf_plus = io.StringIO()
+            with contextlib.redirect_stdout(buf_plus):
+                rc2 = gk.main(["--config", str(cfg), "--user", "owf-plus", "--links-json"])
+            self.assertEqual(rc2, 0)
+            p_plus = json.loads(buf_plus.getvalue())
+            self.assertTrue(any(u.startswith("owf://") for u in p_plus["share_links"]))
+            self.assertTrue(any(u.startswith("vless://") for u in p_plus["share_links"]))
+            self.assertTrue(any(u.startswith("ss://") for u in p_plus["share_links"]))
+            self.assertIn("json", p_plus["artifacts"])
+
+            out = Path(tmp) / "out"
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                rc3 = gk.main(["--config", str(cfg), "--out-dir", str(out)])
+            self.assertEqual(rc3, 0)
+            self.assertFalse((out / "owf-only.json").exists())
+            self.assertFalse((out / "owf-only.conf").exists())
+            self.assertTrue((out / "owf-only.toml").exists())
+            self.assertTrue((out / "owf-only.txt").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

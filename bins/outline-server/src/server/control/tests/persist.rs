@@ -722,4 +722,64 @@ owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
     assert_eq!(parsed.endpoints.len(), 1);
     assert_eq!(parsed.endpoints[0].kind, EndpointKind::Owf);
     assert_eq!(parsed.endpoints[0].cookie_name, "custom_sid");
+    assert!(!out.contains("padded"), "owf endpoint should omit redundant padded key:\n{out}");
+}
+
+#[test]
+fn replace_endpoints_writes_clean_owf_table_and_legacy_update_keeps_owf_padded() {
+    let original = r#"[server]
+listen = "127.0.0.1:443"
+cert_path = "cert.pem"
+key_path = "key.pem"
+
+[server.h3]
+listen = "127.0.0.1:443"
+
+[[users]]
+id = "alice"
+owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+"#;
+
+    // 1. Default cookie_name ("sid" or None) and padded = true -> omit both padded and cookie_name.
+    let patch_default = ServerConfigPatch {
+        endpoints: FieldPatch::Set(Some(vec![EndpointPatch {
+            path: "/api/v1/sync".to_string(),
+            kind: Some(EndpointKind::Owf),
+            padded: true,
+            cookie_name: Some("sid".to_string()),
+        }])),
+        ..Default::default()
+    };
+    let out_default =
+        patch_toml_config(original, &patch_default).expect("replace with default owf endpoint");
+    assert!(!out_default.contains("padded"), "redundant padded written:\n{out_default}");
+    assert!(
+        !out_default.contains("cookie_name"),
+        "default cookie_name written:\n{out_default}"
+    );
+    let parsed = crate::config::parse_and_validate(&out_default).expect("valid config");
+    assert_eq!(parsed.endpoints.len(), 1);
+    assert_eq!(parsed.endpoints[0].kind, EndpointKind::Owf);
+    assert!(parsed.endpoints[0].padded);
+    assert_eq!(parsed.endpoints[0].cookie_name, "sid");
+
+    // 2. Legacy path-based update (kind = None, padded = false) must NOT write padded = false onto kind = "owf".
+    let legacy_patch = ServerConfigPatch {
+        endpoints: FieldPatch::Set(Some(vec![EndpointPatch {
+            path: "/api/v1/sync".to_string(),
+            kind: None,
+            padded: false,
+            cookie_name: None,
+        }])),
+        ..Default::default()
+    };
+    let after_legacy =
+        patch_toml_config(&out_default, &legacy_patch).expect("legacy patch on owf endpoint");
+    assert!(
+        !after_legacy.contains("padded = false"),
+        "legacy patch overwrote padded = false on owf:\n{after_legacy}"
+    );
+    let parsed_legacy =
+        crate::config::parse_and_validate(&after_legacy).expect("valid after legacy patch");
+    assert!(parsed_legacy.endpoints[0].padded);
 }

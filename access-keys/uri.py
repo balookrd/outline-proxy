@@ -207,3 +207,44 @@ def ss_xhttp_uri(
         f"&path={percent_encode_query_value(normalize_path(path))}"
         f"#{percent_encode_fragment(fragment)}"
     )
+
+
+def owf_uri(
+    owf_secret: str,
+    host: str,
+    scheme: str,
+    path: str,
+    label: str,
+    has_h3: bool,
+    cookie_name: str = "sid",
+    fp: str = "chrome",
+) -> str:
+    """Canonical OWF share-link URI (`owf://...`)."""
+    fragment = carrier_label(host, label, "owf")
+    authority = authority_with_default_port(host, _default_port(scheme))
+    bare_host = _strip_host_port(normalize_host(host))
+    try:
+        ipaddress.ip_address(bare_host)
+        is_ip = True
+    except ValueError:
+        is_ip = False
+
+    params: list[str] = []
+    if scheme == "wss":
+        if not is_ip:
+            params.append(f"sni={percent_encode_query_value(bare_host)}")
+        params.append(f"fp={percent_encode_query_value(fp)}")
+        if not has_h3:
+            params.append("alpn=h2")
+    else:
+        params.append("security=none")
+        params.append(f"fp={percent_encode_query_value(fp)}")
+
+    if cookie_name != "sid":
+        params.append(f"cookie={percent_encode_query_value(cookie_name)}")
+
+    query = "&".join(params)
+    return (
+        f"owf://{owf_secret}@{authority}{normalize_path(path)}"
+        f"?{query}#{percent_encode_fragment(fragment)}"
+    )
