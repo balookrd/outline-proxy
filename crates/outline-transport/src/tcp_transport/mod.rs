@@ -249,7 +249,7 @@ impl TcpReader {
             Self::Vless(r) => r.read_chunk().await,
             Self::Owf(r) => match r.read_chunk().await? {
                 Some(chunk) => Ok(chunk),
-                None => Ok(Bytes::new()),
+                None => Err(anyhow::Error::from(crate::WsClosed)),
             },
         }
     }
