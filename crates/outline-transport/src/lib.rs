@@ -134,6 +134,24 @@ impl fmt::Display for OwfCarrierBroken {
 
 impl std::error::Error for OwfCarrierBroken {}
 
+/// Typed marker placed in an `anyhow` error chain when an OWF server sends
+/// `OwfFrame::Reset(OwfResetCode::UpstreamReset)` — i.e. the *upstream target*
+/// behind the proxy reset or closed the connection mid-stream.
+///
+/// Like [`TryAgain`] / [`TargetConnectRejected`], this is a per-target signal
+/// and NOT evidence that the OWF carrier or uplink is unhealthy: it must not
+/// trigger H3→H2 mode downgrade or uplink cooldown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OwfUpstreamReset;
+
+impl fmt::Display for OwfUpstreamReset {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("OWF upstream target reset the connection")
+    }
+}
+
+impl std::error::Error for OwfUpstreamReset {}
+
 /// Typed marker placed in an `anyhow` error chain when an OWF server returns
 /// `OPEN_OK` with `status != OwfOpenStatus::Ok`.
 ///

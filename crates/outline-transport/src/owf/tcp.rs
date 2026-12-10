@@ -39,9 +39,18 @@ use crate::request_headers::{CarrierSlots, HttpVersion, RequestKind, browser_hea
 use crate::resumption::SessionId;
 use crate::xhttp::authority_for;
 use crate::{
-    OwfCarrierBroken, OwfConfigRejected, TargetConnectRejected, TransportOperation,
-    xhttp_mode_cache,
+    OwfCarrierBroken, OwfConfigRejected, OwfUpstreamReset, TargetConnectRejected,
+    TransportOperation, xhttp_mode_cache,
 };
+
+fn peer_reset_error(context: impl std::fmt::Display, code: OwfResetCode) -> anyhow::Error {
+    let err = anyhow!("{context}: {code:?}");
+    if code == OwfResetCode::UpstreamReset {
+        err.context(OwfUpstreamReset)
+    } else {
+        err
+    }
+}
 
 use super::cookie_cache::{OwfCookieCache, global_cookie_cache};
 use super::h2_pool::{OwfH2Body, PooledH2Session, PooledOwfH2Carrier};
@@ -971,7 +980,7 @@ impl OwfTcpReader {
                 },
                 Ok(Some(OwfFrame::Reset(code))) => {
                     self.abort_stream_no_reset().await;
-                    bail!("OWF stream reset before OPEN_OK: {code:?}");
+                    return Err(peer_reset_error("OWF stream reset before OPEN_OK", code));
                 },
                 Ok(Some(OwfFrame::Fin)) => {
                     self.abort_stream_with_reset(OwfResetCode::ProtocolError).await;
@@ -1087,9 +1096,12 @@ impl OwfTcpReader {
                     bail!("OWF downlink replay interrupted by FIN ({remaining} bytes remaining)");
                 },
                 Ok(Some(OwfFrame::Reset(code))) => {
-                    bail!(
-                        "OWF downlink replay interrupted by RESET({code:?}) ({remaining} bytes remaining)"
-                    );
+                    return Err(peer_reset_error(
+                        format_args!(
+                            "OWF downlink replay interrupted ({remaining} bytes remaining)"
+                        ),
+                        code,
+                    ));
                 },
                 Ok(Some(_other)) => {
                     self.abort_stream_with_reset(OwfResetCode::ProtocolError).await;
@@ -1178,7 +1190,7 @@ impl OwfTcpReader {
                     return Ok(None);
                 },
                 Ok(Some(OwfFrame::Reset(code))) => {
-                    bail!("OWF UDP stream reset by peer: {code:?}");
+                    return Err(peer_reset_error("OWF UDP stream reset by peer", code));
                 },
                 Ok(Some(_other)) => {
                     self.abort_stream_with_reset(OwfResetCode::ProtocolError).await;
@@ -1226,7 +1238,7 @@ impl OwfTcpReader {
                     return Ok(None);
                 },
                 Ok(Some(OwfFrame::Reset(code))) => {
-                    bail!("OWF stream reset by peer: {code:?}");
+                    return Err(peer_reset_error("OWF stream reset by peer", code));
                 },
                 Ok(Some(_other)) => {
                     self.abort_stream_with_reset(OwfResetCode::ProtocolError).await;
