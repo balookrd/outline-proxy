@@ -123,6 +123,15 @@ pub enum DialSource {
     Probe,
 }
 
+impl DialSource {
+    pub(super) const fn as_metric_source(self) -> &'static str {
+        match self {
+            Self::Traffic => "traffic",
+            Self::Probe => "probe",
+        }
+    }
+}
+
 /// Dial parameters for [`connect_owf_tcp`].
 #[derive(Clone)]
 pub struct OwfDialOptions<'a> {
@@ -1547,12 +1556,16 @@ async fn connect_owf_h3_or_fallback(
     cookie_name: &str,
     is_udp: bool,
 ) -> Result<(ConnectedOwfTcp, TransportMode)> {
+    let mut connect_guard =
+        crate::TransportConnectGuard::new(options.source.as_metric_source(), "h3");
     match Box::pin(connect_owf_h3(&options, cookie_name, is_udp)).await {
         Ok(connected) => {
+            connect_guard.finish("success");
             xhttp_mode_cache::record_success(options.url, TransportMode::XhttpH3).await;
             Ok((connected, TransportMode::XhttpH3))
         },
         Err(err) => {
+            drop(connect_guard);
             if find_typed::<OwfConfigRejected>(&err).is_some() {
                 return Err(err);
             }
@@ -1584,14 +1597,18 @@ async fn connect_owf_h2_or_fallback(
     via_h3_fallback: bool,
     is_udp: bool,
 ) -> Result<(ConnectedOwfTcp, TransportMode)> {
+    let mut connect_guard =
+        crate::TransportConnectGuard::new(options.source.as_metric_source(), "h2");
     match Box::pin(connect_owf_h2(&options, cookie_name, is_udp)).await {
         Ok(connected) => {
+            connect_guard.finish("success");
             if !via_h3_fallback {
                 xhttp_mode_cache::record_success(options.url, TransportMode::XhttpH2).await;
             }
             Ok((connected, TransportMode::XhttpH2))
         },
         Err(err) => {
+            drop(connect_guard);
             if find_typed::<OwfConfigRejected>(&err).is_some()
                 || find_typed::<crate::L4ConnectError>(&err).is_some()
             {

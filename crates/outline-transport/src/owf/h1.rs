@@ -422,9 +422,13 @@ pub(super) async fn connect_owf_h1_with_kind(
         })
     };
 
-    timeout(fresh_connect_timeout(), dial_fut)
+    let mut connect_guard =
+        crate::TransportConnectGuard::new(options.source.as_metric_source(), "http1");
+    let connected = timeout(fresh_connect_timeout(), dial_fut)
         .await
-        .with_context(|| format!("OWF h1 dial to {} timed out", options.url))?
+        .with_context(|| format!("OWF h1 dial to {} timed out", options.url))??;
+    connect_guard.finish("success");
+    Ok(connected)
 }
 
 fn generate_owf_stream_id() -> String {
