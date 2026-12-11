@@ -263,7 +263,11 @@ sudo jq -r '.[0].outbounds[].tag' <keys-dir>/<user>.json   # <keys-dir> = [acces
 
 Порядок цепочки при генерации: `owf` (если у юзера есть `owf_secret` и на
 сервере настроен `kind = "owf"`) → `vless-xhttp stream-one` → `vless-ws` →
-`ss-ws` → `ss-xhttp stream-one` → `vless-xhttp packet-up`. Отсутствующий
+`ss-ws` → `ss-xhttp stream-one` → `vless-xhttp packet-up`. Для пользователей с
+активным OWF (задан `owf_secret` и есть `kind = "owf"`) legacy `ws`-коннекты
+(`ws_vless`, `ws_ss`) исключаются из `<user>.toml`, `<user>.txt` и `share_links`,
+оставляя только `owf://` и `xhttp` (при этом `<user>.conf` и `<user>.json`
+для сторонних клиентов сохраняются без изменений). Отсутствующий
 эндпоинт или кред убирает свой wire. Сплит-ноги `ws_ss_tcp` / `ws_ss_udp` в
 цепочку не попадают — у них нет share-ссылки.
 

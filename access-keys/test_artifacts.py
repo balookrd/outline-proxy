@@ -233,15 +233,32 @@ class OwfArtifactsTest(unittest.TestCase):
             ],
         )
 
-    def test_combined_user_includes_owf_in_legacy_artifacts_and_user_urls(self):
+    def test_combined_user_includes_owf_and_drops_ws_in_legacy_artifacts_and_user_urls(self):
         legacy = artifacts.legacy_artifacts(self.combined, self.server)
+        names = {a.name for a in legacy}
+        self.assertIn("both", names)
+        self.assertIn("both-owf", names)
+        self.assertNotIn("both-ss-ws", names)
+        self.assertNotIn("both-vless-ws", names)
         owf_arts = [a for a in legacy if a.name == "both-owf"]
         self.assertEqual(len(owf_arts), 1)
         self.assertTrue(owf_arts[0].content.startswith("owf://"))
         urls = artifacts.user_urls(self.combined, self.server)
+        self.assertTrue(any(u.startswith("ssconf://") for u in urls))
         self.assertTrue(any(u.startswith("owf://") for u in urls))
         self.assertTrue(any(u.startswith("vless://") for u in urls))
         self.assertTrue(any(u.startswith("ss://") for u in urls))
+        self.assertFalse(any("type=ws" in u for u in urls))
+
+    def test_owf_secret_without_owf_endpoint_keeps_ws_in_user_urls(self):
+        base = cm.load(GOLDEN)
+        combined_no_ep = replace(
+            next(u for u in base.users if u.name == "both"),
+            owf_secret=self.VALID_SECRET,
+        )
+        urls = artifacts.user_urls(combined_no_ep, base)
+        self.assertTrue(any("type=ws" in u for u in urls))
+        self.assertFalse(any(u.startswith("owf://") for u in urls))
 
 
 if __name__ == "__main__":

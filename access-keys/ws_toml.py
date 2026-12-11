@@ -17,7 +17,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 import uri
-from config_model import ServerConfig, User, endpoints_of_kind
+from config_model import ServerConfig, User, endpoints_of_kind, user_has_owf
 
 PORT = 443
 GROUP = "main"
@@ -140,7 +140,9 @@ def build_wires(user: User, node: str, server: ServerConfig) -> list[Wire]:
     has_h3 = server.alpn_has_h3
     wires: list[Wire] = []
 
-    if user.owf_secret is not None:
+    has_owf = user_has_owf(user, server)
+
+    if has_owf:
         for endpoint in endpoints_of_kind(server, "owf"):
             wires.append(
                 Wire(
@@ -177,7 +179,8 @@ def build_wires(user: User, node: str, server: ServerConfig) -> list[Wire]:
                 )
             )
 
-    if user.vless_id:
+    # Users with active OWF rely on OWF + XHTTP fallbacks and omit legacy WS wires.
+    if user.vless_id and not has_owf:
         for endpoint in endpoints_of_kind(server, "ws_vless"):
             wires.append(
                 Wire(
@@ -194,7 +197,7 @@ def build_wires(user: User, node: str, server: ServerConfig) -> list[Wire]:
                 )
             )
 
-    if user.password is not None:
+    if user.password is not None and not has_owf:
         for endpoint in endpoints_of_kind(server, "ws_ss"):
             wires.append(
                 Wire(

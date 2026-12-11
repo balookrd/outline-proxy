@@ -581,13 +581,19 @@ owf_secret = "{self.VALID_SECRET}"
             self.assertTrue(any(u.startswith("owf://") for u in p_plus["share_links"]))
             self.assertTrue(any(u.startswith("vless://") for u in p_plus["share_links"]))
             self.assertTrue(any(u.startswith("ss://") for u in p_plus["share_links"]))
+            self.assertFalse(any("type=ws" in u for u in p_plus["share_links"]))
             self.assertIn("json", p_plus["artifacts"])
+            self.assertIn("conf", p_plus["artifacts"])
 
             out = Path(tmp) / "out"
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 rc3 = gk.main(["--config", str(cfg), "--out-dir", str(out)])
             self.assertEqual(rc3, 0)
             self.assertFalse((out / "owf-only.json").exists())
+            self.assertNotIn("type=ws", (out / "owf-plus.toml").read_text(encoding="utf-8"))
+            self.assertNotIn("type=ws", (out / "owf-plus.txt").read_text(encoding="utf-8"))
+            self.assertIn('"network": "ws"', (out / "owf-plus.json").read_text(encoding="utf-8"))
+            self.assertTrue((out / "owf-plus.conf").exists())
             self.assertFalse((out / "owf-only.conf").exists())
             self.assertTrue((out / "owf-only.toml").exists())
             self.assertTrue((out / "owf-only.txt").exists())
