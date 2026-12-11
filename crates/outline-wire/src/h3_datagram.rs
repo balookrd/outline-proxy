@@ -43,9 +43,9 @@ mod demux {
     /// Bytes one registration may hold unread.
     pub const REGISTRATION_QUEUE_BYTES: usize = 1024 * 1024;
     /// Bytes all registrations of one connection may hold unread.
-    pub const CONNECTION_QUEUE_BYTES: usize = 4 * 1024 * 1024;
+    pub const CONNECTION_QUEUE_BYTES: usize = 8 * 1024 * 1024;
     /// Unread datagrams one registration may hold, whatever their size.
-    pub const DATAGRAM_QUEUE: usize = 1024;
+    pub const DATAGRAM_QUEUE: usize = 2048;
     /// A consumer that has not read for this long when its queue overflows
     /// is stalled ([`DropReason::QueueStalled`]), not hit by a burst.
     pub const QUEUE_STALL: Duration = Duration::from_millis(50);

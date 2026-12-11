@@ -28,7 +28,7 @@ use super::relay_tcp::{
 use super::{OWF_CONNECT_BUDGET, OwfUser};
 use crate::{
     fwmark::apply_fwmark_if_needed,
-    metrics::{AppProtocol, Protocol},
+    metrics::{AppProtocol, Protocol, Transport},
     outbound::OutboundIpv6,
     server::{
         cluster::{
@@ -682,6 +682,13 @@ pub(super) async fn run_owf_udp_session(
     };
 
     let dgram_ok = h3_route.is_some();
+    let started_at = Instant::now();
+    udp_ctx.metrics.record_client_session(
+        Arc::clone(&user.id),
+        protocol,
+        Transport::Udp,
+        AppProtocol::Owf,
+    );
     let user_counters = udp_ctx.metrics.user_counters(&user.id);
     let udp_in_counter = user_counters.udp_in(AppProtocol::Owf, protocol);
     let udp_out_counter = user_counters.udp_out(AppProtocol::Owf, protocol);
@@ -710,6 +717,13 @@ pub(super) async fn run_owf_udp_session(
         .is_err()
         {
             queued_packets.push_front((from, payload));
+            udp_ctx.metrics.record_udp_request(
+                Arc::clone(&user.id),
+                protocol,
+                AppProtocol::Owf,
+                "ok",
+                started_at.elapsed().as_secs_f64(),
+            );
             if let Some(guard) = live_guard.take() {
                 let res = guard.retire_for_park();
                 park_owf_udp_with_reservation(
@@ -912,6 +926,20 @@ pub(super) async fn run_owf_udp_session(
             }
         }
     };
+
+    let result = match exit {
+        UdpRelayExit::AbortedOrReset { .. } => "error",
+        UdpRelayExit::CleanFinOrIdle
+        | UdpRelayExit::CarrierBroken
+        | UdpRelayExit::ServerShutdown => "ok",
+    };
+    udp_ctx.metrics.record_udp_request(
+        Arc::clone(&user.id),
+        protocol,
+        AppProtocol::Owf,
+        result,
+        started_at.elapsed().as_secs_f64(),
+    );
 
     match exit {
         UdpRelayExit::CleanFinOrIdle => {
