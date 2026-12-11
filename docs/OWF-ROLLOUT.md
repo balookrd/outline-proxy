@@ -111,14 +111,15 @@ sudo python3 -B /opt/outline/access-keys/generate_keys.py --prune
 
 Verify the generated outputs (never print full credentials with `cat`):
 
-- `<user>.json` continues carrying `VLESS` outbounds for third-party `Happ` /
-  `Xray` clients.
+- `<user>.json` continues carrying `VLESS` outbounds (including `ws`) for third-party `Happ` /
+  `Xray` clients; `<user>.conf` for `Outline` also stays unchanged.
 - `<user>.toml` places the `owf://` wire first in each uplink chain with
   `shuffle_wires = false` so `OWF` stays pinned as the primary carrier while
-  legacy `vless://` / `ss://` wires act strictly as failover fallbacks
+  legacy `xhttp` wires (`vless-xhttp` / `ss-xhttp`) act strictly as failover
+  fallbacks without `ws_vless` / `ws_ss`
   (`[padding] enabled` is determined by legacy non-OWF wires; OWF has built-in
   padding and stays in the chain regardless).
-- `<user>.txt` includes the `owf://` share link alongside legacy links.
+- `<user>.txt` includes the `owf://` share link alongside `ssconf://` and `xhttp` links (without `type=ws`).
 
 ### 2.4. Per-node verification gate before moving to the next server
 

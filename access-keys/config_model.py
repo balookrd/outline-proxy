@@ -131,6 +131,11 @@ def endpoints_of_kind(server: ServerConfig, *kinds: str) -> list[Endpoint]:
     return [endpoint for endpoint in server.endpoints if endpoint.kind in wanted]
 
 
+def user_has_owf(user: User, server: ServerConfig) -> bool:
+    """Whether OWF is active for this user (both `owf_secret` and `owf` endpoint exist)."""
+    return user.owf_secret is not None and bool(endpoints_of_kind(server, "owf"))
+
+
 def sanitize_filename(value: str) -> str:
     """Mirrors `sanitize_filename` in access_key.rs."""
     out = "".join(

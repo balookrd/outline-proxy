@@ -397,9 +397,10 @@ class OwfWsTomlTest(unittest.TestCase):
         self.assertNotIn("shuffle_timer", uplink)
         self.assertIn("cookie=__Host-s", uplink["link"])
         fallbacks = [fb["link"] for fb in uplink["fallbacks"]]
-        self.assertEqual(len(fallbacks), 5)
+        self.assertEqual(len(fallbacks), 3)
         self.assertTrue(any(link.startswith("vless://") for link in fallbacks))
         self.assertTrue(any(link.startswith("ss://") for link in fallbacks))
+        self.assertFalse(any("type=ws" in link for link in fallbacks))
         # Must not emit a false warning about dropped plain paths.
         self.assertEqual(gen.config_warnings(user, server), [])
 
@@ -412,7 +413,18 @@ class OwfWsTomlTest(unittest.TestCase):
         uplink = doc["outline"]["uplinks"][0]
         self.assertTrue(uplink["link"].startswith("owf://"))
         self.assertNotIn("cookie=", uplink["link"])
-        self.assertEqual(len(uplink["fallbacks"]), 5)
+        fallbacks = [fb["link"] for fb in uplink["fallbacks"]]
+        self.assertEqual(len(fallbacks), 3)
+        self.assertFalse(any("type=ws" in link for link in fallbacks))
+
+    def test_owf_secret_without_owf_endpoint_keeps_ws_wires(self):
+        user = self._owf_user()
+        server = make_server(users=[user], endpoints=FULL_EPS)
+        doc = tomllib.loads(gen.build_config(user, NODES, server))
+        uplink = doc["outline"]["uplinks"][0]
+        self.assertFalse(uplink["link"].startswith("owf://"))
+        all_links = [uplink["link"]] + [fb["link"] for fb in uplink["fallbacks"]]
+        self.assertTrue(any("type=ws" in link for link in all_links))
 
     def test_owf_only_user_produces_valid_single_leg_config(self):
         user = self._owf_user(password=None, vless_id=None)
