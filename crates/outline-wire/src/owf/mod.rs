@@ -6,9 +6,10 @@ pub mod datagram;
 pub mod frames;
 
 pub use cookie::{
-    AcceptMarkerCheck, OwfAuthKey, OwfKeyError, OwfSecret, RESERVED_ROOT_AUTH_COOKIE_NAME,
-    build_accept_marker_frame, compute_accept_tag, encode_cookie_token, is_valid_cookie_name,
-    normalize_authority, verify_accept_marker_prefix, verify_cookie_headers,
+    AcceptMarkerCheck, MAX_COOKIE_CANDIDATES, OwfAuthKey, OwfKeyError, OwfSecret,
+    RESERVED_ROOT_AUTH_COOKIE_NAME, build_accept_marker_frame, compute_accept_tag,
+    encode_cookie_token, is_valid_cookie_name, normalize_authority, verify_accept_marker_prefix,
+    verify_cookie_headers,
 };
 pub use datagram::{
     DGRAM_FLAG_HAS_ADDR, DGRAM_FLAG_HAS_PAD, OwfDatagramDecodeError, OwfDatagramEncodeError,
@@ -16,8 +17,9 @@ pub use datagram::{
     encode_owf_h3_datagram, owf_h3_datagram_overhead,
 };
 pub use frames::{
-    OwfDecodeError, OwfFrame, OwfFrameEncoder, OwfOpenMode, OwfOpenOk, OwfOpenStatus, OwfResetCode,
-    OwfResumeHit, OwfStreamDecoder, encode_frame_into, udp_frame_body_len,
+    OwfDecodeError, OwfEncodeError, OwfFrame, OwfFrameEncoder, OwfOpenMode, OwfOpenOk,
+    OwfOpenStatus, OwfResetCode, OwfResumeHit, OwfStreamDecoder, try_encode_frame_into,
+    udp_frame_body_len,
 };
 
 /// Current OWF wire protocol version.
@@ -44,8 +46,14 @@ pub const ACCEPT_TAG_LEN: usize = 16;
 /// Maximum payload length of a single OWF TLV frame (`2^14 - 1`, 2-byte varint).
 pub const MAX_FRAME_LEN: usize = 16_383;
 
-/// Maximum total `PAD` bytes allowed before `OPEN` / `OPEN_OK`.
+/// Maximum total `PAD` bytes (including TLV headers) allowed before `OPEN` / `OPEN_OK`.
 pub const MAX_PRE_OPEN_PAD_BYTES: usize = 16_384;
+
+/// Maximum number of `PAD` frames allowed before `OPEN` / `OPEN_OK`.
+pub const MAX_PRE_OPEN_PAD_FRAMES: usize = 16;
+
+/// Maximum number of `PAD` frames allowed after `FIN`.
+pub const MAX_AFTER_FIN_PAD_FRAMES: usize = 4;
 
 /// Maximum HTTP/2 `DATA` frame payload so `H2 header (9 B) + payload <= 16_384 B`.
 pub const H2_DATA_PAYLOAD_MAX: usize = 16_375;

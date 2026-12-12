@@ -6,7 +6,7 @@ use proptest::prelude::*;
 use crate::owf::{
     H2_DATA_PAYLOAD_MAX, MAX_FRAME_LEN, MAX_PRE_OPEN_PAD_BYTES, OWF_VERSION, OwfDecodeError,
     OwfFrame, OwfFrameEncoder, OwfOpenMode, OwfOpenOk, OwfOpenStatus, OwfResetCode, OwfResumeHit,
-    OwfStreamDecoder, encode_frame_into,
+    OwfStreamDecoder, try_encode_frame_into,
 };
 use crate::resume::SessionId;
 use crate::target::TargetAddr;
@@ -124,7 +124,7 @@ proptest! {
         open in arb_open_mode(),
         open_ok in arb_open_ok(),
         data_len in 1usize..=MAX_FRAME_LEN,
-        pad_len in 0usize..=MAX_FRAME_LEN,
+        pad_len in 1usize..=MAX_FRAME_LEN,
         udp_target in prop::option::of(arb_target_addr()),
         udp_payload in prop::collection::vec(any::<u8>(), 0..=1400),
         reset_code in prop_oneof![
@@ -168,7 +168,7 @@ proptest! {
         ];
         let mut wire = BytesMut::new();
         for f in &frames_c2s_tcp {
-            encode_frame_into(f, &mut wire);
+            try_encode_frame_into(f, &mut wire).unwrap();
         }
         let mut dec = OwfStreamDecoder::new();
         let decoded = decode_with_chunks(&mut dec, &wire, &chunk_sizes).unwrap();
@@ -187,7 +187,7 @@ proptest! {
         ];
         wire.clear();
         for f in &frames_s2c_tcp {
-            encode_frame_into(f, &mut wire);
+            try_encode_frame_into(f, &mut wire).unwrap();
         }
         let mut dec = OwfStreamDecoder::new_for_response(false);
         let decoded = decode_with_chunks(&mut dec, &wire, &chunk_sizes).unwrap();
@@ -221,7 +221,7 @@ proptest! {
         ];
         wire.clear();
         for f in &frames_c2s_udp {
-            encode_frame_into(f, &mut wire);
+            try_encode_frame_into(f, &mut wire).unwrap();
         }
         let mut dec = OwfStreamDecoder::new();
         let decoded = decode_with_chunks(&mut dec, &wire, &chunk_sizes).unwrap();
@@ -240,7 +240,7 @@ proptest! {
         ];
         let mut wire_s2c = BytesMut::new();
         for f in &frames_s2c_udp {
-            encode_frame_into(f, &mut wire_s2c);
+            try_encode_frame_into(f, &mut wire_s2c).unwrap();
         }
         let mut dec_s2c = OwfStreamDecoder::new_for_response(true);
         let decoded_s2c = decode_with_chunks(&mut dec_s2c, &wire_s2c, &chunk_sizes).unwrap();
@@ -256,25 +256,25 @@ fn decoder_enforces_max_frame_len_and_pre_open_pad_budget() {
     let mut buf = BytesMut::from(&[0x00, 0x80, 0x00, 0x40, 0x00][..]);
     assert!(matches!(dec.decode(&mut buf), Err(OwfDecodeError::ProtocolViolation(_))));
 
-    // Pre-open PAD budget: 16_384 allowed across frames, > 16_384 rejected.
+    // Pre-open PAD budget: 16_384 total bytes (headers + bodies) allowed, > 16_384 rejected.
     let mut dec = OwfStreamDecoder::new();
     let mut ok_pad = BytesMut::new();
-    encode_frame_into(&OwfFrame::Pad(MAX_FRAME_LEN), &mut ok_pad);
-    encode_frame_into(&OwfFrame::Pad(MAX_PRE_OPEN_PAD_BYTES - MAX_FRAME_LEN), &mut ok_pad);
-    assert_eq!(dec.decode(&mut ok_pad).unwrap(), Some(OwfFrame::Pad(MAX_FRAME_LEN)));
+    try_encode_frame_into(&OwfFrame::Pad(MAX_PRE_OPEN_PAD_BYTES - 6), &mut ok_pad).unwrap();
+    try_encode_frame_into(&OwfFrame::Pad(1), &mut ok_pad).unwrap();
     assert_eq!(
         dec.decode(&mut ok_pad).unwrap(),
-        Some(OwfFrame::Pad(MAX_PRE_OPEN_PAD_BYTES - MAX_FRAME_LEN))
+        Some(OwfFrame::Pad(MAX_PRE_OPEN_PAD_BYTES - 6))
     );
+    assert_eq!(dec.decode(&mut ok_pad).unwrap(), Some(OwfFrame::Pad(1)));
 
     let mut extra_pad = BytesMut::new();
-    encode_frame_into(&OwfFrame::Pad(1), &mut extra_pad);
+    try_encode_frame_into(&OwfFrame::Pad(1), &mut extra_pad).unwrap();
     assert!(matches!(dec.decode(&mut extra_pad), Err(OwfDecodeError::ProtocolViolation(_))));
 
     // Empty DATA is rejected.
     let mut dec = OwfStreamDecoder::new();
     let mut open_wire = BytesMut::new();
-    encode_frame_into(
+    try_encode_frame_into(
         &OwfFrame::Open(OwfOpenMode::Fresh {
             is_udp: false,
             resume_capable: false,
@@ -283,7 +283,8 @@ fn decoder_enforces_max_frame_len_and_pre_open_pad_budget() {
             home_affinity: None,
         }),
         &mut open_wire,
-    );
+    )
+    .unwrap();
     assert!(dec.decode(&mut open_wire).unwrap().is_some());
 
     let mut empty_data = BytesMut::from(&[0x00, 0x00][..]);
@@ -307,7 +308,7 @@ fn h2_record_packer_caps_every_record_at_h2_data_payload_max() {
         home_affinity: None,
     });
     let big_data = vec![0x77; 40_000];
-    let records = OwfFrameEncoder::pack_h2_record(Some(&open), &big_data, 128);
+    let records = OwfFrameEncoder::pack_h2_record(Some(&open), &big_data, 128).unwrap();
     assert!(records.len() >= 3);
     for rec in &records {
         assert!(
@@ -349,10 +350,10 @@ fn decoder_rejects_data_udp_and_second_fin_after_fin() {
 
     // After OPEN + FIN, PAD and RESET remain allowed.
     let mut wire = BytesMut::new();
-    encode_frame_into(&open, &mut wire);
-    encode_frame_into(&OwfFrame::Fin, &mut wire);
-    encode_frame_into(&OwfFrame::Pad(8), &mut wire);
-    encode_frame_into(&OwfFrame::Reset(OwfResetCode::Abort), &mut wire);
+    try_encode_frame_into(&open, &mut wire).unwrap();
+    try_encode_frame_into(&OwfFrame::Fin, &mut wire).unwrap();
+    try_encode_frame_into(&OwfFrame::Pad(8), &mut wire).unwrap();
+    try_encode_frame_into(&OwfFrame::Reset(OwfResetCode::Abort), &mut wire).unwrap();
 
     let mut dec = OwfStreamDecoder::new();
     assert!(matches!(dec.decode(&mut wire).unwrap(), Some(OwfFrame::Open(_))));
@@ -370,9 +371,9 @@ fn decoder_rejects_data_udp_and_second_fin_after_fin() {
         home_affinity: None,
     });
     let mut after_fin = BytesMut::new();
-    encode_frame_into(&open_tcp, &mut after_fin);
-    encode_frame_into(&OwfFrame::Fin, &mut after_fin);
-    encode_frame_into(&OwfFrame::Data(Bytes::from_static(b"late")), &mut after_fin);
+    try_encode_frame_into(&open_tcp, &mut after_fin).unwrap();
+    try_encode_frame_into(&OwfFrame::Fin, &mut after_fin).unwrap();
+    try_encode_frame_into(&OwfFrame::Data(Bytes::from_static(b"late")), &mut after_fin).unwrap();
     let mut dec = OwfStreamDecoder::new();
     assert!(dec.decode(&mut after_fin).unwrap().is_some());
     assert_eq!(dec.decode(&mut after_fin).unwrap(), Some(OwfFrame::Fin));
@@ -380,15 +381,16 @@ fn decoder_rejects_data_udp_and_second_fin_after_fin() {
 
     // UDP after FIN is rejected.
     let mut after_fin = BytesMut::new();
-    encode_frame_into(&open, &mut after_fin);
-    encode_frame_into(&OwfFrame::Fin, &mut after_fin);
-    encode_frame_into(
+    try_encode_frame_into(&open, &mut after_fin).unwrap();
+    try_encode_frame_into(&OwfFrame::Fin, &mut after_fin).unwrap();
+    try_encode_frame_into(
         &OwfFrame::Udp {
             target: None,
             payload: Bytes::from_static(b"pkt"),
         },
         &mut after_fin,
-    );
+    )
+    .unwrap();
     let mut dec = OwfStreamDecoder::new();
     assert!(dec.decode(&mut after_fin).unwrap().is_some());
     assert_eq!(dec.decode(&mut after_fin).unwrap(), Some(OwfFrame::Fin));
@@ -396,9 +398,9 @@ fn decoder_rejects_data_udp_and_second_fin_after_fin() {
 
     // Second FIN after FIN is rejected.
     let mut after_fin = BytesMut::new();
-    encode_frame_into(&open, &mut after_fin);
-    encode_frame_into(&OwfFrame::Fin, &mut after_fin);
-    encode_frame_into(&OwfFrame::Fin, &mut after_fin);
+    try_encode_frame_into(&open, &mut after_fin).unwrap();
+    try_encode_frame_into(&OwfFrame::Fin, &mut after_fin).unwrap();
+    try_encode_frame_into(&OwfFrame::Fin, &mut after_fin).unwrap();
     let mut dec = OwfStreamDecoder::new();
     assert!(dec.decode(&mut after_fin).unwrap().is_some());
     assert_eq!(dec.decode(&mut after_fin).unwrap(), Some(OwfFrame::Fin));
@@ -408,7 +410,7 @@ fn decoder_rejects_data_udp_and_second_fin_after_fin() {
 #[test]
 fn pad_frame_payload_is_random_not_all_zeros() {
     let mut buf = BytesMut::new();
-    encode_frame_into(&OwfFrame::Pad(64), &mut buf);
+    try_encode_frame_into(&OwfFrame::Pad(64), &mut buf).unwrap();
     // 1 byte type + 2 bytes varint(64) + 64 bytes body = 67 bytes.
     assert_eq!(buf.len(), 67);
     let payload = &buf[3..];
@@ -426,14 +428,15 @@ fn decoder_rejects_data_on_udp_stream_and_udp_on_tcp_stream() {
         home_affinity: None,
     });
     let mut wire = BytesMut::new();
-    encode_frame_into(&open_tcp, &mut wire);
-    encode_frame_into(
+    try_encode_frame_into(&open_tcp, &mut wire).unwrap();
+    try_encode_frame_into(
         &OwfFrame::Udp {
             target: None,
             payload: Bytes::from_static(b"pkt"),
         },
         &mut wire,
-    );
+    )
+    .unwrap();
     let mut dec = OwfStreamDecoder::new();
     assert!(matches!(dec.decode(&mut wire).unwrap(), Some(OwfFrame::Open(_))));
     assert!(matches!(dec.decode(&mut wire), Err(OwfDecodeError::ProtocolViolation(_))));
@@ -447,8 +450,8 @@ fn decoder_rejects_data_on_udp_stream_and_udp_on_tcp_stream() {
         home_affinity: None,
     });
     wire.clear();
-    encode_frame_into(&open_udp, &mut wire);
-    encode_frame_into(&OwfFrame::Data(Bytes::from_static(b"tcp-data")), &mut wire);
+    try_encode_frame_into(&open_udp, &mut wire).unwrap();
+    try_encode_frame_into(&OwfFrame::Data(Bytes::from_static(b"tcp-data")), &mut wire).unwrap();
     let mut dec = OwfStreamDecoder::new();
     assert!(matches!(dec.decode(&mut wire).unwrap(), Some(OwfFrame::Open(_))));
     assert!(matches!(dec.decode(&mut wire), Err(OwfDecodeError::ProtocolViolation(_))));
@@ -461,8 +464,8 @@ fn decoder_rejects_data_on_udp_stream_and_udp_on_tcp_stream() {
         dgram_ok: false,
     });
     wire.clear();
-    encode_frame_into(&open_ok, &mut wire);
-    encode_frame_into(&OwfFrame::Data(Bytes::from_static(b"bad")), &mut wire);
+    try_encode_frame_into(&open_ok, &mut wire).unwrap();
+    try_encode_frame_into(&OwfFrame::Data(Bytes::from_static(b"bad")), &mut wire).unwrap();
     let mut dec_resp_udp = OwfStreamDecoder::new_for_response(true);
     assert!(matches!(dec_resp_udp.decode(&mut wire).unwrap(), Some(OwfFrame::OpenOk(_))));
     assert!(matches!(
@@ -471,14 +474,15 @@ fn decoder_rejects_data_on_udp_stream_and_udp_on_tcp_stream() {
     ));
 
     wire.clear();
-    encode_frame_into(&open_ok, &mut wire);
-    encode_frame_into(
+    try_encode_frame_into(&open_ok, &mut wire).unwrap();
+    try_encode_frame_into(
         &OwfFrame::Udp {
             target: None,
             payload: Bytes::from_static(b"bad"),
         },
         &mut wire,
-    );
+    )
+    .unwrap();
     let mut dec_resp_tcp = OwfStreamDecoder::new_for_response(false);
     assert!(matches!(dec_resp_tcp.decode(&mut wire).unwrap(), Some(OwfFrame::OpenOk(_))));
     assert!(matches!(
@@ -509,7 +513,8 @@ fn udp_frame_body_len_and_pack_h2_frames_respect_limits() {
         target: Some(v4),
         payload: Bytes::from_static(&[2u8; 50]),
     };
-    let records = OwfFrameEncoder::pack_h2_frames(&[open_ok, f1.clone(), f2.clone()], 96, 8);
+    let records =
+        OwfFrameEncoder::pack_h2_frames(&[open_ok, f1.clone(), f2.clone()], 96, 8).unwrap();
     assert!(!records.is_empty());
 
     let mut dec = OwfStreamDecoder::new_for_response(true);
@@ -536,7 +541,8 @@ fn pack_h2_frames_splits_max_sized_udp_frame_within_h2_data_payload_max() {
     let payload = Bytes::from(vec![0xab; 16_380]);
     let frame = OwfFrame::Udp { target: None, payload: payload.clone() };
     let records =
-        OwfFrameEncoder::pack_h2_frames(std::slice::from_ref(&frame), H2_DATA_PAYLOAD_MAX, 64);
+        OwfFrameEncoder::pack_h2_frames(std::slice::from_ref(&frame), H2_DATA_PAYLOAD_MAX, 64)
+            .unwrap();
     assert!(records.len() >= 2, "oversized TLV must split across >= 2 H2 records");
     for (idx, rec) in records.iter().enumerate() {
         assert!(
@@ -549,7 +555,7 @@ fn pack_h2_frames_splits_max_sized_udp_frame_within_h2_data_payload_max() {
 
     let mut dec = OwfStreamDecoder::new_for_response(true);
     let mut open_ok_buf = BytesMut::new();
-    encode_frame_into(
+    try_encode_frame_into(
         &OwfFrame::OpenOk(OwfOpenOk {
             status: OwfOpenStatus::Ok,
             issued_session: None,
@@ -557,7 +563,8 @@ fn pack_h2_frames_splits_max_sized_udp_frame_within_h2_data_payload_max() {
             dgram_ok: false,
         }),
         &mut open_ok_buf,
-    );
+    )
+    .unwrap();
     assert!(matches!(dec.decode(&mut open_ok_buf).unwrap(), Some(OwfFrame::OpenOk(_))));
 
     let mut buf = BytesMut::new();
@@ -577,7 +584,7 @@ fn pack_h2_frames_splits_max_sized_udp_frame_within_h2_data_payload_max() {
 #[test]
 fn response_decoder_rejects_resume_hit_mismatching_stream_is_udp() {
     let mut udp_hit_buf = BytesMut::new();
-    encode_frame_into(
+    try_encode_frame_into(
         &OwfFrame::OpenOk(OwfOpenOk {
             status: OwfOpenStatus::Ok,
             issued_session: None,
@@ -585,7 +592,8 @@ fn response_decoder_rejects_resume_hit_mismatching_stream_is_udp() {
             dgram_ok: false,
         }),
         &mut udp_hit_buf,
-    );
+    )
+    .unwrap();
     let mut tcp_dec = OwfStreamDecoder::new_for_response(false);
     assert!(matches!(
         tcp_dec.decode(&mut udp_hit_buf),
@@ -593,7 +601,7 @@ fn response_decoder_rejects_resume_hit_mismatching_stream_is_udp() {
     ));
 
     let mut tcp_hit_buf = BytesMut::new();
-    encode_frame_into(
+    try_encode_frame_into(
         &OwfFrame::OpenOk(OwfOpenOk {
             status: OwfOpenStatus::Ok,
             issued_session: None,
@@ -601,10 +609,65 @@ fn response_decoder_rejects_resume_hit_mismatching_stream_is_udp() {
             dgram_ok: false,
         }),
         &mut tcp_hit_buf,
-    );
+    )
+    .unwrap();
     let mut udp_dec = OwfStreamDecoder::new_for_response(true);
     assert!(matches!(
         udp_dec.decode(&mut tcp_hit_buf),
         Err(OwfDecodeError::ProtocolViolation(_))
     ));
+}
+
+#[test]
+fn decoder_rejects_empty_pad_and_counts_header_in_pre_open_budget() {
+    let mut dec = OwfStreamDecoder::new();
+    let mut buf = BytesMut::from(&[0x01u8, 0x00][..]);
+    let err = dec
+        .decode(&mut buf)
+        .expect_err("empty PAD [0x01, 0x00] must be rejected");
+    assert!(matches!(err, OwfDecodeError::ProtocolViolation(_)));
+
+    // 17 small PAD frames (<= 16_384 total bytes, > MAX_PRE_OPEN_PAD_FRAMES = 16) must fail.
+    let mut dec2 = OwfStreamDecoder::new();
+    let mut flood = BytesMut::new();
+    for _ in 0..17 {
+        flood.extend_from_slice(&[0x01, 0x01, 0xaa]);
+    }
+    let rejected;
+    loop {
+        match dec2.decode(&mut flood) {
+            Ok(Some(OwfFrame::Pad(_))) => continue,
+            Err(OwfDecodeError::ProtocolViolation(_)) => {
+                rejected = true;
+                break;
+            },
+            other => panic!("unexpected decode result during pre-open PAD flood: {other:?}"),
+        }
+    }
+    assert!(rejected);
+
+    // Pre-open budget must charge header_len + body_len.
+    let mut dec3 = OwfStreamDecoder::new();
+    let mut exact = BytesMut::new();
+    for _ in 0..4 {
+        try_encode_frame_into(&OwfFrame::Pad(4095), &mut exact).unwrap();
+    }
+    // 4 * (3 + 4095) = 16_392 > 16_384 -> 4th frame must trip pre-open budget.
+    let mut err_budget = false;
+    while let Ok(Some(_)) = dec3.decode(&mut exact) {}
+    if dec3.decode(&mut exact).is_err() {
+        err_budget = true;
+    }
+    assert!(err_budget);
+}
+
+#[test]
+fn try_encode_frame_rejects_oversize_domain_udp_without_panicking() {
+    let long_domain = format!("{}.example", "a".repeat(260));
+    let frame = OwfFrame::Udp {
+        target: Some(TargetAddr::Domain(long_domain, 443)),
+        payload: Bytes::from_static(b"hi"),
+    };
+    let mut out = BytesMut::new();
+    assert!(try_encode_frame_into(&frame, &mut out).is_err());
 }

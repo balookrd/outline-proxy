@@ -15,7 +15,7 @@ use outline_wire::early_shape::{EarlyShaper, ShapeDirection};
 use outline_wire::owf::{
     AcceptMarkerCheck, H2_DATA_PAYLOAD_MAX, MAX_FRAME_LEN, OwfAuthKey, OwfFrame, OwfFrameEncoder,
     OwfOpenMode, OwfOpenOk, OwfOpenStatus, OwfResetCode, OwfResumeHit, OwfStreamDecoder,
-    compute_accept_tag, encode_frame_into, udp_frame_body_len, verify_accept_marker_prefix,
+    compute_accept_tag, try_encode_frame_into, udp_frame_body_len, verify_accept_marker_prefix,
 };
 use rand::RngExt;
 use socks5_proto::TargetAddr;
@@ -459,7 +459,7 @@ impl OwfTcpWriter {
             let mut out = Vec::new();
             let mut current = BytesMut::new();
             if let Some(open) = open_frame {
-                encode_frame_into(open, &mut current);
+                try_encode_frame_into(open, &mut current)?;
             }
             let mut offset = 0usize;
             while offset < payload.len() {
@@ -469,16 +469,19 @@ impl OwfTcpWriter {
                 if !current.is_empty() && current.len() + frame_wire_len > MAX_H1_POST_PAYLOAD {
                     let pad_len = rng.random_range(0..=OWF_PAD_MAX);
                     if pad_len > 0 && current.len() + 3 + pad_len <= MAX_H1_POST_PAYLOAD + 300 {
-                        encode_frame_into(&OwfFrame::Pad(pad_len), &mut current);
+                        try_encode_frame_into(&OwfFrame::Pad(pad_len), &mut current)?;
                     }
                     out.push(current.split().freeze());
                 }
-                encode_frame_into(&OwfFrame::Data(Bytes::copy_from_slice(slice)), &mut current);
+                try_encode_frame_into(
+                    &OwfFrame::Data(Bytes::copy_from_slice(slice)),
+                    &mut current,
+                )?;
                 offset = end;
             }
             let pad_len = rng.random_range(0..=OWF_PAD_MAX);
             if pad_len > 0 {
-                encode_frame_into(&OwfFrame::Pad(pad_len), &mut current);
+                try_encode_frame_into(&OwfFrame::Pad(pad_len), &mut current)?;
             }
             if !current.is_empty() {
                 out.push(current.freeze());
@@ -509,11 +512,11 @@ impl OwfTcpWriter {
                     self.shaper = None;
                 }
                 for cover_pad in plan.covers {
-                    out.extend(OwfFrameEncoder::pack_h2_record(None, &[], cover_pad));
+                    out.extend(OwfFrameEncoder::pack_h2_record(None, &[], cover_pad)?);
                 }
                 if plan.pieces.is_empty() || payload.is_empty() {
                     let pad_len = rng.random_range(0..=OWF_PAD_MAX);
-                    out.extend(OwfFrameEncoder::pack_h2_record(open_frame, &[], pad_len));
+                    out.extend(OwfFrameEncoder::pack_h2_record(open_frame, &[], pad_len)?);
                 } else {
                     let mut offset = 0usize;
                     for (idx, piece_len) in plan.pieces.into_iter().enumerate() {
@@ -521,12 +524,12 @@ impl OwfTcpWriter {
                         let pad_len = rng.random_range(0..=OWF_PAD_MAX);
                         let slice = &payload[offset..offset + piece_len];
                         offset += piece_len;
-                        out.extend(OwfFrameEncoder::pack_h2_record(prefix, slice, pad_len));
+                        out.extend(OwfFrameEncoder::pack_h2_record(prefix, slice, pad_len)?);
                     }
                 }
             } else {
                 let pad_len = rng.random_range(0..=OWF_PAD_MAX);
-                out.extend(OwfFrameEncoder::pack_h2_record(open_frame, payload, pad_len));
+                out.extend(OwfFrameEncoder::pack_h2_record(open_frame, payload, pad_len)?);
             }
             out
         };
@@ -549,20 +552,20 @@ impl OwfTcpWriter {
             let mut rng = rand::rng();
             let mut out = BytesMut::new();
             if let Some(open) = open_frame {
-                encode_frame_into(open, &mut out);
+                try_encode_frame_into(open, &mut out)?;
             }
             let mut offset = 0usize;
             while offset < payload.len() {
                 let end = (offset + MAX_FRAME_LEN).min(payload.len());
-                encode_frame_into(
+                try_encode_frame_into(
                     &OwfFrame::Data(Bytes::copy_from_slice(&payload[offset..end])),
                     &mut out,
-                );
+                )?;
                 offset = end;
             }
             let pad_len = rng.random_range(0..=OWF_PAD_MAX);
             if pad_len > 0 {
-                encode_frame_into(&OwfFrame::Pad(pad_len), &mut out);
+                try_encode_frame_into(&OwfFrame::Pad(pad_len), &mut out)?;
             }
             out.freeze()
         };
@@ -611,11 +614,11 @@ impl OwfTcpWriter {
             WriterKind::H1 => {
                 let mut current = BytesMut::new();
                 if let Some(open) = open_frame.as_ref() {
-                    encode_frame_into(open, &mut current);
+                    try_encode_frame_into(open, &mut current)?;
                 }
-                encode_frame_into(&udp_frame, &mut current);
+                try_encode_frame_into(&udp_frame, &mut current)?;
                 if pad_len > 0 {
-                    encode_frame_into(&OwfFrame::Pad(pad_len), &mut current);
+                    try_encode_frame_into(&OwfFrame::Pad(pad_len), &mut current)?;
                 }
                 let Some(WriterSink::H1 { h1_guard }) = self.sink.as_ref() else {
                     return Err(self.terminal.writer_error("OWF H1 writer sink missing", None));
@@ -634,7 +637,7 @@ impl OwfTcpWriter {
                 }
                 frames.push(udp_frame);
                 let records =
-                    OwfFrameEncoder::pack_h2_frames(&frames, H2_DATA_PAYLOAD_MAX, pad_len);
+                    OwfFrameEncoder::pack_h2_frames(&frames, H2_DATA_PAYLOAD_MAX, pad_len)?;
                 let Some(WriterSink::H2 { frame_tx, .. }) = self.sink.as_mut() else {
                     return Err(self.terminal.writer_error("OWF H2 writer sink missing", None));
                 };
@@ -649,11 +652,11 @@ impl OwfTcpWriter {
             WriterKind::H3 => {
                 let mut current = BytesMut::new();
                 if let Some(open) = open_frame.as_ref() {
-                    encode_frame_into(open, &mut current);
+                    try_encode_frame_into(open, &mut current)?;
                 }
-                encode_frame_into(&udp_frame, &mut current);
+                try_encode_frame_into(&udp_frame, &mut current)?;
                 if pad_len > 0 {
-                    encode_frame_into(&OwfFrame::Pad(pad_len), &mut current);
+                    try_encode_frame_into(&OwfFrame::Pad(pad_len), &mut current)?;
                 }
                 let Some(WriterSink::H3 { h3_guard }) = self.sink.as_mut() else {
                     return Err(self.terminal.writer_error("OWF H3 writer sink missing", None));
@@ -689,7 +692,7 @@ impl OwfTcpWriter {
         }
         self.finished = true;
         let mut out = BytesMut::new();
-        encode_frame_into(&OwfFrame::Fin, &mut out);
+        try_encode_frame_into(&OwfFrame::Fin, &mut out)?;
         let fin_bytes = out.freeze();
 
         match self.sink.take() {
@@ -929,7 +932,7 @@ impl OwfTcpReader {
 
     async fn abort_stream_with_reset(&mut self, code: OwfResetCode) {
         let mut out = BytesMut::with_capacity(3);
-        encode_frame_into(&OwfFrame::Reset(code), &mut out);
+        let _ = try_encode_frame_into(&OwfFrame::Reset(code), &mut out);
         let reset_bytes = out.freeze();
 
         match &mut self.source {

@@ -9,7 +9,7 @@ use outline_wire::TargetAddr;
 use outline_wire::early_shape::{EarlyShaper, ShapeDirection};
 use outline_wire::owf::{
     OwfDecodeError, OwfFrame, OwfFrameEncoder, OwfOpenMode, OwfOpenOk, OwfOpenStatus, OwfResetCode,
-    OwfResumeHit, OwfStreamDecoder, encode_frame_into,
+    OwfResumeHit, OwfStreamDecoder, try_encode_frame_into,
 };
 use outline_wire::padding_frames::draw_in;
 use rand::RngExt;
@@ -190,7 +190,10 @@ pub(in crate::server) async fn send_open_error_and_finish(
         resume_hit: None,
         dgram_ok: false,
     });
-    let records = OwfFrameEncoder::pack_h2_record(Some(&open_ok), &[], pad_len);
+    let Ok(records) = OwfFrameEncoder::pack_h2_record(Some(&open_ok), &[], pad_len) else {
+        sink.finish().await;
+        return;
+    };
     let _ = sink.send_records(records).await;
     sink.finish().await;
 }
@@ -200,7 +203,7 @@ pub(in crate::server) async fn send_reset_bytes(
     code: OwfResetCode,
 ) -> Result<(), ()> {
     let mut out = BytesMut::with_capacity(8);
-    encode_frame_into(&OwfFrame::Reset(code), &mut out);
+    try_encode_frame_into(&OwfFrame::Reset(code), &mut out).map_err(|_| ())?;
     sink.send_bytes(out.freeze()).await
 }
 
@@ -213,7 +216,12 @@ pub(in crate::server) async fn send_reset_and_finish(
 }
 
 pub(in crate::server) async fn send_fin_and_finish(mut sink: OwfDownlinkSink) {
-    let records = OwfFrameEncoder::pack_h2_record(Some(&OwfFrame::Fin), &[], draw_owf_pad_len());
+    let Ok(records) =
+        OwfFrameEncoder::pack_h2_record(Some(&OwfFrame::Fin), &[], draw_owf_pad_len())
+    else {
+        sink.finish().await;
+        return;
+    };
     let _ = sink.send_records(records).await;
     sink.finish().await;
 }
@@ -248,7 +256,8 @@ pub(in crate::server) async fn send_open_ok_with_optional_data(
     let mut sent_any = false;
     if data.is_empty() {
         let records =
-            OwfFrameEncoder::pack_h2_record(Some(&open_ok_frame), &[], draw_owf_pad_len());
+            OwfFrameEncoder::pack_h2_record(Some(&open_ok_frame), &[], draw_owf_pad_len())
+                .map_err(|_| false)?;
         return send_records_tracked(sink, records, &mut sent_any).await;
     }
     if let Some(shaper) = shaper.as_mut() {
@@ -258,13 +267,15 @@ pub(in crate::server) async fn send_open_ok_with_optional_data(
             let prefix = (idx == 0).then_some(&open_ok_frame);
             let slice = &data[offset..offset + piece_len];
             offset += piece_len;
-            let records = OwfFrameEncoder::pack_h2_record(prefix, slice, draw_owf_pad_len());
+            let records = OwfFrameEncoder::pack_h2_record(prefix, slice, draw_owf_pad_len())
+                .map_err(|_| sent_any)?;
             send_records_tracked(sink, records, &mut sent_any).await?;
         }
         Ok(())
     } else {
         let records =
-            OwfFrameEncoder::pack_h2_record(Some(&open_ok_frame), data, draw_owf_pad_len());
+            OwfFrameEncoder::pack_h2_record(Some(&open_ok_frame), data, draw_owf_pad_len())
+                .map_err(|_| false)?;
         send_records_tracked(sink, records, &mut sent_any).await
     }
 }
@@ -280,12 +291,14 @@ pub(in crate::server) async fn send_downlink_data(
         for piece_len in plan.pieces {
             let slice = &data[offset..offset + piece_len];
             offset += piece_len;
-            let records = OwfFrameEncoder::pack_h2_record(None, slice, draw_owf_pad_len());
+            let records =
+                OwfFrameEncoder::pack_h2_record(None, slice, draw_owf_pad_len()).map_err(|_| ())?;
             sink.send_records(records).await?;
         }
         Ok(())
     } else {
-        let records = OwfFrameEncoder::pack_h2_record(None, data, draw_owf_pad_len());
+        let records =
+            OwfFrameEncoder::pack_h2_record(None, data, draw_owf_pad_len()).map_err(|_| ())?;
         sink.send_records(records).await
     }
 }
@@ -1158,8 +1171,12 @@ async fn run_owf_tcp_post_open_ok(
 
     let mut server_fin_sent = false;
     if tcp_eof {
-        let records =
-            OwfFrameEncoder::pack_h2_record(Some(&OwfFrame::Fin), &[], draw_owf_pad_len());
+        let Ok(records) =
+            OwfFrameEncoder::pack_h2_record(Some(&OwfFrame::Fin), &[], draw_owf_pad_len())
+        else {
+            sink.finish().await;
+            return;
+        };
         if sink.send_records(records).await.is_err() {
             if let Some(guard) = live_guard.take() {
                 let res = guard.retire_for_park();
@@ -1202,8 +1219,13 @@ async fn run_owf_tcp_post_open_ok(
             read_res = tcp_read.read(&mut read_buf), if !server_fin_sent => {
                 match read_res {
                     Ok(0) => {
-                        let records =
-                            OwfFrameEncoder::pack_h2_record(Some(&OwfFrame::Fin), &[], draw_owf_pad_len());
+                        let Ok(records) = OwfFrameEncoder::pack_h2_record(
+                            Some(&OwfFrame::Fin),
+                            &[],
+                            draw_owf_pad_len(),
+                        ) else {
+                            break TcpRelayExit::CarrierBroken;
+                        };
                         if sink.send_records(records).await.is_err() {
                             break TcpRelayExit::CarrierBroken;
                         }

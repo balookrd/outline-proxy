@@ -31,9 +31,13 @@ use outline_wire::TargetAddr;
 use outline_wire::owf::{
     ACCEPT_MARKER_MAX_LEN, ACCEPT_MARKER_MIN_LEN, AcceptMarkerCheck, DEFAULT_COOKIE_NAME,
     OwfAuthKey, OwfFrame, OwfOpenMode, OwfOpenStatus, OwfResetCode, OwfResumeHit, OwfSecret,
-    OwfStreamDecoder, compute_accept_tag, encode_cookie_token, encode_frame_into,
+    OwfStreamDecoder, compute_accept_tag, encode_cookie_token, try_encode_frame_into,
     verify_accept_marker_prefix,
 };
+
+fn encode_frame_into(frame: &OwfFrame, out: &mut BytesMut) {
+    try_encode_frame_into(frame, out).unwrap();
+}
 use outline_wire::varint::encode_varint;
 use rustls::pki_types::ServerName;
 use sockudo_ws::{

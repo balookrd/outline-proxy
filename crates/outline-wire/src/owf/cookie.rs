@@ -9,7 +9,13 @@ use thiserror::Error;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use super::frames::FRAME_PAD;
-use super::{ACCEPT_MARKER_MAX_LEN, ACCEPT_MARKER_MIN_LEN, ACCEPT_TAG_LEN, COOKIE_MAX_SKEW_SECS};
+use super::{
+    ACCEPT_MARKER_MAX_LEN, ACCEPT_MARKER_MIN_LEN, ACCEPT_TAG_LEN, COOKIE_MAX_SKEW_SECS,
+    OwfEncodeError,
+};
+
+/// Maximum number of candidate OWF cookies inspected per HTTP request.
+pub const MAX_COOKIE_CANDIDATES: usize = 4;
 
 const COOKIE_KEY_CONTEXT: &str = "owf v1 user cookie key";
 const COOKIE_MAC_DOMAIN: &[u8] = b"owf-cookie-v1";
@@ -221,11 +227,14 @@ where
     let now_i64 = i64::try_from(now_unix_sec).ok()?;
     let mut candidates = Vec::new();
 
-    for value in headers.get_all(COOKIE) {
+    'headers: for value in headers.get_all(COOKIE) {
         let Ok(raw) = value.to_str() else {
             continue;
         };
         for crumb in raw.split(';') {
+            if candidates.len() >= MAX_COOKIE_CANDIDATES {
+                break 'headers;
+            }
             let Some((name, token)) = crumb.trim().split_once('=') else {
                 continue;
             };
@@ -283,12 +292,10 @@ pub fn build_accept_marker_frame(
     auth_key: &OwfAuthKey,
     cookie_nonce: &[u8; 8],
     extra_pad: &[u8],
-) -> Bytes {
-    assert!(
-        extra_pad.len() <= ACCEPT_MARKER_MAX_LEN - ACCEPT_TAG_LEN,
-        "accept marker extra_pad exceeds {} bytes",
-        ACCEPT_MARKER_MAX_LEN - ACCEPT_TAG_LEN
-    );
+) -> Result<Bytes, OwfEncodeError> {
+    if extra_pad.len() > ACCEPT_MARKER_MAX_LEN - ACCEPT_TAG_LEN {
+        return Err(OwfEncodeError::AcceptMarkerPadTooLong(extra_pad.len()));
+    }
     let tag = compute_accept_tag(auth_key, cookie_nonce);
     let body_len = ACCEPT_TAG_LEN + extra_pad.len();
     let mut out = BytesMut::with_capacity(2 + body_len);
@@ -296,7 +303,7 @@ pub fn build_accept_marker_frame(
     out.put_u8(body_len as u8);
     out.put_slice(&tag);
     out.put_slice(extra_pad);
-    out.freeze()
+    Ok(out.freeze())
 }
 
 /// Streaming check result for [`verify_accept_marker_prefix`].
