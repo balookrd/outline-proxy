@@ -574,19 +574,27 @@ impl OwfTcpWriter {
             return Err(self.terminal.writer_error("OWF H3 writer sink missing", None));
         };
         let mut guard = h3_guard.send_half.lock().await;
-        let Some(send_half) = guard.as_mut() else {
+        let Some(mut send_half) = guard.take() else {
             return Err(self.terminal.writer_error("OWF H3 writer sink closed", None));
         };
-        if !buf.is_empty()
-            && let Err(err) = send_half.send_data(buf).await
-        {
-            let _ = crate::h3::vendored::finish_send_side_without_grease(send_half).await;
-            *guard = None;
-            return Err(self
-                .terminal
-                .writer_error("OWF H3 send_data failed", Some(anyhow!(err))));
+        if !buf.is_empty() {
+            match send_half.send_data(buf).await {
+                Ok(()) => {
+                    *guard = Some(send_half);
+                    Ok(())
+                },
+                Err(err) => {
+                    let _ =
+                        crate::h3::vendored::finish_send_side_without_grease(&mut send_half).await;
+                    Err(self
+                        .terminal
+                        .writer_error("OWF H3 send_data failed", Some(anyhow!(err))))
+                },
+            }
+        } else {
+            *guard = Some(send_half);
+            Ok(())
         }
-        Ok(())
     }
 
     /// Sends one OWF `0x06 UDP` frame (coalescing any pending `OPEN` on the first write).
@@ -662,17 +670,23 @@ impl OwfTcpWriter {
                     return Err(self.terminal.writer_error("OWF H3 writer sink missing", None));
                 };
                 let mut guard = h3_guard.send_half.lock().await;
-                let Some(send_half) = guard.as_mut() else {
+                let Some(mut send_half) = guard.take() else {
                     return Err(self.terminal.writer_error("OWF H3 writer sink closed", None));
                 };
-                if let Err(err) = send_half.send_data(current.freeze()).await {
-                    let _ = crate::h3::vendored::finish_send_side_without_grease(send_half).await;
-                    *guard = None;
-                    return Err(self
-                        .terminal
-                        .writer_error("OWF H3 UDP send_data failed", Some(anyhow!(err))));
+                match send_half.send_data(current.freeze()).await {
+                    Ok(()) => {
+                        *guard = Some(send_half);
+                        Ok(())
+                    },
+                    Err(err) => {
+                        let _ =
+                            crate::h3::vendored::finish_send_side_without_grease(&mut send_half)
+                                .await;
+                        Err(self
+                            .terminal
+                            .writer_error("OWF H3 UDP send_data failed", Some(anyhow!(err))))
+                    },
                 }
-                Ok(())
             },
         }
     }
