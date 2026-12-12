@@ -35,8 +35,20 @@ async fn owf_dns_probe_on_h1_succeeds_without_retaining_warm_slot() {
     use bytes::{Bytes, BytesMut};
     use outline_wire::owf::{
         OwfAuthKey, OwfFrame, OwfOpenOk, OwfOpenStatus, OwfSecret, OwfStreamDecoder,
-        build_accept_marker_frame, encode_frame_into,
+        build_accept_marker_frame as try_build_accept_marker_frame, try_encode_frame_into,
     };
+
+    fn encode_frame_into(frame: &OwfFrame, out: &mut BytesMut) {
+        try_encode_frame_into(frame, out).unwrap();
+    }
+
+    fn build_accept_marker_frame(
+        auth_key: &OwfAuthKey,
+        cookie_nonce: &[u8; 8],
+        extra_pad: &[u8],
+    ) -> Bytes {
+        try_build_accept_marker_frame(auth_key, cookie_nonce, extra_pad).unwrap()
+    }
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
     use tokio::sync::mpsc;

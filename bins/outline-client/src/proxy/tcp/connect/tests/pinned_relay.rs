@@ -889,8 +889,21 @@ async fn owf_soft_switch_retires_old_leg_without_fin_and_consumes_downlink_repla
     use outline_transport::{DialNetworkOptions, DnsCache, SessionId};
     use outline_wire::owf::{
         OwfAuthKey, OwfFrame, OwfOpenMode, OwfOpenOk, OwfOpenStatus, OwfResumeHit, OwfSecret,
-        OwfStreamDecoder, build_accept_marker_frame, encode_frame_into, verify_cookie_headers,
+        OwfStreamDecoder, build_accept_marker_frame as try_build_accept_marker_frame,
+        try_encode_frame_into, verify_cookie_headers,
     };
+
+    fn encode_frame_into(frame: &OwfFrame, out: &mut BytesMut) {
+        try_encode_frame_into(frame, out).unwrap();
+    }
+
+    fn build_accept_marker_frame(
+        auth_key: &OwfAuthKey,
+        cookie_nonce: &[u8; 8],
+        extra_pad: &[u8],
+    ) -> Bytes {
+        try_build_accept_marker_frame(auth_key, cookie_nonce, extra_pad).unwrap()
+    }
     use tokio::io::AsyncWriteExt;
     use tokio::sync::mpsc;
 
@@ -1304,8 +1317,21 @@ async fn run_relay_shared_resume_fails_over_cross_uplink_when_primary_redial_fai
     use outline_transport::{DialNetworkOptions, DnsCache, SessionId};
     use outline_wire::owf::{
         OwfAuthKey, OwfFrame, OwfOpenMode, OwfOpenOk, OwfOpenStatus, OwfResumeHit, OwfSecret,
-        OwfStreamDecoder, build_accept_marker_frame, encode_frame_into, verify_cookie_headers,
+        OwfStreamDecoder, build_accept_marker_frame as try_build_accept_marker_frame,
+        try_encode_frame_into, verify_cookie_headers,
     };
+
+    fn encode_frame_into(frame: &OwfFrame, out: &mut BytesMut) {
+        try_encode_frame_into(frame, out).unwrap();
+    }
+
+    fn build_accept_marker_frame(
+        auth_key: &OwfAuthKey,
+        cookie_nonce: &[u8; 8],
+        extra_pad: &[u8],
+    ) -> Bytes {
+        try_build_accept_marker_frame(auth_key, cookie_nonce, extra_pad).unwrap()
+    }
     use tokio::io::AsyncWriteExt;
     use tokio::sync::{Notify, mpsc};
     use tokio::task::JoinSet;
@@ -1706,8 +1732,21 @@ async fn owf_shared_resume_truncated_does_not_penalize_uplink_or_redial_backup()
     use outline_uplink::OwfSecret;
     use outline_wire::owf::{
         OwfAuthKey, OwfFrame, OwfOpenMode, OwfOpenOk, OwfOpenStatus, OwfStreamDecoder,
-        build_accept_marker_frame, encode_frame_into, verify_cookie_headers,
+        build_accept_marker_frame as try_build_accept_marker_frame, try_encode_frame_into,
+        verify_cookie_headers,
     };
+
+    fn encode_frame_into(frame: &OwfFrame, out: &mut BytesMut) {
+        try_encode_frame_into(frame, out).unwrap();
+    }
+
+    fn build_accept_marker_frame(
+        auth_key: &OwfAuthKey,
+        cookie_nonce: &[u8; 8],
+        extra_pad: &[u8],
+    ) -> Bytes {
+        try_build_accept_marker_frame(auth_key, cookie_nonce, extra_pad).unwrap()
+    }
     use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
     use tokio::sync::{Notify, mpsc};
 

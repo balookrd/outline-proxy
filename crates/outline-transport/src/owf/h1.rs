@@ -15,8 +15,8 @@ use http_body_util::{BodyExt, Empty, Full, combinators::BoxBody};
 use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
 use outline_wire::owf::{
-    AcceptMarkerCheck, OwfAuthKey, OwfFrame, OwfResetCode, compute_accept_tag, encode_frame_into,
-    verify_accept_marker_prefix,
+    AcceptMarkerCheck, OwfAuthKey, OwfFrame, OwfResetCode, compute_accept_tag,
+    try_encode_frame_into, verify_accept_marker_prefix,
 };
 use outline_wire::xhttp::SESSION_ID_ALPHABET;
 use rand::RngExt;
@@ -196,7 +196,7 @@ impl OwfH1FlowLifetime {
             return;
         }
         let mut out = BytesMut::with_capacity(4);
-        encode_frame_into(&OwfFrame::Reset(code), &mut out);
+        let _ = try_encode_frame_into(&OwfFrame::Reset(code), &mut out);
         if let Ok(mut guard) = timeout(H1_RESET_TIMEOUT, self.uplink.lock()).await
             && !guard.closed
         {

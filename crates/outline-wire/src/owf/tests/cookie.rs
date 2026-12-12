@@ -139,7 +139,7 @@ fn accept_marker_roundtrip_and_rejects_html_empty_and_binary_0x01_blobs_within_6
     let nonce = [9, 8, 7, 6, 5, 4, 3, 2];
     let tag = compute_accept_tag(&key, &nonce);
 
-    let frame = build_accept_marker_frame(&key, &nonce, &[0xde, 0xad, 0xbe, 0xef]);
+    let frame = build_accept_marker_frame(&key, &nonce, &[0xde, 0xad, 0xbe, 0xef]).unwrap();
     assert_eq!(frame.len(), 2 + 16 + 4);
     assert_eq!(
         verify_accept_marker_prefix(&frame, &tag),
@@ -181,4 +181,31 @@ fn cookie_name_validation_and_reserved_root_auth() {
     assert!(!is_valid_cookie_name("a=b"));
     assert!(!is_valid_cookie_name("bad\x01name"));
     assert!(!is_valid_cookie_name("bad\x7fname"));
+}
+
+#[test]
+fn verify_cookie_headers_caps_candidate_count_per_request() {
+    let secret = OwfSecret::from_bytes([0x22; 32]);
+    let auth_key = OwfAuthKey::derive(&secret);
+    let now = 1_700_000_000u64;
+    let valid = encode_cookie_token(&auth_key, [9; 8], 1_700_000_040, "example.com", "/sync");
+    let fake = encode_cookie_token(
+        &OwfAuthKey::derive(&OwfSecret::from_bytes([0x11; 32])),
+        [1; 8],
+        1_700_000_040,
+        "example.com",
+        "/sync",
+    );
+    let mut cookie_str = String::new();
+    for _ in 0..8 {
+        cookie_str.push_str(&format!("sid={fake}; "));
+    }
+    cookie_str.push_str(&format!("sid={valid}"));
+    let mut headers = HeaderMap::new();
+    headers.insert(COOKIE, HeaderValue::from_str(&cookie_str).unwrap());
+    assert_eq!(
+        verify_cookie_headers(&headers, "sid", "example.com", "/sync", now, [&auth_key]),
+        None,
+        "candidates past MAX_COOKIE_CANDIDATES must be ignored to prevent BLAKE3 amplification"
+    );
 }

@@ -109,6 +109,7 @@ pub(super) fn build_random_accept_marker(auth_key: &OwfAuthKey, cookie_nonce: &[
     let mut extra_pad = [0u8; MAX_EXTRA_PAD];
     rng.fill_bytes(&mut extra_pad[..extra_len]);
     build_accept_marker_frame(auth_key, cookie_nonce, &extra_pad[..extra_len])
+        .expect("extra_pad bounded by MAX_EXTRA_PAD")
 }
 
 /// Stamps OWF `200 OK` masquerade headers (`server: Caddy`, `content-type: application/octet-stream`).

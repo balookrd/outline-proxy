@@ -6,7 +6,10 @@ use crate::resume::SessionId;
 use crate::target::{TargetAddr, TargetAddrError};
 use crate::varint::{decode_varint, encode_varint, varint_len};
 
-use super::{H2_DATA_PAYLOAD_MAX, MAX_FRAME_LEN, MAX_PRE_OPEN_PAD_BYTES, OWF_VERSION};
+use super::{
+    H2_DATA_PAYLOAD_MAX, MAX_AFTER_FIN_PAD_FRAMES, MAX_FRAME_LEN, MAX_PRE_OPEN_PAD_BYTES,
+    MAX_PRE_OPEN_PAD_FRAMES, OWF_VERSION,
+};
 
 const FRAME_DATA: u8 = 0x00;
 pub(super) const FRAME_PAD: u8 = 0x01;
@@ -143,6 +146,30 @@ pub enum OwfDecodeError {
     TargetAddr(#[from] TargetAddrError),
 }
 
+/// Errors produced by [`try_encode_frame_into`] and [`OwfFrameEncoder`].
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+pub enum OwfEncodeError {
+    #[error("invalid DATA frame length {0} (must be 1..={MAX_FRAME_LEN})")]
+    InvalidDataLength(usize),
+    #[error("empty PAD frame is not allowed")]
+    EmptyPadFrame,
+    #[error("PAD length {0} exceeds MAX_FRAME_LEN ({MAX_FRAME_LEN})")]
+    PadExceedsMaxFrameLen(usize),
+    #[error("UDP frame body length {0} exceeds MAX_FRAME_LEN ({MAX_FRAME_LEN})")]
+    UdpExceedsMaxFrameLen(usize),
+    #[error("OPEN frame body length {0} exceeds MAX_FRAME_LEN ({MAX_FRAME_LEN})")]
+    OpenExceedsMaxFrameLen(usize),
+    #[error("OPEN_OK frame body length {0} exceeds MAX_FRAME_LEN ({MAX_FRAME_LEN})")]
+    OpenOkExceedsMaxFrameLen(usize),
+    #[error(
+        "accept marker extra_pad length {0} exceeds {max} bytes",
+        max = super::ACCEPT_MARKER_MAX_LEN - super::ACCEPT_TAG_LEN
+    )]
+    AcceptMarkerPadTooLong(usize),
+    #[error("invalid target address: {0}")]
+    TargetAddr(#[from] TargetAddrError),
+}
+
 fn encode_tlv(frame_type: u8, body: &[u8], out: &mut BytesMut) {
     debug_assert!(body.len() <= MAX_FRAME_LEN);
     out.reserve(1 + varint_len(body.len() as u64) + body.len());
@@ -152,22 +179,27 @@ fn encode_tlv(frame_type: u8, body: &[u8], out: &mut BytesMut) {
 }
 
 /// Encodes `frame` into `out` in `type || quic_varint(len) || body` format.
-pub fn encode_frame_into(frame: &OwfFrame, out: &mut BytesMut) {
+pub fn try_encode_frame_into(frame: &OwfFrame, out: &mut BytesMut) -> Result<(), OwfEncodeError> {
     match frame {
         OwfFrame::Data(data) => {
-            assert!(!data.is_empty() && data.len() <= MAX_FRAME_LEN, "invalid DATA length");
+            if data.is_empty() || data.len() > MAX_FRAME_LEN {
+                return Err(OwfEncodeError::InvalidDataLength(data.len()));
+            }
             encode_tlv(FRAME_DATA, data, out);
         },
         OwfFrame::Pad(len) => {
-            assert!(*len <= MAX_FRAME_LEN, "invalid PAD length");
+            if *len == 0 {
+                return Err(OwfEncodeError::EmptyPadFrame);
+            }
+            if *len > MAX_FRAME_LEN {
+                return Err(OwfEncodeError::PadExceedsMaxFrameLen(*len));
+            }
             out.reserve(1 + varint_len(*len as u64) + *len);
             out.put_u8(FRAME_PAD);
             encode_varint(*len as u64, out);
-            if *len > 0 {
-                let start = out.len();
-                out.resize(start + *len, 0);
-                rand::RngExt::fill(&mut rand::rng(), &mut out[start..start + *len]);
-            }
+            let start = out.len();
+            out.resize(start + *len, 0);
+            rand::RngExt::fill(&mut rand::rng(), &mut out[start..start + *len]);
         },
         OwfFrame::Open(mode) => {
             let mut body = BytesMut::with_capacity(64);
@@ -195,7 +227,7 @@ pub fn encode_frame_into(frame: &OwfFrame, out: &mut BytesMut) {
                         flags |= OPEN_FLAG_DGRAM_CAPABLE;
                     }
                     body.put_u8(flags);
-                    let addr_bytes = target.to_wire_bytes().expect("valid TargetAddr");
+                    let addr_bytes = target.to_wire_bytes()?;
                     body.put_slice(&addr_bytes);
                     if let Some(affinity) = home_affinity {
                         body.put_slice(affinity.as_bytes());
@@ -221,6 +253,9 @@ pub fn encode_frame_into(frame: &OwfFrame, out: &mut BytesMut) {
                         encode_varint(*down_acked, &mut body);
                     }
                 },
+            }
+            if body.len() > MAX_FRAME_LEN {
+                return Err(OwfEncodeError::OpenExceedsMaxFrameLen(body.len()));
             }
             encode_tlv(FRAME_OPEN, &body, out);
         },
@@ -254,6 +289,9 @@ pub fn encode_frame_into(frame: &OwfFrame, out: &mut BytesMut) {
                     }
                 }
             }
+            if body.len() > MAX_FRAME_LEN {
+                return Err(OwfEncodeError::OpenOkExceedsMaxFrameLen(body.len()));
+            }
             encode_tlv(FRAME_OPEN_OK, &body, out);
         },
         OwfFrame::Fin => {
@@ -273,15 +311,18 @@ pub fn encode_frame_into(frame: &OwfFrame, out: &mut BytesMut) {
                 None => body.put_u8(UDP_ADDR_OMITTED),
                 Some(addr) => {
                     body.put_u8(UDP_ADDR_PRESENT);
-                    let addr_bytes = addr.to_wire_bytes().expect("valid TargetAddr");
+                    let addr_bytes = addr.to_wire_bytes()?;
                     body.put_slice(&addr_bytes);
                 },
             }
             body.put_slice(payload);
-            assert!(body.len() <= MAX_FRAME_LEN, "UDP frame exceeds MAX_FRAME_LEN");
+            if body.len() > MAX_FRAME_LEN {
+                return Err(OwfEncodeError::UdpExceedsMaxFrameLen(body.len()));
+            }
             encode_tlv(FRAME_UDP, &body, out);
         },
     }
+    Ok(())
 }
 
 /// Helper for packing OWF frames into HTTP/2 `DATA` records capped at [`H2_DATA_PAYLOAD_MAX`].
@@ -290,11 +331,15 @@ pub struct OwfFrameEncoder;
 impl OwfFrameEncoder {
     /// Packs optional `prefix` (`OPEN` / `OPEN_OK`), `data`, and trailing `PAD`
     /// into buffers whose lengths each stay at or below [`H2_DATA_PAYLOAD_MAX`].
-    pub fn pack_h2_record(prefix: Option<&OwfFrame>, data: &[u8], pad_len: usize) -> Vec<BytesMut> {
+    pub fn pack_h2_record(
+        prefix: Option<&OwfFrame>,
+        data: &[u8],
+        pad_len: usize,
+    ) -> Result<Vec<BytesMut>, OwfEncodeError> {
         let mut records = Vec::new();
         let mut cur = BytesMut::new();
         if let Some(p) = prefix {
-            encode_frame_into(p, &mut cur);
+            try_encode_frame_into(p, &mut cur)?;
         }
 
         // 3 bytes is the maximum TLV header size (1 byte type + 2 byte varint).
@@ -341,7 +386,9 @@ impl OwfFrameEncoder {
                 let hdr = if cap_no_hdr <= 63 { 2 } else { 3 };
                 if avail > hdr {
                     let eff = pad_len.min(avail - hdr).min(MAX_FRAME_LEN);
-                    encode_frame_into(&OwfFrame::Pad(eff), &mut cur);
+                    if eff > 0 {
+                        try_encode_frame_into(&OwfFrame::Pad(eff), &mut cur)?;
+                    }
                 }
             }
         }
@@ -349,7 +396,7 @@ impl OwfFrameEncoder {
         if !cur.is_empty() {
             records.push(cur);
         }
-        records
+        Ok(records)
     }
 
     /// Packs an arbitrary slice of OWF frames (such as `UDP` / `OpenOk` / `Fin`) into records
@@ -358,15 +405,18 @@ impl OwfFrameEncoder {
         frames: &[OwfFrame],
         max_record_bytes: usize,
         pad_len: usize,
-    ) -> Vec<BytesMut> {
+    ) -> Result<Vec<BytesMut>, OwfEncodeError> {
         let max_record_bytes = max_record_bytes.max(1);
         let mut records = Vec::new();
         let mut cur = BytesMut::new();
         let mut tmp = BytesMut::new();
 
         for frame in frames {
+            if matches!(frame, OwfFrame::Pad(0)) {
+                continue;
+            }
             tmp.clear();
-            encode_frame_into(frame, &mut tmp);
+            try_encode_frame_into(frame, &mut tmp)?;
             if !cur.is_empty() && cur.len() + tmp.len() > max_record_bytes {
                 records.push(cur);
                 cur = BytesMut::new();
@@ -395,7 +445,9 @@ impl OwfFrameEncoder {
                 let hdr = if cap_no_hdr <= 63 { 2 } else { 3 };
                 if avail > hdr {
                     let eff = pad_len.min(avail - hdr).min(MAX_FRAME_LEN);
-                    encode_frame_into(&OwfFrame::Pad(eff), &mut cur);
+                    if eff > 0 {
+                        try_encode_frame_into(&OwfFrame::Pad(eff), &mut cur)?;
+                    }
                 }
             }
         }
@@ -403,7 +455,7 @@ impl OwfFrameEncoder {
         if !cur.is_empty() {
             records.push(cur);
         }
-        records
+        Ok(records)
     }
 }
 
@@ -420,9 +472,14 @@ pub fn udp_frame_body_len(target: Option<&TargetAddr>, payload_len: usize) -> us
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DecoderPhase {
-    BeforeOpen { pre_open_pad_bytes: usize },
+    BeforeOpen {
+        pre_open_pad_bytes: usize,
+        pre_open_pad_frames: usize,
+    },
     AfterOpen,
-    AfterFin,
+    AfterFin {
+        pad_frames: usize,
+    },
 }
 
 /// Streaming TLV decoder for OWF bodies.
@@ -441,7 +498,10 @@ impl Default for OwfStreamDecoder {
 impl OwfStreamDecoder {
     pub const fn new() -> Self {
         Self {
-            phase: DecoderPhase::BeforeOpen { pre_open_pad_bytes: 0 },
+            phase: DecoderPhase::BeforeOpen {
+                pre_open_pad_bytes: 0,
+                pre_open_pad_frames: 0,
+            },
             stream_is_udp: None,
         }
     }
@@ -449,7 +509,10 @@ impl OwfStreamDecoder {
     /// Creates a response-side decoder that already knows whether the opened session carries UDP or TCP.
     pub const fn new_for_response(is_udp: bool) -> Self {
         Self {
-            phase: DecoderPhase::BeforeOpen { pre_open_pad_bytes: 0 },
+            phase: DecoderPhase::BeforeOpen {
+                pre_open_pad_bytes: 0,
+                pre_open_pad_frames: 0,
+            },
             stream_is_udp: Some(is_udp),
         }
     }
@@ -481,14 +544,35 @@ impl OwfStreamDecoder {
         if frame_type == FRAME_DATA && body_len == 0 {
             return Err(OwfDecodeError::ProtocolViolation("empty DATA frame"));
         }
-        if let DecoderPhase::BeforeOpen { pre_open_pad_bytes } = self.phase
-            && frame_type == FRAME_PAD
-            && pre_open_pad_bytes + body_len > MAX_PRE_OPEN_PAD_BYTES
-        {
-            return Err(OwfDecodeError::ProtocolViolation("pre-open PAD budget exceeded"));
+        if frame_type == FRAME_PAD && body_len == 0 {
+            return Err(OwfDecodeError::ProtocolViolation("empty PAD frame"));
+        }
+        let header_len = 1 + varint_bytes;
+        if frame_type == FRAME_PAD {
+            match self.phase {
+                DecoderPhase::BeforeOpen { pre_open_pad_bytes, pre_open_pad_frames } => {
+                    if pre_open_pad_frames + 1 > MAX_PRE_OPEN_PAD_FRAMES {
+                        return Err(OwfDecodeError::ProtocolViolation(
+                            "pre-open PAD frame limit exceeded",
+                        ));
+                    }
+                    if pre_open_pad_bytes + header_len + body_len > MAX_PRE_OPEN_PAD_BYTES {
+                        return Err(OwfDecodeError::ProtocolViolation(
+                            "pre-open PAD budget exceeded",
+                        ));
+                    }
+                },
+                DecoderPhase::AfterFin { pad_frames } => {
+                    if pad_frames + 1 > MAX_AFTER_FIN_PAD_FRAMES {
+                        return Err(OwfDecodeError::ProtocolViolation(
+                            "post-fin PAD frame limit exceeded",
+                        ));
+                    }
+                },
+                DecoderPhase::AfterOpen => {},
+            }
         }
 
-        let header_len = 1 + varint_bytes;
         if buf.len() < header_len + body_len {
             return Ok(None);
         }
@@ -497,8 +581,15 @@ impl OwfStreamDecoder {
 
         match frame_type {
             FRAME_PAD => {
-                if let DecoderPhase::BeforeOpen { pre_open_pad_bytes } = &mut self.phase {
-                    *pre_open_pad_bytes += body_len;
+                match &mut self.phase {
+                    DecoderPhase::BeforeOpen { pre_open_pad_bytes, pre_open_pad_frames } => {
+                        *pre_open_pad_bytes += header_len + body_len;
+                        *pre_open_pad_frames += 1;
+                    },
+                    DecoderPhase::AfterFin { pad_frames } => {
+                        *pad_frames += 1;
+                    },
+                    DecoderPhase::AfterOpen => {},
                 }
                 Ok(Some(OwfFrame::Pad(body_len)))
             },
@@ -508,7 +599,7 @@ impl OwfStreamDecoder {
                     DecoderPhase::AfterOpen => {
                         return Err(OwfDecodeError::ProtocolViolation("duplicate OPEN frame"));
                     },
-                    DecoderPhase::AfterFin => {
+                    DecoderPhase::AfterFin { .. } => {
                         return Err(OwfDecodeError::ProtocolViolation(
                             "frame not allowed after FIN",
                         ));
@@ -529,7 +620,7 @@ impl OwfStreamDecoder {
                     DecoderPhase::AfterOpen => {
                         return Err(OwfDecodeError::ProtocolViolation("duplicate OPEN_OK frame"));
                     },
-                    DecoderPhase::AfterFin => {
+                    DecoderPhase::AfterFin { .. } => {
                         return Err(OwfDecodeError::ProtocolViolation(
                             "frame not allowed after FIN",
                         ));
@@ -553,7 +644,7 @@ impl OwfStreamDecoder {
                         return Err(OwfDecodeError::ProtocolViolation("DATA before OPEN"));
                     },
                     DecoderPhase::AfterOpen => {},
-                    DecoderPhase::AfterFin => {
+                    DecoderPhase::AfterFin { .. } => {
                         return Err(OwfDecodeError::ProtocolViolation(
                             "frame not allowed after FIN",
                         ));
@@ -570,7 +661,7 @@ impl OwfStreamDecoder {
                         return Err(OwfDecodeError::ProtocolViolation("FIN before OPEN"));
                     },
                     DecoderPhase::AfterOpen => {},
-                    DecoderPhase::AfterFin => {
+                    DecoderPhase::AfterFin { .. } => {
                         return Err(OwfDecodeError::ProtocolViolation(
                             "frame not allowed after FIN",
                         ));
@@ -579,7 +670,7 @@ impl OwfStreamDecoder {
                 if !body.is_empty() {
                     return Err(OwfDecodeError::ProtocolViolation("non-empty FIN frame"));
                 }
-                self.phase = DecoderPhase::AfterFin;
+                self.phase = DecoderPhase::AfterFin { pad_frames: 0 };
                 Ok(Some(OwfFrame::Fin))
             },
             FRAME_UDP => {
@@ -588,7 +679,7 @@ impl OwfStreamDecoder {
                         return Err(OwfDecodeError::ProtocolViolation("UDP before OPEN"));
                     },
                     DecoderPhase::AfterOpen => {},
-                    DecoderPhase::AfterFin => {
+                    DecoderPhase::AfterFin { .. } => {
                         return Err(OwfDecodeError::ProtocolViolation(
                             "frame not allowed after FIN",
                         ));

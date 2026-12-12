@@ -555,7 +555,8 @@ pub(in crate::server) async fn relay_owf_udp_via_mesh(
         &[open_ok],
         outline_wire::owf::H2_DATA_PAYLOAD_MAX,
         draw_owf_pad_len(),
-    );
+    )
+    .expect("OPEN_OK fits within MAX_FRAME_LEN");
     if sink.send_records(init_records).await.is_err() {
         if is_resume {
             let _ = mesh_send.write_all(&[0u8]).await;

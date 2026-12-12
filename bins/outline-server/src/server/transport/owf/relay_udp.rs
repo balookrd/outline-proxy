@@ -189,7 +189,8 @@ pub(in crate::server) async fn send_stream_udp_frame(
     }
     let frame = OwfFrame::Udp { target: target_opt, payload };
     let records =
-        OwfFrameEncoder::pack_h2_frames(&[frame], H2_DATA_PAYLOAD_MAX, draw_owf_pad_len());
+        OwfFrameEncoder::pack_h2_frames(&[frame], H2_DATA_PAYLOAD_MAX, draw_owf_pad_len())
+            .map_err(|_| ())?;
     sink.send_records(records).await
 }
 
@@ -588,11 +589,14 @@ pub(super) async fn run_owf_udp_session(
                 resume_hit: None,
                 dgram_ok,
             });
-            let init_records = OwfFrameEncoder::pack_h2_frames(
+            let Ok(init_records) = OwfFrameEncoder::pack_h2_frames(
                 &[open_ok],
                 H2_DATA_PAYLOAD_MAX,
                 draw_owf_pad_len(),
-            );
+            ) else {
+                sink.finish().await;
+                return;
+            };
             if sink.send_records(init_records).await.is_err() {
                 sink.finish().await;
                 return;
@@ -649,9 +653,14 @@ pub(super) async fn run_owf_udp_session(
                 &[open_ok],
                 H2_DATA_PAYLOAD_MAX,
                 draw_owf_pad_len(),
-            );
+            )
+            .ok();
             // 0 ms hold: send OPEN_OK(RESUME_HIT) immediately.
-            if sink.send_records(init_records).await.is_err() {
+            let sent = match init_records {
+                Some(records) => sink.send_records(records).await.is_ok(),
+                None => false,
+            };
+            if !sent {
                 // Client never received OPEN_OK / active_session_id: re-park under the
                 // original session_id so a retry on another carrier still hits.
                 park_owf_udp(

@@ -9,8 +9,12 @@ use outline_wire::TargetAddr;
 use outline_wire::cluster::{ObfuscationKey, ShardId};
 use outline_wire::owf::{
     OwfAuthKey, OwfFrame, OwfOpenMode, OwfOpenOk, OwfOpenStatus, OwfResetCode, OwfResumeHit,
-    OwfSecret, OwfStreamDecoder, encode_frame_into,
+    OwfSecret, OwfStreamDecoder, try_encode_frame_into,
 };
+
+fn encode_frame_into(frame: &OwfFrame, out: &mut BytesMut) {
+    try_encode_frame_into(frame, out).unwrap();
+}
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{Semaphore, mpsc};
 use tokio::time::Instant;

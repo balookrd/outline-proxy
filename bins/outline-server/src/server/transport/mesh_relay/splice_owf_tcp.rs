@@ -8,7 +8,7 @@ use bytes::{Bytes, BytesMut};
 use outline_wire::early_shape::EarlyShaper;
 use outline_wire::owf::{
     MAX_FRAME_LEN, OwfFrame, OwfOpenOk, OwfOpenStatus, OwfResetCode, OwfResumeHit,
-    OwfStreamDecoder, encode_frame_into,
+    OwfStreamDecoder, try_encode_frame_into,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
@@ -48,7 +48,9 @@ pub(super) async fn write_owf_mesh_frame(
     budget: Duration,
 ) -> Result<(), ()> {
     let mut buf = BytesMut::with_capacity(64);
-    encode_frame_into(frame, &mut buf);
+    if try_encode_frame_into(frame, &mut buf).is_err() {
+        return Err(());
+    }
     match tokio::time::timeout(budget, send.write_all(&buf)).await {
         Ok(Ok(())) => Ok(()),
         _ => Err(()),
@@ -228,7 +230,14 @@ pub(super) async fn splice_owf_tcp_home(
                         let data = &read_buf[..n];
                         downlink_ring.push(data);
                         encode_buf.clear();
-                        encode_frame_into(&OwfFrame::Data(Bytes::copy_from_slice(data)), &mut encode_buf);
+                        if try_encode_frame_into(
+                            &OwfFrame::Data(Bytes::copy_from_slice(data)),
+                            &mut encode_buf,
+                        )
+                        .is_err()
+                        {
+                            break HomeTcpExit::AbortedOrReset;
+                        }
                         match tokio::time::timeout(budget, send.write_all(&encode_buf)).await {
                             Ok(Ok(())) => down_bytes.increment(n as u64),
                             _ => break HomeTcpExit::CarrierBroken,
@@ -819,11 +828,15 @@ async fn run_owf_tcp_edge_loop(args: OwfTcpEdgeLoopArgs) {
 
     let mut server_fin_sent = false;
     if tcp_eof {
-        let records = outline_wire::owf::OwfFrameEncoder::pack_h2_record(
+        let Ok(records) = outline_wire::owf::OwfFrameEncoder::pack_h2_record(
             Some(&OwfFrame::Fin),
             &[],
             draw_owf_pad_len(),
-        );
+        ) else {
+            let _ = mesh_send.finish();
+            sink.finish().await;
+            return;
+        };
         if sink.send_records(records).await.is_err() {
             let _ = mesh_send.finish();
             sink.finish().await;
@@ -856,11 +869,14 @@ async fn run_owf_tcp_edge_loop(args: OwfTcpEdgeLoopArgs) {
                     }
                 },
                 Ok(Some(OwfFrame::Fin)) => {
-                    let records = outline_wire::owf::OwfFrameEncoder::pack_h2_record(
+                    let Ok(records) = outline_wire::owf::OwfFrameEncoder::pack_h2_record(
                         Some(&OwfFrame::Fin),
                         &[],
                         draw_owf_pad_len(),
-                    );
+                    ) else {
+                        pre_exit = Some(EdgeTcpExit::CarrierBroken);
+                        break;
+                    };
                     if sink.send_records(records).await.is_err() {
                         pre_exit = Some(EdgeTcpExit::CarrierBroken);
                         break;
