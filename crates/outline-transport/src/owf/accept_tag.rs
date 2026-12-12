@@ -1,0 +1,79 @@
+//! Shared `accept_tag` prefix reader/verifier across H1, H2, and H3 OWF carriers.
+
+use anyhow::{Context, Result, anyhow};
+use bytes::BytesMut;
+use http::{HeaderMap, StatusCode};
+use http_body_util::BodyExt;
+use outline_wire::owf::{AcceptMarkerCheck, verify_accept_marker_prefix};
+use url::Url;
+
+use super::error::warn_config_rejected;
+use crate::OwfConfigRejected;
+
+pub(in crate::owf) trait AcceptTagSource {
+    async fn next_chunk(&mut self, buf: &mut BytesMut) -> Result<bool>;
+}
+
+impl AcceptTagSource for hyper::body::Incoming {
+    async fn next_chunk(&mut self, buf: &mut BytesMut) -> Result<bool> {
+        loop {
+            match self.frame().await {
+                Some(Ok(frame)) => {
+                    if let Some(data) = frame.data_ref()
+                        && !data.is_empty()
+                    {
+                        buf.extend_from_slice(data);
+                        return Ok(true);
+                    }
+                },
+                Some(Err(err)) => {
+                    return Err(anyhow!(err)).context("OWF response body during accept_tag");
+                },
+                None => return Ok(false),
+            }
+        }
+    }
+}
+
+/// Reads response chunks via `source` until the leading `PAD` accept-marker is
+/// verified against `expected_tag`, advancing `read_buf` past the consumed marker.
+pub(in crate::owf) async fn read_and_verify_accept_marker<S: AcceptTagSource>(
+    url: &Url,
+    status: StatusCode,
+    resp_headers: &HeaderMap,
+    carrier_label: &str,
+    expected_tag: &[u8; 16],
+    read_buf: &mut BytesMut,
+    source: &mut S,
+) -> Result<()> {
+    loop {
+        match verify_accept_marker_prefix(read_buf, expected_tag) {
+            AcceptMarkerCheck::Verified { consumed } => {
+                let _ = read_buf.split_to(consumed);
+                return Ok(());
+            },
+            AcceptMarkerCheck::Rejected => {
+                warn_config_rejected(
+                    url,
+                    status,
+                    resp_headers,
+                    &format!("{carrier_label} accept_tag verification rejected"),
+                );
+                return Err(anyhow!("{carrier_label} accept_tag verification failed")
+                    .context(OwfConfigRejected));
+            },
+            AcceptMarkerCheck::NeedMore => {
+                if !source.next_chunk(read_buf).await? {
+                    warn_config_rejected(
+                        url,
+                        status,
+                        resp_headers,
+                        &format!("{carrier_label} response ended before accept_tag"),
+                    );
+                    return Err(anyhow!("{carrier_label} response ended before accept_tag")
+                        .context(OwfConfigRejected));
+                }
+            },
+        }
+    }
+}

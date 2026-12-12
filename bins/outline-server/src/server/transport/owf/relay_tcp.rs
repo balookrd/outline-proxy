@@ -1145,6 +1145,83 @@ enum TcpRelayExit {
     ServerShutdown,
 }
 
+pub(in crate::server::transport) enum OwfUplinkDecodeStep {
+    Continue,
+    CleanMutualFin,
+    AbortedOrReset,
+}
+
+pub(in crate::server::transport) trait OwfUplinkTarget {
+    async fn write_data(&mut self, data: &[u8]) -> Result<(), ()>;
+    async fn shutdown_target(&mut self);
+    async fn send_reset(&mut self, code: OwfResetCode);
+}
+
+struct LocalUplinkTarget<'a> {
+    tcp_write: &'a mut OwnedWriteHalf,
+    sink: &'a mut OwfDownlinkSink,
+    tcp_in_counter: &'a metrics::Counter,
+}
+
+impl OwfUplinkTarget for LocalUplinkTarget<'_> {
+    async fn write_data(&mut self, data: &[u8]) -> Result<(), ()> {
+        self.tcp_write.write_all(data).await.map_err(|_| ())?;
+        self.tcp_in_counter.increment(data.len() as u64);
+        Ok(())
+    }
+
+    async fn shutdown_target(&mut self) {
+        let _ = self.tcp_write.shutdown().await;
+    }
+
+    async fn send_reset(&mut self, code: OwfResetCode) {
+        let _ = send_reset_bytes(self.sink, code).await;
+    }
+}
+
+/// Shared OWF uplink TLV decode step for both local TCP relay and home mesh splice.
+pub(in crate::server::transport) async fn drain_owf_tcp_uplink_frames(
+    decoder: &mut OwfStreamDecoder,
+    uplink_buf: &mut BytesMut,
+    client_fin_received: &mut bool,
+    up_acked: &mut u64,
+    server_fin_sent: bool,
+    target: &mut impl OwfUplinkTarget,
+) -> OwfUplinkDecodeStep {
+    loop {
+        match decoder.decode(uplink_buf) {
+            Ok(Some(OwfFrame::Pad(_))) => continue,
+            Ok(Some(OwfFrame::Data(d))) => {
+                if *client_fin_received {
+                    target.send_reset(OwfResetCode::ProtocolError).await;
+                    return OwfUplinkDecodeStep::AbortedOrReset;
+                }
+                let len = d.len() as u64;
+                if target.write_data(&d).await.is_err() {
+                    target.send_reset(OwfResetCode::UpstreamReset).await;
+                    return OwfUplinkDecodeStep::AbortedOrReset;
+                }
+                *up_acked += len;
+            },
+            Ok(Some(OwfFrame::Fin)) => {
+                target.shutdown_target().await;
+                *client_fin_received = true;
+                if server_fin_sent {
+                    return OwfUplinkDecodeStep::CleanMutualFin;
+                }
+            },
+            Ok(Some(OwfFrame::Reset(_))) => {
+                return OwfUplinkDecodeStep::AbortedOrReset;
+            },
+            Ok(Some(_)) | Err(_) => {
+                target.send_reset(OwfResetCode::ProtocolError).await;
+                return OwfUplinkDecodeStep::AbortedOrReset;
+            },
+            Ok(None) => return OwfUplinkDecodeStep::Continue,
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn park_owf_tcp_with_reservation(
     reservation: ParkReservation<'_>,
@@ -1346,47 +1423,32 @@ async fn run_owf_tcp_post_open_ok(
                 match chunk_opt {
                     Some(Ok(bytes)) => {
                         uplink_buf.extend_from_slice(&bytes);
-                        let mut loop_exit = None;
-                        loop {
-                            match decoder.decode(&mut uplink_buf) {
-                                Ok(Some(OwfFrame::Pad(_))) => continue,
-                                Ok(Some(OwfFrame::Data(d))) => {
-                                    if client_fin_received {
-                                        let _ = send_reset_bytes(&mut sink, OwfResetCode::ProtocolError).await;
-                                        loop_exit = Some(TcpRelayExit::AbortedOrReset);
-                                        break;
-                                    }
-                                    if tcp_write.write_all(&d).await.is_err() {
-                                        let _ = send_reset_bytes(&mut sink, OwfResetCode::UpstreamReset).await;
-                                        loop_exit = Some(TcpRelayExit::AbortedOrReset);
-                                        break;
-                                    }
-                                    up_acked += d.len() as u64;
-                                    tcp_in_counter.increment(d.len() as u64);
-                                },
-                                Ok(Some(OwfFrame::Fin)) => {
-                                    let _ = tcp_write.shutdown().await;
-                                    client_fin_received = true;
-                                    idle_deadline = Instant::now() + idle_timeout;
-                                    if server_fin_sent {
-                                        loop_exit = Some(TcpRelayExit::CleanMutualFin);
-                                        break;
-                                    }
-                                },
-                                Ok(Some(OwfFrame::Reset(_))) => {
-                                    loop_exit = Some(TcpRelayExit::AbortedOrReset);
-                                    break;
-                                },
-                                Ok(Some(_)) | Err(_) => {
-                                    let _ = send_reset_bytes(&mut sink, OwfResetCode::ProtocolError).await;
-                                    loop_exit = Some(TcpRelayExit::AbortedOrReset);
-                                    break;
-                                },
-                                Ok(None) => break,
-                            }
+                        let prev_fin = client_fin_received;
+                        let mut target = LocalUplinkTarget {
+                            tcp_write: &mut tcp_write,
+                            sink: &mut sink,
+                            tcp_in_counter,
+                        };
+                        let step = drain_owf_tcp_uplink_frames(
+                            &mut decoder,
+                            &mut uplink_buf,
+                            &mut client_fin_received,
+                            &mut up_acked,
+                            server_fin_sent,
+                            &mut target,
+                        )
+                        .await;
+                        if !prev_fin && client_fin_received {
+                            idle_deadline = Instant::now() + idle_timeout;
                         }
-                        if let Some(ex) = loop_exit {
-                            break ex;
+                        match step {
+                            OwfUplinkDecodeStep::Continue => {},
+                            OwfUplinkDecodeStep::CleanMutualFin => {
+                                break TcpRelayExit::CleanMutualFin;
+                            },
+                            OwfUplinkDecodeStep::AbortedOrReset => {
+                                break TcpRelayExit::AbortedOrReset;
+                            },
                         }
                     },
                     None => {

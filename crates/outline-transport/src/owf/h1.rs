@@ -15,8 +15,7 @@ use http_body_util::{BodyExt, Empty, Full, combinators::BoxBody};
 use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
 use outline_wire::owf::{
-    AcceptMarkerCheck, OwfAuthKey, OwfFrame, OwfResetCode, compute_accept_tag,
-    try_encode_frame_into, verify_accept_marker_prefix,
+    OwfAuthKey, OwfFrame, OwfResetCode, compute_accept_tag, try_encode_frame_into,
 };
 use outline_wire::xhttp::SESSION_ID_ALPHABET;
 use rand::RngExt;
@@ -26,11 +25,11 @@ use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
 use tracing::debug;
 
+use super::accept_tag::read_and_verify_accept_marker;
+use super::codec_io::{OwfOpenInit, OwfReaderResumeInit, OwfTcpReader, OwfTcpWriter};
 use super::cookie_cache::fresh_cookie_header;
-use super::tcp::{
-    ConnectedOwfTcp, OwfDialOptions, OwfOpenInit, OwfReaderResumeInit, OwfTcpReader, OwfTcpWriter,
-    parse_owf_url, warn_config_rejected,
-};
+use super::error::{OwfTerminalState, tag_endpoint_unreachable_if_l4, warn_config_rejected};
+use super::tcp::{ConnectedOwfTcp, OwfDialOptions, parse_owf_url};
 use crate::dial_timeouts::fresh_connect_timeout;
 use crate::dns::resolve_host_with_preference;
 use crate::fingerprint_profile::Profile;
@@ -284,7 +283,7 @@ pub(super) async fn connect_owf_h1_with_kind(
             Some(pair) => pair,
             None => {
                 let err = last_err.expect("addrs non-empty");
-                return Err(super::tcp::tag_endpoint_unreachable_if_l4(err));
+                return Err(tag_endpoint_unreachable_if_l4(err));
             },
         };
 
@@ -342,48 +341,16 @@ pub(super) async fn connect_owf_h1_with_kind(
         let resp_headers = resp.headers().clone();
         let mut body = resp.into_body();
         let mut read_buf = BytesMut::new();
-        loop {
-            match verify_accept_marker_prefix(&read_buf, &expected_tag) {
-                AcceptMarkerCheck::Verified { consumed } => {
-                    let _ = read_buf.split_to(consumed);
-                    break;
-                },
-                AcceptMarkerCheck::Rejected => {
-                    warn_config_rejected(
-                        options.url,
-                        status,
-                        &resp_headers,
-                        "OWF h1 accept_tag verification rejected",
-                    );
-                    return Err(
-                        anyhow!("OWF h1 accept_tag verification failed").context(OwfConfigRejected)
-                    );
-                },
-                AcceptMarkerCheck::NeedMore => match body.frame().await {
-                    Some(Ok(frame)) => {
-                        if let Some(data) = frame.data_ref()
-                            && !data.is_empty()
-                        {
-                            read_buf.extend_from_slice(data);
-                        }
-                    },
-                    Some(Err(err)) => {
-                        return Err(anyhow!(err))
-                            .context("OWF h1 GET response body during accept_tag");
-                    },
-                    None => {
-                        warn_config_rejected(
-                            options.url,
-                            status,
-                            &resp_headers,
-                            "OWF h1 response ended before accept_tag",
-                        );
-                        return Err(anyhow!("OWF h1 response ended before accept_tag")
-                            .context(OwfConfigRejected));
-                    },
-                },
-            }
-        }
+        read_and_verify_accept_marker(
+            options.url,
+            status,
+            &resp_headers,
+            "OWF h1",
+            &expected_tag,
+            &mut read_buf,
+            &mut body,
+        )
+        .await?;
 
         let post_slots = CarrierSlots {
             host: Some(host_hdr),
@@ -421,7 +388,7 @@ pub(super) async fn connect_owf_h1_with_kind(
         });
 
         let issued_session = Arc::new(OnceLock::new());
-        let terminal = Arc::new(super::tcp::OwfTerminalState::default());
+        let terminal = Arc::new(OwfTerminalState::default());
         let writer = OwfTcpWriter::new_h1(
             Arc::clone(&h1_guard),
             OwfOpenInit {

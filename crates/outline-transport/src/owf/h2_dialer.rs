@@ -1,0 +1,394 @@
+//! HTTP/2 pooled dialer for OWF streams (with fallback to H1).
+
+use std::net::SocketAddr;
+use std::sync::{Arc, OnceLock};
+
+use anyhow::{Context, Result, anyhow};
+use bytes::{Bytes, BytesMut};
+use http::{Method, Request, StatusCode, Version};
+use http_body_util::{BodyExt, StreamBody};
+use hyper::body::Frame;
+use hyper::client::conn::http2;
+use outline_wire::owf::compute_accept_tag;
+use socks5_proto::TargetAddr;
+use tokio::sync::watch;
+use tokio::time::timeout;
+use tracing::warn;
+
+use super::accept_tag::read_and_verify_accept_marker;
+use super::codec_io::{
+    EitherAbortOrRecv, H2StreamControl, OwfOpenInit, OwfReaderResumeInit, OwfTcpReader,
+    OwfTcpWriter,
+};
+use super::cookie_cache::{fresh_cookie_header, global_cookie_cache};
+use super::error::{OwfTerminalState, tag_endpoint_unreachable_if_l4, warn_config_rejected};
+use super::h2_pool::{OwfH2Body, PooledOwfH2Carrier};
+use super::tcp::{ConnectedOwfTcp, OwfDialOptions, build_owf_post_headers, parse_owf_url};
+use crate::config::TransportMode;
+use crate::dial_timeouts::fresh_connect_timeout;
+use crate::dns::resolve_host_with_preference;
+use crate::request_headers::HttpVersion;
+use crate::resumption::SessionId;
+use crate::xhttp_mode_cache::{self, ModeNamespace};
+use crate::{OwfConfigRejected, TransportOperation, find_typed};
+
+pub(in crate::owf) async fn connect_owf_h2_or_fallback(
+    options: OwfDialOptions<'_>,
+    cookie_name: &str,
+    via_h3_fallback: bool,
+    is_udp: bool,
+) -> Result<(ConnectedOwfTcp, TransportMode)> {
+    let mut connect_guard =
+        crate::TransportConnectGuard::new(options.source.as_metric_source(), "h2");
+    match Box::pin(connect_owf_h2(&options, cookie_name, is_udp)).await {
+        Ok(connected) => {
+            connect_guard.finish("success");
+            if !via_h3_fallback {
+                xhttp_mode_cache::record_success_for(
+                    ModeNamespace::Owf,
+                    options.url,
+                    TransportMode::XhttpH2,
+                )
+                .await;
+            }
+            Ok((connected, TransportMode::XhttpH2))
+        },
+        Err(err) => {
+            drop(connect_guard);
+            if find_typed::<OwfConfigRejected>(&err).is_some()
+                || find_typed::<crate::L4ConnectError>(&err).is_some()
+            {
+                return Err(err);
+            }
+            warn!(
+                url = %options.url,
+                error = %format!("{err:#}"),
+                fallback = "xhttp_h1",
+                "OWF h2 dial failed, falling back to h1"
+            );
+            xhttp_mode_cache::record_failure_for(
+                ModeNamespace::Owf,
+                options.url,
+                TransportMode::XhttpH2,
+            )
+            .await;
+            let connected =
+                super::h1::connect_owf_h1_with_kind(&options, cookie_name, is_udp).await?;
+            xhttp_mode_cache::record_success_for(
+                ModeNamespace::Owf,
+                options.url,
+                TransportMode::XhttpH1,
+            )
+            .await;
+            Ok((connected, TransportMode::XhttpH1))
+        },
+    }
+}
+
+pub(in crate::owf) async fn connect_owf_h2(
+    options: &OwfDialOptions<'_>,
+    cookie_name: &str,
+    is_udp: bool,
+) -> Result<ConnectedOwfTcp> {
+    let parsed = parse_owf_url(options.url)?;
+    let profile = crate::fingerprint_profile::select(options.url);
+    let cookie_cache = match options.cookie_cache {
+        Some(c) => c,
+        None => global_cookie_cache(),
+    };
+
+    let open_h2_on = |carrier: PooledOwfH2Carrier,
+                      target: TargetAddr,
+                      resume_capable: bool,
+                      home_affinity: Option<SessionId>| {
+        let parsed_uri = parsed.full_uri.clone();
+        let web_origin = parsed.web_origin.clone();
+        let url = options.url.clone();
+        let resume = options.resume;
+        let on_session_id = options.on_session_id.clone();
+        let authority = parsed.authority.clone();
+        let base_path = parsed.base_path.clone();
+        let auth_key = options.auth_key.clone();
+        let cookie_name = cookie_name.to_owned();
+        let use_tls = parsed.use_tls;
+        let cookie_cache = cookie_cache.clone();
+        async move {
+            let (cookie_header, cookie_nonce) = if use_tls {
+                cookie_cache.get_or_insert_for_carrier(
+                    &auth_key,
+                    &authority,
+                    &base_path,
+                    &cookie_name,
+                    carrier.id(),
+                )?
+            } else {
+                fresh_cookie_header(&auth_key, &authority, &base_path, &cookie_name)?
+            };
+            let expected_tag = compute_accept_tag(&auth_key, &cookie_nonce);
+            let (frame_tx, frame_rx) =
+                crate::carrier_queue::channel::<Result<Frame<Bytes>, std::io::Error>>();
+            let (abort_tx, abort_rx) = watch::channel(H2StreamControl::Active);
+            let body_stream = futures_util::stream::unfold(
+                (frame_rx, Some(abort_rx), false),
+                |(mut rx, mut abort_opt, reset_sent)| async move {
+                    if reset_sent {
+                        // Yield so hyper/h2 flushes DATA(Reset) before RST_STREAM aborts the stream.
+                        tokio::task::yield_now().await;
+                        tokio::task::yield_now().await;
+                        return Some((
+                            Err(std::io::Error::new(
+                                std::io::ErrorKind::ConnectionAborted,
+                                "OWF stream aborted",
+                            )),
+                            (rx, abort_opt, false),
+                        ));
+                    }
+                    if let Some(ref abort) = abort_opt {
+                        let ctrl = abort.borrow().clone();
+                        match ctrl {
+                            H2StreamControl::ResetThenAbort(reset_bytes) => {
+                                return Some((Ok(Frame::data(reset_bytes)), (rx, abort_opt, true)));
+                            },
+                            H2StreamControl::AbortOnly => {
+                                return Some((
+                                    Err(std::io::Error::new(
+                                        std::io::ErrorKind::ConnectionAborted,
+                                        "OWF stream aborted",
+                                    )),
+                                    (rx, abort_opt, false),
+                                ));
+                            },
+                            H2StreamControl::Active => {},
+                        }
+                    }
+                    match abort_opt.take() {
+                        Some(mut abort) => {
+                            let res = tokio::select! {
+                                biased;
+                                res = abort.changed() => EitherAbortOrRecv::Abort(res),
+                                maybe = rx.recv() => EitherAbortOrRecv::Recv(maybe),
+                            };
+                            match res {
+                                EitherAbortOrRecv::Abort(Ok(())) => {
+                                    let ctrl = abort.borrow().clone();
+                                    match ctrl {
+                                        H2StreamControl::ResetThenAbort(reset_bytes) => Some((
+                                            Ok(Frame::data(reset_bytes)),
+                                            (rx, Some(abort), true),
+                                        )),
+                                        H2StreamControl::AbortOnly => Some((
+                                            Err(std::io::Error::new(
+                                                std::io::ErrorKind::ConnectionAborted,
+                                                "OWF stream aborted",
+                                            )),
+                                            (rx, Some(abort), false),
+                                        )),
+                                        H2StreamControl::Active => rx.recv().await.map(|queued| {
+                                            (queued.into_parts().0, (rx, Some(abort), false))
+                                        }),
+                                    }
+                                },
+                                EitherAbortOrRecv::Abort(Err(_)) => {
+                                    // All abort_tx senders dropped; drain remaining queued frames.
+                                    rx.recv()
+                                        .await
+                                        .map(|queued| (queued.into_parts().0, (rx, None, false)))
+                                },
+                                EitherAbortOrRecv::Recv(maybe) => maybe.map(|queued| {
+                                    (queued.into_parts().0, (rx, Some(abort), false))
+                                }),
+                            }
+                        },
+                        None => rx
+                            .recv()
+                            .await
+                            .map(|queued| (queued.into_parts().0, (rx, None, false))),
+                    }
+                },
+            );
+            let req_body: OwfH2Body = BodyExt::boxed(StreamBody::new(body_stream));
+
+            let mut req = Request::builder()
+                .method(Method::POST)
+                .uri(&parsed_uri)
+                .version(Version::HTTP_2)
+                .body(req_body)
+                .context("failed to build OWF h2 POST request")?;
+            *req.headers_mut() =
+                build_owf_post_headers(profile, HttpVersion::H2, &web_origin, cookie_header);
+
+            let mut send_req: http2::SendRequest<OwfH2Body> = carrier.send_request;
+            send_req.ready().await.context("OWF h2 not ready for POST")?;
+            let resp = send_req
+                .send_request(req)
+                .await
+                .context("OWF h2 send_request failed")?;
+            let status = resp.status();
+            if status != StatusCode::OK {
+                warn_config_rejected(
+                    &url,
+                    status,
+                    resp.headers(),
+                    "OWF h2 server returned non-200 status",
+                );
+                return Err(anyhow!("OWF h2 server returned {status}").context(OwfConfigRejected));
+            }
+
+            let resp_headers = resp.headers().clone();
+            let mut body = resp.into_body();
+            let mut read_buf = BytesMut::new();
+            read_and_verify_accept_marker(
+                &url,
+                status,
+                &resp_headers,
+                "OWF h2",
+                &expected_tag,
+                &mut read_buf,
+                &mut body,
+            )
+            .await?;
+
+            let issued_session = Arc::new(OnceLock::new());
+            let terminal = Arc::new(OwfTerminalState::default());
+            let writer = OwfTcpWriter::new_h2(
+                frame_tx,
+                Arc::clone(&carrier._session),
+                OwfOpenInit {
+                    target,
+                    resume_capable,
+                    home_affinity,
+                    resume,
+                    is_udp,
+                    dgram_capable: false,
+                },
+                Arc::clone(&issued_session),
+                Arc::clone(&terminal),
+            );
+            let reader = OwfTcpReader::new_h2(
+                body,
+                abort_tx,
+                carrier._session,
+                read_buf,
+                is_udp,
+                OwfReaderResumeInit {
+                    issued_session,
+                    on_session_id,
+                    expect_resume_hit: resume.is_some(),
+                    terminal,
+                },
+            );
+            Ok(ConnectedOwfTcp {
+                writer,
+                reader,
+                downgraded_from: None,
+                loss_probe: carrier.loss_probe,
+                #[cfg(feature = "h3")]
+                h3_datagram: None,
+            })
+        }
+    };
+
+    enum Step {
+        Opened(Box<ConnectedOwfTcp>),
+        Redial(super::h2_pool::ReusedOwfH2Carrier, SocketAddr),
+    }
+
+    let first = async {
+        let addrs = resolve_host_with_preference(
+            options.cache,
+            &parsed.host,
+            parsed.port,
+            "failed to resolve OWF h2 host",
+            options.network.ipv6_first,
+            options.network.ipv4_only,
+        )
+        .await?;
+        if addrs.is_empty() {
+            return Err(anyhow::Error::new(TransportOperation::DnsResolveNoAddresses {
+                host: parsed.host.clone(),
+            }));
+        }
+
+        let mut last_err = None;
+        for &server_addr in addrs.iter() {
+            let acquired = match super::h2_pool::acquire(
+                server_addr,
+                &parsed.host,
+                parsed.port,
+                parsed.use_tls,
+                options.network.socket_mark(),
+            )
+            .await
+            {
+                Ok(acq) => acq,
+                Err(err) if find_typed::<crate::L4ConnectError>(&err).is_some() => {
+                    last_err = Some(err);
+                    continue;
+                },
+                Err(err) => return Err(err),
+            };
+
+            let Some(reused) = acquired.reused else {
+                return open_h2_on(
+                    acquired.carrier,
+                    options.target.clone(),
+                    options.resume_capable,
+                    options.home_affinity,
+                )
+                .await
+                .map(|c| Step::Opened(Box::new(c)));
+            };
+
+            if !reused.is_alive() {
+                return Ok(Step::Redial(reused, server_addr));
+            }
+
+            let budget = crate::dial_timeouts::reused_h3_open_floor();
+            let reason = match timeout(
+                budget,
+                open_h2_on(
+                    acquired.carrier,
+                    options.target.clone(),
+                    options.resume_capable,
+                    options.home_affinity,
+                ),
+            )
+            .await
+            {
+                Ok(Ok(opened)) => return Ok(Step::Opened(Box::new(opened))),
+                Ok(Err(err)) if find_typed::<OwfConfigRejected>(&err).is_some() => return Err(err),
+                Ok(Err(err)) if reused.is_alive() => return Err(err),
+                Ok(Err(err)) => format!("{err:#}"),
+                Err(_) => format!("no OWF accept_tag within {budget:?}"),
+            };
+            warn!(
+                url = %options.url,
+                carrier = reused.id(),
+                %reason,
+                "pooled OWF h2 carrier did not verify accept_tag; redialing"
+            );
+            return Ok(Step::Redial(reused, server_addr));
+        }
+        Err(tag_endpoint_unreachable_if_l4(last_err.expect("addrs non-empty")))
+    };
+
+    let step = timeout(fresh_connect_timeout(), first)
+        .await
+        .with_context(|| format!("OWF h2 dial to {} timed out", options.url))??;
+
+    let (stale, server_addr) = match step {
+        Step::Opened(connected) => return Ok(*connected),
+        Step::Redial(stale, addr) => (stale, addr),
+    };
+
+    let retry = async {
+        let fresh =
+            super::h2_pool::redial(stale, server_addr, &parsed.host, options.network.socket_mark())
+                .await?;
+        open_h2_on(fresh, options.target.clone(), options.resume_capable, options.home_affinity)
+            .await
+    };
+    timeout(fresh_connect_timeout(), retry)
+        .await
+        .with_context(|| format!("OWF h2 redial to {} timed out", options.url))?
+}

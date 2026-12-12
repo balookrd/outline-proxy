@@ -71,12 +71,7 @@ impl UpstreamWriter {
             Self::TunneledWs(w) => w.send_chunks(chunks).await,
             Self::TunneledSocket(w) => w.send_chunks(chunks).await,
             Self::TunneledVless(w) => w.send_chunks(chunks).await,
-            Self::TunneledOwf(w) => {
-                for chunk in chunks {
-                    w.send_chunk(chunk).await?;
-                }
-                Ok(())
-            },
+            Self::TunneledOwf(w) => w.send_chunks(chunks).await,
             Self::Direct(w) => {
                 for chunk in chunks {
                     w.write_all(chunk).await.context("direct TCP write failed")?;

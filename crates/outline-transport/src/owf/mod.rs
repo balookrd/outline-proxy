@@ -1,10 +1,16 @@
 //! Client-side OWF (`Outline Wire Format`) transport over HTTP/3, HTTP/2, and HTTP/1.1.
 
+pub(crate) mod accept_tag;
+pub(crate) mod codec_io;
 pub mod cookie_cache;
+pub(crate) mod error;
 pub(crate) mod h1;
+pub(crate) mod h2_dialer;
 pub(crate) mod h2_pool;
+pub(crate) mod h3_dialer;
 #[cfg(feature = "h3")]
 pub(crate) mod h3_pool;
+pub(crate) mod http_date;
 pub mod tcp;
 pub mod udp;
 
