@@ -275,3 +275,239 @@ async fn owf_dns_probe_on_h1_succeeds_without_retaining_warm_slot() {
 
     server_task.abort();
 }
+
+#[tokio::test]
+async fn owf_dns_probe_failure_on_warm_slot_retries_or_preserves_carrier_ok_vs_real_drop() {
+    use std::net::Ipv4Addr;
+    use std::sync::atomic::AtomicU8;
+
+    use bytes::BytesMut;
+    use outline_wire::owf::{
+        OwfAuthKey, OwfFrame, OwfOpenOk, OwfOpenStatus, OwfSecret,
+        build_accept_marker_frame as try_build_accept_marker_frame, try_encode_frame_into,
+    };
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let secret = OwfSecret::from_bytes([0x44; 32]);
+    let auth_key = OwfAuthKey::derive(&secret);
+    // mode = 0: accept carrier (GET 200 + accept_marker + OPEN_OK), drop DNS reply (silent DNS target)
+    // mode = 1: drop TCP immediately (real carrier drop)
+    let server_mode = Arc::new(AtomicU8::new(0));
+    let server_mode_srv = Arc::clone(&server_mode);
+    let auth_srv = auth_key.clone();
+
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.expect("bind");
+    let port = listener.local_addr().unwrap().port();
+
+    let server_task = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let mode = server_mode_srv.load(Ordering::Acquire);
+            if mode == 1 {
+                drop(stream);
+                continue;
+            }
+            let auth_req = auth_srv.clone();
+            tokio::spawn(async move {
+                let mut req_buf = vec![0u8; 8192];
+                let n = match stream.read(&mut req_buf).await {
+                    Ok(n) if n > 0 => n,
+                    _ => return,
+                };
+                let req_text = String::from_utf8_lossy(&req_buf[..n]);
+                let Some(first_line) = req_text.lines().next() else {
+                    return;
+                };
+                let is_get = first_line.starts_with("GET ");
+                let mut nonce = [0u8; 8];
+                if let Some(cookie_line) = req_text
+                    .lines()
+                    .find(|l| l.to_ascii_lowercase().starts_with("cookie:"))
+                {
+                    let val = cookie_line.split_once(':').map(|x| x.1).unwrap_or("");
+                    for crumb in val.split(';') {
+                        if let Some((k, v)) = crumb.trim().split_once('=')
+                            && k.trim() == "sid"
+                            && let Ok(decoded) = base64::Engine::decode(
+                                &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+                                v.trim(),
+                            )
+                            && decoded.len() >= 8
+                        {
+                            nonce.copy_from_slice(&decoded[..8]);
+                        }
+                    }
+                }
+                if is_get {
+                    let marker = try_build_accept_marker_frame(&auth_req, &nonce, &[]).unwrap();
+                    let mut open_ok_bytes = BytesMut::new();
+                    try_encode_frame_into(
+                        &OwfFrame::OpenOk(OwfOpenOk {
+                            status: OwfOpenStatus::Ok,
+                            issued_session: None,
+                            resume_hit: None,
+                            dgram_ok: false,
+                        }),
+                        &mut open_ok_bytes,
+                    )
+                    .unwrap();
+                    let headers = b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nTransfer-Encoding: chunked\r\n\r\n";
+                    let _ = stream.write_all(headers).await;
+                    let mut chunk = Vec::new();
+                    chunk.extend_from_slice(
+                        format!("{:x}\r\n", marker.len() + open_ok_bytes.len()).as_bytes(),
+                    );
+                    chunk.extend_from_slice(&marker);
+                    chunk.extend_from_slice(&open_ok_bytes);
+                    chunk.extend_from_slice(b"\r\n");
+                    let _ = stream.write_all(&chunk).await;
+                    // Keep GET stream open silently (DNS target is silent).
+                    let mut tmp = [0u8; 64];
+                    let _ = stream.read(&mut tmp).await;
+                } else {
+                    let _ = stream
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                        .await;
+                }
+            });
+        }
+    });
+
+    let owf_url = url::Url::parse(&format!("http://127.0.0.1:{port}/owf")).unwrap();
+    let uplink = crate::config::UplinkConfig {
+        name: "owf-warm-retry-test".to_string(),
+        transport: crate::config::UplinkTransport::Owf,
+        tcp_ws_url: None,
+        tcp_xhttp_url: None,
+        tcp_mode: crate::config::TransportMode::WsH1,
+        udp_ws_url: None,
+        udp_xhttp_url: None,
+        udp_mode: crate::config::TransportMode::WsH1,
+        vless_ws_url: None,
+        vless_xhttp_url: None,
+        vless_mode: crate::config::TransportMode::WsH1,
+        ss_ws_url: None,
+        ss_xhttp_url: None,
+        ss_mode: None,
+        owf_secret: Some(secret),
+        owf_url: Some(owf_url.clone()),
+        owf_mode: crate::config::TransportMode::XhttpH1,
+        owf_cookie_name: "sid".to_string(),
+        cipher: crate::config::CipherKind::Chacha20IetfPoly1305,
+        password: String::new(),
+        weight: 1.0,
+        fwmark: None,
+        dscp: None,
+        disable_udp_gso: false,
+        ipv6_first: false,
+        ipv4_only: false,
+        vless_id: None,
+        fingerprint_profile: None,
+        fallbacks: Vec::new(),
+        shuffle_wires: false,
+        carrier_downgrade: true,
+        padding: None,
+        shuffle_timer: None,
+    };
+    let probe_cfg = crate::config::ProbeConfig {
+        interval: Duration::from_secs(10),
+        timeout: Duration::from_millis(900),
+        max_concurrent: 1,
+        max_dials: 1,
+        min_failures: 1,
+        attempts: 1,
+        skip_when_active: false,
+        liveness_interval: Duration::from_secs(300),
+        endpoint_check: false,
+        endpoint_check_timeout: Duration::from_secs(1),
+        ws: crate::config::WsProbeConfig { enabled: true },
+        http: None,
+        dns: Some(crate::config::DnsProbeConfig {
+            server: "1.1.1.1".to_string(),
+            port: 53,
+            name: "example.com".to_string(),
+        }),
+        tcp: None,
+        tls: None,
+    };
+    let cache = Arc::new(DnsCache::default());
+
+    // Helper: dial a real OWF UDP transport and immediately close it so the warm slot holds a dead transport.
+    let dial_network = uplink.dial_network();
+    let make_dead_warm_slot = || {
+        let cache = Arc::clone(&cache);
+        let owf_url = owf_url.clone();
+        let auth_key = auth_key.clone();
+        async move {
+            let connected = connect_owf_udp(OwfUdpDialOptions {
+                cache: &cache,
+                url: &owf_url,
+                mode: TransportMode::XhttpH1,
+                source: DialSource::Probe,
+                network: dial_network,
+                auth_key: &auth_key,
+                cookie_name: "sid",
+                cookie_cache: None,
+                resume_capable: false,
+                home_affinity: None,
+                on_session_id_fn: None,
+                uplink_binding: None,
+                resume_store: outline_transport::UdpResumeStore::default(),
+                resume_key: None,
+            })
+            .await
+            .expect("setup warm transport");
+            let slot = warm_udp::new_slot();
+            warm_udp::put_back(
+                &slot,
+                WarmUdpProbe::Owf {
+                    transport: Box::new(connected.transport),
+                    mode: TransportMode::XhttpH1,
+                },
+            );
+            slot
+        }
+    };
+
+    // Case A: warm slot holds a stale/silent transport, fresh dial establishes OWF carrier, DNS target is silent.
+    let slot_a = make_dead_warm_slot().await;
+    let res_a = super::super::run_udp_probe(
+        &cache,
+        "test-group",
+        &uplink,
+        &probe_cfg,
+        Arc::new(Semaphore::new(4)),
+        TransportMode::XhttpH1,
+        Some(slot_a),
+    )
+    .await;
+    assert!(!res_a.transport_ok, "DNS target is silent -> transport_ok must be false");
+    assert!(
+        res_a.carrier_ok,
+        "fresh redial established OWF carrier -> carrier_ok must be true"
+    );
+
+    // Case B: warm slot exists, now server drops TCP immediately (real carrier drop).
+    let slot_b = make_dead_warm_slot().await;
+    server_mode.store(1, Ordering::Release);
+    let res_b = super::super::run_udp_probe(
+        &cache,
+        "test-group",
+        &uplink,
+        &probe_cfg,
+        Arc::new(Semaphore::new(4)),
+        TransportMode::XhttpH1,
+        Some(slot_b),
+    )
+    .await;
+    assert!(!res_b.transport_ok, "real carrier drop -> transport_ok must be false");
+    assert!(
+        !res_b.carrier_ok,
+        "real carrier drop after stale warm slot must report carrier_ok=false, not false-positive true"
+    );
+
+    server_task.abort();
+}

@@ -433,3 +433,61 @@ vless_id = "11111111-1111-4111-8111-111111111111"
 
     let _ = std::fs::remove_dir_all(tmp_dir);
 }
+
+#[tokio::test]
+async fn patch_config_rejects_root_or_trailing_slash_owf_endpoint_path() {
+    use axum::{Json, extract::State, http::StatusCode};
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "outline-handlers-owf-path-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let cfg_path = tmp_dir.join("config.toml");
+    let initial = r#"
+[server]
+listen = "127.0.0.1:443"
+cert_path = "cert.pem"
+key_path = "key.pem"
+
+[server.h3]
+listen = "127.0.0.1:443"
+
+[[users]]
+id = "alice"
+owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+"#;
+    std::fs::write(&cfg_path, initial).unwrap();
+
+    let mut cfg = crate::config::parse_and_validate(initial).unwrap();
+    cfg.config_path = Some(cfg_path);
+    let cfg = Arc::new(cfg);
+    let manager = Arc::new(crate::server::control::manager::manager_for((*cfg).clone()));
+    let state = ControlState {
+        manager,
+        config: cfg,
+        token: Arc::from("tok"),
+        access_keys: None,
+    };
+
+    for bad_path in ["/api/", "/"] {
+        let patch: ServerConfigPatch = serde_json::from_value(serde_json::json!({
+            "endpoints": [
+                { "path": bad_path, "kind": "owf" }
+            ]
+        }))
+        .unwrap();
+        let resp = patch_config(State(state.clone()), Json(patch)).await;
+        assert_eq!(
+            resp.status(),
+            StatusCode::BAD_REQUEST,
+            "path {bad_path:?} must be rejected with 400"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(tmp_dir);
+}

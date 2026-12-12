@@ -5,6 +5,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bytes::{BufMut, Bytes, BytesMut};
 use http::HeaderMap;
 use http::header::COOKIE;
+use subtle::ConstantTimeEq as _;
 use thiserror::Error;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -149,7 +150,30 @@ impl OwfAuthKey {
 
 /// Normalizes an HTTP `:authority` / `Host` header value for cookie binding.
 pub fn normalize_authority(raw: &str) -> String {
-    raw.trim().to_ascii_lowercase()
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if let Some(after_open) = trimmed.strip_prefix('[')
+        && let Some((inner, rest)) = after_open.split_once(']')
+        && let Ok(ip) = inner.parse::<std::net::Ipv6Addr>()
+    {
+        return match rest.strip_prefix(':') {
+            None | Some("") | Some("443") | Some("80") => format!("[{ip}]"),
+            Some(port) => format!("[{ip}]:{port}"),
+        };
+    }
+    if let Ok(ip) = trimmed.parse::<std::net::Ipv6Addr>() {
+        return format!("[{ip}]");
+    }
+    if let Some((host, port)) = trimmed.rsplit_once(':')
+        && !host.contains(':')
+        && (port.is_empty() || port.bytes().all(|b| b.is_ascii_digit()))
+    {
+        let clean_host = host.trim_end_matches('.');
+        if port.is_empty() || port == "443" || port == "80" {
+            return clean_host.to_owned();
+        }
+        return format!("{clean_host}:{port}");
+    }
+    trimmed.trim_end_matches('.').to_owned()
 }
 
 fn compute_cookie_mac(
@@ -163,11 +187,9 @@ fn compute_cookie_mac(
     hasher.update(COOKIE_MAC_DOMAIN);
     hasher.update(nonce);
     hasher.update(&ts_sec.to_be_bytes());
-    let auth_len = u16::try_from(norm_authority.len()).unwrap_or(u16::MAX);
-    hasher.update(&auth_len.to_be_bytes());
+    hasher.update(&(norm_authority.len() as u64).to_be_bytes());
     hasher.update(norm_authority.as_bytes());
-    let path_len = u16::try_from(base_path.len()).unwrap_or(u16::MAX);
-    hasher.update(&path_len.to_be_bytes());
+    hasher.update(&(base_path.len() as u64).to_be_bytes());
     hasher.update(base_path.as_bytes());
     let hash = hasher.finalize();
     let mut mac = [0u8; 16];
@@ -194,14 +216,26 @@ pub fn encode_cookie_token(
 
 #[inline]
 fn ct_eq_16(a: &[u8; 16], b: &[u8]) -> bool {
-    if b.len() != 16 {
-        return false;
+    b.len() == 16 && bool::from(a.ct_eq(b))
+}
+
+#[inline]
+fn trim_ascii_ws(mut s: &[u8]) -> &[u8] {
+    while let Some((&first, rest)) = s.split_first() {
+        if first.is_ascii_whitespace() {
+            s = rest;
+        } else {
+            break;
+        }
     }
-    let mut diff = 0u8;
-    for i in 0..16 {
-        diff |= a[i] ^ b[i];
+    while let Some((&last, rest)) = s.split_last() {
+        if last.is_ascii_whitespace() {
+            s = rest;
+        } else {
+            break;
+        }
     }
-    diff == 0
+    s
 }
 
 struct CookieCandidate {
@@ -225,23 +259,27 @@ where
     I: IntoIterator<Item = &'a OwfAuthKey>,
 {
     let now_i64 = i64::try_from(now_unix_sec).ok()?;
+    let cookie_name_bytes = cookie_name.as_bytes();
     let mut candidates = Vec::new();
 
     'headers: for value in headers.get_all(COOKIE) {
-        let Ok(raw) = value.to_str() else {
-            continue;
-        };
-        for crumb in raw.split(';') {
+        for crumb in value.as_bytes().split(|&b| b == b';') {
             if candidates.len() >= MAX_COOKIE_CANDIDATES {
                 break 'headers;
             }
-            let Some((name, token)) = crumb.trim().split_once('=') else {
+            let crumb = trim_ascii_ws(crumb);
+            let Some(eq_pos) = crumb.iter().position(|&b| b == b'=') else {
                 continue;
             };
-            if name.trim() != cookie_name {
+            let name = trim_ascii_ws(&crumb[..eq_pos]);
+            if name != cookie_name_bytes {
                 continue;
             }
-            let Ok(decoded) = URL_SAFE_NO_PAD.decode(token.trim()) else {
+            let mut token = trim_ascii_ws(&crumb[eq_pos + 1..]);
+            if token.len() >= 2 && token.starts_with(b"\"") && token.ends_with(b"\"") {
+                token = &token[1..token.len() - 1];
+            }
+            let Ok(decoded) = URL_SAFE_NO_PAD.decode(token) else {
                 continue;
             };
             if decoded.len() != COOKIE_TOKEN_RAW_LEN {
@@ -264,16 +302,17 @@ where
     }
 
     let norm_authority = normalize_authority(authority);
+    let mut matched: Option<(usize, [u8; 8])> = None;
     for (idx, key) in users.into_iter().enumerate() {
         for cand in &candidates {
             let expected =
                 compute_cookie_mac(key, &cand.nonce, cand.ts_sec, &norm_authority, base_path);
-            if ct_eq_16(&expected, &cand.mac) {
-                return Some((idx, cand.nonce));
+            if ct_eq_16(&expected, &cand.mac) && matched.is_none() {
+                matched = Some((idx, cand.nonce));
             }
         }
     }
-    None
+    matched
 }
 
 /// Computes the 16-byte `accept_tag` bound to `cookie_nonce`.

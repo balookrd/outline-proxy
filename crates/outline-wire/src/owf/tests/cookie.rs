@@ -23,7 +23,7 @@ fn cookie_roundtrip_and_multi_header_crumbs() {
     let now: u64 = 1_750_000_000;
     let ts_sec = (now / 120 * 120) as u32;
 
-    assert_eq!(normalize_authority("  Example.COM:443 "), "example.com:443");
+    assert_eq!(normalize_authority("  Example.COM:443 "), "example.com");
 
     let token = encode_cookie_token(&key_b, nonce, ts_sec, "Example.COM:443", "/owf");
     assert_eq!(token.len(), 38);
@@ -207,5 +207,28 @@ fn verify_cookie_headers_caps_candidate_count_per_request() {
         verify_cookie_headers(&headers, "sid", "example.com", "/sync", now, [&auth_key]),
         None,
         "candidates past MAX_COOKIE_CANDIDATES must be ignored to prevent BLAKE3 amplification"
+    );
+}
+
+#[test]
+fn normalize_authority_strips_default_ports_trailing_dots_and_canonicalizes_ipv6() {
+    assert_eq!(normalize_authority("  Example.COM:443 "), "example.com");
+    assert_eq!(normalize_authority("example.com.:443"), "example.com");
+    assert_eq!(normalize_authority("example.com:80"), "example.com");
+    assert_eq!(normalize_authority("example.com.:8443"), "example.com:8443");
+    assert_eq!(normalize_authority("[2001:0db8:0000:0000::1]:443"), "[2001:db8::1]");
+    assert_eq!(normalize_authority("[2001:0DB8::1]:8443"), "[2001:db8::1]:8443");
+    assert_eq!(normalize_authority("2001:0db8::1"), "[2001:db8::1]");
+
+    // RFC 6265 quoted cookie value must also verify against normalized authority.
+    let key = OwfAuthKey::derive(&OwfSecret::from_bytes([0x33; 32]));
+    let nonce = [7; 8];
+    let now = 1_750_000_000u64;
+    let token = encode_cookie_token(&key, nonce, now as u32, "example.com.:443", "/owf");
+    let mut headers = HeaderMap::new();
+    headers.insert(COOKIE, HeaderValue::from_str(&format!("sid=\"{token}\"")).unwrap());
+    assert_eq!(
+        verify_cookie_headers(&headers, "sid", "EXAMPLE.COM", "/owf", now, [&key]),
+        Some((0, nonce))
     );
 }

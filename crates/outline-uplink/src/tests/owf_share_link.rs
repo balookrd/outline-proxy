@@ -175,3 +175,57 @@ fn rejects_malformed_owf_links() {
         "VLESS:// uppercase scheme must parse per RFC 3986"
     );
 }
+
+#[test]
+fn owf_share_link_preserves_percent_encoded_path_on_roundtrip() {
+    let uri =
+        format!("owf://{SECRET_A}@example.com:443/api%2561/v1?sni=example.com&fp=chrome#edge");
+    let parsed = OwfShareLink::parse(&uri).expect("percent-encoded path must parse");
+    assert_eq!(parsed.owf_url.path(), "/api%2561/v1");
+    let regenerated = parsed.to_uri();
+    let reparsed = OwfShareLink::parse(&regenerated).expect("roundtrip must parse");
+    assert_eq!(reparsed.owf_url.path(), "/api%2561/v1");
+    assert_eq!(reparsed, parsed);
+}
+
+#[test]
+fn owf_share_link_rejects_port_zero_duplicates_unknown_params_and_ip_sni() {
+    let bad_cases = [
+        // Port 0
+        format!("owf://{SECRET_A}@example.com:0/api/v1"),
+        // Duplicate query params
+        format!("owf://{SECRET_A}@example.com:443/api/v1?sni=a.com&sni=b.com"),
+        format!("owf://{SECRET_A}@example.com:443/api/v1?fp=chrome&fp=chrome"),
+        // Unknown query param
+        format!("owf://{SECRET_A}@example.com:443/api/v1?cookies=x"),
+        // Trailing garbage after comma in alpn
+        format!("owf://{SECRET_A}@example.com:443/api/v1?alpn=h3,bad"),
+        format!("owf://{SECRET_A}@example.com:443/api/v1?alpn=h3,"),
+        // IP literals or brackets in sni
+        format!("owf://{SECRET_A}@1.2.3.4:443/api/v1?sni=1.2.3.4"),
+        format!("owf://{SECRET_A}@[::1]:443/api/v1?sni=[::1]"),
+        format!("owf://{SECRET_A}@example.com:443/api/v1?sni=[[[example.com]]]"),
+    ];
+    for uri in bad_cases {
+        assert!(OwfShareLink::parse(&uri).is_err(), "expected error for {uri}");
+    }
+
+    // Valid ?host=<authority_with_port> matching authority
+    let with_host_port = OwfShareLink::parse(&format!(
+        "owf://{SECRET_A}@example.com:8443/api/v1?host=example.com:8443"
+    ))
+    .expect("matching host:port must parse");
+    assert_eq!(with_host_port.owf_url.port(), Some(8443));
+
+    // Preserves \t in fragment on roundtrip and handles empty # fragment cleanly.
+    let with_tab_frag =
+        OwfShareLink::parse(&format!("owf://{SECRET_A}@example.com:443/api/v1#edge%09node"))
+            .unwrap();
+    assert_eq!(with_tab_frag.name.as_deref(), Some("edge\tnode"));
+    assert_eq!(OwfShareLink::parse(&with_tab_frag.to_uri()).unwrap(), with_tab_frag);
+
+    let empty_frag =
+        OwfShareLink::parse(&format!("owf://{SECRET_A}@example.com:443/api/v1#")).unwrap();
+    assert_eq!(empty_frag.name, None);
+    assert_eq!(OwfShareLink::parse(&empty_frag.to_uri()).unwrap(), empty_frag);
+}

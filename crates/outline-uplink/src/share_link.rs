@@ -266,6 +266,10 @@ impl QueryParams {
             .find(|(k, _)| k.eq_ignore_ascii_case(key))
             .map(|(_, v)| v.as_str())
     }
+
+    pub(crate) fn pairs(&self) -> &[(String, String)] {
+        &self.pairs
+    }
 }
 
 pub(crate) fn percent_decode(input: &str) -> Result<String> {

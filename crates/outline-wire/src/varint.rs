@@ -44,3 +44,14 @@ pub fn decode_varint(buf: &[u8]) -> Option<(u64, usize)> {
     }
     Some((val, len))
 }
+
+/// Decodes a canonical RFC 9000 §16 variable-length integer from the start of `buf`,
+/// rejecting overlong encodings (e.g. a 4-byte encoding for a value that fits in 1 or 2 bytes).
+#[inline]
+pub fn decode_canonical_varint(buf: &[u8]) -> Option<Result<(u64, usize), &'static str>> {
+    let (val, len) = decode_varint(buf)?;
+    if len != varint_len(val) {
+        return Some(Err("non-canonical varint encoding"));
+    }
+    Some(Ok((val, len)))
+}

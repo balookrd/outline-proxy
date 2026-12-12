@@ -111,7 +111,11 @@ fn decode_with_chunks(
         buf.extend_from_slice(&wire[offset..end]);
         offset = end;
         while let Some(frame) = decoder.decode(&mut buf)? {
+            let is_reset = matches!(frame, OwfFrame::Reset(_));
             out.push(frame);
+            if is_reset {
+                break;
+            }
         }
     }
     assert!(buf.is_empty());
@@ -175,6 +179,7 @@ proptest! {
         prop_assert_eq!(decoded, frames_c2s_tcp);
 
         let mut open_ok_tcp = open_ok.clone();
+        open_ok_tcp.dgram_ok = false;
         if matches!(open_ok_tcp.resume_hit, Some(OwfResumeHit::Udp)) {
             open_ok_tcp.resume_hit = Some(OwfResumeHit::Tcp { up_acked: 0, replay_len: 0 });
         }
@@ -670,4 +675,112 @@ fn try_encode_frame_rejects_oversize_domain_udp_without_panicking() {
     };
     let mut out = BytesMut::new();
     assert!(try_encode_frame_into(&frame, &mut out).is_err());
+}
+
+#[test]
+fn decoder_enforces_role_poisoning_flag_consistency_and_canonical_varints() {
+    // 1. new_for_request() must reject OPEN_OK.
+    let mut req_dec = OwfStreamDecoder::new_for_request();
+    let mut open_ok_buf = BytesMut::new();
+    try_encode_frame_into(
+        &OwfFrame::OpenOk(OwfOpenOk {
+            status: OwfOpenStatus::Ok,
+            issued_session: None,
+            resume_hit: None,
+            dgram_ok: false,
+        }),
+        &mut open_ok_buf,
+    )
+    .unwrap();
+    assert!(matches!(
+        req_dec.decode(&mut open_ok_buf),
+        Err(OwfDecodeError::ProtocolViolation(_))
+    ));
+    // Poisoned after error: even valid DATA/PAD fails.
+    let mut pad_buf = BytesMut::from(&[0x01u8, 0x01, 0x00][..]);
+    assert!(matches!(
+        req_dec.decode(&mut pad_buf),
+        Err(OwfDecodeError::ProtocolViolation(_))
+    ));
+
+    // 2. new_for_response() must reject OPEN.
+    let mut resp_dec = OwfStreamDecoder::new_for_response(false);
+    let mut open_buf = BytesMut::new();
+    try_encode_frame_into(
+        &OwfFrame::Open(OwfOpenMode::Fresh {
+            is_udp: false,
+            resume_capable: false,
+            dgram_capable: false,
+            target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, 80),
+            home_affinity: None,
+        }),
+        &mut open_buf,
+    )
+    .unwrap();
+    assert!(matches!(
+        resp_dec.decode(&mut open_buf),
+        Err(OwfDecodeError::ProtocolViolation(_))
+    ));
+
+    // 3. Poisoned after RESET.
+    let mut reset_dec = OwfStreamDecoder::new_for_request();
+    let mut reset_and_open = BytesMut::new();
+    try_encode_frame_into(&OwfFrame::Reset(OwfResetCode::Abort), &mut reset_and_open).unwrap();
+    try_encode_frame_into(
+        &OwfFrame::Open(OwfOpenMode::Fresh {
+            is_udp: false,
+            resume_capable: false,
+            dgram_capable: false,
+            target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, 80),
+            home_affinity: None,
+        }),
+        &mut reset_and_open,
+    )
+    .unwrap();
+    assert!(matches!(
+        reset_dec.decode(&mut reset_and_open),
+        Ok(Some(OwfFrame::Reset(OwfResetCode::Abort)))
+    ));
+    assert!(matches!(
+        reset_dec.decode(&mut reset_and_open),
+        Err(OwfDecodeError::ProtocolViolation(_))
+    ));
+
+    // 4. OPEN_OK_FLAG_DGRAM_OK (0x04) must be rejected on TCP response decoder.
+    let mut tcp_dgram_ok_dec = OwfStreamDecoder::new_for_response(false);
+    let mut dgram_ok_buf = BytesMut::new();
+    try_encode_frame_into(
+        &OwfFrame::OpenOk(OwfOpenOk {
+            status: OwfOpenStatus::Ok,
+            issued_session: None,
+            resume_hit: None,
+            dgram_ok: true,
+        }),
+        &mut dgram_ok_buf,
+    )
+    .unwrap();
+    assert!(matches!(
+        tcp_dgram_ok_dec.decode(&mut dgram_ok_buf),
+        Err(OwfDecodeError::ProtocolViolation(_))
+    ));
+
+    // 5. OPEN with both HAS_RESUME (0x04) and RESUME_CAPABLE (0x02) must be rejected.
+    let mut dec_resume_flags = OwfStreamDecoder::new_for_request();
+    let mut raw_open = BytesMut::new();
+    // FRAME_OPEN (0x02), varint len = 19: ver=1, flags=0x06 (RESUME_CAPABLE | HAS_RESUME), 16B sid, 1B down_acked=0
+    raw_open.extend_from_slice(&[0x02, 19, 0x01, 0x06]);
+    raw_open.extend_from_slice(&[0x11; 16]);
+    raw_open.extend_from_slice(&[0x00]);
+    assert!(matches!(
+        dec_resume_flags.decode(&mut raw_open),
+        Err(OwfDecodeError::ProtocolViolation(_))
+    ));
+
+    // 6. Non-canonical 4-byte varint for value <= 16_383 (e.g. len = 1 encoded as 0x80000001) must be rejected.
+    let mut dec_noncanon = OwfStreamDecoder::new_for_request();
+    let mut noncanon_pad = BytesMut::from(&[0x01u8, 0x80, 0x00, 0x00, 0x01, 0xaa][..]);
+    assert!(matches!(
+        dec_noncanon.decode(&mut noncanon_pad),
+        Err(OwfDecodeError::ProtocolViolation(_))
+    ));
 }

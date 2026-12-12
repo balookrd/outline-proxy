@@ -1228,6 +1228,14 @@ pub(super) async fn patch_config(
                     );
                 }
             }
+            if ep.kind == Some(EndpointKind::Owf) && (trimmed == "/" || trimmed.ends_with('/')) {
+                return error_response(
+                    StatusCode::BAD_REQUEST,
+                    format!(
+                        "endpoints[{i}].path {trimmed:?} must be non-root and must not end with '/' for kind = \"owf\""
+                    ),
+                );
+            }
             if ep.kind == Some(EndpointKind::Owf) && ep.padded == Some(false) {
                 return error_response(
                     StatusCode::BAD_REQUEST,
