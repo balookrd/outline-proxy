@@ -3657,7 +3657,7 @@ async fn owf_udp_h3_resume_arms_dgram_gate_and_retires_without_fin() {
                                     }
                                 }
                                 Some(raw) = dgram_reg.recv() => {
-                                    if let Ok(dec_dgram) = decode_owf_h3_datagram_body(qsid, &raw)
+                                    if let Ok(dec_dgram) = decode_owf_h3_datagram_body(qsid, raw)
                                         && dec_dgram.payload.as_ref() == b"h3-resume-up"
                                     {
                                         dgram_after_resume.fetch_add(1, Ordering::SeqCst);

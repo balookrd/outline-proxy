@@ -533,7 +533,7 @@ async fn owf_udp_h3_datagram_and_stream_fallback() {
             tokio::select! {
                 dgram_opt = reg.recv() => {
                     let Some(raw) = dgram_opt else { break };
-                    let dec_dgram = decode_owf_h3_datagram_body(qsid, &raw).expect("valid H3 datagram");
+                    let dec_dgram = decode_owf_h3_datagram_body(qsid, raw).expect("valid H3 datagram");
                     dgram_hits_srv.fetch_add(1, Ordering::SeqCst);
                     assert_eq!(dec_dgram.target, None);
                     assert_eq!(dec_dgram.payload.as_ref(), b"via-dgram");

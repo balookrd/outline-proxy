@@ -819,7 +819,7 @@ fn spawn_owf_udp_reader(
                     },
                     Inbound::Datagram(Some(raw)) => {
                         let qsid = h3_dgram.as_ref().map(|d| d.quarter_stream_id).unwrap_or(0);
-                        match decode_owf_h3_datagram_body(qsid, &raw) {
+                        match decode_owf_h3_datagram_body(qsid, raw) {
                             Ok(dec) => {
                                 outline_metrics::record_udp_h3_datagram(
                                     "down",

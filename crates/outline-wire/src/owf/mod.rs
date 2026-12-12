@@ -5,6 +5,7 @@ pub mod cookie;
 pub mod datagram;
 pub mod frames;
 
+pub use crate::padding_frames::H2_DATA_PAYLOAD_MAX;
 pub use cookie::{
     AcceptMarkerCheck, MAX_COOKIE_CANDIDATES, OwfAuthKey, OwfKeyError, OwfSecret,
     RESERVED_ROOT_AUTH_COOKIE_NAME, build_accept_marker_frame, compute_accept_tag,
@@ -14,12 +15,12 @@ pub use cookie::{
 pub use datagram::{
     DGRAM_FLAG_HAS_ADDR, DGRAM_FLAG_HAS_PAD, OwfDatagramDecodeError, OwfDatagramEncodeError,
     OwfDecodedDatagram, decode_owf_h3_datagram, decode_owf_h3_datagram_body,
-    encode_owf_h3_datagram, owf_h3_datagram_overhead,
+    encode_owf_h3_datagram, encode_owf_h3_datagram_bytes, owf_h3_datagram_overhead,
 };
 pub use frames::{
     OwfDecodeError, OwfEncodeError, OwfFrame, OwfFrameEncoder, OwfOpenMode, OwfOpenOk,
-    OwfOpenStatus, OwfResetCode, OwfResumeHit, OwfStreamDecoder, try_encode_frame_into,
-    udp_frame_body_len,
+    OwfOpenStatus, OwfResetCode, OwfResumeHit, OwfStreamDecoder, encode_data_frame_into,
+    encode_udp_frame_into, try_encode_frame_into, udp_frame_body_len,
 };
 
 /// Current OWF wire protocol version.
@@ -54,9 +55,6 @@ pub const MAX_PRE_OPEN_PAD_FRAMES: usize = 16;
 
 /// Maximum number of `PAD` frames allowed after `FIN`.
 pub const MAX_AFTER_FIN_PAD_FRAMES: usize = 4;
-
-/// Maximum HTTP/2 `DATA` frame payload so `H2 header (9 B) + payload <= 16_384 B`.
-pub const H2_DATA_PAYLOAD_MAX: usize = 16_375;
 
 #[cfg(test)]
 mod tests;
