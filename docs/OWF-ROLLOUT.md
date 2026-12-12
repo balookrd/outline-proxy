@@ -111,7 +111,7 @@ sudo python3 -B /opt/outline/access-keys/generate_keys.py --prune
 
 Verify the generated outputs (never print full credentials with `cat`):
 
-- `<user>.json` continues carrying `VLESS` outbounds (including `ws`) for third-party `Happ` /
+- `<user>.json` continues carrying `VLESS` over `XHTTP` (`xhttp-h3`, `xhttp-h2` `stream-one` and `xhttp-h1` `packet-up`, without `ws`) for third-party `Happ` /
   `Xray` clients; `<user>.conf` for `Outline` also stays unchanged.
 - `<user>.toml` places the `owf://` wire first in each uplink chain with
   `shuffle_wires = false` so `OWF` stays pinned as the primary carrier while

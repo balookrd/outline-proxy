@@ -230,15 +230,16 @@ sudo jq -r '.[0].outbounds[].tag' <keys-dir>/<user>.json   # <keys-dir> = [acces
 от наследования отказывается.
 
 В `<user>.json` у xray-клиента `alpn` выбирает ровно одну версию HTTP, а не
-список предпочтений. Поэтому каждая xhttp-нога (`stream-one`) там размножена на
-две outbound-записи — `h3` и `h2` — на каждый узел, а WS-ноги стоят на
-`http/1.1`. Это ограничение клиента: `outline-server` умеет WebSocket поверх h2
-(RFC 8441) и h3 (RFC 9220), а `wsSettings` у xray — только HTTP/1.1 Upgrade.
+список предпочтений. Поэтому на каждый узел создаются три `xhttp`-записи:
+`h3` и `h2` в режиме `stream-one`, плюс резерв на `http/1.1` в режиме
+`packet-up` (`http/1.1` не умеет двусторонний `stream-one`). WS-ноги в `.json`
+больше не включаются.
 
 ## Порядок outbounds в `.json`
 
-Прокси-ноги идут первыми (при двух узлах и обоих VLESS-путях — шесть:
-`xhttp-h3`, `xhttp-h2`, `ws` на каждый узел), `direct` и `block` — последними.
+Прокси-ноги идут первыми (при двух узлах — шесть: `xhttp-h3`, `xhttp-h2` в
+`stream-one` и `xhttp-h1` в `packet-up` на каждый узел), `direct` и `block` —
+последними.
 Балансер `leastPing` до первой пробы отправляет трафик в `outbounds[0]`; окажись
 там `direct`, первые ~30 секунд трафик шёл бы мимо туннеля.
 
@@ -249,10 +250,10 @@ sudo jq -r '.[0].outbounds[].tag' <keys-dir>/<user>.json   # <keys-dir> = [acces
 Пробы (`burstObservatory`) идут на `https://www.gstatic.com/generate_204` с
 интервалом 30 с и таймаутом 5 с через тот outbound, который измеряют.
 
-Подписка строится по первому непадед `ws_vless` и первому непадед
-`xhttp_vless` эндпоинту: Xray паддинг не умеет, а OWF предназначен только для
-`outline-client`. Поэтому `<user>.json` всегда остаётся на `VLESS` для `Happ` /
-`Xray`. Если у сервера все VLESS-эндпоинты padded, `.json` не создаётся.
+Подписка строится по первому непадед `xhttp_vless`-эндпоинту: Xray паддинг не
+умеет, а OWF предназначен только для `outline-client`. Поэтому `<user>.json`
+всегда остаётся на `VLESS` для `Happ` / `Xray`. Если у сервера все
+`xhttp_vless`-эндпоинты padded, `.json` не создаётся.
 
 ## Конфиг `outline-client` для Android (`<user>.toml`)
 

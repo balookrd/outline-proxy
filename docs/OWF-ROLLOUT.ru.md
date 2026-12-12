@@ -111,7 +111,7 @@ sudo python3 -B /opt/outline/access-keys/generate_keys.py --prune
 Убедитесь в корректности результата (не выводите файлы целиком через `cat`,
 чтобы не засветить секреты):
 
-- `<user>.json` остаётся на `VLESS` (включая `ws`) для сторонних клиентов `Happ` / `Xray`; `<user>.conf` для `Outline` также не меняется.
+- `<user>.json` остаётся на `VLESS` поверх `XHTTP` (`xhttp-h3`, `xhttp-h2` в `stream-one` и `xhttp-h1` в `packet-up`, без `ws`) для сторонних клиентов `Happ` / `Xray`; `<user>.conf` для `Outline` также не меняется.
 - `<user>.toml` ставит `owf://` первым носителем в цепочке каждого аплинка
   с `shuffle_wires = false`, чтобы `OWF` оставался закреплённым основным
   носителем, а в резерве (`[[outline.uplinks.fallbacks]]`) оставляет только

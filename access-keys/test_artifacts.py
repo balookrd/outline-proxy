@@ -115,7 +115,10 @@ class UrlHelpersTest(unittest.TestCase):
     def test_no_subscription_when_every_vless_endpoint_is_padded(self):
         server = replace(
             self.server,
-            endpoints=(cm.Endpoint("/PAD/vless", "ws_vless", True),),
+            endpoints=(
+                cm.Endpoint("/PAD/xhttp", "xhttp_vless", True),
+                cm.Endpoint("/PLAIN/vless", "ws_vless", False),
+            ),
         )
         self.assertFalse(artifacts.has_subscription(self.user("both"), server))
         self.assertTrue(artifacts.has_subscription(self.user("both"), self.server))
