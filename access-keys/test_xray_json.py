@@ -51,8 +51,8 @@ def make_server(xhttp="/OTHER/xhttp", ws="/SECRET/vless"):
     return ServerConfig(access_keys=AK, users=(), alpn_has_h3=True, endpoints=tuple(endpoints))
 
 
-def build(xhttp="/OTHER/xhttp", ws="/SECRET/vless"):
-    return gen.build_outbounds(UUID, xhttp, ws, NODES)
+def build(xhttp="/OTHER/xhttp"):
+    return gen.build_outbounds(UUID, xhttp, NODES)
 
 
 class BuildOutboundsTest(unittest.TestCase):
@@ -65,8 +65,8 @@ class BuildOutboundsTest(unittest.TestCase):
                 "cloud2-xhttp-h3",
                 "cloud1-xhttp-h2",
                 "cloud2-xhttp-h2",
-                "cloud1-ws",
-                "cloud2-ws",
+                "cloud1-xhttp-h1",
+                "cloud2-xhttp-h1",
                 "direct",
                 "block",
             ],
@@ -90,15 +90,22 @@ class BuildOutboundsTest(unittest.TestCase):
                     outbound["streamSettings"]["tlsSettings"]["alpn"], ["h2"]
                 )
 
-    def test_ws_legs_carry_http11_because_xray_cannot_do_rfc8441(self):
-        for outbound in build():
-            if outbound["tag"].endswith("-ws"):
-                self.assertEqual(
-                    outbound["streamSettings"]["tlsSettings"]["alpn"], ["http/1.1"]
-                )
+    def test_h1_legs_carry_http11_and_packet_up(self):
+        legs = [o for o in build() if o["tag"].endswith("-xhttp-h1")]
+        self.assertEqual(len(legs), 2)
+        for outbound in legs:
+            stream = outbound["streamSettings"]
+            self.assertEqual(stream["network"], "xhttp")
+            self.assertEqual(stream["tlsSettings"]["alpn"], ["http/1.1"])
+            self.assertEqual(stream["xhttpSettings"]["mode"], "packet-up")
+            self.assertEqual(stream["xhttpSettings"]["path"], "/OTHER/xhttp")
 
-    def test_xhttp_legs_use_stream_one_and_the_xhttp_path(self):
-        legs = [o for o in build() if "-xhttp-" in o["tag"]]
+    def test_h3_and_h2_legs_use_stream_one_and_the_xhttp_path(self):
+        legs = [
+            o
+            for o in build()
+            if o["tag"].endswith(("-xhttp-h3", "-xhttp-h2"))
+        ]
         self.assertEqual(len(legs), 4)
         for outbound in legs:
             stream = outbound["streamSettings"]
@@ -106,14 +113,10 @@ class BuildOutboundsTest(unittest.TestCase):
             self.assertEqual(stream["xhttpSettings"]["mode"], "stream-one")
             self.assertEqual(stream["xhttpSettings"]["path"], "/OTHER/xhttp")
 
-    def test_ws_legs_use_the_ws_path(self):
-        legs = [o for o in build() if o["tag"].endswith("-ws")]
-        self.assertEqual(len(legs), 2)
-        for outbound in legs:
-            self.assertEqual(outbound["streamSettings"]["network"], "ws")
-            self.assertEqual(
-                outbound["streamSettings"]["wsSettings"]["path"], "/SECRET/vless"
-            )
+    def test_ws_legs_are_never_emitted(self):
+        for outbound in build():
+            self.assertNotEqual(outbound["streamSettings"].get("network") if "streamSettings" in outbound else None, "ws")
+            self.assertFalse(outbound["tag"].endswith("-ws"))
 
     def test_each_leg_addresses_its_own_node_by_name(self):
         # Not cloud.example.com: round-robin DNS would make the probe measure
@@ -133,23 +136,9 @@ class BuildOutboundsTest(unittest.TestCase):
                 outbound["streamSettings"]["tlsSettings"]["serverName"], expected
             )
 
-    def test_missing_ws_path_drops_only_the_ws_legs(self):
-        tags = [o["tag"] for o in build(ws=None)]
-        self.assertEqual(
-            tags,
-            [
-                "cloud1-xhttp-h3",
-                "cloud2-xhttp-h3",
-                "cloud1-xhttp-h2",
-                "cloud2-xhttp-h2",
-                "direct",
-                "block",
-            ],
-        )
-
-    def test_missing_xhttp_path_drops_only_the_xhttp_legs(self):
+    def test_missing_xhttp_path_drops_all_proxy_legs(self):
         tags = [o["tag"] for o in build(xhttp=None)]
-        self.assertEqual(tags, ["cloud1-ws", "cloud2-ws", "direct", "block"])
+        self.assertEqual(tags, ["direct", "block"])
 
 
 class BuildConfigTest(unittest.TestCase):
@@ -166,7 +155,7 @@ class BuildConfigTest(unittest.TestCase):
             ),
         )
         doc = json.dumps(gen.build_config(make_user(), NODES, server))
-        self.assertIn("/PLAIN/vless", doc)
+        self.assertNotIn("/PLAIN/vless", doc)
         self.assertIn("/PLAIN/xhttp", doc)
         self.assertNotIn("/PAD/", doc)
 
@@ -240,10 +229,10 @@ class BuildConfigTest(unittest.TestCase):
     def test_uses_the_servers_vless_endpoint_paths(self):
         doc = gen.build_config(make_user(), NODES, make_server(xhttp="/OWN/xhttp", ws="/OWN/vless"))
         paths = {
-            o["streamSettings"].get("xhttpSettings", o["streamSettings"].get("wsSettings", {}))["path"]
+            o["streamSettings"]["xhttpSettings"]["path"]
             for o in doc["outbounds"][:6]
         }
-        self.assertEqual(paths, {"/OWN/xhttp", "/OWN/vless"})
+        self.assertEqual(paths, {"/OWN/xhttp"})
 
 
 class GoldenJsonTest(unittest.TestCase):

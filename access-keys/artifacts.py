@@ -47,10 +47,10 @@ def outline_url(user: User, ak: AccessKeys) -> str | None:
 
 
 def has_subscription(user: User, server: ServerConfig) -> bool:
-    """Whether this user gets a <user>.json — a VLESS id plus a plain VLESS endpoint
-    (Xray cannot speak the carrier padding)."""
+    """Whether this user gets a <user>.json — a VLESS id plus a plain xhttp_vless
+    endpoint (Xray cannot speak the carrier padding)."""
     return bool(user.vless_id) and any(
-        not e.padded for e in endpoints_of_kind(server, "ws_vless", "xhttp_vless")
+        not e.padded for e in endpoints_of_kind(server, "xhttp_vless")
     )
 
 

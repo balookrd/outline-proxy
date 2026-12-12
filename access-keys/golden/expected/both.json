@@ -173,7 +173,7 @@
         }
       },
       {
-        "tag": "cloud1-ws",
+        "tag": "cloud1-xhttp-h1",
         "protocol": "vless",
         "settings": {
           "vnext": [
@@ -191,7 +191,7 @@
           ]
         },
         "streamSettings": {
-          "network": "ws",
+          "network": "xhttp",
           "security": "tls",
           "tlsSettings": {
             "serverName": "cloud1.example.com",
@@ -200,14 +200,15 @@
             ],
             "fingerprint": "chrome"
           },
-          "wsSettings": {
-            "path": "/GLOBAL/vless-plain",
-            "host": "cloud1.example.com"
+          "xhttpSettings": {
+            "path": "/GLOBAL/xhttp-plain",
+            "host": "cloud1.example.com",
+            "mode": "packet-up"
           }
         }
       },
       {
-        "tag": "cloud2-ws",
+        "tag": "cloud2-xhttp-h1",
         "protocol": "vless",
         "settings": {
           "vnext": [
@@ -225,7 +226,7 @@
           ]
         },
         "streamSettings": {
-          "network": "ws",
+          "network": "xhttp",
           "security": "tls",
           "tlsSettings": {
             "serverName": "cloud2.example.com",
@@ -234,9 +235,10 @@
             ],
             "fingerprint": "chrome"
           },
-          "wsSettings": {
-            "path": "/GLOBAL/vless-plain",
-            "host": "cloud2.example.com"
+          "xhttpSettings": {
+            "path": "/GLOBAL/xhttp-plain",
+            "host": "cloud2.example.com",
+            "mode": "packet-up"
           }
         }
       },

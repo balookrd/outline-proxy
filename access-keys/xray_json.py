@@ -45,27 +45,31 @@ def _vless_outbound(tag: str, node: str, vless_id: str, stream: dict) -> dict:
     }
 
 
+_XHTTP_LEGS: tuple[tuple[str, str, str], ...] = (
+    ("h3", "stream-one", "xhttp-h3"),
+    ("h2", "stream-one", "xhttp-h2"),
+    ("http/1.1", "packet-up", "xhttp-h1"),
+)
+
+
 def build_outbounds(
     vless_id: str,
     xhttp_path: str | None,
-    ws_path: str | None,
     nodes: Sequence[str],
 ) -> list[dict]:
-    """Six proxy legs across two axes — node and transport — then direct/block.
+    """Six XHTTP proxy legs across two axes — node and HTTP version — then direct/block.
 
-    ALPN is a selector in xray, not a preference list: a leg gets exactly one
-    value. h3 rides QUIC, h2 rides TCP, and the WS legs must stay on http/1.1
-    because xray's wsSettings speaks plain HTTP/1.1 Upgrade only (no RFC 8441),
-    even though outline-server would accept Extended CONNECT.
+    ALPN is a selector in xray, not a preference list: each leg gets exactly one
+    value. `h3` (QUIC) and `h2` (TCP) ride `stream-one` full-duplex; the `http/1.1`
+    fallback uses `packet-up` because HTTP/1.1 cannot stream a single-request
+    bidirectional body.
 
-    A path of None drops its transport rather than emitting a leg that dials
-    nothing: a user configured for only one carrier gets a smaller balancer,
-    not a broken one.
+    A path of None drops all proxy legs (no WS fallback is emitted).
     """
     proxies: list[dict] = []
 
     if xhttp_path:
-        for alpn, suffix in (("h3", "xhttp-h3"), ("h2", "xhttp-h2")):
+        for alpn, mode, suffix in _XHTTP_LEGS:
             for node in nodes:
                 proxies.append(
                     _vless_outbound(
@@ -79,27 +83,11 @@ def build_outbounds(
                             "xhttpSettings": {
                                 "path": xhttp_path,
                                 "host": node,
-                                "mode": "stream-one",
+                                "mode": mode,
                             },
                         },
                     )
                 )
-
-    if ws_path:
-        for node in nodes:
-            proxies.append(
-                _vless_outbound(
-                    f"{node_tag(node)}-ws",
-                    node,
-                    vless_id,
-                    {
-                        "network": "ws",
-                        "security": "tls",
-                        "tlsSettings": _tls_settings(node, ["http/1.1"]),
-                        "wsSettings": {"path": ws_path, "host": node},
-                    },
-                )
-            )
 
     # INVARIANT: direct/block stay last. A leastPing balancer falls back to
     # outbounds[0] until the first observatory probe lands, so a `direct` in
@@ -139,19 +127,17 @@ def _vless_path(server: ServerConfig, kind: str) -> str | None:
     Xray cannot speak the carrier padding, so padded endpoints are skipped even
     when listed first.
 
-    The subscription rides a single ws and a single xhttp path, mirroring the
-    old per-user single-path fields; a server that offers several plain endpoints
-    of a kind contributes its first, in config order.
+    The subscription rides a single xhttp path; a server that offers several
+    plain endpoints of a kind contributes its first, in config order.
     """
     endpoints = [e for e in endpoints_of_kind(server, kind) if not e.padded]
     return endpoints[0].path if endpoints else None
 
 
 def build_config(user: User, nodes: Sequence[str], server: ServerConfig) -> dict:
-    """One complete Xray config for a single user, over the server's VLESS endpoints."""
+    """One complete Xray config for a single user, over the server's xhttp_vless endpoint."""
     selector = [f"{node_tag(node)}-" for node in nodes]
     xhttp_path = _vless_path(server, "xhttp_vless")
-    ws_path = _vless_path(server, "ws_vless")
 
     return {
         "remarks": f"{user.name} cloud-balancer",
@@ -178,7 +164,7 @@ def build_config(user: User, nodes: Sequence[str], server: ServerConfig) -> dict
                 "port": 10809,
             },
         ],
-        "outbounds": build_outbounds(user.vless_id, xhttp_path, ws_path, nodes),
+        "outbounds": build_outbounds(user.vless_id, xhttp_path, nodes),
         "routing": {
             "domainStrategy": "AsIs",
             "rules": [
