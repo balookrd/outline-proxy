@@ -96,6 +96,33 @@ enum HomeTcpExit {
     ServerShutdown,
 }
 
+struct MeshUplinkTarget<'a> {
+    write_half: &'a mut OwnedWriteHalf,
+    send: &'a mut quinn::SendStream,
+    up_bytes: &'a metrics::Counter,
+    budget: Duration,
+}
+
+impl super::super::owf::relay_tcp::OwfUplinkTarget for MeshUplinkTarget<'_> {
+    async fn write_data(&mut self, data: &[u8]) -> Result<(), ()> {
+        match tokio::time::timeout(self.budget, self.write_half.write_all(data)).await {
+            Ok(Ok(())) => {
+                self.up_bytes.increment(data.len() as u64);
+                Ok(())
+            },
+            _ => Err(()),
+        }
+    }
+
+    async fn shutdown_target(&mut self) {
+        let _ = self.write_half.shutdown().await;
+    }
+
+    async fn send_reset(&mut self, code: OwfResetCode) {
+        let _ = write_owf_mesh_frame(self.send, &OwfFrame::Reset(code), self.budget).await;
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn park_owf_tcp_on_home_with_reservation(
     reservation: ParkReservation<'_>,
@@ -255,51 +282,33 @@ pub(super) async fn splice_owf_tcp_home(
                 match chunk_res {
                     Ok(Some(chunk)) => {
                         mesh_buf.extend_from_slice(&chunk.bytes);
-                        let mut loop_exit = None;
-                        loop {
-                            match decoder.decode(&mut mesh_buf) {
-                                Ok(Some(OwfFrame::Pad(_))) => continue,
-                                Ok(Some(OwfFrame::Data(d))) => {
-                                    if client_fin_received {
-                                        let _ = write_owf_mesh_frame(&mut send, &OwfFrame::Reset(OwfResetCode::ProtocolError), budget).await;
-                                        loop_exit = Some(HomeTcpExit::AbortedOrReset);
-                                        break;
-                                    }
-                                    match tokio::time::timeout(budget, write_half.write_all(&d)).await {
-                                        Ok(Ok(())) => {
-                                            up_acked += d.len() as u64;
-                                            up_bytes.increment(d.len() as u64);
-                                        },
-                                        _ => {
-                                            let _ = write_owf_mesh_frame(&mut send, &OwfFrame::Reset(OwfResetCode::UpstreamReset), budget).await;
-                                            loop_exit = Some(HomeTcpExit::AbortedOrReset);
-                                            break;
-                                        },
-                                    }
-                                },
-                                Ok(Some(OwfFrame::Fin)) => {
-                                    let _ = write_half.shutdown().await;
-                                    client_fin_received = true;
-                                    idle_deadline = Instant::now() + idle_timeout;
-                                    if server_fin_sent {
-                                        loop_exit = Some(HomeTcpExit::CleanMutualFin);
-                                        break;
-                                    }
-                                },
-                                Ok(Some(OwfFrame::Reset(_))) => {
-                                    loop_exit = Some(HomeTcpExit::AbortedOrReset);
-                                    break;
-                                },
-                                Ok(Some(_)) | Err(_) => {
-                                    let _ = write_owf_mesh_frame(&mut send, &OwfFrame::Reset(OwfResetCode::ProtocolError), budget).await;
-                                    loop_exit = Some(HomeTcpExit::AbortedOrReset);
-                                    break;
-                                },
-                                Ok(None) => break,
-                            }
+                        let prev_fin = client_fin_received;
+                        let mut target = MeshUplinkTarget {
+                            write_half: &mut write_half,
+                            send: &mut send,
+                            up_bytes: &up_bytes,
+                            budget,
+                        };
+                        let step = super::super::owf::relay_tcp::drain_owf_tcp_uplink_frames(
+                            &mut decoder,
+                            &mut mesh_buf,
+                            &mut client_fin_received,
+                            &mut up_acked,
+                            server_fin_sent,
+                            &mut target,
+                        )
+                        .await;
+                        if !prev_fin && client_fin_received {
+                            idle_deadline = Instant::now() + idle_timeout;
                         }
-                        if let Some(ex) = loop_exit {
-                            break ex;
+                        match step {
+                            super::super::owf::relay_tcp::OwfUplinkDecodeStep::Continue => {},
+                            super::super::owf::relay_tcp::OwfUplinkDecodeStep::CleanMutualFin => {
+                                break HomeTcpExit::CleanMutualFin;
+                            },
+                            super::super::owf::relay_tcp::OwfUplinkDecodeStep::AbortedOrReset => {
+                                break HomeTcpExit::AbortedOrReset;
+                            },
                         }
                     },
                     Ok(None) | Err(_) => {

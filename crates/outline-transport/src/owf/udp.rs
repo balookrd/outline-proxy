@@ -28,6 +28,8 @@ use crate::{
 
 use super::cookie_cache::OwfCookieCache;
 #[cfg(feature = "h3")]
+use super::error::OwfUdpReadError;
+#[cfg(feature = "h3")]
 use super::tcp::OwfH3ClientDatagram;
 use super::tcp::{DialSource, OwfDialOptions, OwfTcpReader, OwfTcpWriter, connect_owf_udp_stream};
 
@@ -798,12 +800,7 @@ fn spawn_owf_udp_reader(
         loop {
             #[cfg(feature = "h3")]
             enum Inbound {
-                Stream(
-                    std::result::Result<
-                        Option<(Option<TargetAddr>, Bytes)>,
-                        super::tcp::OwfUdpReadError,
-                    >,
-                ),
+                Stream(std::result::Result<Option<(Option<TargetAddr>, Bytes)>, OwfUdpReadError>),
                 Datagram(Option<Bytes>),
             }
 

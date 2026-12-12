@@ -1,0 +1,385 @@
+//! HTTP/3 pooled dialer for OWF streams (with fallback to H2/H1).
+
+#[cfg(feature = "h3")]
+use std::net::SocketAddr;
+use std::sync::Arc;
+#[cfg(feature = "h3")]
+use std::sync::OnceLock;
+
+#[cfg(feature = "h3")]
+use anyhow::Context;
+use anyhow::Result;
+#[cfg(feature = "h3")]
+use anyhow::anyhow;
+#[cfg(feature = "h3")]
+use bytes::Buf;
+#[cfg(feature = "h3")]
+use bytes::BytesMut;
+#[cfg(feature = "h3")]
+use http::{Method, Request, StatusCode, Version};
+#[cfg(feature = "h3")]
+use outline_wire::owf::compute_accept_tag;
+#[cfg(feature = "h3")]
+use socks5_proto::TargetAddr;
+#[cfg(feature = "h3")]
+use tokio::time::timeout;
+#[cfg(not(feature = "h3"))]
+use tracing::debug;
+#[cfg(feature = "h3")]
+use tracing::warn;
+
+#[cfg(feature = "h3")]
+use super::accept_tag::{AcceptTagSource, read_and_verify_accept_marker};
+#[cfg(feature = "h3")]
+use super::codec_io::{
+    H3StreamLifetime, OwfOpenInit, OwfReaderResumeInit, OwfTcpReader, OwfTcpWriter,
+};
+#[cfg(feature = "h3")]
+use super::cookie_cache::global_cookie_cache;
+#[cfg(feature = "h3")]
+use super::error::{
+    OwfTerminalState, is_h3_goaway_or_closing, tag_endpoint_unreachable_if_l4, warn_config_rejected,
+};
+use super::h2_dialer::connect_owf_h2_or_fallback;
+#[cfg(feature = "h3")]
+use super::tcp::OwfH3ClientDatagram;
+use super::tcp::{ConnectedOwfTcp, OwfDialOptions};
+#[cfg(feature = "h3")]
+use super::tcp::{build_owf_post_headers, parse_owf_url};
+use crate::config::TransportMode;
+#[cfg(feature = "h3")]
+use crate::dial_timeouts::fresh_connect_timeout;
+#[cfg(feature = "h3")]
+use crate::dns::resolve_host_with_preference;
+#[cfg(feature = "h3")]
+use crate::resumption::SessionId;
+use crate::xhttp_mode_cache::{self, ModeNamespace};
+#[cfg(feature = "h3")]
+use crate::{OwfConfigRejected, TransportOperation, find_typed, request_headers::HttpVersion};
+
+#[cfg(feature = "h3")]
+struct H3AcceptStream<'a, S>(&'a mut h3::client::RequestStream<S, bytes::Bytes>);
+
+#[cfg(feature = "h3")]
+impl<S> AcceptTagSource for H3AcceptStream<'_, S>
+where
+    S: h3::quic::RecvStream,
+{
+    async fn next_chunk(&mut self, buf: &mut BytesMut) -> Result<bool> {
+        loop {
+            match self.0.recv_data().await {
+                Ok(Some(mut chunk)) => {
+                    let remaining = chunk.remaining();
+                    if remaining > 0 {
+                        buf.extend_from_slice(&chunk.copy_to_bytes(remaining));
+                        return Ok(true);
+                    }
+                },
+                Ok(None) => return Ok(false),
+                Err(e) => {
+                    return Err(anyhow!(e)).context("OWF h3 recv_data during accept_tag");
+                },
+            }
+        }
+    }
+}
+
+#[cfg(feature = "h3")]
+pub(in crate::owf) async fn connect_owf_h3_or_fallback(
+    options: OwfDialOptions<'_>,
+    cookie_name: &str,
+    is_udp: bool,
+) -> Result<(ConnectedOwfTcp, TransportMode)> {
+    let mut connect_guard =
+        crate::TransportConnectGuard::new(options.source.as_metric_source(), "h3");
+    match Box::pin(connect_owf_h3(&options, cookie_name, is_udp)).await {
+        Ok(connected) => {
+            connect_guard.finish("success");
+            xhttp_mode_cache::record_success_for(
+                ModeNamespace::Owf,
+                options.url,
+                TransportMode::XhttpH3,
+            )
+            .await;
+            Ok((connected, TransportMode::XhttpH3))
+        },
+        Err(err) => {
+            drop(connect_guard);
+            if find_typed::<OwfConfigRejected>(&err).is_some() {
+                return Err(err);
+            }
+            warn!(
+                url = %options.url,
+                error = %format!("{err:#}"),
+                fallback = "xhttp_h2",
+                "OWF h3 dial failed, falling back to h2"
+            );
+            xhttp_mode_cache::record_failure_for(
+                ModeNamespace::Owf,
+                options.url,
+                TransportMode::XhttpH3,
+            )
+            .await;
+            Box::pin(connect_owf_h2_or_fallback(options, cookie_name, true, is_udp)).await
+        },
+    }
+}
+
+#[cfg(not(feature = "h3"))]
+pub(in crate::owf) async fn connect_owf_h3_or_fallback(
+    options: OwfDialOptions<'_>,
+    cookie_name: &str,
+    is_udp: bool,
+) -> Result<(ConnectedOwfTcp, TransportMode)> {
+    debug!(url = %options.url, "h3 feature disabled, using OWF h2");
+    connect_owf_h2_or_fallback(options, cookie_name, false, is_udp).await
+}
+
+#[cfg(feature = "h3")]
+pub(in crate::owf) async fn connect_owf_h3(
+    options: &OwfDialOptions<'_>,
+    cookie_name: &str,
+    is_udp: bool,
+) -> Result<ConnectedOwfTcp> {
+    let parsed = parse_owf_url(options.url)?;
+    if !parsed.use_tls {
+        return Err(anyhow!(OwfConfigRejected).context("owf/h3 requires an https URL"));
+    }
+    let profile = crate::fingerprint_profile::select(options.url);
+    let cookie_cache = match options.cookie_cache {
+        Some(c) => c,
+        None => global_cookie_cache(),
+    };
+
+    let open_on = |carrier: super::h3_pool::PooledCarrier,
+                   target: TargetAddr,
+                   resume_capable: bool,
+                   home_affinity: Option<SessionId>| {
+        let parsed_uri = parsed.full_uri.clone();
+        let web_origin = parsed.web_origin.clone();
+        let url = options.url.clone();
+        let resume = options.resume;
+        let on_session_id = options.on_session_id.clone();
+        let authority = parsed.authority.clone();
+        let base_path = parsed.base_path.clone();
+        let auth_key = options.auth_key.clone();
+        let cookie_name = cookie_name.to_owned();
+        let cookie_cache = cookie_cache.clone();
+        async move {
+            let (cookie_header, cookie_nonce) = cookie_cache.get_or_insert_for_carrier(
+                &auth_key,
+                &authority,
+                &base_path,
+                &cookie_name,
+                carrier.id(),
+            )?;
+            let expected_tag = compute_accept_tag(&auth_key, &cookie_nonce);
+            let mut req = Request::builder()
+                .method(Method::POST)
+                .uri(&parsed_uri)
+                .version(Version::HTTP_3)
+                .body(())
+                .context("failed to build OWF h3 POST request")?;
+            *req.headers_mut() =
+                build_owf_post_headers(profile, HttpVersion::H3, &web_origin, cookie_header);
+
+            let mut send = carrier.send_request.clone();
+            let mut stream = send
+                .send_request(req)
+                .await
+                .map_err(|e| anyhow!(e))
+                .context("OWF h3 send_request failed")?;
+
+            let h3_datagram = if is_udp {
+                let qsid = crate::h3::vendored::request_quarter_stream_id(&stream);
+                carrier.datagrams.as_ref().map(|demux| OwfH3ClientDatagram {
+                    connection: carrier.connection.clone(),
+                    quarter_stream_id: qsid,
+                    registration: demux.register(qsid),
+                })
+            } else {
+                None
+            };
+            let dgram_capable = h3_datagram.is_some();
+
+            // Wait for 200 OK AND AcceptMarkerCheck::Verified BEFORE writing OPEN + DATA.
+            let resp = stream
+                .recv_response()
+                .await
+                .map_err(|e| anyhow!(e))
+                .context("OWF h3 recv_response failed")?;
+            let status = resp.status();
+            if status != StatusCode::OK {
+                warn_config_rejected(
+                    &url,
+                    status,
+                    resp.headers(),
+                    "OWF h3 server returned non-200 status",
+                );
+                return Err(anyhow!("OWF h3 server returned {status}").context(OwfConfigRejected));
+            }
+
+            let mut read_buf = BytesMut::new();
+            let resp_headers = resp.headers().clone();
+            let mut h3_accept = H3AcceptStream(&mut stream);
+            read_and_verify_accept_marker(
+                &url,
+                status,
+                &resp_headers,
+                "OWF h3",
+                &expected_tag,
+                &mut read_buf,
+                &mut h3_accept,
+            )
+            .await?;
+
+            let (send_half, recv_half) = stream.split();
+            let loss_probe = carrier.loss_probe;
+            let h3_guard = Arc::new(H3StreamLifetime {
+                _send_request: carrier.send_request,
+                _carrier: carrier.carrier,
+                send_half: tokio::sync::Mutex::new(Some(Box::new(send_half))),
+            });
+            let issued_session = Arc::new(OnceLock::new());
+            let terminal = Arc::new(OwfTerminalState::default());
+            let writer = OwfTcpWriter::new_h3(
+                Arc::clone(&h3_guard),
+                OwfOpenInit {
+                    target,
+                    resume_capable,
+                    home_affinity,
+                    resume,
+                    is_udp,
+                    dgram_capable,
+                },
+                Arc::clone(&issued_session),
+                Arc::clone(&terminal),
+            );
+            let reader = OwfTcpReader::new_h3(
+                recv_half,
+                h3_guard,
+                read_buf,
+                is_udp,
+                OwfReaderResumeInit {
+                    issued_session,
+                    on_session_id,
+                    expect_resume_hit: resume.is_some(),
+                    terminal,
+                },
+            );
+            Ok(ConnectedOwfTcp {
+                writer,
+                reader,
+                downgraded_from: None,
+                loss_probe,
+                h3_datagram,
+            })
+        }
+    };
+
+    enum Step {
+        Opened(Box<ConnectedOwfTcp>),
+        Redial(super::h3_pool::ReusedCarrier, SocketAddr),
+    }
+
+    let first = async {
+        let addrs = resolve_host_with_preference(
+            options.cache,
+            &parsed.host,
+            parsed.port,
+            "failed to resolve OWF h3 host",
+            options.network.ipv6_first,
+            options.network.ipv4_only,
+        )
+        .await?;
+        if addrs.is_empty() {
+            return Err(anyhow::Error::new(TransportOperation::DnsResolveNoAddresses {
+                host: parsed.host.clone(),
+            }));
+        }
+
+        let mut last_err = None;
+        for &server_addr in addrs.iter() {
+            let acquired = match super::h3_pool::acquire(
+                server_addr,
+                &parsed.host,
+                parsed.port,
+                options.network.socket_mark(),
+                options.network.disable_udp_gso,
+            )
+            .await
+            {
+                Ok(acq) => acq,
+                Err(err) if find_typed::<crate::L4ConnectError>(&err).is_some() => {
+                    last_err = Some(err);
+                    continue;
+                },
+                Err(err) => return Err(err),
+            };
+
+            let Some(reused) = acquired.reused else {
+                return open_on(
+                    acquired.carrier,
+                    options.target.clone(),
+                    options.resume_capable,
+                    options.home_affinity,
+                )
+                .await
+                .map(|pair| Step::Opened(Box::new(pair)));
+            };
+
+            let budget = crate::dial_timeouts::reused_h3_open_budget(reused.rtt());
+            let reason = match timeout(
+                budget,
+                open_on(
+                    acquired.carrier,
+                    options.target.clone(),
+                    options.resume_capable,
+                    options.home_affinity,
+                ),
+            )
+            .await
+            {
+                Ok(Ok(opened)) => return Ok(Step::Opened(Box::new(opened))),
+                Ok(Err(err)) if find_typed::<OwfConfigRejected>(&err).is_some() => return Err(err),
+                Ok(Err(err)) if reused.connection_alive() && !is_h3_goaway_or_closing(&err) => {
+                    return Err(err);
+                },
+                Ok(Err(err)) => format!("{err:#}"),
+                Err(_) => format!("no OWF accept_tag within {budget:?}"),
+            };
+            warn!(
+                url = %options.url,
+                carrier = reused.id(),
+                %reason,
+                "pooled OWF h3 carrier did not verify accept_tag; redialing"
+            );
+            return Ok(Step::Redial(reused, server_addr));
+        }
+        Err(tag_endpoint_unreachable_if_l4(last_err.expect("addrs non-empty")))
+    };
+
+    let step = timeout(fresh_connect_timeout(), first)
+        .await
+        .with_context(|| format!("OWF h3 dial to {} timed out", options.url))??;
+
+    let (stale, server_addr) = match step {
+        Step::Opened(pair) => return Ok(*pair),
+        Step::Redial(stale, addr) => (stale, addr),
+    };
+
+    let retry = async {
+        let fresh = super::h3_pool::redial(
+            stale,
+            server_addr,
+            &parsed.host,
+            options.network.socket_mark(),
+            options.network.disable_udp_gso,
+        )
+        .await?;
+        open_on(fresh, options.target.clone(), options.resume_capable, options.home_affinity).await
+    };
+    timeout(fresh_connect_timeout(), retry)
+        .await
+        .with_context(|| format!("OWF h3 redial to {} timed out", options.url))?
+}
