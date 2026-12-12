@@ -1,6 +1,6 @@
 //! OWF multi-target UDP relay over HTTP/3 `DATAGRAM` (RFC 9297) and stream `0x06 UDP` frames.
 
-use std::{collections::VecDeque, net::SocketAddr, sync::Arc};
+use std::{collections::VecDeque, net::SocketAddr, sync::Arc, time::Duration};
 
 use bytes::{Bytes, BytesMut};
 use metrics::Counter;
@@ -11,7 +11,11 @@ use outline_wire::owf::{
     OwfResetCode, OwfResumeHit, OwfStreamDecoder, decode_owf_h3_datagram_body,
     encode_owf_h3_datagram, udp_frame_body_len,
 };
-use tokio::{net::UdpSocket, sync::mpsc, time::Instant};
+use tokio::{
+    net::UdpSocket,
+    sync::{Semaphore, mpsc},
+    time::Instant,
+};
 use tracing::debug;
 
 use super::super::UdpServerCtx;
@@ -47,6 +51,8 @@ use crate::{
 };
 
 const OWF_PROTO_LABEL: &str = "owf";
+const MAX_INFLIGHT_UDP_RESOLVES_PER_SESSION: usize = 8;
+const OWF_UDP_PACKET_RESOLVE_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub(in crate::server) fn owf_dgram_pad_range() -> (usize, usize) {
     let (min_b, max_b) = owf_padding_range();
@@ -125,6 +131,27 @@ impl UdpSocketPair {
     }
 }
 
+pub(in crate::server) async fn send_udp_to_resolved_upstream(
+    sockets: &mut UdpSocketPair,
+    dst: SocketAddr,
+    payload: &[u8],
+) -> bool {
+    let sock = match sockets.get_or_bind(dst) {
+        Ok(s) => s,
+        Err(err) => {
+            debug!(%dst, %err, "owf udp socket bind failed");
+            return false;
+        },
+    };
+    match sock.send_to(payload, dst).await {
+        Ok(_) => true,
+        Err(err) => {
+            debug!(%dst, %err, "owf udp send_to failed");
+            false
+        },
+    }
+}
+
 pub(in crate::server) async fn send_udp_to_upstream(
     sockets: &mut UdpSocketPair,
     services: &Services,
@@ -135,6 +162,8 @@ pub(in crate::server) async fn send_udp_to_upstream(
     let udp_ctx = &services.udp_server;
     let dst = match target {
         None => default_resolved,
+        Some(TargetAddr::IpV4(ip, port)) => SocketAddr::new(ip.into(), port),
+        Some(TargetAddr::IpV6(ip, port)) => SocketAddr::new(ip.into(), port),
         Some(ref addr) => match resolve_udp_target(
             &udp_ctx.dns_cache,
             addr,
@@ -150,19 +179,84 @@ pub(in crate::server) async fn send_udp_to_upstream(
             },
         },
     };
-    let sock = match sockets.get_or_bind(dst) {
-        Ok(s) => s,
-        Err(err) => {
-            debug!(%dst, %err, "owf udp socket bind failed");
-            return false;
-        },
-    };
-    match sock.send_to(payload, dst).await {
-        Ok(_) => true,
-        Err(err) => {
-            debug!(%dst, %err, "owf udp send_to failed");
-            false
-        },
+    send_udp_to_resolved_upstream(sockets, dst, payload).await
+}
+
+/// Non-blocking DNS resolution queue for OWF UDP `TargetAddr::Domain` packets so a
+/// stalled DNS lookup never head-of-line blocks concurrent IPv4/IPv6 packets.
+pub(in crate::server) struct UdpResolveQueue {
+    sem: Arc<Semaphore>,
+    tx: mpsc::Sender<(SocketAddr, Bytes)>,
+    rx: mpsc::Receiver<(SocketAddr, Bytes)>,
+}
+
+impl UdpResolveQueue {
+    pub(in crate::server) fn new() -> Self {
+        let (tx, rx) = mpsc::channel(16);
+        Self {
+            sem: Arc::new(Semaphore::new(MAX_INFLIGHT_UDP_RESOLVES_PER_SESSION)),
+            tx,
+            rx,
+        }
+    }
+
+    pub(in crate::server) async fn recv(&mut self) -> Option<(SocketAddr, Bytes)> {
+        self.rx.recv().await
+    }
+
+    /// Sends literal IP / omitted-target packets immediately without DNS; offloads
+    /// `TargetAddr::Domain` lookups to a bounded background task.
+    /// Returns `Some(payload_len)` when sent synchronously, `None` when offloaded or dropped.
+    pub(in crate::server) async fn dispatch(
+        &self,
+        sockets: &mut UdpSocketPair,
+        udp_ctx: &Arc<UdpServerCtx>,
+        default_resolved: SocketAddr,
+        target: Option<TargetAddr>,
+        payload: Bytes,
+    ) -> Option<usize> {
+        let dst = match target {
+            None => default_resolved,
+            Some(TargetAddr::IpV4(ip, port)) => SocketAddr::new(ip.into(), port),
+            Some(TargetAddr::IpV6(ip, port)) => SocketAddr::new(ip.into(), port),
+            Some(addr @ TargetAddr::Domain(..)) => {
+                let Ok(permit) = Arc::clone(&self.sem).try_acquire_owned() else {
+                    debug!(%addr, "dropping OWF UDP domain packet: resolve concurrency cap reached");
+                    return None;
+                };
+                let udp_ctx = Arc::clone(udp_ctx);
+                let tx = self.tx.clone();
+                tokio::spawn(async move {
+                    let _permit = permit;
+                    match tokio::time::timeout(
+                        OWF_UDP_PACKET_RESOLVE_TIMEOUT,
+                        resolve_udp_target(
+                            &udp_ctx.dns_cache,
+                            &addr,
+                            udp_ctx.prefer_ipv4_upstream,
+                            &udp_ctx.outbound_filter,
+                        ),
+                    )
+                    .await
+                    {
+                        Ok(Ok(resolved)) => {
+                            let _ = tx.send((resolved, payload)).await;
+                        },
+                        Ok(Err(err)) => {
+                            debug!(%addr, %err, "owf udp packet target rejected or dns failed");
+                        },
+                        Err(_) => {
+                            debug!(%addr, "owf udp packet domain resolve timed out");
+                        },
+                    }
+                });
+                return None;
+            },
+        };
+        let len = payload.len();
+        send_udp_to_resolved_upstream(sockets, dst, &payload)
+            .await
+            .then_some(len)
     }
 }
 
@@ -779,10 +873,18 @@ pub(super) async fn run_owf_udp_session(
     let mut last_activity = Instant::now();
     let mut shutdown = services.shutdown_signal();
     let mut pending_packet: Option<(SocketAddr, Bytes)> = None;
+    let mut resolve_queue = UdpResolveQueue::new();
 
     let exit = loop {
         let idle_deadline = last_activity + idle_timeout;
         tokio::select! {
+            Some((dst, payload)) = resolve_queue.recv() => {
+                last_activity = Instant::now();
+                let len = payload.len();
+                if send_udp_to_resolved_upstream(&mut sockets, dst, &payload).await {
+                    udp_in_counter.increment(len as u64);
+                }
+            }
             pkt_opt = rx_upstream.recv() => {
                 let Some((from, payload)) = pkt_opt else {
                     break UdpRelayExit::CleanFinOrIdle;
@@ -818,15 +920,15 @@ pub(super) async fn run_owf_udp_session(
                 match decode_owf_h3_datagram_body(route_qsid, &raw) {
                     Ok(decoded) => {
                         last_activity = Instant::now();
-                        let len = decoded.payload.len();
-                        if send_udp_to_upstream(
-                            &mut sockets,
-                            &services,
-                            default_resolved,
-                            decoded.target,
-                            &decoded.payload,
-                        )
-                        .await
+                        if let Some(len) = resolve_queue
+                            .dispatch(
+                                &mut sockets,
+                                udp_ctx,
+                                default_resolved,
+                                decoded.target,
+                                Bytes::copy_from_slice(&decoded.payload),
+                            )
+                            .await
                         {
                             udp_in_counter.increment(len as u64);
                             udp_ctx.metrics.record_udp_h3_datagram(
@@ -851,15 +953,15 @@ pub(super) async fn run_owf_udp_session(
                                 Ok(Some(OwfFrame::Pad(_))) => continue,
                                 Ok(Some(OwfFrame::Udp { target, payload })) => {
                                     last_activity = Instant::now();
-                                    let len = payload.len();
-                                    if send_udp_to_upstream(
-                                        &mut sockets,
-                                        &services,
-                                        default_resolved,
-                                        target,
-                                        &payload,
-                                    )
-                                    .await
+                                    if let Some(len) = resolve_queue
+                                        .dispatch(
+                                            &mut sockets,
+                                            udp_ctx,
+                                            default_resolved,
+                                            target,
+                                            payload,
+                                        )
+                                        .await
                                     {
                                         udp_in_counter.increment(len as u64);
                                         if h3_route.is_some() {
