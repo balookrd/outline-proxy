@@ -128,6 +128,27 @@ fn owf_h3_datagram_rejects_domain_target_reserved_flags_and_truncated_input() {
     ));
 }
 
+#[test]
+fn owf_h3_datagram_rejects_zero_pad_with_has_pad_and_non_canonical_varint() {
+    // DGRAM_FLAG_HAS_PAD (0x02) with pad_len = 0 must be rejected.
+    assert_eq!(
+        decode_owf_h3_datagram(&[0x00, 0x02, 0x00, 0xaa]),
+        Err(OwfDatagramDecodeError::ProtocolViolation("HAS_PAD with zero pad_len"))
+    );
+
+    // Non-canonical 2-byte varint for quarter_stream_id = 0 (0x40, 0x00) must be rejected.
+    assert!(matches!(
+        decode_owf_h3_datagram(&[0x40, 0x00, 0x00, 0xaa]),
+        Err(OwfDatagramDecodeError::ProtocolViolation(_))
+    ));
+
+    // Non-canonical 4-byte varint for pad_len = 1 (0x80, 0x00, 0x00, 0x01) must be rejected.
+    assert!(matches!(
+        decode_owf_h3_datagram(&[0x00, 0x02, 0x80, 0x00, 0x00, 0x01, 0xaa, 0xbb]),
+        Err(OwfDatagramDecodeError::ProtocolViolation(_))
+    ));
+}
+
 proptest! {
     #[test]
     fn proptest_owf_h3_datagram_never_panics_on_arbitrary_bytes(data in prop::collection::vec(any::<u8>(), 0..512)) {

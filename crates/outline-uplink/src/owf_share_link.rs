@@ -1,6 +1,7 @@
 //! Parser and canonical URI generator for OWF share-link URIs
 //! (`owf://<base64url(owf_secret)>@HOST:PORT/BASE_PATH?sni=HOST&fp=chrome#NAME`).
 
+use std::collections::HashSet;
 use std::net::IpAddr;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -10,7 +11,7 @@ use outline_wire::owf::{
 };
 use url::Url;
 
-use crate::share_link::{QueryParams, first_alpn_token, percent_decode};
+use crate::share_link::{QueryParams, percent_decode};
 
 const OWF_SCHEME: &str = "owf";
 
@@ -72,6 +73,9 @@ impl OwfShareLink {
             .ok_or_else(|| anyhow!("owf share link is missing host"))?
             .to_owned();
         let port = url.port().ok_or_else(|| anyhow!("owf share link is missing :port"))?;
+        if port == 0 {
+            bail!("owf share link port must not be zero");
+        }
 
         let name = url
             .fragment()
@@ -81,27 +85,52 @@ impl OwfShareLink {
             .filter(|s| !s.is_empty());
 
         let params = QueryParams::from_url(&url);
-
-        if params.first("pad").is_some() || params.first("padding").is_some() {
-            bail!("owf share link does not support ?pad= or ?padding= (padding is always enabled)");
+        let mut seen_keys = HashSet::new();
+        for (raw_key, _) in params.pairs() {
+            let lower = raw_key.to_ascii_lowercase();
+            if lower == "pad" || lower == "padding" {
+                bail!(
+                    "owf share link does not support ?pad= or ?padding= (padding is always enabled)"
+                );
+            }
+            if !matches!(
+                lower.as_str(),
+                "sni" | "host" | "path" | "security" | "alpn" | "fp" | "cookie"
+            ) {
+                bail!("unsupported owf share link query parameter `{raw_key}`");
+            }
+            if !seen_keys.insert(lower) {
+                bail!("duplicate owf share link query parameter `{raw_key}`");
+            }
         }
 
         let bare_host = host.trim_matches(['[', ']']);
-        for (key, value) in [("sni", params.first("sni")), ("host", params.first("host"))] {
-            if let Some(v) = value
-                && !v.is_empty()
-                && !v.trim_matches(['[', ']']).eq_ignore_ascii_case(bare_host)
-            {
+        if let Some(v) = params.first("sni")
+            && !v.is_empty()
+        {
+            if v.contains('[') || v.contains(']') || v.parse::<IpAddr>().is_ok() {
+                bail!("owf link sni={v} must be a hostname, not an IP literal or bracketed host");
+            }
+            if !hosts_match(v, bare_host) {
                 bail!(
-                    "owf link {key}={v} differs from authority host {host}; \
+                    "owf link sni={v} differs from authority host {host}; \
+                     the transport stack reuses the URL host for both SNI and HTTP Host"
+                );
+            }
+        }
+        if let Some(v) = params.first("host")
+            && !v.is_empty()
+        {
+            let (param_host, param_port) = parse_host_param(v)?;
+            if !hosts_match(param_host, bare_host) || param_port.is_some_and(|p| p != port) {
+                bail!(
+                    "owf link host={v} differs from authority {host}:{port}; \
                      the transport stack reuses the URL host for both SNI and HTTP Host"
                 );
             }
         }
 
-        let decoded_url_path = percent_decode(url.path())
-            .with_context(|| format!("invalid percent-encoding in owf path: {}", url.path()))?;
-        let base_path = resolve_base_path(&decoded_url_path, params.first("path"))?;
+        let base_path = resolve_base_path(url.path(), params.first("path"))?;
 
         let scheme = match params.first("security").map(|s| s.to_ascii_lowercase()).as_deref() {
             None | Some("") | Some("tls") => "https",
@@ -118,21 +147,35 @@ impl OwfShareLink {
         };
         let (mode, explicit_alpn) = match params.first("alpn").map(|s| s.to_ascii_lowercase()) {
             None => (default_mode, false),
-            Some(raw) => match first_alpn_token(Some(raw.as_str())) {
-                Some("h3") => {
-                    if scheme == "http" {
-                        bail!(
-                            "owf link alpn=h3 requires TLS (cannot be combined with security=none)"
-                        );
+            Some(raw) => {
+                let tokens: Vec<&str> = raw.split(',').map(str::trim).collect();
+                if tokens.is_empty() || tokens.iter().any(|t| t.is_empty()) {
+                    bail!("owf link alpn parameter must not contain empty tokens");
+                }
+                let mut first_mode = None;
+                for token in tokens {
+                    let m = match token {
+                        "h3" => {
+                            if scheme == "http" {
+                                bail!(
+                                    "owf link alpn=h3 requires TLS (cannot be combined with security=none)"
+                                );
+                            }
+                            TransportMode::XhttpH3
+                        },
+                        "h2" => TransportMode::XhttpH2,
+                        "h1" | "http/1.1" => TransportMode::XhttpH1,
+                        other => {
+                            bail!(
+                                "owf link alpn={other} is not supported (expected h3, h2, or h1)"
+                            );
+                        },
+                    };
+                    if first_mode.is_none() {
+                        first_mode = Some(m);
                     }
-                    (TransportMode::XhttpH3, true)
-                },
-                Some("h2") => (TransportMode::XhttpH2, true),
-                Some("h1") | Some("http/1.1") => (TransportMode::XhttpH1, true),
-                Some(other) => {
-                    bail!("owf link alpn={other} is not supported (expected h3, h2, or h1)")
-                },
-                None => bail!("owf link alpn parameter must not be empty"),
+                }
+                (first_mode.expect("non-empty tokens"), true)
             },
         };
 
@@ -159,12 +202,12 @@ impl OwfShareLink {
             })
             .transpose()?;
 
-        let mut owf_url = Url::parse(&format!("{scheme}://{host}:{port}"))
+        let owf_url = Url::parse(&format!("{scheme}://{host}:{port}{base_path}"))
             .context("failed to compose owf dial URL from share link")?;
-        owf_url.set_path(&base_path);
         if owf_url.path().trim_end_matches('/').is_empty() {
             bail!("owf share link must have a non-empty normalized base path (e.g. /api/v1/sync)");
         }
+        let mut owf_url = owf_url;
         if let Some(ref browser) = fp {
             owf_url.query_pairs_mut().append_pair("fp", browser);
         }
@@ -230,12 +273,80 @@ impl OwfShareLink {
             uri.set_query(None);
         }
         if let Some(ref name) = self.name {
-            let escaped = name.replace('%', "%25").replace('#', "%23");
+            let escaped = name
+                .replace('%', "%25")
+                .replace('#', "%23")
+                .replace('\t', "%09")
+                .replace('\n', "%0A")
+                .replace('\r', "%0D");
             uri.set_fragment(Some(&escaped));
         }
 
         uri.into()
     }
+}
+
+fn hosts_match(a: &str, b: &str) -> bool {
+    if let (Ok(ip_a), Ok(ip_b)) = (a.parse::<IpAddr>(), b.parse::<IpAddr>()) {
+        return ip_a == ip_b;
+    }
+    a.eq_ignore_ascii_case(b)
+}
+
+fn parse_host_param(raw: &str) -> Result<(&str, Option<u16>)> {
+    if let Some(after_open) = raw.strip_prefix('[') {
+        let Some((inner, rest)) = after_open.split_once(']') else {
+            bail!("invalid bracketed host parameter {raw:?}");
+        };
+        if rest.is_empty() {
+            return Ok((inner, None));
+        }
+        let Some(port_str) = rest.strip_prefix(':') else {
+            bail!("invalid host parameter {raw:?}");
+        };
+        let port: u16 = port_str.parse().context("invalid port in owf host parameter")?;
+        return Ok((inner, Some(port)));
+    }
+    if raw.parse::<IpAddr>().is_ok() {
+        return Ok((raw, None));
+    }
+    if let Some((host, port_str)) = raw.rsplit_once(':')
+        && !host.contains(':')
+    {
+        let port: u16 = port_str.parse().context("invalid port in owf host parameter")?;
+        return Ok((host, Some(port)));
+    }
+    Ok((raw, None))
+}
+
+fn validate_raw_path(raw: &str) -> Result<()> {
+    let bytes = raw.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_whitespace() || b.is_ascii_control() {
+            bail!("owf share link base path must not contain whitespace or control characters");
+        }
+        if b == b'%' {
+            if i + 2 >= bytes.len()
+                || !bytes[i + 1].is_ascii_hexdigit()
+                || !bytes[i + 2].is_ascii_hexdigit()
+            {
+                bail!("invalid percent-encoding in owf path: {raw}");
+            }
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).expect("ascii hex");
+            let decoded = u8::from_str_radix(hex, 16).expect("valid hex");
+            if decoded.is_ascii_whitespace() || decoded.is_ascii_control() {
+                bail!(
+                    "owf share link base path must not contain percent-encoded whitespace or control characters"
+                );
+            }
+            i += 3;
+            continue;
+        }
+        i += 1;
+    }
+    Ok(())
 }
 
 fn normalize_base_path(raw: &str) -> String {
@@ -250,9 +361,11 @@ fn normalize_base_path(raw: &str) -> String {
 }
 
 fn resolve_base_path(url_path: &str, query_path: Option<&str>) -> Result<String> {
+    validate_raw_path(url_path)?;
     let from_url = normalize_base_path(url_path);
     let base_path = match (from_url.is_empty(), query_path) {
         (false, Some(q)) => {
+            validate_raw_path(q)?;
             let from_query = normalize_base_path(q);
             if from_query != from_url {
                 bail!(
@@ -262,14 +375,14 @@ fn resolve_base_path(url_path: &str, query_path: Option<&str>) -> Result<String>
             from_url
         },
         (false, None) => from_url,
-        (true, Some(q)) => normalize_base_path(q),
+        (true, Some(q)) => {
+            validate_raw_path(q)?;
+            normalize_base_path(q)
+        },
         (true, None) => String::new(),
     };
     if base_path.is_empty() {
         bail!("owf share link must have a non-empty base path (e.g. /api/v1/sync)");
-    }
-    if base_path.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        bail!("owf share link base path must not contain whitespace or control characters");
     }
     Ok(base_path)
 }

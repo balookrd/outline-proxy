@@ -4,7 +4,7 @@ use thiserror::Error;
 use crate::padding_frames::even_piece_lens;
 use crate::resume::SessionId;
 use crate::target::{TargetAddr, TargetAddrError};
-use crate::varint::{decode_varint, encode_varint, varint_len};
+use crate::varint::{decode_canonical_varint, encode_varint, varint_len};
 
 use super::{
     H2_DATA_PAYLOAD_MAX, MAX_AFTER_FIN_PAD_FRAMES, MAX_FRAME_LEN, MAX_PRE_OPEN_PAD_BYTES,
@@ -471,6 +471,13 @@ pub fn udp_frame_body_len(target: Option<&TargetAddr>, payload_len: usize) -> us
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DecoderRole {
+    Request,
+    Response,
+    MeshAfterOpen,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DecoderPhase {
     BeforeOpen {
         pre_open_pad_bytes: usize,
@@ -480,11 +487,13 @@ enum DecoderPhase {
     AfterFin {
         pad_frames: usize,
     },
+    Poisoned,
 }
 
 /// Streaming TLV decoder for OWF bodies.
 #[derive(Debug, Clone)]
 pub struct OwfStreamDecoder {
+    role: DecoderRole,
     phase: DecoderPhase,
     stream_is_udp: Option<bool>,
 }
@@ -497,7 +506,13 @@ impl Default for OwfStreamDecoder {
 
 impl OwfStreamDecoder {
     pub const fn new() -> Self {
+        Self::new_for_request()
+    }
+
+    /// Creates a request-side decoder expecting `OPEN` (and rejecting `OPEN_OK`).
+    pub const fn new_for_request() -> Self {
         Self {
+            role: DecoderRole::Request,
             phase: DecoderPhase::BeforeOpen {
                 pre_open_pad_bytes: 0,
                 pre_open_pad_frames: 0,
@@ -506,9 +521,10 @@ impl OwfStreamDecoder {
         }
     }
 
-    /// Creates a response-side decoder that already knows whether the opened session carries UDP or TCP.
+    /// Creates a response-side decoder expecting `OPEN_OK` (and rejecting `OPEN`).
     pub const fn new_for_response(is_udp: bool) -> Self {
         Self {
+            role: DecoderRole::Response,
             phase: DecoderPhase::BeforeOpen {
                 pre_open_pad_bytes: 0,
                 pre_open_pad_frames: 0,
@@ -521,12 +537,27 @@ impl OwfStreamDecoder {
     /// carrying raw post-OPEN OWF frames (`Data`, `Fin`, `Reset`, `Udp`) without an `OPEN` header.
     pub const fn new_after_open(is_udp: bool) -> Self {
         Self {
+            role: DecoderRole::MeshAfterOpen,
             phase: DecoderPhase::AfterOpen,
             stream_is_udp: Some(is_udp),
         }
     }
 
     pub fn decode(&mut self, buf: &mut BytesMut) -> Result<Option<OwfFrame>, OwfDecodeError> {
+        if matches!(self.phase, DecoderPhase::Poisoned) {
+            return Err(OwfDecodeError::ProtocolViolation("decoder poisoned after error or RESET"));
+        }
+        let res = self.decode_inner(buf);
+        match &res {
+            Err(_) | Ok(Some(OwfFrame::Reset(_))) => {
+                self.phase = DecoderPhase::Poisoned;
+            },
+            _ => {},
+        }
+        res
+    }
+
+    fn decode_inner(&mut self, buf: &mut BytesMut) -> Result<Option<OwfFrame>, OwfDecodeError> {
         if buf.is_empty() {
             return Ok(None);
         }
@@ -534,7 +565,10 @@ impl OwfStreamDecoder {
         if frame_type > FRAME_UDP {
             return Err(OwfDecodeError::ProtocolViolation("unknown frame type"));
         }
-        let Some((len_u64, varint_bytes)) = decode_varint(&buf[1..]) else {
+        let Some((len_u64, varint_bytes)) = decode_canonical_varint(&buf[1..])
+            .transpose()
+            .map_err(OwfDecodeError::ProtocolViolation)?
+        else {
             return Ok(None);
         };
         if len_u64 > MAX_FRAME_LEN as u64 {
@@ -570,6 +604,7 @@ impl OwfStreamDecoder {
                     }
                 },
                 DecoderPhase::AfterOpen => {},
+                DecoderPhase::Poisoned => unreachable!("checked in decode()"),
             }
         }
 
@@ -590,10 +625,16 @@ impl OwfStreamDecoder {
                         *pad_frames += 1;
                     },
                     DecoderPhase::AfterOpen => {},
+                    DecoderPhase::Poisoned => unreachable!("checked in decode()"),
                 }
                 Ok(Some(OwfFrame::Pad(body_len)))
             },
             FRAME_OPEN => {
+                if self.role != DecoderRole::Request {
+                    return Err(OwfDecodeError::ProtocolViolation(
+                        "OPEN not allowed for this decoder role",
+                    ));
+                }
                 match self.phase {
                     DecoderPhase::BeforeOpen { .. } => {},
                     DecoderPhase::AfterOpen => {
@@ -604,6 +645,7 @@ impl OwfStreamDecoder {
                             "frame not allowed after FIN",
                         ));
                     },
+                    DecoderPhase::Poisoned => unreachable!("checked in decode()"),
                 }
                 let open = decode_open(&body)?;
                 self.stream_is_udp = Some(matches!(
@@ -615,6 +657,11 @@ impl OwfStreamDecoder {
                 Ok(Some(OwfFrame::Open(open)))
             },
             FRAME_OPEN_OK => {
+                if self.role != DecoderRole::Response {
+                    return Err(OwfDecodeError::ProtocolViolation(
+                        "OPEN_OK not allowed for this decoder role",
+                    ));
+                }
                 match self.phase {
                     DecoderPhase::BeforeOpen { .. } => {},
                     DecoderPhase::AfterOpen => {
@@ -625,6 +672,7 @@ impl OwfStreamDecoder {
                             "frame not allowed after FIN",
                         ));
                     },
+                    DecoderPhase::Poisoned => unreachable!("checked in decode()"),
                 }
                 let open_ok = decode_open_ok(&body, self.stream_is_udp)?;
                 self.phase = DecoderPhase::AfterOpen;
@@ -649,6 +697,7 @@ impl OwfStreamDecoder {
                             "frame not allowed after FIN",
                         ));
                     },
+                    DecoderPhase::Poisoned => unreachable!("checked in decode()"),
                 }
                 if self.stream_is_udp == Some(true) {
                     return Err(OwfDecodeError::ProtocolViolation("DATA frame on UDP stream"));
@@ -666,6 +715,7 @@ impl OwfStreamDecoder {
                             "frame not allowed after FIN",
                         ));
                     },
+                    DecoderPhase::Poisoned => unreachable!("checked in decode()"),
                 }
                 if !body.is_empty() {
                     return Err(OwfDecodeError::ProtocolViolation("non-empty FIN frame"));
@@ -684,6 +734,7 @@ impl OwfStreamDecoder {
                             "frame not allowed after FIN",
                         ));
                     },
+                    DecoderPhase::Poisoned => unreachable!("checked in decode()"),
                 }
                 if self.stream_is_udp == Some(false) {
                     return Err(OwfDecodeError::ProtocolViolation("UDP frame on TCP stream"));
@@ -728,6 +779,11 @@ fn decode_open(body: &[u8]) -> Result<OwfOpenMode, OwfDecodeError> {
             "HAS_RESUME incompatible with HAS_HOME_AFFINITY",
         ));
     }
+    if has_resume && resume_capable {
+        return Err(OwfDecodeError::ProtocolViolation(
+            "HAS_RESUME incompatible with RESUME_CAPABLE",
+        ));
+    }
     if dgram_capable && !is_udp {
         return Err(OwfDecodeError::ProtocolViolation("DGRAM_CAPABLE requires IS_UDP"));
     }
@@ -753,8 +809,9 @@ fn decode_open(body: &[u8]) -> Result<OwfOpenMode, OwfDecodeError> {
         let down_acked = if is_udp {
             0
         } else {
-            let (ack, consumed) = decode_varint(&body[pos..])
-                .ok_or(OwfDecodeError::ProtocolViolation("truncated OPEN down_acked"))?;
+            let (ack, consumed) = decode_canonical_varint(&body[pos..])
+                .ok_or(OwfDecodeError::ProtocolViolation("truncated OPEN down_acked"))?
+                .map_err(OwfDecodeError::ProtocolViolation)?;
             pos += consumed;
             ack
         };
@@ -785,6 +842,10 @@ fn decode_open_ok(body: &[u8], stream_is_udp: Option<bool>) -> Result<OwfOpenOk,
     if status != OwfOpenStatus::Ok && flags != 0 {
         return Err(OwfDecodeError::ProtocolViolation("non-OK OPEN_OK must have zero flags"));
     }
+    let dgram_ok = flags & OPEN_OK_FLAG_DGRAM_OK != 0;
+    if dgram_ok && stream_is_udp != Some(true) {
+        return Err(OwfDecodeError::ProtocolViolation("OPEN_OK DGRAM_OK on non-UDP stream"));
+    }
 
     let mut pos = 2usize;
     let issued_session = if flags & OPEN_OK_FLAG_SESSION_ISSUED != 0 {
@@ -806,11 +867,13 @@ fn decode_open_ok(body: &[u8], stream_is_udp: Option<bool>) -> Result<OwfOpenOk,
                     "OPEN_OK TCP RESUME_HIT on UDP stream",
                 ));
             }
-            let (up_acked, c1) = decode_varint(&body[pos..])
-                .ok_or(OwfDecodeError::ProtocolViolation("truncated OPEN_OK up_acked"))?;
+            let (up_acked, c1) = decode_canonical_varint(&body[pos..])
+                .ok_or(OwfDecodeError::ProtocolViolation("truncated OPEN_OK up_acked"))?
+                .map_err(OwfDecodeError::ProtocolViolation)?;
             pos += c1;
-            let (replay_len, c2) = decode_varint(&body[pos..])
-                .ok_or(OwfDecodeError::ProtocolViolation("truncated OPEN_OK replay_len"))?;
+            let (replay_len, c2) = decode_canonical_varint(&body[pos..])
+                .ok_or(OwfDecodeError::ProtocolViolation("truncated OPEN_OK replay_len"))?
+                .map_err(OwfDecodeError::ProtocolViolation)?;
             pos += c2;
             Some(OwfResumeHit::Tcp { up_acked, replay_len })
         }
@@ -826,7 +889,7 @@ fn decode_open_ok(body: &[u8], stream_is_udp: Option<bool>) -> Result<OwfOpenOk,
         status,
         issued_session,
         resume_hit,
-        dgram_ok: flags & OPEN_OK_FLAG_DGRAM_OK != 0,
+        dgram_ok,
     })
 }
 

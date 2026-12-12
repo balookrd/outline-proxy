@@ -573,7 +573,7 @@ async fn owf_h2_tcp_round_trip_half_close_and_connect_refused() -> Result<()> {
     assert!((ACCEPT_MARKER_MIN_LEN..=ACCEPT_MARKER_MAX_LEN).contains(&marker_body_len));
 
     let mut dec_buf = BytesMut::from(&first_chunk[consumed..]);
-    let mut decoder = OwfStreamDecoder::new();
+    let mut decoder = OwfStreamDecoder::new_for_response(false);
     let mut got_open_ok = false;
     let mut echo_payload = Vec::new();
     let mut got_fin = false;
@@ -614,7 +614,7 @@ async fn owf_h2_tcp_round_trip_half_close_and_connect_refused() -> Result<()> {
                     // Check that OPEN_OK(Ok) was coalesced with the first echo DATA in one frame
                     if !got_open_ok && dec_buf.is_empty() {
                         let mut probe = BytesMut::from(&data[..]);
-                        let mut pdec = OwfStreamDecoder::new();
+                        let mut pdec = OwfStreamDecoder::new_for_response(false);
                         let mut frames = Vec::new();
                         while let Some(f) = pdec.decode(&mut probe)? {
                             frames.push(f);
@@ -678,7 +678,7 @@ async fn owf_h2_tcp_round_trip_half_close_and_connect_refused() -> Result<()> {
         other => panic!("expected verified marker, got {other:?}"),
     };
     let mut tail2 = BytesMut::from(&body2_bytes[consumed2..]);
-    let mut dec2 = OwfStreamDecoder::new();
+    let mut dec2 = OwfStreamDecoder::new_for_response(false);
     let f1 = dec2.decode(&mut tail2)?.expect("OPEN_OK(ConnectRefused)");
     assert!(matches!(
         f1,
@@ -781,7 +781,7 @@ async fn owf_h3_tcp_round_trip_half_close_and_connect_refused() -> Result<()> {
     let expected_tag = compute_accept_tag(&auth_key, &nonce);
     let mut dec_buf = BytesMut::new();
     let mut marker_verified = false;
-    let mut decoder = OwfStreamDecoder::new();
+    let mut decoder = OwfStreamDecoder::new_for_response(false);
     let mut got_open_ok = false;
     let mut echo_payload = Vec::new();
     let mut got_fin = false;
@@ -1223,7 +1223,7 @@ async fn server_closes_upstream_when_client_ends_stream_without_fin_after_open_o
         other => panic!("expected verified marker, got {other:?}"),
     };
     let mut dec_buf = BytesMut::from(&first[consumed..]);
-    let mut decoder = OwfStreamDecoder::new();
+    let mut decoder = OwfStreamDecoder::new_for_response(false);
     let mut got_open_ok = false;
     while !got_open_ok {
         while let Some(frame) = decoder.decode(&mut dec_buf)? {
@@ -1337,7 +1337,7 @@ async fn server_sends_protocol_error_reset_on_invalid_pre_open_frame_and_data_af
         other => panic!("expected verified marker, got {other:?}"),
     };
     let mut tail1 = BytesMut::from(&buf1[consumed1..]);
-    let mut dec1 = OwfStreamDecoder::new();
+    let mut dec1 = OwfStreamDecoder::new_for_response(false);
     assert_eq!(
         dec1.decode(&mut tail1)?,
         Some(OwfFrame::Reset(outline_wire::owf::OwfResetCode::ProtocolError)),
@@ -1379,7 +1379,7 @@ async fn server_sends_protocol_error_reset_on_invalid_pre_open_frame_and_data_af
     let tag2 = compute_accept_tag(&auth_key, &nonce2);
     let mut buf2 = BytesMut::new();
     let mut marker2_ok = false;
-    let mut dec2 = OwfStreamDecoder::new();
+    let mut dec2 = OwfStreamDecoder::new_for_response(false);
     let mut got_open_ok2 = false;
     while !got_open_ok2 {
         let chunk = resp2.frame().await.expect("chunk")?.into_data().unwrap();
@@ -1517,7 +1517,7 @@ async fn owf_bidirectional_idle_session_survives_past_half_close_idle_window() -
     assert_eq!(&buf[..n], b"ping");
 
     // Drain OPEN_OK(Ok).
-    let mut decoder = OwfStreamDecoder::new();
+    let mut decoder = OwfStreamDecoder::new_for_response(false);
     let mut dec_buf = BytesMut::new();
     let mut got_open_ok = false;
     while !got_open_ok {
@@ -1592,6 +1592,7 @@ async fn owf_bidirectional_idle_session_survives_past_half_close_idle_window() -
         while let Some(frame) = decoder.decode(&mut dec_buf)? {
             if matches!(frame, OwfFrame::Reset(OwfResetCode::Abort)) {
                 saw_abort = true;
+                break;
             }
         }
     }
@@ -1740,7 +1741,7 @@ async fn owf_h1_packet_up_roundtrip_and_half_close() -> Result<()> {
     let post0_body = post0_resp.into_body().collect().await?.to_bytes();
     assert!(post0_body.is_empty());
 
-    let mut decoder = OwfStreamDecoder::new();
+    let mut decoder = OwfStreamDecoder::new_for_response(false);
     let mut got_open_ok = false;
     let mut echo_payload = Vec::new();
     let mut got_fin = false;
@@ -3106,7 +3107,7 @@ async fn owf_tcp_resume_across_h3_h2_h1_replays_exact_bytes_and_mutual_fin_does_
         }
     };
     let mut h3_buf = BytesMut::from(&h3_buf[h3_consumed..]);
-    let mut h3_dec = OwfStreamDecoder::new();
+    let mut h3_dec = OwfStreamDecoder::new_for_response(false);
     let id0 = loop {
         if let Some(frame) = h3_dec.decode(&mut h3_buf)? {
             match frame {
@@ -3172,7 +3173,7 @@ async fn owf_tcp_resume_across_h3_h2_h1_replays_exact_bytes_and_mutual_fin_does_
         other => panic!("expected verified h2 marker, got {other:?}"),
     };
     let mut h2_buf = BytesMut::from(&first_h2[h2_consumed..]);
-    let mut h2_dec = OwfStreamDecoder::new();
+    let mut h2_dec = OwfStreamDecoder::new_for_response(false);
     let id1 = loop {
         if let Some(frame) = h2_dec.decode(&mut h2_buf)? {
             match frame {
@@ -3293,7 +3294,7 @@ async fn owf_tcp_resume_across_h3_h2_h1_replays_exact_bytes_and_mutual_fin_does_
         .body(Full::new(post0.freeze()))?;
     assert_eq!(post_client.request(post0_req).await?.status(), StatusCode::OK);
 
-    let mut h1_dec = OwfStreamDecoder::new();
+    let mut h1_dec = OwfStreamDecoder::new_for_response(false);
     let mut id2_opt = None;
     let mut replayed = Vec::new();
     let mut got_server_fin = false;
@@ -3387,7 +3388,7 @@ async fn owf_tcp_resume_across_h3_h2_h1_replays_exact_bytes_and_mutual_fin_does_
         other => panic!("expected verified marker, got {other:?}"),
     };
     let mut miss_tail = BytesMut::from(&miss_bytes[miss_consumed..]);
-    let mut miss_dec = OwfStreamDecoder::new();
+    let mut miss_dec = OwfStreamDecoder::new_for_response(false);
     let miss_ok = loop {
         match miss_dec.decode(&mut miss_tail)?.expect("OPEN_OK(ResumeMiss)") {
             OwfFrame::Pad(_) => continue,
@@ -3495,7 +3496,7 @@ async fn owf_tcp_resume_truncated_closes_upstream_and_increments_metric() -> Res
         other => panic!("unexpected marker check: {other:?}"),
     };
     let mut buf1 = BytesMut::from(&first1[c1..]);
-    let mut dec1 = OwfStreamDecoder::new();
+    let mut dec1 = OwfStreamDecoder::new_for_response(false);
     let session_id = loop {
         if let Some(frame) = dec1.decode(&mut buf1)? {
             match frame {
@@ -3564,7 +3565,7 @@ async fn owf_tcp_resume_truncated_closes_upstream_and_increments_metric() -> Res
         other => panic!("unexpected marker2: {other:?}"),
     };
     let mut tail2 = BytesMut::from(&body2[c2..]);
-    let mut dec2 = OwfStreamDecoder::new();
+    let mut dec2 = OwfStreamDecoder::new_for_response(false);
     let f1 = dec2.decode(&mut tail2)?.expect("OPEN_OK(ResumeTruncated)");
     assert!(matches!(
         f1,
@@ -3697,7 +3698,7 @@ async fn owf_tcp_reset_evicts_any_session_and_shutdown_signal_parks_without_fin_
         other => panic!("unexpected marker1: {other:?}"),
     };
     let mut buf1 = BytesMut::from(&first1[c1..]);
-    let mut dec1 = OwfStreamDecoder::new();
+    let mut dec1 = OwfStreamDecoder::new_for_response(false);
     let mut id1 = None;
     let mut got_ping = Vec::new();
     while id1.is_none() || got_ping.len() < 4 {
@@ -3782,7 +3783,7 @@ async fn owf_tcp_reset_evicts_any_session_and_shutdown_signal_parks_without_fin_
         other => panic!("unexpected marker2: {other:?}"),
     };
     let mut buf2 = BytesMut::from(&first2[c2..]);
-    let mut dec2 = OwfStreamDecoder::new();
+    let mut dec2 = OwfStreamDecoder::new_for_response(false);
     let id2 = loop {
         if let Some(frame) = dec2.decode(&mut buf2)? {
             match frame {
@@ -4174,7 +4175,7 @@ async fn owf_tcp_resume_sink_drop_before_open_ok_keeps_original_session_id() -> 
         &mut open1,
     );
     up_tx1.send(Ok(open1.freeze())).await.unwrap();
-    let mut dec1 = OwfStreamDecoder::new();
+    let mut dec1 = OwfStreamDecoder::new_for_response(false);
     let mut buf1 = BytesMut::new();
     let id1 = loop {
         let chunk = dn_rx1.recv().await.expect("open_ok 1");
@@ -4259,7 +4260,7 @@ async fn owf_tcp_resume_sink_drop_before_open_ok_keeps_original_session_id() -> 
         &mut open3,
     );
     up_tx3.send(Ok(open3.freeze())).await.unwrap();
-    let mut dec3 = OwfStreamDecoder::new();
+    let mut dec3 = OwfStreamDecoder::new_for_response(false);
     let mut buf3 = BytesMut::new();
     let ok3 = loop {
         let chunk = dn_rx3.recv().await.expect("open_ok 3");
@@ -4531,7 +4532,7 @@ async fn owf_tcp_resume_partial_replay_drop_preserves_client_fin() -> Result<()>
         &mut open1,
     );
     up_tx1.send(Ok(open1.freeze())).await.unwrap();
-    let mut dec1 = OwfStreamDecoder::new();
+    let mut dec1 = OwfStreamDecoder::new_for_response(false);
     let mut buf1 = BytesMut::new();
     let id1 = loop {
         let chunk = dn_rx1.recv().await.expect("open_ok 1");
@@ -4592,7 +4593,7 @@ async fn owf_tcp_resume_partial_replay_drop_preserves_client_fin() -> Result<()>
     up_tx2.send(Ok(open2.freeze())).await.unwrap();
 
     // Read only the first record (contains OPEN_OK with id2) and immediately drop dn_rx2 -> Err(true).
-    let mut dec2 = OwfStreamDecoder::new();
+    let mut dec2 = OwfStreamDecoder::new_for_response(false);
     let mut buf2 = BytesMut::new();
     let mut first_received = 0u64;
     let id2 = loop {
@@ -4664,7 +4665,7 @@ async fn owf_tcp_resume_partial_replay_drop_preserves_client_fin() -> Result<()>
     up_tx3.send(Ok(open3.freeze())).await.unwrap();
     let _ = close_target_tx.send(());
 
-    let mut dec3 = OwfStreamDecoder::new();
+    let mut dec3 = OwfStreamDecoder::new_for_response(false);
     let mut buf3 = BytesMut::new();
     let mut total_after = first_received;
     let mut got_fin = false;
@@ -5141,6 +5142,7 @@ async fn owf_udp_rejects_dgram_capable_on_h2_and_preserves_trigger_packet_on_car
         while let Some(frame) = dec0.decode(&mut buf0)? {
             if frame == OwfFrame::Reset(OwfResetCode::ProtocolError) {
                 saw_reset = true;
+                break;
             }
         }
     }

@@ -456,11 +456,9 @@ async fn run_udp_probe(
     };
 
     // ── App / data-path stage (DNS round-trip through the tunnel) ────────
-    let owf_carrier_flag = (probe.ws.enabled
-        && uplink.transport == UplinkTransport::Owf
-        && !ws_warm_elided
-        && probe.dns.is_some())
-    .then(|| Arc::new(AtomicBool::new(false)));
+    let owf_carrier_flag =
+        (probe.ws.enabled && uplink.transport == UplinkTransport::Owf && probe.dns.is_some())
+            .then(|| Arc::new(AtomicBool::new(false)));
     let mut app_err: Option<anyhow::Error> = None;
     let app_ok: Option<bool> = if !carrier_ok {
         Some(false)

@@ -20,6 +20,7 @@ use super::auth::{
     apply_owf_response_headers, build_random_accept_marker, extract_authority,
     verify_request_cookie,
 };
+use super::h1_packet_up::OwfH1RelayPermit;
 use super::relay_tcp::{OwfDownlinkSink, OwfUplinkSource, run_owf_session};
 use crate::metrics::Protocol;
 use crate::server::state::AppState;
@@ -49,6 +50,18 @@ pub(in crate::server) async fn owf_h2_handler(
     };
     let user = user.clone();
 
+    let relay_permit = match state.services.owf_h1_registry.try_acquire_relay_permit() {
+        OwfH1RelayPermit::Acquired(permit) => permit,
+        OwfH1RelayPermit::AtCapacity => {
+            state
+                .services
+                .tcp_server
+                .metrics
+                .record_xhttp_session_rejected(Protocol::XhttpH2, "max_relay_tasks");
+            return unmatched_route_response(&state, peer_addr, uri, request).await;
+        },
+    };
+
     let marker = build_random_accept_marker(&user.auth_key, &cookie_nonce);
     let (tx, rx) = mpsc::channel::<Bytes>(OWF_DOWNLINK_CHANNEL_CAPACITY);
     let rx_stream = futures_util::stream::unfold(rx, |mut rx| async move {
@@ -68,6 +81,7 @@ pub(in crate::server) async fn owf_h2_handler(
     let sink = OwfDownlinkSink::H2(tx);
     let services = Arc::clone(&state.services);
     tokio::spawn(async move {
+        let _relay_permit = relay_permit;
         run_owf_session(uplink, sink, services, user, peer_addr, Protocol::XhttpH2, None).await;
     });
 

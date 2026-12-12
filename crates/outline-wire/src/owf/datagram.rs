@@ -16,7 +16,7 @@ use bytes::{BufMut, Bytes, BytesMut};
 use thiserror::Error;
 
 use crate::target::{SOCKS_ATYP_DOMAIN, SOCKS_ATYP_IPV4, SOCKS_ATYP_IPV6, TargetAddr};
-use crate::varint::{decode_varint, encode_varint, varint_len};
+use crate::varint::{decode_canonical_varint, encode_varint, varint_len};
 
 /// `dgram_flags` bit indicating that a [`TargetAddr`] follows `[pad_len]`.
 pub const DGRAM_FLAG_HAS_ADDR: u8 = 0x01;
@@ -70,7 +70,7 @@ pub fn owf_h3_datagram_overhead(
         None => 0,
         Some(TargetAddr::IpV4(..)) => 7,
         Some(TargetAddr::IpV6(..)) => 19,
-        Some(TargetAddr::Domain(d, _)) => 1 + 1 + d.len() + 2,
+        Some(TargetAddr::Domain(..)) => 0,
     };
     let pad_overhead = if pad_range.1 > 0 {
         varint_len(pad_range.1 as u64) + pad_range.1
@@ -168,7 +168,9 @@ pub fn encode_owf_h3_datagram(
 
 /// Decodes an OWF HTTP/3 datagram from `raw` (including leading `quarter_stream_id` varint).
 pub fn decode_owf_h3_datagram(raw: &[u8]) -> Result<OwfDecodedDatagram, OwfDatagramDecodeError> {
-    let (quarter_stream_id, qlen) = decode_varint(raw).ok_or(OwfDatagramDecodeError::Truncated)?;
+    let (quarter_stream_id, qlen) = decode_canonical_varint(raw)
+        .ok_or(OwfDatagramDecodeError::Truncated)?
+        .map_err(OwfDatagramDecodeError::ProtocolViolation)?;
     decode_owf_h3_datagram_body(quarter_stream_id, &raw[qlen..])
 }
 
@@ -187,10 +189,16 @@ pub fn decode_owf_h3_datagram_body(
     }
 
     let pad_len = if flags & DGRAM_FLAG_HAS_PAD != 0 {
-        let (n, plen) = decode_varint(&raw[pos..]).ok_or(OwfDatagramDecodeError::Truncated)?;
+        let (n, plen) = decode_canonical_varint(&raw[pos..])
+            .ok_or(OwfDatagramDecodeError::Truncated)?
+            .map_err(OwfDatagramDecodeError::ProtocolViolation)?;
         pos += plen;
-        usize::try_from(n)
-            .map_err(|_| OwfDatagramDecodeError::ProtocolViolation("pad_len overflow"))?
+        let pad_len = usize::try_from(n)
+            .map_err(|_| OwfDatagramDecodeError::ProtocolViolation("pad_len overflow"))?;
+        if pad_len == 0 {
+            return Err(OwfDatagramDecodeError::ProtocolViolation("HAS_PAD with zero pad_len"));
+        }
+        pad_len
     } else {
         0
     };

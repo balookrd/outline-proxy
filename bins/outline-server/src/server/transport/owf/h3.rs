@@ -12,6 +12,7 @@ use super::auth::{
     apply_owf_response_headers, build_random_accept_marker, extract_authority,
     verify_request_cookie,
 };
+use super::h1_packet_up::OwfH1RelayPermit;
 use super::relay_tcp::{OwfDownlinkSink, OwfUplinkSource, run_owf_session};
 use crate::metrics::Protocol;
 use crate::server::h3::{
@@ -70,6 +71,17 @@ pub(in crate::server) async fn owf_h3_handle(
     };
     let user = user.clone();
 
+    let relay_permit = match ctx.services.owf_h1_registry.try_acquire_relay_permit() {
+        OwfH1RelayPermit::Acquired(permit) => permit,
+        OwfH1RelayPermit::AtCapacity => {
+            ctx.services
+                .tcp_server
+                .metrics
+                .record_xhttp_session_rejected(Protocol::XhttpH3, "max_relay_tasks");
+            return reject_to_h3_fallback(request, stream, ctx, peer_addr).await;
+        },
+    };
+
     let marker = build_random_accept_marker(&user.auth_key, &cookie_nonce);
     let mut response = http::Response::builder()
         .status(StatusCode::OK)
@@ -105,6 +117,7 @@ pub(in crate::server) async fn owf_h3_handle(
     let sink = OwfDownlinkSink::h3(send_half);
     let services = Arc::clone(&ctx.services);
     tokio::spawn(async move {
+        let _relay_permit = relay_permit;
         run_owf_session(uplink, sink, services, user, peer_addr, Protocol::XhttpH3, datagram_route)
             .await;
     });
