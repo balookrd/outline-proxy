@@ -2,6 +2,7 @@
 
 #[cfg(feature = "h3")]
 use std::net::SocketAddr;
+#[cfg(feature = "h3")]
 use std::sync::Arc;
 #[cfg(feature = "h3")]
 use std::sync::OnceLock;
@@ -53,6 +54,7 @@ use crate::dial_timeouts::fresh_connect_timeout;
 use crate::dns::resolve_host_with_preference;
 #[cfg(feature = "h3")]
 use crate::resumption::SessionId;
+#[cfg(feature = "h3")]
 use crate::xhttp_mode_cache::{self, ModeNamespace};
 #[cfg(feature = "h3")]
 use crate::{OwfConfigRejected, TransportOperation, find_typed, request_headers::HttpVersion};
