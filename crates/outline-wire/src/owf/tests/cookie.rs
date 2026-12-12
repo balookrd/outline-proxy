@@ -232,3 +232,31 @@ fn normalize_authority_strips_default_ports_trailing_dots_and_canonicalizes_ipv6
         Some((0, nonce))
     );
 }
+
+#[test]
+fn cookie_mac_uses_u16_lengths_compatible_with_owf_v25() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+    let key = OwfAuthKey::derive(&OwfSecret::from_bytes([0x11; 32]));
+    let nonce = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08];
+    let ts_sec: u32 = 1_750_000_080;
+    let authority = "nuxt.beerloga.su";
+    let base_path = "/api/v1/sync";
+
+    let mut hasher = blake3::Hasher::new_keyed(key.as_bytes());
+    hasher.update(b"owf-cookie-v1");
+    hasher.update(&nonce);
+    hasher.update(&ts_sec.to_be_bytes());
+    hasher.update(&(authority.len() as u16).to_be_bytes());
+    hasher.update(authority.as_bytes());
+    hasher.update(&(base_path.len() as u16).to_be_bytes());
+    hasher.update(base_path.as_bytes());
+    let mut expected_raw = [0u8; 28];
+    expected_raw[..8].copy_from_slice(&nonce);
+    expected_raw[8..12].copy_from_slice(&ts_sec.to_be_bytes());
+    expected_raw[12..28].copy_from_slice(&hasher.finalize().as_bytes()[..16]);
+
+    let token = encode_cookie_token(&key, nonce, ts_sec, authority, base_path);
+    assert_eq!(token, URL_SAFE_NO_PAD.encode(expected_raw));
+}

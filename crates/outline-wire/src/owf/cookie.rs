@@ -187,9 +187,11 @@ fn compute_cookie_mac(
     hasher.update(COOKIE_MAC_DOMAIN);
     hasher.update(nonce);
     hasher.update(&ts_sec.to_be_bytes());
-    hasher.update(&(norm_authority.len() as u64).to_be_bytes());
+    let auth_len = u16::try_from(norm_authority.len()).unwrap_or(u16::MAX);
+    hasher.update(&auth_len.to_be_bytes());
     hasher.update(norm_authority.as_bytes());
-    hasher.update(&(base_path.len() as u64).to_be_bytes());
+    let path_len = u16::try_from(base_path.len()).unwrap_or(u16::MAX);
+    hasher.update(&path_len.to_be_bytes());
     hasher.update(base_path.as_bytes());
     let hash = hasher.finalize();
     let mut mac = [0u8; 16];
