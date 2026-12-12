@@ -1162,3 +1162,72 @@ async fn owf_cluster_home_live_preemption_and_half_closed_edge_drop_park_on_home
         .unwrap();
     assert_eq!(home.registry.len(), 0);
 }
+
+#[tokio::test]
+async fn owf_udp_edge_mesh_write_error_closes_as_carrier_broken_without_upstream_reset() {
+    let psk = b"owf-cluster-udp-write-err-psk";
+    let home = OwfClusterNode::new(psk, 1, HashMap::new(), false);
+    let mut edge_peers = HashMap::new();
+    edge_peers.insert(home.shard, home.mesh_addr());
+    let edge = OwfClusterNode::new(psk, 2, edge_peers, true);
+
+    let target_sock = tokio::net::UdpSocket::bind(loopback()).await.unwrap();
+    let target_addr = target_sock.local_addr().unwrap();
+    let alice = owf_test_user("alice", 0x44);
+
+    // 1. Open UDP session on home, then park it.
+    let mut client1 = OwfClientHandle::spawn(&home.services, alice.clone(), 49001, true);
+    client1
+        .send_frame(&OwfFrame::Open(OwfOpenMode::Fresh {
+            is_udp: true,
+            resume_capable: true,
+            dgram_capable: false,
+            target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, target_addr.port()),
+            home_affinity: None,
+        }))
+        .await;
+    let ok1 = client1.expect_open_ok().await;
+    assert_eq!(ok1.status, OwfOpenStatus::Ok);
+    let sid1 = ok1.issued_session.expect("sid1");
+    client1.abort_carrier();
+    wait_for_parked_session(&home.registry, sid1).await;
+
+    // 2. Resume via edge.
+    let mut client2 = OwfClientHandle::spawn(&edge.services, alice, 49002, true);
+    client2
+        .send_frame(&OwfFrame::Open(OwfOpenMode::Resume {
+            is_udp: true,
+            dgram_capable: false,
+            session_id: sid1,
+            down_acked: 0,
+        }))
+        .await;
+    let ok2 = client2.expect_open_ok().await;
+    assert_eq!(ok2.status, OwfOpenStatus::Ok);
+
+    // 3. Shut down home's mesh endpoint so the QUIC mesh connection breaks mid-session, then send a UDP
+    //    datagram on client2 to trigger write_owf_mesh_udp_datagram failure on edge.
+    home.cluster.endpoint.shutdown().await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let mut udp_buf = BytesMut::new();
+    encode_frame_into(
+        &OwfFrame::Udp {
+            target: None,
+            payload: Bytes::from_static(b"after-home-drop"),
+        },
+        &mut udp_buf,
+    );
+    let _ = client2.up_tx.send(Ok(udp_buf.freeze())).await;
+
+    // Edge must close client2's downlink WITHOUT sending OwfFrame::Reset(UpstreamReset).
+    while let Some(frame) = client2.next_frame().await {
+        assert!(
+            !matches!(frame, OwfFrame::Reset(OwfResetCode::UpstreamReset)),
+            "edge must NOT send Reset(UpstreamReset) on mesh write error (would kill client resume), got: {frame:?}"
+        );
+    }
+    tokio::time::timeout(Duration::from_secs(5), client2.session_task)
+        .await
+        .expect("edge session task must exit")
+        .unwrap();
+}

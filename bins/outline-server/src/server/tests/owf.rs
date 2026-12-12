@@ -5257,3 +5257,170 @@ async fn owf_udp_rejects_dgram_capable_on_h2_and_preserves_trigger_packet_on_car
     t2.await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn owf_udp_domain_dns_stall_does_not_block_concurrent_ip_targets() -> anyhow::Result<()> {
+    use super::super::transport::{OwfDownlinkSink, OwfUplinkSource, OwfUser, run_owf_session};
+    let echo_sock = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
+    let echo_addr = echo_sock.local_addr()?;
+    let _echo = tokio::spawn(async move {
+        let mut buf = [0u8; 256];
+        while let Ok((n, peer)) = echo_sock.recv_from(&mut buf).await {
+            let _ = echo_sock.send_to(&buf[..n], peer).await;
+        }
+    });
+
+    let secret = test_owf_secret();
+    let user = owf_user("alice", &secret);
+    let mut config = sample_config("127.0.0.1:0".parse().unwrap());
+    config.endpoints.push(owf_endpoint(OWF_PATH));
+    config.users = vec![user];
+    let metrics = Metrics::new(&config);
+    let orphan_registry =
+        Arc::new(OrphanRegistry::new(ResumptionConfig::defaults_disabled(), Arc::clone(&metrics)));
+    let (_routes, services, _auth) =
+        build_owf_state_with_registry(&config, metrics, Arc::clone(&orphan_registry));
+    let owf_user_entry = OwfUser::from_entry(&config.users[0])?.expect("owf user");
+
+    let (up_tx, mut up_rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(16);
+    let uplink = OwfUplinkSource::H2(
+        axum::body::Body::from_stream(futures_util::stream::poll_fn(move |cx| up_rx.poll_recv(cx)))
+            .into_data_stream(),
+    );
+    let (dn_tx, mut dn_rx) = mpsc::channel::<Bytes>(16);
+
+    let session_task = tokio::spawn(run_owf_session(
+        uplink,
+        OwfDownlinkSink::H2(dn_tx),
+        Arc::clone(&services),
+        owf_user_entry,
+        "127.0.0.1:44210".parse().unwrap(),
+        crate::metrics::Protocol::XhttpH2,
+        None,
+    ));
+
+    let mut open_buf = BytesMut::new();
+    encode_frame_into(
+        &OwfFrame::Open(OwfOpenMode::Fresh {
+            is_udp: true,
+            resume_capable: false,
+            dgram_capable: false,
+            target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, echo_addr.port()),
+            home_affinity: None,
+        }),
+        &mut open_buf,
+    );
+    up_tx.send(Ok(open_buf.freeze())).await.unwrap();
+
+    let mut dec = OwfStreamDecoder::new_for_response(true);
+    let mut dn_buf = BytesMut::new();
+    'wait_ok: loop {
+        let chunk = tokio::time::timeout(Duration::from_secs(2), dn_rx.recv())
+            .await?
+            .expect("OPEN_OK chunk");
+        dn_buf.extend_from_slice(&chunk);
+        while let Some(f) = dec.decode(&mut dn_buf)? {
+            if matches!(f, OwfFrame::OpenOk(_)) {
+                break 'wait_ok;
+            }
+        }
+    }
+
+    // Send a packet to a slow/nonexistent domain, followed immediately by an IPv4 packet.
+    let mut pkt_buf = BytesMut::new();
+    encode_frame_into(
+        &OwfFrame::Udp {
+            target: Some(TargetAddr::Domain("slow.nonexistent.invalid".into(), 5353)),
+            payload: Bytes::from_static(b"dns-stall"),
+        },
+        &mut pkt_buf,
+    );
+    encode_frame_into(
+        &OwfFrame::Udp {
+            target: Some(TargetAddr::IpV4(Ipv4Addr::LOCALHOST, echo_addr.port())),
+            payload: Bytes::from_static(b"fast-ip"),
+        },
+        &mut pkt_buf,
+    );
+    up_tx.send(Ok(pkt_buf.freeze())).await.unwrap();
+
+    let started = tokio::time::Instant::now();
+    let got_echo = tokio::time::timeout(Duration::from_millis(500), async {
+        loop {
+            let chunk = dn_rx.recv().await.expect("downlink udp echo");
+            dn_buf.extend_from_slice(&chunk);
+            while let Some(f) = dec.decode(&mut dn_buf)? {
+                if let OwfFrame::Udp { payload, .. } = f {
+                    return Ok::<_, anyhow::Error>(payload);
+                }
+            }
+        }
+    })
+    .await
+    .expect("IPv4 UDP echo must not be blocked behind Domain DNS resolve")?;
+    assert_eq!(got_echo.as_ref(), b"fast-ip");
+    assert!(started.elapsed() < Duration::from_millis(500));
+
+    let mut fin_buf = BytesMut::new();
+    encode_frame_into(&OwfFrame::Fin, &mut fin_buf);
+    let _ = up_tx.send(Ok(fin_buf.freeze())).await;
+    let _ = tokio::time::timeout(Duration::from_secs(2), session_task).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn owf_tcp_client_abort_during_slow_connect_cancels_connect_without_waiting_full_budget()
+-> anyhow::Result<()> {
+    use super::super::transport::{OwfDownlinkSink, OwfUplinkSource, OwfUser, run_owf_session};
+    let secret = test_owf_secret();
+    let user = owf_user("alice", &secret);
+    let mut config = sample_config("127.0.0.1:0".parse().unwrap());
+    config.endpoints.push(owf_endpoint(OWF_PATH));
+    config.users = vec![user];
+    let metrics = Metrics::new(&config);
+    let orphan_registry =
+        Arc::new(OrphanRegistry::new(ResumptionConfig::defaults_disabled(), Arc::clone(&metrics)));
+    let (_routes, services, _auth) =
+        build_owf_state_with_registry(&config, metrics, Arc::clone(&orphan_registry));
+    let owf_user_entry = OwfUser::from_entry(&config.users[0])?.expect("owf user");
+
+    let (up_tx, mut up_rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(8);
+    let uplink = OwfUplinkSource::H2(
+        axum::body::Body::from_stream(futures_util::stream::poll_fn(move |cx| up_rx.poll_recv(cx)))
+            .into_data_stream(),
+    );
+    let (dn_tx, _dn_rx) = mpsc::channel::<Bytes>(8);
+
+    let session_task = tokio::spawn(run_owf_session(
+        uplink,
+        OwfDownlinkSink::H2(dn_tx),
+        Arc::clone(&services),
+        owf_user_entry,
+        "127.0.0.1:44211".parse().unwrap(),
+        crate::metrics::Protocol::XhttpH2,
+        None,
+    ));
+
+    // TEST-NET-1 (192.0.2.1:443) stalls on SYN, simulating a slow upstream connect.
+    let mut open_buf = BytesMut::new();
+    encode_frame_into(
+        &OwfFrame::Open(OwfOpenMode::Fresh {
+            is_udp: false,
+            resume_capable: false,
+            dgram_capable: false,
+            target: TargetAddr::IpV4(Ipv4Addr::new(192, 0, 2, 1), 443),
+            home_affinity: None,
+        }),
+        &mut open_buf,
+    );
+    up_tx.send(Ok(open_buf.freeze())).await.unwrap();
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    // Abort client uplink carrier while connect_tcp_target is in flight.
+    drop(up_tx);
+
+    tokio::time::timeout(Duration::from_secs(1), session_task)
+        .await
+        .expect("server session must abort connect immediately when client drops uplink")?;
+    Ok(())
+}

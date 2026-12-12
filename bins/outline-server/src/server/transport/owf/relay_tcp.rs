@@ -540,6 +540,10 @@ async fn run_owf_tcp_fresh(
     initial_data: Vec<Bytes>,
     client_fin: bool,
 ) {
+    let (mut uplink, mut sink, mut decoder, mut uplink_buf, mut initial_data, mut client_fin) =
+        (uplink, sink, decoder, uplink_buf, initial_data, client_fin);
+    let mut shutdown = services.shutdown_signal();
+
     if let Some(affinity) = home_affinity
         && let Some(cluster) = services.cluster().cloned()
         && let RouteDecision::Relay(shard) =
@@ -553,16 +557,55 @@ async fn run_owf_tcp_fresh(
             down_acked: 0,
             home_affinity: true,
         };
-        if let Some((pooled, _)) = open_edge_relay(
+        let edge_fut = open_edge_relay(
             &cluster,
             shard,
             &advert,
             MeshFraming::Tcp,
             MeshProtocol::Owf,
             peer_addr,
-        )
-        .await
-        {
+        );
+        tokio::pin!(edge_fut);
+        let edge_res = loop {
+            tokio::select! {
+                res = &mut edge_fut => break Some(res),
+                _ = shutdown.cancelled() => {
+                    sink.finish().await;
+                    return;
+                }
+                chunk_opt = uplink.next_chunk(), if !client_fin => {
+                    match chunk_opt {
+                        Some(Ok(bytes)) => {
+                            uplink_buf.extend_from_slice(&bytes);
+                            loop {
+                                match decoder.decode(&mut uplink_buf) {
+                                    Ok(Some(OwfFrame::Pad(_))) => continue,
+                                    Ok(Some(OwfFrame::Data(d))) => initial_data.push(d),
+                                    Ok(Some(OwfFrame::Fin)) => {
+                                        client_fin = true;
+                                        break;
+                                    },
+                                    Ok(Some(OwfFrame::Reset(_))) | Err(_) => {
+                                        sink.finish().await;
+                                        return;
+                                    },
+                                    Ok(None) => break,
+                                    Ok(Some(_)) => {
+                                        sink.finish().await;
+                                        return;
+                                    },
+                                }
+                            }
+                        },
+                        Some(Err(_)) | None => {
+                            sink.finish().await;
+                            return;
+                        },
+                    }
+                }
+            }
+        };
+        if let Some(Some((pooled, _))) = edge_res {
             let issued_session = if resume_capable {
                 services.orphan_registry.mint_session_id_for_shard(shard)
             } else {
@@ -594,23 +637,62 @@ async fn run_owf_tcp_fresh(
         );
     }
 
-    let (mut uplink, mut sink, mut decoder, mut uplink_buf, mut client_fin) =
-        (uplink, sink, decoder, uplink_buf, client_fin);
     let tcp_ctx = &services.tcp_server;
     let target_host: Arc<str> = Arc::from(target.to_string());
     let connect_started = Instant::now();
-    let connect_res = tokio::time::timeout(
-        OWF_CONNECT_BUDGET,
-        connect_tcp_target(
-            &tcp_ctx.dns_cache,
-            &target,
-            user.fwmark,
-            tcp_ctx.prefer_ipv4_upstream,
-            tcp_ctx.outbound_ipv6.as_deref(),
-            &tcp_ctx.outbound_filter,
-        ),
-    )
-    .await;
+    let connect_res = {
+        let connect_fut = tokio::time::timeout(
+            OWF_CONNECT_BUDGET,
+            connect_tcp_target(
+                &tcp_ctx.dns_cache,
+                &target,
+                user.fwmark,
+                tcp_ctx.prefer_ipv4_upstream,
+                tcp_ctx.outbound_ipv6.as_deref(),
+                &tcp_ctx.outbound_filter,
+            ),
+        );
+        tokio::pin!(connect_fut);
+        loop {
+            tokio::select! {
+                res = &mut connect_fut => break res,
+                _ = shutdown.cancelled() => {
+                    sink.finish().await;
+                    return;
+                }
+                chunk_opt = uplink.next_chunk(), if !client_fin => {
+                    match chunk_opt {
+                        Some(Ok(bytes)) => {
+                            uplink_buf.extend_from_slice(&bytes);
+                            loop {
+                                match decoder.decode(&mut uplink_buf) {
+                                    Ok(Some(OwfFrame::Pad(_))) => continue,
+                                    Ok(Some(OwfFrame::Data(d))) => initial_data.push(d),
+                                    Ok(Some(OwfFrame::Fin)) => {
+                                        client_fin = true;
+                                        break;
+                                    },
+                                    Ok(Some(OwfFrame::Reset(_))) | Err(_) => {
+                                        sink.finish().await;
+                                        return;
+                                    },
+                                    Ok(None) => break,
+                                    Ok(Some(_)) => {
+                                        sink.finish().await;
+                                        return;
+                                    },
+                                }
+                            }
+                        },
+                        Some(Err(_)) | None => {
+                            sink.finish().await;
+                            return;
+                        },
+                    }
+                }
+            }
+        }
+    };
 
     let tcp_stream = match connect_res {
         Ok(Ok(stream)) => {
