@@ -53,6 +53,7 @@ pub const OWF_H1_FLOW_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(2);
 const H1_POST_TIMEOUT: Duration = Duration::from_secs(30);
 const H1_RESET_TIMEOUT: Duration = Duration::from_secs(2);
 const H1_STREAM_ID_LEN: usize = 16;
+const H1_MAX_POST_RESPONSE_BYTES: usize = 16 * 1024;
 
 type H1Body = BoxBody<Bytes, std::convert::Infallible>;
 
@@ -161,10 +162,13 @@ impl OwfH1UplinkSender {
                 .await
                 .context("OWF H1 POST send_request failed")?;
             let status = resp.status();
-            let _ = resp.into_body().collect().await;
             if !status.is_success() {
                 anyhow::bail!("OWF H1 POST seq={seq} returned {status}");
             }
+            http_body_util::Limited::new(resp.into_body(), H1_MAX_POST_RESPONSE_BYTES)
+                .collect()
+                .await
+                .map_err(|e| anyhow!("OWF H1 POST seq={seq} response body failed: {e}"))?;
             Ok::<_, anyhow::Error>(())
         })
         .await

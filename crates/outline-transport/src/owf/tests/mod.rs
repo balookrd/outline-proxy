@@ -4527,3 +4527,267 @@ async fn tcp_reader_owf_eof_returns_ws_closed_instead_of_empty_chunk() {
         assert!(tcp_reader.closed_cleanly());
     }
 }
+
+#[tokio::test]
+async fn owf_h1_post_rejects_oversized_response_body_without_oom() {
+    use hyper::server::conn::http1::Builder as H1ServerBuilder;
+
+    let auth_key = test_auth_key();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let auth_srv = auth_key.clone();
+
+    let _srv = AbortOnDrop::new(tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let auth = auth_srv.clone();
+            tokio::spawn(async move {
+                let svc = service_fn(move |req: Request<Incoming>| {
+                    let auth = auth.clone();
+                    async move {
+                        if req.method() == http::Method::GET {
+                            let now_sec = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .unwrap()
+                                .as_secs();
+                            let (_user, nonce) = verify_cookie_headers(
+                                req.headers(),
+                                "sid",
+                                &format!("127.0.0.1:{}", addr.port()),
+                                "/api/v1/sync",
+                                now_sec,
+                                std::iter::once(&auth),
+                            )
+                            .expect("valid cookie");
+                            let (tx, rx) = mpsc::channel::<Bytes>(4);
+                            tx.send(build_accept_marker_frame(&auth, &nonce, &[0u8; 4]))
+                                .await
+                                .unwrap();
+                            let body_stream =
+                                futures_util::stream::unfold(rx, |mut rx| async move {
+                                    rx.recv().await.map(|b| {
+                                        (Ok::<_, std::convert::Infallible>(Frame::data(b)), rx)
+                                    })
+                                });
+                            let body: BoxBody<Bytes, std::convert::Infallible> =
+                                StreamBody::new(body_stream).boxed();
+                            return Ok::<_, std::convert::Infallible>(
+                                Response::builder().status(StatusCode::OK).body(body).unwrap(),
+                            );
+                        }
+                        // POST: return 200 OK with 128 KiB streaming body (> H1_MAX_POST_RESPONSE_BYTES = 16 KiB).
+                        let big_stream = futures_util::stream::iter((0..32).map(|_| {
+                            Ok::<_, std::convert::Infallible>(Frame::data(Bytes::from(vec![
+                                0x55u8;
+                                4096
+                            ])))
+                        }));
+                        let body: BoxBody<Bytes, std::convert::Infallible> =
+                            StreamBody::new(big_stream).boxed();
+                        Ok::<_, std::convert::Infallible>(
+                            Response::builder().status(StatusCode::OK).body(body).unwrap(),
+                        )
+                    }
+                });
+                let _ = H1ServerBuilder::new()
+                    .serve_connection(TokioIo::new(stream), svc)
+                    .await;
+            });
+        }
+    }));
+
+    let url = Url::parse(&format!("http://127.0.0.1:{}/api/v1/sync", addr.port())).unwrap();
+    let dns = DnsCache::default();
+    let cache = OwfCookieCache::new();
+    let ConnectedOwfTcp { mut writer, .. } = connect_owf_tcp(OwfDialOptions {
+        cache: &dns,
+        url: &url,
+        mode: TransportMode::XhttpH1,
+        source: DialSource::Traffic,
+        network: DialNetworkOptions::default(),
+        target: TargetAddr::Domain("example.com".into(), 443),
+        auth_key: &auth_key,
+        cookie_name: "sid",
+        cookie_cache: Some(&cache),
+        resume_capable: false,
+        home_affinity: None,
+        resume: None,
+        on_session_id: None,
+    })
+    .await
+    .expect("connect_owf_tcp");
+
+    let err = writer
+        .send_chunk(b"hello")
+        .await
+        .expect_err("oversized POST response body must be rejected");
+    assert!(
+        format!("{err:#}").contains("response body") || format!("{err:#}").contains("length"),
+        "unexpected error for oversized POST response: {err:#}"
+    );
+}
+
+#[cfg(feature = "h3")]
+#[tokio::test]
+async fn owf_h3_cancelled_send_data_does_not_trigger_connection_internal_error() {
+    let auth_key = test_auth_key();
+    let (cert_der, server_config) = test_quic_server_config();
+    crate::tls::install_test_tls_root(cert_der.clone());
+
+    let udp = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("udp bind");
+    let port = udp.local_addr().unwrap().port();
+    let endpoint = quinn::Endpoint::new(
+        quinn::EndpointConfig::default(),
+        Some(server_config),
+        udp,
+        Arc::new(quinn::TokioRuntime),
+    )
+    .expect("quinn server endpoint");
+
+    let stream_counter = Arc::new(AtomicUsize::new(0));
+    let auth_srv = auth_key.clone();
+
+    let _srv = AbortOnDrop::new(tokio::spawn(async move {
+        while let Some(incoming) = endpoint.accept().await {
+            let auth = auth_srv.clone();
+            let stream_counter = Arc::clone(&stream_counter);
+            tokio::spawn(async move {
+                let conn = incoming.await.expect("quic accept");
+                let mut h3_conn = h3::server::Connection::new(h3_quinn::Connection::new(conn))
+                    .await
+                    .expect("h3 conn");
+                while let Ok(Some(resolver)) = h3_conn.accept().await {
+                    let auth = auth.clone();
+                    let idx = stream_counter.fetch_add(1, Ordering::SeqCst);
+                    tokio::spawn(async move {
+                        use bytes::Buf;
+                        let (req, mut stream) = resolver.resolve_request().await.expect("resolve");
+                        let now_sec = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap()
+                            .as_secs();
+                        let (_user, nonce) = verify_cookie_headers(
+                            req.headers(),
+                            "sid",
+                            &format!("localhost:{port}"),
+                            "/owf",
+                            now_sec,
+                            std::iter::once(&auth),
+                        )
+                        .expect("valid cookie");
+                        let resp = Response::builder().status(StatusCode::OK).body(()).unwrap();
+                        stream.send_response(resp).await.expect("send_response");
+                        let marker = build_accept_marker_frame(&auth, &nonce, &[0u8; 4]);
+                        stream.send_data(marker).await.expect("send marker");
+
+                        if idx == 0 {
+                            // Stream 0: intentionally stall reading request body so client's
+                            // send_data hits QUIC stream flow-control and gets cancelled.
+                            tokio::time::sleep(Duration::from_secs(5)).await;
+                            return;
+                        }
+
+                        // Stream 1: normal echo.
+                        let mut dec = OwfStreamDecoder::new();
+                        let mut buf = BytesMut::new();
+                        let mut sent_ok = false;
+                        while let Ok(Some(mut chunk)) = stream.recv_data().await {
+                            let len = chunk.remaining();
+                            buf.extend_from_slice(&chunk.copy_to_bytes(len));
+                            while let Ok(Some(f)) = dec.decode(&mut buf) {
+                                match f {
+                                    OwfFrame::Open(_) if !sent_ok => {
+                                        sent_ok = true;
+                                        let mut out = BytesMut::new();
+                                        encode_frame_into(
+                                            &OwfFrame::OpenOk(OwfOpenOk {
+                                                status: OwfOpenStatus::Ok,
+                                                issued_session: None,
+                                                resume_hit: None,
+                                                dgram_ok: false,
+                                            }),
+                                            &mut out,
+                                        );
+                                        let _ = stream.send_data(out.freeze()).await;
+                                    },
+                                    OwfFrame::Data(d) => {
+                                        let mut out = BytesMut::new();
+                                        encode_frame_into(&OwfFrame::Data(d), &mut out);
+                                        let _ = stream.send_data(out.freeze()).await;
+                                    },
+                                    OwfFrame::Fin => {
+                                        let mut out = BytesMut::new();
+                                        encode_frame_into(&OwfFrame::Fin, &mut out);
+                                        let _ = stream.send_data(out.freeze()).await;
+                                        let _ = stream.finish().await;
+                                        return;
+                                    },
+                                    _ => {},
+                                }
+                            }
+                        }
+                    });
+                }
+            });
+        }
+    }));
+
+    let url = Url::parse(&format!("https://localhost:{port}/owf")).unwrap();
+    let dns = DnsCache::default();
+    let cache = OwfCookieCache::new();
+
+    let ConnectedOwfTcp { mut writer, mut reader, .. } = connect_owf_tcp(OwfDialOptions {
+        cache: &dns,
+        url: &url,
+        mode: TransportMode::XhttpH3,
+        source: DialSource::Traffic,
+        network: DialNetworkOptions::default(),
+        target: TargetAddr::Domain("example.com".into(), 443),
+        auth_key: &auth_key,
+        cookie_name: "sid",
+        cookie_cache: Some(&cache),
+        resume_capable: false,
+        home_affinity: None,
+        resume: None,
+        on_session_id: None,
+    })
+    .await
+    .expect("stream 0 connect");
+
+    // Fill QUIC stream flow-control window and cancel `send_chunk` mid-flight.
+    let big = vec![0xab; 512 * 1024];
+    for _ in 0..8 {
+        match tokio::time::timeout(Duration::from_millis(80), writer.send_chunk(&big)).await {
+            Ok(Ok(())) => continue,
+            _ => break,
+        }
+    }
+    // Now retire/abort stream 0; without guard.take(), finish/abort would panic or trigger
+    // H3_INTERNAL_ERROR on the shared QUIC connection.
+    let _ = writer.retire_for_migration().await;
+    drop(writer);
+    let _ = reader.read_chunk().await;
+    drop(reader);
+
+    // Stream 1 on the same pooled H3 connection must still work.
+    let ConnectedOwfTcp { mut writer, mut reader, .. } = connect_owf_tcp(OwfDialOptions {
+        cache: &dns,
+        url: &url,
+        mode: TransportMode::XhttpH3,
+        source: DialSource::Traffic,
+        network: DialNetworkOptions::default(),
+        target: TargetAddr::Domain("example.com".into(), 443),
+        auth_key: &auth_key,
+        cookie_name: "sid",
+        cookie_cache: Some(&cache),
+        resume_capable: false,
+        home_affinity: None,
+        resume: None,
+        on_session_id: None,
+    })
+    .await
+    .expect("stream 1 connect on shared H3 connection");
+    writer.send_chunk(b"ping").await.expect("stream 1 send");
+    let got = reader.read_chunk().await.expect("stream 1 echo");
+    assert_eq!(got, Some(Bytes::from_static(b"ping")));
+    writer.finish().await.expect("stream 1 finish");
+}

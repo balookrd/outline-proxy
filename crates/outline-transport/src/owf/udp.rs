@@ -280,6 +280,15 @@ impl OwfUdpTransport {
         // First packet fixes `default_target`, writes `OPEN + UDP + PAD` without waiting for
         // `OPEN_OK`, and wakes the background reader task to enforce `OPEN_OK_TIMEOUT`.
         if active.default_target.get().is_none() {
+            if outline_wire::owf::udp_frame_body_len(None, payload.len())
+                > outline_wire::owf::MAX_FRAME_LEN
+            {
+                anyhow::bail!(crate::OversizedUdpDatagram {
+                    transport: "owf-udp",
+                    payload_len: payload.len(),
+                    limit: outline_wire::owf::MAX_FRAME_LEN,
+                });
+            }
             active.writer.set_open_target(pkt_target.clone());
             let _ = active.default_target.set(pkt_target);
             active.open_notify.notify_waiters();
@@ -287,12 +296,15 @@ impl OwfUdpTransport {
                 .writer
                 .send_udp_frame(None, Bytes::copy_from_slice(payload))
                 .await;
-            if let Err(err) = res {
-                *guard = None;
-                drop(self.down_tx.lock().take());
-                return Err(err);
-            }
-            return Ok(());
+            return match res {
+                Ok(()) => Ok(()),
+                Err(err) if crate::is_dropped_oversized_udp_error(&err) => Err(err),
+                Err(err) => {
+                    *guard = None;
+                    drop(self.down_tx.lock().take());
+                    Err(err)
+                },
+            };
         }
 
         let default_target = active.default_target.get().expect("default_target initialized above");
@@ -366,10 +378,13 @@ impl OwfUdpTransport {
             .writer
             .send_udp_frame(wire_target, Bytes::copy_from_slice(payload))
             .await;
-        if res.is_err() {
-            *guard = None;
+        if let Err(err) = res {
+            if !crate::is_dropped_oversized_udp_error(&err) {
+                *guard = None;
+            }
+            return Err(err);
         }
-        res
+        Ok(())
     }
 
     /// Reads the next downlink datagram as `atyp || addr || port || payload`.

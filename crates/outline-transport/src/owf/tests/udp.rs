@@ -1317,3 +1317,149 @@ async fn owf_udp_resume_hit_reports_none_sent_home_affinity_to_session_callback(
     );
     connected.transport.close().await.ok();
 }
+
+#[tokio::test]
+async fn owf_udp_oversized_datagram_drops_single_packet_without_killing_shared_session() {
+    let auth_key = crate::owf::tests::test_auth_key();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let base_path = "/owf-udp-oversize";
+    let auth_srv = auth_key.clone();
+
+    let _srv = crate::guards::AbortOnDrop::new(tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.expect("accept");
+        let svc = service_fn(move |req: Request<Incoming>| {
+            let auth = auth_srv.clone();
+            async move {
+                let now_sec = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs();
+                let (_user, nonce) = verify_cookie_headers(
+                    req.headers(),
+                    "sid",
+                    &format!("127.0.0.1:{port}"),
+                    base_path,
+                    now_sec,
+                    std::iter::once(&auth),
+                )
+                .expect("valid cookie");
+                let (down_tx, down_rx) = mpsc::channel::<Bytes>(16);
+                down_tx
+                    .send(build_accept_marker_frame(&auth, &nonce, &[0u8; 4]))
+                    .await
+                    .unwrap();
+
+                let mut body = req.into_body();
+                tokio::spawn(async move {
+                    let mut dec = OwfStreamDecoder::new();
+                    let mut buf = BytesMut::new();
+                    let mut default_target: Option<TargetAddr> = None;
+                    while let Some(Ok(frame)) = body.frame().await {
+                        if let Ok(data) = frame.into_data() {
+                            buf.extend_from_slice(&data);
+                            while let Ok(Some(f)) = dec.decode(&mut buf) {
+                                match f {
+                                    OwfFrame::Open(OwfOpenMode::Fresh {
+                                        is_udp: true,
+                                        target,
+                                        ..
+                                    }) => {
+                                        default_target = Some(target);
+                                        let mut out = BytesMut::new();
+                                        encode_frame_into(
+                                            &OwfFrame::OpenOk(OwfOpenOk {
+                                                status: OwfOpenStatus::Ok,
+                                                issued_session: None,
+                                                resume_hit: None,
+                                                dgram_ok: false,
+                                            }),
+                                            &mut out,
+                                        );
+                                        let _ = down_tx.send(out.freeze()).await;
+                                    },
+                                    OwfFrame::Udp { target, payload } => {
+                                        let echo_target = target.or_else(|| default_target.clone());
+                                        let mut out = BytesMut::new();
+                                        encode_frame_into(
+                                            &OwfFrame::Udp { target: echo_target, payload },
+                                            &mut out,
+                                        );
+                                        let _ = down_tx.send(out.freeze()).await;
+                                    },
+                                    _ => {},
+                                }
+                            }
+                        }
+                    }
+                });
+
+                let body_stream = futures_util::stream::unfold(down_rx, |mut rx| async move {
+                    rx.recv()
+                        .await
+                        .map(|b| (Ok::<_, std::convert::Infallible>(Frame::data(b)), rx))
+                });
+                Ok::<_, std::convert::Infallible>(
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .body(BodyExt::boxed(StreamBody::new(body_stream)))
+                        .unwrap(),
+                )
+            }
+        });
+        let _ = H2ServerBuilder::new(TokioExecutor::new())
+            .serve_connection(TokioIo::new(tcp), svc)
+            .await;
+    }));
+
+    let url = Url::parse(&format!("http://127.0.0.1:{port}{base_path}")).unwrap();
+    let target = TargetAddr::IpV4(Ipv4Addr::new(8, 8, 8, 8), 53);
+
+    // Case A: normal packet, then oversized packet, then normal packet on the same session.
+    let connected = connect_owf_udp(OwfUdpDialOptions {
+        cache: &DnsCache::default(),
+        url: &url,
+        mode: TransportMode::XhttpH2,
+        source: DialSource::Traffic,
+        network: DialNetworkOptions::default(),
+        auth_key: &auth_key,
+        cookie_name: "sid",
+        cookie_cache: Some(&OwfCookieCache::new()),
+        resume_capable: false,
+        home_affinity: None,
+        on_session_id_fn: None,
+        uplink_binding: None,
+        resume_store: crate::UdpResumeStore::private(),
+        resume_key: None,
+    })
+    .await
+    .expect("connect_owf_udp");
+
+    connected
+        .transport
+        .send_packet(&socks5_udp_pack(&target, b"ping1"))
+        .await
+        .expect("ping1 send");
+    let pkt1 = connected.transport.read_packet().await.expect("ping1 echo");
+    assert_eq!(socks5_udp_unpack(&pkt1).1, b"ping1");
+
+    let big = vec![0xaa; 17_000];
+    let err = connected
+        .transport
+        .send_packet(&socks5_udp_pack(&target, &big))
+        .await
+        .expect_err("17_000-byte UDP packet must be rejected");
+    assert!(
+        crate::is_dropped_oversized_udp_error(&err),
+        "expected OversizedUdpDatagram, got: {err:#}"
+    );
+
+    connected
+        .transport
+        .send_packet(&socks5_udp_pack(&target, b"ping3"))
+        .await
+        .expect("ping3 send must succeed on same session");
+    let pkt3 = connected.transport.read_packet().await.expect("ping3 echo");
+    assert_eq!(socks5_udp_unpack(&pkt3).1, b"ping3");
+    connected.transport.close().await.ok();
+}
