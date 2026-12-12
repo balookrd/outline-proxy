@@ -122,12 +122,11 @@ def outline_artifact(user: User, server: ServerConfig) -> str | None:
 
 
 def legacy_artifacts(user: User, server: ServerConfig) -> list[Artifact]:
-    """Every artifact the binary emits for this user, in the binary's order.
+    """Every artifact the module emits for this user.
 
-    One share link per combined SS (`ws_ss` / `xhttp_ss`) and VLESS
-    (`ws_vless` / `xhttp_vless`) endpoint the user's credential unlocks, in the
-    fixed carrier order the old per-user paths produced. Padding does not enter
-    here: the `.txt` lists every carrier, padded or plain.
+    Keeps `<user>.conf` (split SS-over-WS for Outline App) alongside OWF and
+    combined XHTTP (`xhttp_ss` / `xhttp_vless`) share links; legacy `ws_ss` and
+    `ws_vless` are omitted for all users so WS stays dedicated to Outline App.
     """
     out: list[Artifact] = []
     ak = server.access_keys
@@ -158,24 +157,6 @@ def legacy_artifacts(user: User, server: ServerConfig) -> list[Artifact]:
             )
 
     if user.password is not None:
-        # Users with active OWF keep only OWF + XHTTP in `.txt` / share links; `.conf` is untouched.
-        if not has_owf:
-            for endpoint in endpoints_of_kind(server, "ws_ss"):
-                out.append(
-                    Artifact(
-                        f"{user.filename}-ss-ws",
-                        uri.ss_ws_uri(
-                            user.method,
-                            user.password,
-                            host,
-                            scheme,
-                            endpoint.path,
-                            user.name,
-                            uri.alpn_list(scheme, has_h3, "ws"),
-                        )
-                        + "\n",
-                    )
-                )
         for endpoint in endpoints_of_kind(server, "xhttp_ss"):
             for mode in ("packet-up", "stream-one"):
                 out.append(
@@ -196,22 +177,6 @@ def legacy_artifacts(user: User, server: ServerConfig) -> list[Artifact]:
                 )
 
     if user.vless_id is not None:
-        if not has_owf:
-            for endpoint in endpoints_of_kind(server, "ws_vless"):
-                out.append(
-                    Artifact(
-                        f"{user.filename}-vless-ws",
-                        uri.vless_ws_uri(
-                            user.vless_id,
-                            host,
-                            scheme,
-                            endpoint.path,
-                            user.name,
-                            uri.alpn_list(scheme, has_h3, "ws"),
-                        )
-                        + "\n",
-                    )
-                )
         for endpoint in endpoints_of_kind(server, "xhttp_vless"):
             for mode in ("packet-up", "stream-one"):
                 out.append(

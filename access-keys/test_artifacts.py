@@ -69,21 +69,19 @@ class UserUrlsTest(unittest.TestCase):
     def test_txt_starts_with_ssconf_then_lists_every_uri(self):
         lines = artifacts.user_urls(self.user("both"), self.server)
         self.assertTrue(lines[0].startswith("ssconf://"))
-        self.assertEqual(len(lines), 10)
+        self.assertEqual(len(lines), 7)
         self.assertEqual(
             [line.split("#", 1)[1] for line in lines[1:]],
             [
-                "keys:both-ss-ws",
                 "keys:both-ss-xhttp-packet-up",
                 "keys:both-ss-xhttp-stream-one",
-                "keys:both-vless-ws",
-                "keys:both-vless-ws",
                 "keys:both-vless-xhttp-packet-up",
                 "keys:both-vless-xhttp-stream-one",
                 "keys:both-vless-xhttp-packet-up",
                 "keys:both-vless-xhttp-stream-one",
             ],
         )
+        self.assertFalse(any("type=ws" in line for line in lines))
 
     def test_txt_lines_are_exactly_the_legacy_uris(self):
         # The .txt file must be a repackaging, never a re-rendering.
@@ -100,7 +98,7 @@ class UserUrlsTest(unittest.TestCase):
     def test_vless_only_user_has_no_ssconf_line(self):
         lines = artifacts.user_urls(self.user("vless-only"), self.server)
         self.assertFalse(any(line.startswith("ssconf://") for line in lines))
-        self.assertEqual(len(lines), 6)
+        self.assertEqual(len(lines), 4)
 
     def test_ss_only_user_has_no_vless_lines(self):
         lines = artifacts.user_urls(self.user("ss-only"), self.server)
@@ -253,15 +251,17 @@ class OwfArtifactsTest(unittest.TestCase):
         self.assertTrue(any(u.startswith("ss://") for u in urls))
         self.assertFalse(any("type=ws" in u for u in urls))
 
-    def test_owf_secret_without_owf_endpoint_keeps_ws_in_user_urls(self):
+    def test_owf_secret_without_owf_endpoint_falls_back_without_ws_in_user_urls(self):
         base = cm.load(GOLDEN)
         combined_no_ep = replace(
             next(u for u in base.users if u.name == "both"),
             owf_secret=self.VALID_SECRET,
         )
         urls = artifacts.user_urls(combined_no_ep, base)
-        self.assertTrue(any("type=ws" in u for u in urls))
+        self.assertFalse(any("type=ws" in u for u in urls))
         self.assertFalse(any(u.startswith("owf://") for u in urls))
+        self.assertTrue(any(u.startswith("ssconf://") for u in urls))
+        self.assertTrue(any("type=xhttp" in u for u in urls))
 
 
 if __name__ == "__main__":

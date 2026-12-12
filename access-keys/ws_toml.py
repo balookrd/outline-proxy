@@ -119,22 +119,20 @@ def build_wires(user: User, node: str, server: ServerConfig) -> list[Wire]:
 
     One `Wire` per matching endpoint, in a fixed carrier order: OWF leads when
     present; xhttp stream-one rides QUIC full-duplex and is our best legacy
-    carrier; ws is the same proxy protocol on a different carrier family; the SS
-    wires are a different proxy protocol entirely, so they survive a block aimed
-    at VLESS; packet-up is the most compatible and the most expensive, hence
-    last resort.
+    carrier; the SS xhttp wire is a different proxy protocol entirely, so it
+    survives a block aimed at VLESS; packet-up is the most compatible and the
+    most expensive, hence last resort.
 
     Carriers come from the server's `[[endpoint]]` list: OWF kinds need
     `user.owf_secret`, VLESS kinds need `user.vless_id`, SS kinds need
-    `user.password`. Combined SS (`ws_ss` / `xhttp_ss`), VLESS (`ws_vless` /
-    `xhttp_vless`), and OWF (`owf`) endpoints join the chain; the split SS legs
-    (`ws_ss_tcp` / `ws_ss_udp`) have no share link — `ss://` only expands to a
-    combined path — so they never do. Each wire carries its endpoint's `padded`
-    flag.
+    `user.password`. Combined SS (`xhttp_ss`), VLESS (`xhttp_vless`), and OWF
+    (`owf`) endpoints join the chain; legacy WS (`ws_ss` / `ws_vless`) and split
+    SS legs (`ws_ss_tcp` / `ws_ss_udp` for Outline `.conf`) never do. Each wire
+    carries its endpoint's `padded` flag.
 
     ALPN does not multiply wires the way it multiplies xray outbounds: outline-client
     reads the first token as the requested mode and downgrades inside the wire
-    (`ws_h3 -> ws_h2 -> ws_h1`).
+    (`xhttp_h3 -> xhttp_h2 -> xhttp_h1`).
     """
     scheme = server.access_keys.public_scheme
     has_h3 = server.alpn_has_h3
@@ -173,42 +171,6 @@ def build_wires(user: User, node: str, server: ServerConfig) -> list[Wire]:
                         user.name,
                         "stream-one",
                         uri.alpn_list(scheme, has_h3, "stream-one"),
-                    ),
-                    endpoint.path,
-                    endpoint.padded,
-                )
-            )
-
-    # Users with active OWF rely on OWF + XHTTP fallbacks and omit legacy WS wires.
-    if user.vless_id and not has_owf:
-        for endpoint in endpoints_of_kind(server, "ws_vless"):
-            wires.append(
-                Wire(
-                    uri.vless_ws_uri(
-                        user.vless_id,
-                        node,
-                        scheme,
-                        endpoint.path,
-                        user.name,
-                        uri.alpn_list(scheme, has_h3, "ws"),
-                    ),
-                    endpoint.path,
-                    endpoint.padded,
-                )
-            )
-
-    if user.password is not None and not has_owf:
-        for endpoint in endpoints_of_kind(server, "ws_ss"):
-            wires.append(
-                Wire(
-                    uri.ss_ws_uri(
-                        user.method,
-                        user.password,
-                        node,
-                        scheme,
-                        endpoint.path,
-                        user.name,
-                        uri.alpn_list(scheme, has_h3, "ws"),
                     ),
                     endpoint.path,
                     endpoint.padded,

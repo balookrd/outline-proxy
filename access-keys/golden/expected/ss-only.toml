@@ -49,10 +49,7 @@ group = "main"
 weight = 1.0
 shuffle_wires = true
 shuffle_timer = "43m"
-link = "ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpwdy1zcy1vbmx5@cloud1.example.com:443?type=ws&security=tls&alpn=h3%2Ch2%2Chttp%2F1.1&path=%2FGLOBAL%2Fss#cloud1:ss-only-ss-ws"
-
-  [[outline.uplinks.fallbacks]]
-  link = "ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpwdy1zcy1vbmx5@cloud1.example.com:443?type=xhttp&mode=stream-one&security=tls&alpn=h3%2Ch2&path=%2FGLOBAL%2Fssx#cloud1:ss-only-ss-xhttp-stream-one"
+link = "ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpwdy1zcy1vbmx5@cloud1.example.com:443?type=xhttp&mode=stream-one&security=tls&alpn=h3%2Ch2&path=%2FGLOBAL%2Fssx#cloud1:ss-only-ss-xhttp-stream-one"
 
 [[outline.uplinks]]
 name = "cloud2"
@@ -60,7 +57,4 @@ group = "main"
 weight = 1.0
 shuffle_wires = true
 shuffle_timer = "42m"
-link = "ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpwdy1zcy1vbmx5@cloud2.example.com:443?type=ws&security=tls&alpn=h3%2Ch2%2Chttp%2F1.1&path=%2FGLOBAL%2Fss#cloud2:ss-only-ss-ws"
-
-  [[outline.uplinks.fallbacks]]
-  link = "ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpwdy1zcy1vbmx5@cloud2.example.com:443?type=xhttp&mode=stream-one&security=tls&alpn=h3%2Ch2&path=%2FGLOBAL%2Fssx#cloud2:ss-only-ss-xhttp-stream-one"
+link = "ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpwdy1zcy1vbmx5@cloud2.example.com:443?type=xhttp&mode=stream-one&security=tls&alpn=h3%2Ch2&path=%2FGLOBAL%2Fssx#cloud2:ss-only-ss-xhttp-stream-one"

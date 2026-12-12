@@ -52,12 +52,6 @@ shuffle_timer = "38m"
 link = "vless://55555555-5555-4555-8555-555555555555@cloud1.example.com:443?type=xhttp&mode=stream-one&security=tls&alpn=h3%2Ch2&path=%2FGLOBAL%2Fxhttp&encryption=none#cloud1:needs%20sanitising%2F1-vless-xhttp-stream-one"
 
   [[outline.uplinks.fallbacks]]
-  link = "vless://55555555-5555-4555-8555-555555555555@cloud1.example.com:443?type=ws&security=tls&alpn=h3%2Ch2%2Chttp%2F1.1&path=%2FGLOBAL%2Fvless&encryption=none#cloud1:needs%20sanitising%2F1-vless-ws"
-
-  [[outline.uplinks.fallbacks]]
-  link = "ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpwdy1zYW5pdGlzZQ@cloud1.example.com:443?type=ws&security=tls&alpn=h3%2Ch2%2Chttp%2F1.1&path=%2FGLOBAL%2Fss#cloud1:needs%20sanitising%2F1-ss-ws"
-
-  [[outline.uplinks.fallbacks]]
   link = "ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpwdy1zYW5pdGlzZQ@cloud1.example.com:443?type=xhttp&mode=stream-one&security=tls&alpn=h3%2Ch2&path=%2FGLOBAL%2Fssx#cloud1:needs%20sanitising%2F1-ss-xhttp-stream-one"
 
   [[outline.uplinks.fallbacks]]
@@ -70,12 +64,6 @@ weight = 1.0
 shuffle_wires = true
 shuffle_timer = "55m"
 link = "vless://55555555-5555-4555-8555-555555555555@cloud2.example.com:443?type=xhttp&mode=stream-one&security=tls&alpn=h3%2Ch2&path=%2FGLOBAL%2Fxhttp&encryption=none#cloud2:needs%20sanitising%2F1-vless-xhttp-stream-one"
-
-  [[outline.uplinks.fallbacks]]
-  link = "vless://55555555-5555-4555-8555-555555555555@cloud2.example.com:443?type=ws&security=tls&alpn=h3%2Ch2%2Chttp%2F1.1&path=%2FGLOBAL%2Fvless&encryption=none#cloud2:needs%20sanitising%2F1-vless-ws"
-
-  [[outline.uplinks.fallbacks]]
-  link = "ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpwdy1zYW5pdGlzZQ@cloud2.example.com:443?type=ws&security=tls&alpn=h3%2Ch2%2Chttp%2F1.1&path=%2FGLOBAL%2Fss#cloud2:needs%20sanitising%2F1-ss-ws"
 
   [[outline.uplinks.fallbacks]]
   link = "ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpwdy1zYW5pdGlzZQ@cloud2.example.com:443?type=xhttp&mode=stream-one&security=tls&alpn=h3%2Ch2&path=%2FGLOBAL%2Fssx#cloud2:needs%20sanitising%2F1-ss-xhttp-stream-one"
