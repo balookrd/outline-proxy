@@ -271,6 +271,11 @@ impl<K: Eq + Hash + Clone> ConnectLocks<K> {
     fn get_lock(&self, key: &K) -> Arc<tokio::sync::Mutex<()>> {
         self.0.lock().entry(key.clone()).or_default().clone()
     }
+
+    fn gc<C>(&self, live: &HashMap<K, Arc<C>>) {
+        let mut map = self.0.lock();
+        map.retain(|k, lock| Arc::strong_count(lock) > 1 || live.contains_key(k));
+    }
 }
 
 // ── should_reuse ──────────────────────────────────────────────────────────────
@@ -427,20 +432,24 @@ where
         // concurrent lookups.
         let stale_keys: Vec<K> = {
             let map = self.map.read().await;
-            map.iter()
+            let keys: Vec<K> = map
+                .iter()
                 .filter(|(_, conn)| !conn.is_open())
                 .map(|(k, _)| k.clone())
-                .collect()
+                .collect();
+            if keys.is_empty() {
+                self.locks.gc(&map);
+                return;
+            }
+            keys
         };
-        if stale_keys.is_empty() {
-            return;
-        }
         let mut map = self.map.write().await;
         for key in stale_keys {
             if map.get(&key).is_some_and(|conn| !conn.is_open()) {
                 map.remove(&key);
             }
         }
+        self.locks.gc(&map);
     }
 }
 
