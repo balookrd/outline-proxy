@@ -317,6 +317,102 @@ enum InitialOpenError {
     ProtocolError,
 }
 
+pub(in crate::server) enum PreOpenAwaitError {
+    Aborted,
+    ProtocolError,
+}
+
+pub(in crate::server) fn push_pre_open_tcp_frame(
+    initial_data: &mut Vec<Bytes>,
+    frame: OwfFrame,
+) -> bool {
+    match frame {
+        OwfFrame::Data(d) => {
+            initial_data.push(d);
+            true
+        },
+        _ => false,
+    }
+}
+
+pub(in crate::server) fn push_pre_open_udp_frame(
+    initial_udps: &mut Vec<(Option<TargetAddr>, Bytes)>,
+    frame: OwfFrame,
+) -> bool {
+    match frame {
+        OwfFrame::Udp { target, payload } => {
+            initial_udps.push((target, payload));
+            true
+        },
+        _ => false,
+    }
+}
+
+/// Waits for `fut` while draining pre-`OPEN_OK` uplink frames (`Pad`, payload via
+/// `on_payload`, and `Fin` without skipping trailing `AfterFin` frames) and
+/// cancelling promptly on shutdown, uplink drop, or protocol violations.
+pub(in crate::server) async fn await_with_pre_open_uplink<Fut, F>(
+    fut: Fut,
+    shutdown: &mut crate::server::shutdown::ShutdownSignal,
+    uplink: &mut OwfUplinkSource,
+    decoder: &mut OwfStreamDecoder,
+    uplink_buf: &mut BytesMut,
+    client_fin: &mut bool,
+    mut on_payload: F,
+) -> Result<Fut::Output, PreOpenAwaitError>
+where
+    Fut: std::future::Future,
+    F: FnMut(OwfFrame) -> bool,
+{
+    tokio::pin!(fut);
+    loop {
+        tokio::select! {
+            res = &mut fut => return Ok(res),
+            _ = shutdown.cancelled() => return Err(PreOpenAwaitError::Aborted),
+            chunk_opt = uplink.next_chunk(), if !*client_fin => {
+                match chunk_opt {
+                    Some(Ok(bytes)) => {
+                        uplink_buf.extend_from_slice(&bytes);
+                        loop {
+                            match decoder.decode(uplink_buf) {
+                                Ok(Some(OwfFrame::Pad(_))) => continue,
+                                Ok(Some(OwfFrame::Fin)) => {
+                                    *client_fin = true;
+                                    // Keep decoding `uplink_buf` in `AfterFin` so trailing
+                                    // `Pad` limits or illegal frames fail immediately.
+                                },
+                                Ok(Some(OwfFrame::Reset(_))) => {
+                                    return Err(PreOpenAwaitError::Aborted);
+                                },
+                                Ok(Some(frame)) => {
+                                    if !on_payload(frame) {
+                                        return Err(PreOpenAwaitError::ProtocolError);
+                                    }
+                                },
+                                Ok(None) => break,
+                                Err(_) => return Err(PreOpenAwaitError::ProtocolError),
+                            }
+                        }
+                    },
+                    Some(Err(())) | None => return Err(PreOpenAwaitError::Aborted),
+                }
+            }
+        }
+    }
+}
+
+pub(in crate::server) async fn finish_pre_open_await_error(
+    sink: OwfDownlinkSink,
+    err: PreOpenAwaitError,
+) {
+    match err {
+        PreOpenAwaitError::Aborted => sink.finish().await,
+        PreOpenAwaitError::ProtocolError => {
+            send_reset_and_finish(sink, OwfResetCode::ProtocolError).await;
+        },
+    }
+}
+
 async fn read_initial_open(
     uplink: &mut OwfUplinkSource,
     uplink_buf: &mut BytesMut,
@@ -557,55 +653,31 @@ async fn run_owf_tcp_fresh(
             down_acked: 0,
             home_affinity: true,
         };
-        let edge_fut = open_edge_relay(
-            &cluster,
-            shard,
-            &advert,
-            MeshFraming::Tcp,
-            MeshProtocol::Owf,
-            peer_addr,
-        );
-        tokio::pin!(edge_fut);
-        let edge_res = loop {
-            tokio::select! {
-                res = &mut edge_fut => break Some(res),
-                _ = shutdown.cancelled() => {
-                    sink.finish().await;
-                    return;
-                }
-                chunk_opt = uplink.next_chunk(), if !client_fin => {
-                    match chunk_opt {
-                        Some(Ok(bytes)) => {
-                            uplink_buf.extend_from_slice(&bytes);
-                            loop {
-                                match decoder.decode(&mut uplink_buf) {
-                                    Ok(Some(OwfFrame::Pad(_))) => continue,
-                                    Ok(Some(OwfFrame::Data(d))) => initial_data.push(d),
-                                    Ok(Some(OwfFrame::Fin)) => {
-                                        client_fin = true;
-                                        break;
-                                    },
-                                    Ok(Some(OwfFrame::Reset(_))) | Err(_) => {
-                                        sink.finish().await;
-                                        return;
-                                    },
-                                    Ok(None) => break,
-                                    Ok(Some(_)) => {
-                                        sink.finish().await;
-                                        return;
-                                    },
-                                }
-                            }
-                        },
-                        Some(Err(_)) | None => {
-                            sink.finish().await;
-                            return;
-                        },
-                    }
-                }
-            }
+        let edge_res = match await_with_pre_open_uplink(
+            open_edge_relay(
+                &cluster,
+                shard,
+                &advert,
+                MeshFraming::Tcp,
+                MeshProtocol::Owf,
+                peer_addr,
+            ),
+            &mut shutdown,
+            &mut uplink,
+            &mut decoder,
+            &mut uplink_buf,
+            &mut client_fin,
+            |frame| push_pre_open_tcp_frame(&mut initial_data, frame),
+        )
+        .await
+        {
+            Ok(res) => res,
+            Err(err) => {
+                finish_pre_open_await_error(sink, err).await;
+                return;
+            },
         };
-        if let Some(Some((pooled, _))) = edge_res {
+        if let Some((pooled, _)) = edge_res {
             let issued_session = if resume_capable {
                 services.orphan_registry.mint_session_id_for_shard(shard)
             } else {
@@ -640,8 +712,8 @@ async fn run_owf_tcp_fresh(
     let tcp_ctx = &services.tcp_server;
     let target_host: Arc<str> = Arc::from(target.to_string());
     let connect_started = Instant::now();
-    let connect_res = {
-        let connect_fut = tokio::time::timeout(
+    let connect_res = match await_with_pre_open_uplink(
+        tokio::time::timeout(
             OWF_CONNECT_BUDGET,
             connect_tcp_target(
                 &tcp_ctx.dns_cache,
@@ -651,47 +723,21 @@ async fn run_owf_tcp_fresh(
                 tcp_ctx.outbound_ipv6.as_deref(),
                 &tcp_ctx.outbound_filter,
             ),
-        );
-        tokio::pin!(connect_fut);
-        loop {
-            tokio::select! {
-                res = &mut connect_fut => break res,
-                _ = shutdown.cancelled() => {
-                    sink.finish().await;
-                    return;
-                }
-                chunk_opt = uplink.next_chunk(), if !client_fin => {
-                    match chunk_opt {
-                        Some(Ok(bytes)) => {
-                            uplink_buf.extend_from_slice(&bytes);
-                            loop {
-                                match decoder.decode(&mut uplink_buf) {
-                                    Ok(Some(OwfFrame::Pad(_))) => continue,
-                                    Ok(Some(OwfFrame::Data(d))) => initial_data.push(d),
-                                    Ok(Some(OwfFrame::Fin)) => {
-                                        client_fin = true;
-                                        break;
-                                    },
-                                    Ok(Some(OwfFrame::Reset(_))) | Err(_) => {
-                                        sink.finish().await;
-                                        return;
-                                    },
-                                    Ok(None) => break,
-                                    Ok(Some(_)) => {
-                                        sink.finish().await;
-                                        return;
-                                    },
-                                }
-                            }
-                        },
-                        Some(Err(_)) | None => {
-                            sink.finish().await;
-                            return;
-                        },
-                    }
-                }
-            }
-        }
+        ),
+        &mut shutdown,
+        &mut uplink,
+        &mut decoder,
+        &mut uplink_buf,
+        &mut client_fin,
+        |frame| push_pre_open_tcp_frame(&mut initial_data, frame),
+    )
+    .await
+    {
+        Ok(res) => res,
+        Err(err) => {
+            finish_pre_open_await_error(sink, err).await;
+            return;
+        },
     };
 
     let tcp_stream = match connect_res {

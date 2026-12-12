@@ -5426,3 +5426,124 @@ async fn owf_tcp_client_abort_during_slow_connect_cancels_connect_without_waitin
         .expect("server session must abort connect immediately when client drops uplink")?;
     Ok(())
 }
+
+#[tokio::test]
+async fn owf_tcp_trailing_invalid_frame_after_fin_during_connect_cancels_immediately()
+-> anyhow::Result<()> {
+    use super::super::shutdown::ShutdownSignal;
+    use super::super::transport::owf::relay_tcp::{
+        PreOpenAwaitError, await_with_pre_open_uplink, finish_pre_open_await_error,
+        push_pre_open_tcp_frame,
+    };
+    use super::super::transport::{OwfDownlinkSink, OwfUplinkSource};
+
+    // Case 1: FIN + valid PAD in the same chunk must update `client_fin` and allow the pending
+    // connect/mesh future to finish normally.
+    let (up_tx, mut up_rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(8);
+    let mut uplink = OwfUplinkSource::H2(
+        axum::body::Body::from_stream(futures_util::stream::poll_fn(move |cx| up_rx.poll_recv(cx)))
+            .into_data_stream(),
+    );
+    let mut decoder = OwfStreamDecoder::new();
+    let mut init_buf = BytesMut::new();
+    encode_frame_into(
+        &OwfFrame::Open(OwfOpenMode::Fresh {
+            is_udp: false,
+            resume_capable: false,
+            dgram_capable: false,
+            target: TargetAddr::IpV4(Ipv4Addr::new(127, 0, 0, 1), 80),
+            home_affinity: None,
+        }),
+        &mut init_buf,
+    );
+    assert!(matches!(decoder.decode(&mut init_buf)?, Some(OwfFrame::Open(_))));
+    let mut chunk_ok = BytesMut::new();
+    encode_frame_into(&OwfFrame::Data(Bytes::from_static(b"hello")), &mut chunk_ok);
+    encode_frame_into(&OwfFrame::Fin, &mut chunk_ok);
+    encode_frame_into(&OwfFrame::Pad(4), &mut chunk_ok);
+    up_tx.send(Ok(chunk_ok.freeze())).await.unwrap();
+
+    let mut shutdown = ShutdownSignal::never();
+    let mut uplink_buf = BytesMut::new();
+    let mut client_fin = false;
+    let mut initial_data = Vec::new();
+    let res = await_with_pre_open_uplink(
+        tokio::time::sleep(Duration::from_millis(40)),
+        &mut shutdown,
+        &mut uplink,
+        &mut decoder,
+        &mut uplink_buf,
+        &mut client_fin,
+        |frame| push_pre_open_tcp_frame(&mut initial_data, frame),
+    )
+    .await;
+    assert!(res.is_ok(), "FIN followed by valid PAD must not abort pre-open await");
+    assert!(client_fin);
+    assert_eq!(initial_data, vec![Bytes::from_static(b"hello")]);
+    drop(up_tx);
+
+    // Case 2: FIN + illegal DATA in the same chunk while connect future is `pending()` must
+    // still be decoded immediately and emit Reset(ProtocolError).
+    let (up_tx, mut up_rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(8);
+    let mut uplink = OwfUplinkSource::H2(
+        axum::body::Body::from_stream(futures_util::stream::poll_fn(move |cx| up_rx.poll_recv(cx)))
+            .into_data_stream(),
+    );
+    let (dn_tx, mut dn_rx) = mpsc::channel::<Bytes>(8);
+    let mut decoder = OwfStreamDecoder::new();
+    encode_frame_into(
+        &OwfFrame::Open(OwfOpenMode::Fresh {
+            is_udp: false,
+            resume_capable: false,
+            dgram_capable: false,
+            target: TargetAddr::IpV4(Ipv4Addr::new(127, 0, 0, 1), 80),
+            home_affinity: None,
+        }),
+        &mut init_buf,
+    );
+    assert!(matches!(decoder.decode(&mut init_buf)?, Some(OwfFrame::Open(_))));
+
+    let mut bad_buf = BytesMut::new();
+    encode_frame_into(&OwfFrame::Fin, &mut bad_buf);
+    encode_frame_into(&OwfFrame::Data(Bytes::from_static(b"illegal-after-fin")), &mut bad_buf);
+    up_tx.send(Ok(bad_buf.freeze())).await.unwrap();
+
+    let mut uplink_buf = BytesMut::new();
+    let mut client_fin = false;
+    let mut initial_data = Vec::new();
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(1),
+        await_with_pre_open_uplink(
+            std::future::pending::<()>(),
+            &mut shutdown,
+            &mut uplink,
+            &mut decoder,
+            &mut uplink_buf,
+            &mut client_fin,
+            |frame| push_pre_open_tcp_frame(&mut initial_data, frame),
+        ),
+    )
+    .await
+    .expect("must decode trailing illegal frame after FIN without waiting forever");
+    let err = match outcome {
+        Err(err) => err,
+        Ok(()) => panic!("expected ProtocolError"),
+    };
+    assert!(matches!(err, PreOpenAwaitError::ProtocolError));
+    finish_pre_open_await_error(OwfDownlinkSink::H2(dn_tx), err).await;
+
+    let mut dn_buf = BytesMut::new();
+    while let Some(chunk) = dn_rx.recv().await {
+        dn_buf.extend_from_slice(&chunk);
+    }
+    let mut resp_dec = OwfStreamDecoder::new_for_response(false);
+    let first = loop {
+        match resp_dec.decode(&mut dn_buf)? {
+            Some(OwfFrame::Pad(_)) => continue,
+            other => break other,
+        }
+    };
+    assert_eq!(first, Some(OwfFrame::Reset(OwfResetCode::ProtocolError)));
+    drop(up_tx);
+    Ok(())
+}

@@ -32,7 +32,8 @@ use crate::server::resumption::{LiveOwfGuard, ParkShape, Parked, ParkedOwfUdp, S
 use crate::server::state::Services;
 use crate::server::transport::h3_datagram::{H3DatagramRoute, XHTTP_H3_CARRIER};
 use crate::server::transport::owf::relay_tcp::{
-    OwfDownlinkSink, OwfUplinkSource, draw_owf_pad_len, send_fin_and_finish,
+    OwfDownlinkSink, OwfUplinkSource, await_with_pre_open_uplink, draw_owf_pad_len,
+    finish_pre_open_await_error, push_pre_open_udp_frame, send_fin_and_finish,
     send_open_error_and_finish, send_reset_and_finish, send_reset_bytes,
 };
 use crate::server::transport::owf::relay_udp::{
@@ -491,55 +492,23 @@ pub(in crate::server) async fn relay_owf_udp_via_mesh(
             }
             let reply_wait = budget.max(OWF_CONNECT_BUDGET + Duration::from_secs(2));
             let mut shutdown = services.shutdown_signal();
-            let reply_res = {
-                let reply_fut =
-                    tokio::time::timeout(reply_wait, read_owf_mesh_reply(&mut mesh_recv));
-                tokio::pin!(reply_fut);
-                loop {
-                    tokio::select! {
-                        res = &mut reply_fut => break res,
-                        _ = shutdown.cancelled() => {
-                            let _ = mesh_send.finish();
-                            sink.finish().await;
-                            return;
-                        }
-                        chunk_opt = uplink.next_chunk(), if !client_fin => {
-                            match chunk_opt {
-                                Some(Ok(bytes)) => {
-                                    uplink_buf.extend_from_slice(&bytes);
-                                    loop {
-                                        match decoder.decode(&mut uplink_buf) {
-                                            Ok(Some(OwfFrame::Pad(_))) => continue,
-                                            Ok(Some(OwfFrame::Udp { target, payload })) => {
-                                                initial_udps.push((target, payload));
-                                            },
-                                            Ok(Some(OwfFrame::Fin)) => {
-                                                client_fin = true;
-                                                break;
-                                            },
-                                            Ok(Some(OwfFrame::Reset(_))) | Err(_) => {
-                                                let _ = mesh_send.finish();
-                                                sink.finish().await;
-                                                return;
-                                            },
-                                            Ok(None) => break,
-                                            Ok(Some(_)) => {
-                                                let _ = mesh_send.finish();
-                                                sink.finish().await;
-                                                return;
-                                            },
-                                        }
-                                    }
-                                },
-                                Some(Err(_)) | None => {
-                                    let _ = mesh_send.finish();
-                                    sink.finish().await;
-                                    return;
-                                },
-                            }
-                        }
-                    }
-                }
+            let reply_res = match await_with_pre_open_uplink(
+                tokio::time::timeout(reply_wait, read_owf_mesh_reply(&mut mesh_recv)),
+                &mut shutdown,
+                &mut uplink,
+                &mut decoder,
+                &mut uplink_buf,
+                &mut client_fin,
+                |frame| push_pre_open_udp_frame(&mut initial_udps, frame),
+            )
+            .await
+            {
+                Ok(res) => res,
+                Err(err) => {
+                    let _ = mesh_send.finish();
+                    finish_pre_open_await_error(sink, err).await;
+                    return;
+                },
             };
             match reply_res {
                 Ok(Ok(OwfMeshReply::FreshOk)) => {},
@@ -575,54 +544,23 @@ pub(in crate::server) async fn relay_owf_udp_via_mesh(
             }
             let ack_wait = open_ack_wait(budget);
             let mut shutdown = services.shutdown_signal();
-            let ack_res = {
-                let ack_fut = tokio::time::timeout(ack_wait, read_owf_mesh_reply(&mut mesh_recv));
-                tokio::pin!(ack_fut);
-                loop {
-                    tokio::select! {
-                        res = &mut ack_fut => break res,
-                        _ = shutdown.cancelled() => {
-                            let _ = mesh_send.finish();
-                            sink.finish().await;
-                            return;
-                        }
-                        chunk_opt = uplink.next_chunk(), if !client_fin => {
-                            match chunk_opt {
-                                Some(Ok(bytes)) => {
-                                    uplink_buf.extend_from_slice(&bytes);
-                                    loop {
-                                        match decoder.decode(&mut uplink_buf) {
-                                            Ok(Some(OwfFrame::Pad(_))) => continue,
-                                            Ok(Some(OwfFrame::Udp { target, payload })) => {
-                                                initial_udps.push((target, payload));
-                                            },
-                                            Ok(Some(OwfFrame::Fin)) => {
-                                                client_fin = true;
-                                                break;
-                                            },
-                                            Ok(Some(OwfFrame::Reset(_))) | Err(_) => {
-                                                let _ = mesh_send.finish();
-                                                sink.finish().await;
-                                                return;
-                                            },
-                                            Ok(None) => break,
-                                            Ok(Some(_)) => {
-                                                let _ = mesh_send.finish();
-                                                sink.finish().await;
-                                                return;
-                                            },
-                                        }
-                                    }
-                                },
-                                Some(Err(_)) | None => {
-                                    let _ = mesh_send.finish();
-                                    sink.finish().await;
-                                    return;
-                                },
-                            }
-                        }
-                    }
-                }
+            let ack_res = match await_with_pre_open_uplink(
+                tokio::time::timeout(ack_wait, read_owf_mesh_reply(&mut mesh_recv)),
+                &mut shutdown,
+                &mut uplink,
+                &mut decoder,
+                &mut uplink_buf,
+                &mut client_fin,
+                |frame| push_pre_open_udp_frame(&mut initial_udps, frame),
+            )
+            .await
+            {
+                Ok(res) => res,
+                Err(err) => {
+                    let _ = mesh_send.finish();
+                    finish_pre_open_await_error(sink, err).await;
+                    return;
+                },
             };
             match ack_res {
                 Ok(Ok(OwfMeshReply::ResumeUdpHit)) => {},

@@ -31,7 +31,8 @@ use crate::server::resumption::{
 };
 use crate::server::state::Services;
 use crate::server::transport::owf::relay_tcp::{
-    OwfDownlinkSink, OwfUplinkSource, draw_owf_pad_len, new_server_shaper, send_downlink_data,
+    OwfDownlinkSink, OwfUplinkSource, await_with_pre_open_uplink, draw_owf_pad_len,
+    finish_pre_open_await_error, new_server_shaper, push_pre_open_tcp_frame, send_downlink_data,
     send_open_error_and_finish, send_open_ok_with_optional_data, send_reset_and_finish,
     send_reset_bytes,
 };
@@ -440,52 +441,23 @@ pub(in crate::server) async fn relay_owf_tcp_fresh_via_mesh(
 
     let reply_wait = budget.max(OWF_CONNECT_BUDGET + Duration::from_secs(2));
     let mut shutdown = services.shutdown_signal();
-    let reply_res = {
-        let reply_fut = tokio::time::timeout(reply_wait, read_owf_mesh_reply(&mut mesh_recv));
-        tokio::pin!(reply_fut);
-        loop {
-            tokio::select! {
-                res = &mut reply_fut => break res,
-                _ = shutdown.cancelled() => {
-                    let _ = mesh_send.finish();
-                    sink.finish().await;
-                    return;
-                }
-                chunk_opt = uplink.next_chunk(), if !client_fin => {
-                    match chunk_opt {
-                        Some(Ok(bytes)) => {
-                            uplink_buf.extend_from_slice(&bytes);
-                            loop {
-                                match decoder.decode(&mut uplink_buf) {
-                                    Ok(Some(OwfFrame::Pad(_))) => continue,
-                                    Ok(Some(OwfFrame::Data(d))) => initial_data.push(d),
-                                    Ok(Some(OwfFrame::Fin)) => {
-                                        client_fin = true;
-                                        break;
-                                    },
-                                    Ok(Some(OwfFrame::Reset(_))) | Err(_) => {
-                                        let _ = mesh_send.finish();
-                                        sink.finish().await;
-                                        return;
-                                    },
-                                    Ok(None) => break,
-                                    Ok(Some(_)) => {
-                                        let _ = mesh_send.finish();
-                                        sink.finish().await;
-                                        return;
-                                    },
-                                }
-                            }
-                        },
-                        Some(Err(_)) | None => {
-                            let _ = mesh_send.finish();
-                            sink.finish().await;
-                            return;
-                        },
-                    }
-                }
-            }
-        }
+    let reply_res = match await_with_pre_open_uplink(
+        tokio::time::timeout(reply_wait, read_owf_mesh_reply(&mut mesh_recv)),
+        &mut shutdown,
+        &mut uplink,
+        &mut decoder,
+        &mut uplink_buf,
+        &mut client_fin,
+        |frame| push_pre_open_tcp_frame(&mut initial_data, frame),
+    )
+    .await
+    {
+        Ok(res) => res,
+        Err(err) => {
+            let _ = mesh_send.finish();
+            finish_pre_open_await_error(sink, err).await;
+            return;
+        },
     };
     match reply_res {
         Ok(Ok(crate::server::cluster::mesh::OwfMeshReply::FreshOk)) => {},
