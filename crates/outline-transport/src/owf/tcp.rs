@@ -2,6 +2,7 @@
 
 use std::collections::VecDeque;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -43,6 +44,11 @@ use crate::{
     TransportOperation, WsClosed, xhttp_mode_cache,
 };
 
+pub(super) enum OwfUdpReadError {
+    Plain(anyhow::Error),
+    ResetAndFail(anyhow::Error),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum OwfTerminalCause {
     CleanFin,
@@ -54,9 +60,27 @@ pub(super) enum OwfTerminalCause {
 #[derive(Default)]
 pub(super) struct OwfTerminalState {
     cause: parking_lot::Mutex<Option<OwfTerminalCause>>,
+    open_sent: AtomicBool,
+    open_notify: tokio::sync::Notify,
 }
 
 impl OwfTerminalState {
+    pub(super) fn mark_open_sent(&self) {
+        if !self.open_sent.swap(true, Ordering::Release) {
+            self.open_notify.notify_waiters();
+        }
+    }
+
+    pub(super) async fn wait_open_sent(&self) {
+        loop {
+            let notified = self.open_notify.notified();
+            if self.open_sent.load(Ordering::Acquire) {
+                return;
+            }
+            notified.await;
+        }
+    }
+
     pub(super) fn set(&self, cause: OwfTerminalCause) {
         let mut guard = self.cause.lock();
         if guard.is_none() {
@@ -104,7 +128,7 @@ fn peer_reset_error(context: impl std::fmt::Display, code: OwfResetCode) -> anyh
     }
 }
 
-use super::cookie_cache::{OwfCookieCache, global_cookie_cache};
+use super::cookie_cache::{OwfCookieCache, fresh_cookie_header, global_cookie_cache};
 use super::h2_pool::{OwfH2Body, PooledH2Session, PooledOwfH2Carrier};
 
 /// Maximum time to wait for `OPEN_OK` after sending `OPEN` (+ initial `DATA`).
@@ -172,6 +196,18 @@ pub struct ConnectedOwfTcp {
 
 type H2BodyFrameTx = mpsc::Sender<Result<Frame<Bytes>, std::io::Error>>;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum H2StreamControl {
+    Active,
+    ResetThenAbort(Bytes),
+    AbortOnly,
+}
+
+enum EitherAbortOrRecv {
+    Abort(std::result::Result<(), watch::error::RecvError>),
+    Recv(Option<std::result::Result<Frame<Bytes>, std::io::Error>>),
+}
+
 #[cfg(feature = "h3")]
 type H3SendHalf = h3::client::RequestStream<
     <h3_quinn::BidiStream<Bytes> as h3::quic::BidiStream<Bytes>>::SendStream,
@@ -228,8 +264,7 @@ enum ReaderSource {
     },
     H2 {
         body: hyper::body::Incoming,
-        frame_tx: H2BodyFrameTx,
-        abort_tx: watch::Sender<bool>,
+        abort_tx: watch::Sender<H2StreamControl>,
         _h2_session: Arc<PooledH2Session>,
         aborted: bool,
     },
@@ -294,6 +329,12 @@ pub struct OwfTcpWriter {
     issued_session: Arc<OnceLock<SessionId>>,
     terminal: Arc<OwfTerminalState>,
     _lifetime: Option<Arc<crate::UpstreamTransportGuard>>,
+}
+
+impl Drop for OwfTcpWriter {
+    fn drop(&mut self) {
+        self.terminal.mark_open_sent();
+    }
 }
 
 impl OwfTcpWriter {
@@ -444,13 +485,21 @@ impl OwfTcpWriter {
         if open_frame.is_none() && payload.is_empty() {
             return Ok(());
         }
+        let had_open = open_frame.is_some();
 
-        match self.kind {
+        let res = match self.kind {
             WriterKind::H1 => self.send_h1_chunk(open_frame.as_ref(), payload).await,
             WriterKind::H2 => self.send_h2_chunk(open_frame.as_ref(), payload).await,
             #[cfg(feature = "h3")]
             WriterKind::H3 => self.send_h3_chunk(open_frame.as_ref(), payload).await,
+        };
+        if had_open {
+            self.terminal.mark_open_sent();
+            if res.is_err() {
+                self.finished = true;
+            }
         }
+        res
     }
 
     async fn send_h1_chunk(&mut self, open_frame: Option<&OwfFrame>, payload: &[u8]) -> Result<()> {
@@ -615,10 +664,11 @@ impl OwfTcpWriter {
         }
 
         let open_frame = self.pending_open.take();
+        let had_open = open_frame.is_some();
         let udp_frame = OwfFrame::Udp { target, payload };
         let pad_len = rand::rng().random_range(0..=OWF_PAD_MAX);
 
-        match self.kind {
+        let res = match self.kind {
             WriterKind::H1 => {
                 let mut current = BytesMut::new();
                 if let Some(open) = open_frame.as_ref() {
@@ -688,7 +738,14 @@ impl OwfTcpWriter {
                     },
                 }
             },
+        };
+        if had_open {
+            self.terminal.mark_open_sent();
+            if res.is_err() {
+                self.finished = true;
+            }
         }
+        res
     }
 
     /// No-op keepalive for OWF (carrier keepalive is handled by H2/QUIC).
@@ -781,6 +838,7 @@ impl OwfTcpWriter {
             },
             Some(WriterSink::H2 { frame_tx, .. }) => {
                 drop(frame_tx);
+                tokio::task::yield_now().await;
                 Ok(())
             },
             #[cfg(feature = "h3")]
@@ -904,8 +962,7 @@ impl OwfTcpReader {
 
     fn new_h2(
         body: hyper::body::Incoming,
-        frame_tx: H2BodyFrameTx,
-        abort_tx: watch::Sender<bool>,
+        abort_tx: watch::Sender<H2StreamControl>,
         h2_session: Arc<PooledH2Session>,
         read_buf: BytesMut,
         is_udp: bool,
@@ -914,7 +971,6 @@ impl OwfTcpReader {
         Self::from_source(
             ReaderSource::H2 {
                 body,
-                frame_tx,
                 abort_tx,
                 _h2_session: h2_session,
                 aborted: false,
@@ -957,25 +1013,12 @@ impl OwfTcpReader {
                 *aborted = true;
                 h1_guard.send_reset_and_close(code).await;
             },
-            ReaderSource::H2 { frame_tx, abort_tx, aborted, .. } => {
+            ReaderSource::H2 { abort_tx, aborted, .. } => {
                 if *aborted {
                     return;
                 }
                 *aborted = true;
-                let _ = frame_tx.try_send(Ok(Frame::data(reset_bytes)));
-                // Yield so the hyper/h2 driver task wakes up and flushes DATA(Reset)
-                // to the socket before RST_STREAM aborts PipeToSendStream in the same poll.
-                tokio::task::yield_now().await;
-                tokio::task::yield_now().await;
-                if frame_tx
-                    .try_send(Err(std::io::Error::new(
-                        std::io::ErrorKind::ConnectionAborted,
-                        "OWF stream aborted",
-                    )))
-                    .is_err()
-                {
-                    let _ = abort_tx.send(true);
-                }
+                let _ = abort_tx.send(H2StreamControl::ResetThenAbort(reset_bytes));
             },
             #[cfg(feature = "h3")]
             ReaderSource::H3 { recv_half, h3_guard, aborted } => {
@@ -998,20 +1041,12 @@ impl OwfTcpReader {
             ReaderSource::H1 { aborted, .. } => {
                 *aborted = true;
             },
-            ReaderSource::H2 { frame_tx, abort_tx, aborted, .. } => {
+            ReaderSource::H2 { abort_tx, aborted, .. } => {
                 if *aborted {
                     return;
                 }
                 *aborted = true;
-                if frame_tx
-                    .try_send(Err(std::io::Error::new(
-                        std::io::ErrorKind::ConnectionAborted,
-                        "OWF stream aborted",
-                    )))
-                    .is_err()
-                {
-                    let _ = abort_tx.send(true);
-                }
+                let _ = abort_tx.send(H2StreamControl::AbortOnly);
             },
             #[cfg(feature = "h3")]
             ReaderSource::H3 { recv_half, h3_guard, aborted } => {
@@ -1068,6 +1103,7 @@ impl OwfTcpReader {
     }
 
     async fn wait_for_open_ok(&mut self) -> Result<OwfOpenOk> {
+        self.terminal.wait_open_sent().await;
         self.wait_for_open_ok_with_deadline(Instant::now() + OPEN_OK_TIMEOUT)
             .await
     }
@@ -1146,15 +1182,19 @@ impl OwfTcpReader {
                     },
                     Ok(Ok(None)) => {
                         self.abort_stream_no_reset().await;
-                        bail!("OWF response ended before OPEN_OK");
+                        return Err(anyhow::Error::new(OwfCarrierBroken)
+                            .context("OWF response ended before OPEN_OK"));
                     },
                     Ok(Err(err)) => {
                         self.abort_stream_no_reset().await;
-                        return Err(err);
+                        return Err(err.context(OwfCarrierBroken));
                     },
                     Err(_elapsed) => {
                         self.abort_stream_with_reset(OwfResetCode::Abort).await;
-                        bail!("OWF OPEN_OK timed out after {}s", OPEN_OK_TIMEOUT.as_secs());
+                        return Err(anyhow::Error::new(OwfCarrierBroken).context(format!(
+                            "OWF OPEN_OK timed out after {}s",
+                            OPEN_OK_TIMEOUT.as_secs()
+                        )));
                     },
                 },
                 Err(err) => {
@@ -1264,12 +1304,19 @@ impl OwfTcpReader {
                         self.read_buf.extend_from_slice(&chunk);
                     },
                     Ok(Ok(None)) => {
-                        bail!("OWF downlink replay ended with EOF ({remaining} bytes remaining)");
+                        return Err(anyhow!(
+                            "OWF downlink replay ended with EOF ({remaining} bytes remaining)"
+                        )
+                        .context(OwfCarrierBroken));
                     },
-                    Ok(Err(err)) => return Err(err),
+                    Ok(Err(err)) => return Err(err.context(OwfCarrierBroken)),
                     Err(_elapsed) => {
                         self.abort_stream_with_reset(OwfResetCode::Abort).await;
-                        bail!("OWF downlink replay timed out after {} ms", budget.as_millis());
+                        return Err(anyhow!(
+                            "OWF downlink replay timed out after {} ms",
+                            budget.as_millis()
+                        )
+                        .context(OwfCarrierBroken));
                     },
                 },
                 Err(err) => {
@@ -1291,6 +1338,8 @@ impl OwfTcpReader {
         stream_label: &str,
         wait_for_stream_end: bool,
     ) -> Result<()> {
+        const POST_FIN_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+        let deadline = Instant::now() + POST_FIN_DRAIN_TIMEOUT;
         loop {
             match self.decoder.decode(&mut self.read_buf) {
                 Ok(Some(OwfFrame::Pad(_))) => continue,
@@ -1306,24 +1355,24 @@ impl OwfTcpReader {
                     self.eof = true;
                     return Ok(());
                 },
-                Ok(None) => match self.recv_raw_chunk().await {
-                    Ok(Some(chunk)) => {
+                Ok(None) => match timeout_at(deadline, self.recv_raw_chunk()).await {
+                    Ok(Ok(Some(chunk))) => {
                         self.read_buf.extend_from_slice(&chunk);
                     },
-                    Ok(None) => {
+                    Ok(Ok(None)) | Err(_) => {
                         if !self.read_buf.is_empty() && !wait_for_stream_end {
                             bail!("OWF {stream_label} stream ended with truncated bytes after FIN");
                         }
                         self.eof = true;
                         return Ok(());
                     },
-                    Err(_) if wait_for_stream_end => {
+                    Ok(Err(_)) if wait_for_stream_end => {
                         // Logical OWF Fin was already decoded cleanly; ignore transport-tail
                         // errors/resets while draining trailing stream bytes.
                         self.eof = true;
                         return Ok(());
                     },
-                    Err(err) => return Err(err),
+                    Ok(Err(err)) => return Err(err),
                 },
                 Err(err) => {
                     self.abort_stream_with_reset(OwfResetCode::ProtocolError).await;
@@ -1333,10 +1382,11 @@ impl OwfTcpReader {
         }
     }
 
-    /// Reads the next `0x06 UDP` frame from the OWF response stream (`Ok(None)` on clean `FIN`).
-    pub(super) async fn read_next_udp_frame(
+    /// Reads the next `0x06 UDP` frame without calling `abort_stream_with_reset` inside
+    /// a cancellable `select!` branch; callers invoke `finish_udp_read_error` after `select!`.
+    pub(super) async fn read_next_udp_frame_no_abort(
         &mut self,
-    ) -> Result<Option<(Option<TargetAddr>, Bytes)>> {
+    ) -> std::result::Result<Option<(Option<TargetAddr>, Bytes)>, OwfUdpReadError> {
         if self.eof {
             return Ok(None);
         }
@@ -1346,29 +1396,59 @@ impl OwfTcpReader {
                 Ok(Some(OwfFrame::Udp { target, payload })) => return Ok(Some((target, payload))),
                 Ok(Some(OwfFrame::Fin)) => {
                     self.record_clean_fin();
-                    self.drain_post_fin("UDP", true).await?;
+                    self.drain_post_fin("UDP", true)
+                        .await
+                        .map_err(OwfUdpReadError::Plain)?;
                     return Ok(None);
                 },
                 Ok(Some(OwfFrame::Reset(code))) => {
                     self.record_reset(code);
-                    return Err(peer_reset_error("OWF UDP stream reset by peer", code));
+                    return Err(OwfUdpReadError::Plain(peer_reset_error(
+                        "OWF UDP stream reset by peer",
+                        code,
+                    )));
                 },
                 Ok(Some(_other)) => {
-                    self.abort_stream_with_reset(OwfResetCode::ProtocolError).await;
-                    bail!("OWF protocol violation: unexpected frame on UDP stream");
+                    return Err(OwfUdpReadError::ResetAndFail(anyhow!(
+                        "OWF protocol violation: unexpected frame on UDP stream"
+                    )));
                 },
-                Ok(None) => match self.recv_raw_chunk().await? {
+                Ok(None) => match self.recv_raw_chunk().await.map_err(OwfUdpReadError::Plain)? {
                     Some(chunk) => self.read_buf.extend_from_slice(&chunk),
                     None => {
-                        return Err(anyhow!("OWF UDP response stream ended before FIN")
-                            .context(OwfCarrierBroken));
+                        return Err(OwfUdpReadError::Plain(
+                            anyhow!("OWF UDP response stream ended before FIN")
+                                .context(OwfCarrierBroken),
+                        ));
                     },
                 },
                 Err(err) => {
-                    self.abort_stream_with_reset(OwfResetCode::ProtocolError).await;
-                    return Err(anyhow!(err)).context("OWF UDP decode failed");
+                    return Err(OwfUdpReadError::ResetAndFail(
+                        anyhow!(err).context("OWF UDP decode failed"),
+                    ));
                 },
             }
+        }
+    }
+
+    pub(super) async fn finish_udp_read_error(&mut self, err: OwfUdpReadError) -> anyhow::Error {
+        match err {
+            OwfUdpReadError::Plain(e) => e,
+            OwfUdpReadError::ResetAndFail(e) => {
+                self.abort_stream_with_reset(OwfResetCode::ProtocolError).await;
+                e
+            },
+        }
+    }
+
+    /// Reads the next `0x06 UDP` frame from the OWF response stream (`Ok(None)` on clean `FIN`).
+    #[cfg(not(feature = "h3"))]
+    pub(super) async fn read_next_udp_frame(
+        &mut self,
+    ) -> Result<Option<(Option<TargetAddr>, Bytes)>> {
+        match self.read_next_udp_frame_no_abort().await {
+            Ok(pkt) => Ok(pkt),
+            Err(err) => Err(self.finish_udp_read_error(err).await),
         }
     }
 
@@ -1660,13 +1740,6 @@ async fn connect_owf_h3(
         Some(c) => c,
         None => global_cookie_cache(),
     };
-    let (cookie_header, cookie_nonce) = cookie_cache.get_or_insert(
-        options.auth_key,
-        &parsed.authority,
-        &parsed.base_path,
-        cookie_name,
-    )?;
-    let expected_tag = compute_accept_tag(options.auth_key, &cookie_nonce);
 
     let open_on = |carrier: super::h3_pool::PooledCarrier,
                    target: TargetAddr,
@@ -1674,11 +1747,23 @@ async fn connect_owf_h3(
                    home_affinity: Option<SessionId>| {
         let parsed_uri = parsed.full_uri.clone();
         let web_origin = parsed.web_origin.clone();
-        let cookie_header = cookie_header.clone();
         let url = options.url.clone();
         let resume = options.resume;
         let on_session_id = options.on_session_id.clone();
+        let authority = parsed.authority.clone();
+        let base_path = parsed.base_path.clone();
+        let auth_key = options.auth_key.clone();
+        let cookie_name = cookie_name.to_owned();
+        let cookie_cache = cookie_cache.clone();
         async move {
+            let (cookie_header, cookie_nonce) = cookie_cache.get_or_insert_for_carrier(
+                &auth_key,
+                &authority,
+                &base_path,
+                &cookie_name,
+                carrier.id(),
+            )?;
+            let expected_tag = compute_accept_tag(&auth_key, &cookie_nonce);
             let mut req = Request::builder()
                 .method(Method::POST)
                 .uri(&parsed_uri)
@@ -1913,13 +1998,6 @@ async fn connect_owf_h2(
         Some(c) => c,
         None => global_cookie_cache(),
     };
-    let (cookie_header, cookie_nonce) = cookie_cache.get_or_insert(
-        options.auth_key,
-        &parsed.authority,
-        &parsed.base_path,
-        cookie_name,
-    )?;
-    let expected_tag = compute_accept_tag(options.auth_key, &cookie_nonce);
 
     let open_h2_on = |carrier: PooledOwfH2Carrier,
                       target: TargetAddr,
@@ -1927,30 +2005,102 @@ async fn connect_owf_h2(
                       home_affinity: Option<SessionId>| {
         let parsed_uri = parsed.full_uri.clone();
         let web_origin = parsed.web_origin.clone();
-        let cookie_header = cookie_header.clone();
         let url = options.url.clone();
         let resume = options.resume;
         let on_session_id = options.on_session_id.clone();
+        let authority = parsed.authority.clone();
+        let base_path = parsed.base_path.clone();
+        let auth_key = options.auth_key.clone();
+        let cookie_name = cookie_name.to_owned();
+        let use_tls = parsed.use_tls;
+        let cookie_cache = cookie_cache.clone();
         async move {
+            let (cookie_header, cookie_nonce) = if use_tls {
+                cookie_cache.get_or_insert_for_carrier(
+                    &auth_key,
+                    &authority,
+                    &base_path,
+                    &cookie_name,
+                    carrier.id(),
+                )?
+            } else {
+                fresh_cookie_header(&auth_key, &authority, &base_path, &cookie_name)?
+            };
+            let expected_tag = compute_accept_tag(&auth_key, &cookie_nonce);
             let (frame_tx, frame_rx) =
                 mpsc::channel::<Result<Frame<Bytes>, std::io::Error>>(CARRIER_QUEUE_SLOTS);
-            let (abort_tx, abort_rx) = watch::channel(false);
+            let (abort_tx, abort_rx) = watch::channel(H2StreamControl::Active);
             let body_stream = futures_util::stream::unfold(
-                (frame_rx, abort_rx),
-                |(mut rx, mut abort)| async move {
-                    tokio::select! {
-                        biased;
-                        maybe = rx.recv() => maybe.map(|item| (item, (rx, abort))),
-                        res = abort.changed() => match res {
-                            Ok(()) if *abort.borrow() => Some((
-                                Err(std::io::Error::new(
-                                    std::io::ErrorKind::ConnectionAborted,
-                                    "OWF stream aborted",
-                                )),
-                                (rx, abort),
+                (frame_rx, Some(abort_rx), false),
+                |(mut rx, mut abort_opt, reset_sent)| async move {
+                    if reset_sent {
+                        // Yield so hyper/h2 flushes DATA(Reset) before RST_STREAM aborts the stream.
+                        tokio::task::yield_now().await;
+                        tokio::task::yield_now().await;
+                        return Some((
+                            Err(std::io::Error::new(
+                                std::io::ErrorKind::ConnectionAborted,
+                                "OWF stream aborted",
                             )),
-                            _ => None,
+                            (rx, abort_opt, false),
+                        ));
+                    }
+                    if let Some(ref abort) = abort_opt {
+                        let ctrl = abort.borrow().clone();
+                        match ctrl {
+                            H2StreamControl::ResetThenAbort(reset_bytes) => {
+                                return Some((Ok(Frame::data(reset_bytes)), (rx, abort_opt, true)));
+                            },
+                            H2StreamControl::AbortOnly => {
+                                return Some((
+                                    Err(std::io::Error::new(
+                                        std::io::ErrorKind::ConnectionAborted,
+                                        "OWF stream aborted",
+                                    )),
+                                    (rx, abort_opt, false),
+                                ));
+                            },
+                            H2StreamControl::Active => {},
+                        }
+                    }
+                    match abort_opt.take() {
+                        Some(mut abort) => {
+                            let res = tokio::select! {
+                                biased;
+                                res = abort.changed() => EitherAbortOrRecv::Abort(res),
+                                maybe = rx.recv() => EitherAbortOrRecv::Recv(maybe),
+                            };
+                            match res {
+                                EitherAbortOrRecv::Abort(Ok(())) => {
+                                    let ctrl = abort.borrow().clone();
+                                    match ctrl {
+                                        H2StreamControl::ResetThenAbort(reset_bytes) => Some((
+                                            Ok(Frame::data(reset_bytes)),
+                                            (rx, Some(abort), true),
+                                        )),
+                                        H2StreamControl::AbortOnly => Some((
+                                            Err(std::io::Error::new(
+                                                std::io::ErrorKind::ConnectionAborted,
+                                                "OWF stream aborted",
+                                            )),
+                                            (rx, Some(abort), false),
+                                        )),
+                                        H2StreamControl::Active => rx
+                                            .recv()
+                                            .await
+                                            .map(|item| (item, (rx, Some(abort), false))),
+                                    }
+                                },
+                                EitherAbortOrRecv::Abort(Err(_)) => {
+                                    // All abort_tx senders dropped; drain remaining queued frames.
+                                    rx.recv().await.map(|item| (item, (rx, None, false)))
+                                },
+                                EitherAbortOrRecv::Recv(maybe) => {
+                                    maybe.map(|item| (item, (rx, Some(abort), false)))
+                                },
+                            }
                         },
+                        None => rx.recv().await.map(|item| (item, (rx, None, false))),
                     }
                 },
             );
@@ -2030,7 +2180,7 @@ async fn connect_owf_h2(
             let issued_session = Arc::new(OnceLock::new());
             let terminal = Arc::new(OwfTerminalState::default());
             let writer = OwfTcpWriter::new_h2(
-                frame_tx.clone(),
+                frame_tx,
                 Arc::clone(&carrier._session),
                 OwfOpenInit {
                     target,
@@ -2045,7 +2195,6 @@ async fn connect_owf_h2(
             );
             let reader = OwfTcpReader::new_h2(
                 body,
-                frame_tx,
                 abort_tx,
                 carrier._session,
                 read_buf,

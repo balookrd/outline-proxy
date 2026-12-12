@@ -131,6 +131,13 @@ pub(crate) struct PooledOwfH2Carrier {
     pub(crate) send_request: http2::SendRequest<OwfH2Body>,
     pub(crate) loss_probe: Option<crate::CarrierLossProbe>,
     pub(crate) _session: Arc<PooledH2Session>,
+    carrier_id: u64,
+}
+
+impl PooledOwfH2Carrier {
+    pub(crate) fn id(&self) -> u64 {
+        self.carrier_id
+    }
 }
 
 pub(crate) struct ReusedOwfH2Carrier {
@@ -154,6 +161,7 @@ pub(crate) struct AcquiredOwfH2 {
 }
 
 fn session_on(carrier: Arc<SharedOwfH2Connection>) -> PooledOwfH2Carrier {
+    let carrier_id = carrier.id;
     let send_request = carrier.send_request.clone();
     let loss_probe = carrier
         .loss_probe
@@ -161,7 +169,12 @@ fn session_on(carrier: Arc<SharedOwfH2Connection>) -> PooledOwfH2Carrier {
         .and_then(|p| p.try_clone())
         .map(|p| p.with_owner(Arc::downgrade(&carrier.loss_owner)));
     let _session = Arc::new(PooledH2Session::new(carrier));
-    PooledOwfH2Carrier { send_request, loss_probe, _session }
+    PooledOwfH2Carrier {
+        send_request,
+        loss_probe,
+        _session,
+        carrier_id,
+    }
 }
 
 fn reused(key: OwfH2Key, carrier: Arc<SharedOwfH2Connection>) -> AcquiredOwfH2 {

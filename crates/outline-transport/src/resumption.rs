@@ -236,6 +236,14 @@ impl ResumeCache {
         self.inner.lock().owf_entries.get(key).cloned()
     }
 
+    /// Atomically removes and returns the cached OWF UDP resume entry for `key`.
+    pub fn take_owf_udp(&self, key: &str) -> Option<OwfUdpResumeEntry> {
+        let inner = &mut *self.inner.lock();
+        let entry = inner.owf_entries.remove(key)?;
+        inner.owf_insertion_order.retain(|k| k != key);
+        Some(entry)
+    }
+
     /// Stores an OWF UDP resume entry under `key`, evicting the oldest entry at capacity.
     pub fn store_owf_udp(&self, key: impl Into<String>, entry: OwfUdpResumeEntry) {
         let key = key.into();

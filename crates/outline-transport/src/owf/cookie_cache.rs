@@ -27,7 +27,34 @@ struct CookieCacheKey {
     authority: String,
     base_path: String,
     cookie_name: String,
+    carrier_id: u64,
     ts_bucket_120s: u64,
+}
+
+/// Generates a fresh, uncached `(Cookie HeaderValue, cookie_nonce)` for the current timestamp.
+///
+/// Used for HTTP/1.1 (`packet-up`) and cleartext (`security=none`) connections where
+/// sharing a `cookie_nonce` across streams is undesirable.
+pub fn fresh_cookie_header(
+    auth_key: &OwfAuthKey,
+    authority: &str,
+    base_path: &str,
+    cookie_name: &str,
+) -> Result<(HeaderValue, [u8; 8])> {
+    let now_unix_sec = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .context("system clock is before UNIX_EPOCH")?
+        .as_secs();
+    let norm_authority = normalize_authority(authority);
+    let mut nonce = [0u8; 8];
+    rand::rng().fill(&mut nonce);
+    let bucket_ts_sec = (now_unix_sec / COOKIE_ROTATE_BUCKET_SECS) * COOKIE_ROTATE_BUCKET_SECS;
+    let ts_sec = u32::try_from(bucket_ts_sec)
+        .context("current unix timestamp exceeds u32 OWF cookie range")?;
+    let token = encode_cookie_token(auth_key, nonce, ts_sec, &norm_authority, base_path);
+    let header = HeaderValue::from_str(&format!("{cookie_name}={token}"))
+        .context("encoded OWF cookie is not a valid HeaderValue")?;
+    Ok((header, nonce))
 }
 
 #[derive(Clone, Debug)]
@@ -77,11 +104,31 @@ impl OwfCookieCache {
         base_path: &str,
         cookie_name: &str,
     ) -> Result<(HeaderValue, [u8; 8])> {
+        self.get_or_insert_for_carrier(auth_key, authority, base_path, cookie_name, 0)
+    }
+
+    /// Returns the cached `(Cookie HeaderValue, cookie_nonce)` scoped to a specific
+    /// pooled `carrier_id` for the current 120-second bucket.
+    pub fn get_or_insert_for_carrier(
+        &self,
+        auth_key: &OwfAuthKey,
+        authority: &str,
+        base_path: &str,
+        cookie_name: &str,
+        carrier_id: u64,
+    ) -> Result<(HeaderValue, [u8; 8])> {
         let now_unix_sec = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .context("system clock is before UNIX_EPOCH")?
             .as_secs();
-        self.get_or_insert_with_now(auth_key, authority, base_path, cookie_name, now_unix_sec)
+        self.get_or_insert_with_now_for_carrier(
+            auth_key,
+            authority,
+            base_path,
+            cookie_name,
+            carrier_id,
+            now_unix_sec,
+        )
     }
 
     /// Deterministic variant of [`Self::get_or_insert`] accepting an explicit
@@ -92,6 +139,27 @@ impl OwfCookieCache {
         authority: &str,
         base_path: &str,
         cookie_name: &str,
+        now_unix_sec: u64,
+    ) -> Result<(HeaderValue, [u8; 8])> {
+        self.get_or_insert_with_now_for_carrier(
+            auth_key,
+            authority,
+            base_path,
+            cookie_name,
+            0,
+            now_unix_sec,
+        )
+    }
+
+    /// Deterministic variant of [`Self::get_or_insert_for_carrier`] accepting an explicit
+    /// `now_unix_sec` timestamp.
+    pub fn get_or_insert_with_now_for_carrier(
+        &self,
+        auth_key: &OwfAuthKey,
+        authority: &str,
+        base_path: &str,
+        cookie_name: &str,
+        carrier_id: u64,
         now_unix_sec: u64,
     ) -> Result<(HeaderValue, [u8; 8])> {
         let norm_authority = normalize_authority(authority);
@@ -105,6 +173,7 @@ impl OwfCookieCache {
             authority: norm_authority,
             base_path: base_path.to_owned(),
             cookie_name: cookie_name.to_owned(),
+            carrier_id,
             ts_bucket_120s,
         };
 
