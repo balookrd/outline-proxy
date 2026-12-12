@@ -78,7 +78,8 @@ fn owf_h3_datagram_roundtrip_with_ipv4_ipv6_and_clamped_pad() {
     assert_eq!(dec_tight.payload.as_ref(), payload);
 
     // Stripped quarter_stream_id path (DatagramDemux body)
-    let dec_body = decode_owf_h3_datagram_body(1, &exact[1..]).unwrap();
+    let dec_body =
+        decode_owf_h3_datagram_body(1, bytes::Bytes::copy_from_slice(&exact[1..])).unwrap();
     assert_eq!(dec_body, dec);
 }
 
@@ -147,6 +148,48 @@ fn owf_h3_datagram_rejects_zero_pad_with_has_pad_and_non_canonical_varint() {
         decode_owf_h3_datagram(&[0x00, 0x02, 0x80, 0x00, 0x00, 0x01, 0xaa, 0xbb]),
         Err(OwfDatagramDecodeError::ProtocolViolation(_))
     ));
+}
+
+#[test]
+fn decode_owf_h3_datagram_body_is_zero_copy_slice() {
+    use bytes::Bytes;
+
+    let mut out = Vec::new();
+    let v4 = TargetAddr::IpV4(Ipv4Addr::new(198, 51, 100, 7), 443);
+    encode_owf_h3_datagram(1, Some(&v4), b"zero-copy-payload", (4, 8), 1200, &mut out).unwrap();
+    let raw = Bytes::copy_from_slice(&out[1..]);
+    let raw_start = raw.as_ptr() as usize;
+    let raw_end = raw_start + raw.len();
+
+    let dec = super::super::datagram::decode_owf_h3_datagram_body(1, raw.clone()).unwrap();
+    assert_eq!(dec.payload.as_ref(), b"zero-copy-payload");
+    let p_start = dec.payload.as_ptr() as usize;
+    let p_end = p_start + dec.payload.len();
+    assert!(
+        p_start >= raw_start && p_end <= raw_end,
+        "decoded payload must alias original Bytes buffer without copying"
+    );
+}
+
+#[test]
+fn encode_owf_h3_datagram_bytes_roundtrips_with_deterministic_rng() {
+    use rand::{SeedableRng, rngs::StdRng};
+
+    let mut rng = StdRng::seed_from_u64(42);
+    let target = TargetAddr::IpV6(Ipv6Addr::LOCALHOST, 5353);
+    let encoded = super::super::datagram::encode_owf_h3_datagram_bytes(
+        3,
+        Some(&target),
+        b"hello-h3",
+        (2, 10),
+        1200,
+        &mut rng,
+    )
+    .unwrap();
+    let decoded = decode_owf_h3_datagram(&encoded).unwrap();
+    assert_eq!(decoded.quarter_stream_id, 3);
+    assert_eq!(decoded.target, Some(target));
+    assert_eq!(decoded.payload.as_ref(), b"hello-h3");
 }
 
 proptest! {

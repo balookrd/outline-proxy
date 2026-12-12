@@ -94,21 +94,35 @@ fn clamp_pad_len(requested: usize, room: usize) -> usize {
     0
 }
 
-fn sample_pad_len(pad_range: (usize, usize)) -> usize {
+fn sample_pad_len<R: rand::Rng + ?Sized>(pad_range: (usize, usize), rng: &mut R) -> usize {
     let (lo, hi) = pad_range;
-    if hi <= lo { lo } else { rand::random_range(lo..=hi) }
+    if hi <= lo {
+        lo
+    } else {
+        rand::RngExt::random_range(rng, lo..=hi)
+    }
 }
 
-/// Encodes an OWF HTTP/3 datagram into `out`, clamping trailing random padding to
-/// `max_datagram_size` and omitting `HAS_PAD` when effective padding is zero.
-pub fn encode_owf_h3_datagram(
+fn put_random_bytes<R: rand::Rng + ?Sized>(out: &mut BytesMut, mut len: usize, rng: &mut R) {
+    let mut tmp = [0u8; 64];
+    while len > 0 {
+        let chunk = len.min(tmp.len());
+        rng.fill_bytes(&mut tmp[..chunk]);
+        out.put_slice(&tmp[..chunk]);
+        len -= chunk;
+    }
+}
+
+/// Encodes an OWF HTTP/3 datagram into a single preallocated [`Bytes`] buffer using `rng`,
+/// clamping trailing random padding to `max_datagram_size` and omitting `HAS_PAD` when effective padding is zero.
+pub fn encode_owf_h3_datagram_bytes<R: rand::Rng + ?Sized>(
     quarter_stream_id: u64,
     target: Option<&TargetAddr>,
     payload: &[u8],
     pad_range: (usize, usize),
     max_datagram_size: usize,
-    out: &mut Vec<u8>,
-) -> Result<(), OwfDatagramEncodeError> {
+    rng: &mut R,
+) -> Result<Bytes, OwfDatagramEncodeError> {
     let addr_len = target_wire_len(target)?;
     let base_len = varint_len(quarter_stream_id)
         .saturating_add(1)
@@ -119,7 +133,7 @@ pub fn encode_owf_h3_datagram(
     }
 
     let room = max_datagram_size - base_len;
-    let pad_len = clamp_pad_len(sample_pad_len(pad_range), room);
+    let pad_len = clamp_pad_len(sample_pad_len(pad_range, rng), room);
 
     let mut flags = 0u8;
     if target.is_some() {
@@ -158,11 +172,31 @@ pub fn encode_owf_h3_datagram(
     }
     tmp.put_slice(payload);
     if pad_len > 0 {
-        let start = tmp.len();
-        tmp.resize(start + pad_len, 0);
-        rand::fill(&mut tmp[start..]);
+        put_random_bytes(&mut tmp, pad_len, rng);
     }
-    out.extend_from_slice(&tmp);
+    Ok(tmp.freeze())
+}
+
+/// Encodes an OWF HTTP/3 datagram into `out`, clamping trailing random padding to
+/// `max_datagram_size` and omitting `HAS_PAD` when effective padding is zero.
+pub fn encode_owf_h3_datagram(
+    quarter_stream_id: u64,
+    target: Option<&TargetAddr>,
+    payload: &[u8],
+    pad_range: (usize, usize),
+    max_datagram_size: usize,
+    out: &mut Vec<u8>,
+) -> Result<(), OwfDatagramEncodeError> {
+    let mut rng = rand::rng();
+    let encoded = encode_owf_h3_datagram_bytes(
+        quarter_stream_id,
+        target,
+        payload,
+        pad_range,
+        max_datagram_size,
+        &mut rng,
+    )?;
+    out.extend_from_slice(&encoded);
     Ok(())
 }
 
@@ -171,13 +205,14 @@ pub fn decode_owf_h3_datagram(raw: &[u8]) -> Result<OwfDecodedDatagram, OwfDatag
     let (quarter_stream_id, qlen) = decode_canonical_varint(raw)
         .ok_or(OwfDatagramDecodeError::Truncated)?
         .map_err(OwfDatagramDecodeError::ProtocolViolation)?;
-    decode_owf_h3_datagram_body(quarter_stream_id, &raw[qlen..])
+    decode_owf_h3_datagram_body(quarter_stream_id, Bytes::copy_from_slice(&raw[qlen..]))
 }
 
-/// Decodes an OWF HTTP/3 datagram body after `DatagramDemux` has stripped `quarter_stream_id`.
+/// Decodes an OWF HTTP/3 datagram body after `DatagramDemux` has stripped `quarter_stream_id`,
+/// slicing `payload` zero-copy out of `raw`.
 pub fn decode_owf_h3_datagram_body(
     quarter_stream_id: u64,
-    raw: &[u8],
+    raw: Bytes,
 ) -> Result<OwfDecodedDatagram, OwfDatagramDecodeError> {
     let mut pos = 0usize;
 
@@ -242,11 +277,10 @@ pub fn decode_owf_h3_datagram_body(
         None
     };
 
-    let rest = &raw[pos..];
-    if rest.len() < pad_len {
+    if raw.len().saturating_sub(pos) < pad_len {
         return Err(OwfDatagramDecodeError::Truncated);
     }
-    let payload = Bytes::copy_from_slice(&rest[..rest.len() - pad_len]);
+    let payload = raw.slice(pos..raw.len() - pad_len);
 
     Ok(OwfDecodedDatagram { quarter_stream_id, target, payload })
 }

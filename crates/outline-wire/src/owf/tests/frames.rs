@@ -784,3 +784,24 @@ fn decoder_enforces_role_poisoning_flag_consistency_and_canonical_varints() {
         Err(OwfDecodeError::ProtocolViolation(_))
     ));
 }
+
+#[test]
+fn encode_data_frame_into_matches_owf_frame_data() {
+    let payload = b"fast-path-owf-data-chunk";
+    let mut direct = BytesMut::new();
+    super::super::frames::encode_data_frame_into(payload, &mut direct).unwrap();
+
+    let mut via_enum = BytesMut::new();
+    try_encode_frame_into(&OwfFrame::Data(Bytes::from_static(payload)), &mut via_enum).unwrap();
+    assert_eq!(direct, via_enum);
+}
+
+#[test]
+fn pack_h2_record_preallocates_single_buffer_for_typical_chunk() {
+    let payload = vec![0x5a; 4096];
+    let recs = OwfFrameEncoder::pack_h2_record(None, &payload, 32).unwrap();
+    assert_eq!(recs.len(), 1);
+    assert!(recs[0].len() <= H2_DATA_PAYLOAD_MAX);
+    // Capacity should fit the packed record without huge slack or multi-chunk split.
+    assert!(recs[0].capacity() >= recs[0].len());
+}

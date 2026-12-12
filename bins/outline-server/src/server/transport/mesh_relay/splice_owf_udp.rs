@@ -778,7 +778,7 @@ pub(in crate::server) async fn relay_owf_udp_via_mesh(
                     h3_route = None;
                     continue;
                 };
-                match decode_owf_h3_datagram_body(route_qsid, &raw) {
+                match decode_owf_h3_datagram_body(route_qsid, raw) {
                     Ok(decoded) => {
                         let len = decoded.payload.len() as u64;
                         if write_owf_mesh_udp_datagram(

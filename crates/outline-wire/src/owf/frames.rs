@@ -178,28 +178,102 @@ fn encode_tlv(frame_type: u8, body: &[u8], out: &mut BytesMut) {
     out.put_slice(body);
 }
 
+fn put_random_bytes<R: rand::Rng + ?Sized>(out: &mut BytesMut, mut len: usize, rng: &mut R) {
+    let mut tmp = [0u8; 64];
+    while len > 0 {
+        let chunk = len.min(tmp.len());
+        rng.fill_bytes(&mut tmp[..chunk]);
+        out.put_slice(&tmp[..chunk]);
+        len -= chunk;
+    }
+}
+
+fn encode_pad_into<R: rand::Rng + ?Sized>(
+    len: usize,
+    out: &mut BytesMut,
+    rng: &mut R,
+) -> Result<(), OwfEncodeError> {
+    if len == 0 {
+        return Err(OwfEncodeError::EmptyPadFrame);
+    }
+    if len > MAX_FRAME_LEN {
+        return Err(OwfEncodeError::PadExceedsMaxFrameLen(len));
+    }
+    out.reserve(1 + varint_len(len as u64) + len);
+    out.put_u8(FRAME_PAD);
+    encode_varint(len as u64, out);
+    put_random_bytes(out, len, rng);
+    Ok(())
+}
+
+/// Encodes a single `DATA` frame directly into `out` without allocating an intermediate [`Bytes`] buffer.
+pub fn encode_data_frame_into(data: &[u8], out: &mut BytesMut) -> Result<(), OwfEncodeError> {
+    if data.is_empty() || data.len() > MAX_FRAME_LEN {
+        return Err(OwfEncodeError::InvalidDataLength(data.len()));
+    }
+    encode_tlv(FRAME_DATA, data, out);
+    Ok(())
+}
+
+/// Encodes a single `UDP` frame directly into `out` without allocating an intermediate body buffer.
+pub fn encode_udp_frame_into(
+    target: Option<&TargetAddr>,
+    payload: &[u8],
+    out: &mut BytesMut,
+) -> Result<(), OwfEncodeError> {
+    let addr_len = match target {
+        None => 0,
+        Some(TargetAddr::IpV4(..)) => 7,
+        Some(TargetAddr::IpV6(..)) => 19,
+        Some(addr @ TargetAddr::Domain(d, _)) => {
+            if d.is_empty() || d.len() > 255 {
+                let _ = addr.to_wire_bytes()?;
+            }
+            1 + 1 + d.len() + 2
+        },
+    };
+    let body_len = 1usize.saturating_add(addr_len).saturating_add(payload.len());
+    if body_len > MAX_FRAME_LEN {
+        return Err(OwfEncodeError::UdpExceedsMaxFrameLen(body_len));
+    }
+    out.reserve(1 + varint_len(body_len as u64) + body_len);
+    out.put_u8(FRAME_UDP);
+    encode_varint(body_len as u64, out);
+    match target {
+        None => out.put_u8(UDP_ADDR_OMITTED),
+        Some(addr) => {
+            out.put_u8(UDP_ADDR_PRESENT);
+            match addr {
+                TargetAddr::IpV4(ip, port) => {
+                    out.put_u8(crate::target::SOCKS_ATYP_IPV4);
+                    out.put_slice(&ip.octets());
+                    out.put_u16(*port);
+                },
+                TargetAddr::IpV6(ip, port) => {
+                    out.put_u8(crate::target::SOCKS_ATYP_IPV6);
+                    out.put_slice(&ip.octets());
+                    out.put_u16(*port);
+                },
+                TargetAddr::Domain(d, port) => {
+                    out.put_u8(crate::target::SOCKS_ATYP_DOMAIN);
+                    out.put_u8(d.len() as u8);
+                    out.put_slice(d.as_bytes());
+                    out.put_u16(*port);
+                },
+            }
+        },
+    }
+    out.put_slice(payload);
+    Ok(())
+}
+
 /// Encodes `frame` into `out` in `type || quic_varint(len) || body` format.
 pub fn try_encode_frame_into(frame: &OwfFrame, out: &mut BytesMut) -> Result<(), OwfEncodeError> {
     match frame {
-        OwfFrame::Data(data) => {
-            if data.is_empty() || data.len() > MAX_FRAME_LEN {
-                return Err(OwfEncodeError::InvalidDataLength(data.len()));
-            }
-            encode_tlv(FRAME_DATA, data, out);
-        },
+        OwfFrame::Data(data) => encode_data_frame_into(data, out)?,
         OwfFrame::Pad(len) => {
-            if *len == 0 {
-                return Err(OwfEncodeError::EmptyPadFrame);
-            }
-            if *len > MAX_FRAME_LEN {
-                return Err(OwfEncodeError::PadExceedsMaxFrameLen(*len));
-            }
-            out.reserve(1 + varint_len(*len as u64) + *len);
-            out.put_u8(FRAME_PAD);
-            encode_varint(*len as u64, out);
-            let start = out.len();
-            out.resize(start + *len, 0);
-            rand::RngExt::fill(&mut rand::rng(), &mut out[start..start + *len]);
+            let mut rng = rand::rng();
+            encode_pad_into(*len, out, &mut rng)?;
         },
         OwfFrame::Open(mode) => {
             let mut body = BytesMut::with_capacity(64);
@@ -306,23 +380,23 @@ pub fn try_encode_frame_into(frame: &OwfFrame, out: &mut BytesMut) -> Result<(),
             out.put_u8(*code as u8);
         },
         OwfFrame::Udp { target, payload } => {
-            let mut body = BytesMut::with_capacity(1 + 32 + payload.len());
-            match target {
-                None => body.put_u8(UDP_ADDR_OMITTED),
-                Some(addr) => {
-                    body.put_u8(UDP_ADDR_PRESENT);
-                    let addr_bytes = addr.to_wire_bytes()?;
-                    body.put_slice(&addr_bytes);
-                },
-            }
-            body.put_slice(payload);
-            if body.len() > MAX_FRAME_LEN {
-                return Err(OwfEncodeError::UdpExceedsMaxFrameLen(body.len()));
-            }
-            encode_tlv(FRAME_UDP, &body, out);
+            encode_udp_frame_into(target.as_ref(), payload, out)?;
         },
     }
     Ok(())
+}
+
+fn calc_trailing_pad_len(avail: usize, pad_len: usize) -> usize {
+    if pad_len == 0 || avail < 2 {
+        return 0;
+    }
+    let cap_no_hdr = avail - 2;
+    let hdr = if cap_no_hdr <= 63 { 2 } else { 3 };
+    if avail > hdr {
+        pad_len.min(avail - hdr).min(MAX_FRAME_LEN)
+    } else {
+        0
+    }
 }
 
 /// Helper for packing OWF frames into HTTP/2 `DATA` records capped at [`H2_DATA_PAYLOAD_MAX`].
@@ -336,14 +410,44 @@ impl OwfFrameEncoder {
         data: &[u8],
         pad_len: usize,
     ) -> Result<Vec<BytesMut>, OwfEncodeError> {
+        let mut rng = rand::rng();
+        Self::pack_h2_record_with_rng(prefix, data, pad_len, &mut rng)
+    }
+
+    /// Variant of [`Self::pack_h2_record`] accepting an explicit `rng` for deterministic testing.
+    pub fn pack_h2_record_with_rng<R: rand::Rng + ?Sized>(
+        prefix: Option<&OwfFrame>,
+        data: &[u8],
+        pad_len: usize,
+        rng: &mut R,
+    ) -> Result<Vec<BytesMut>, OwfEncodeError> {
+        // 3 bytes is the maximum TLV header size (1 byte type + 2 byte varint).
+        const MAX_DATA_CHUNK: usize = H2_DATA_PAYLOAD_MAX - 3;
+
         let mut records = Vec::new();
-        let mut cur = BytesMut::new();
+        let initial_cap = if prefix.is_none() && !data.is_empty() && data.len() <= MAX_DATA_CHUNK {
+            let hdr = 1 + varint_len(data.len() as u64);
+            let data_total = hdr + data.len();
+            let eff_pad =
+                calc_trailing_pad_len(H2_DATA_PAYLOAD_MAX.saturating_sub(data_total), pad_len);
+            let pad_total = if eff_pad > 0 {
+                1 + varint_len(eff_pad as u64) + eff_pad
+            } else {
+                0
+            };
+            data_total + pad_total
+        } else {
+            0
+        };
+        let mut cur = if initial_cap > 0 {
+            BytesMut::with_capacity(initial_cap)
+        } else {
+            BytesMut::new()
+        };
+
         if let Some(p) = prefix {
             try_encode_frame_into(p, &mut cur)?;
         }
-
-        // 3 bytes is the maximum TLV header size (1 byte type + 2 byte varint).
-        const MAX_DATA_CHUNK: usize = H2_DATA_PAYLOAD_MAX - 3;
 
         if !data.is_empty() {
             let mut offset = 0usize;
@@ -352,10 +456,10 @@ impl OwfFrameEncoder {
                 if avail >= 4 {
                     let max_first = avail - 3;
                     if data.len() <= max_first {
-                        encode_tlv(FRAME_DATA, data, &mut cur);
+                        encode_data_frame_into(data, &mut cur)?;
                         offset = data.len();
                     } else if avail >= 256 {
-                        encode_tlv(FRAME_DATA, &data[..max_first], &mut cur);
+                        encode_data_frame_into(&data[..max_first], &mut cur)?;
                         offset = max_first;
                     }
                 }
@@ -373,24 +477,26 @@ impl OwfFrameEncoder {
                         records.push(cur);
                         cur = BytesMut::new();
                     }
-                    encode_tlv(FRAME_DATA, &remaining[rem_off..rem_off + piece_len], &mut cur);
+                    let hdr = 1 + varint_len(piece_len as u64);
+                    let extra_pad = if rem_off + piece_len == remaining.len() {
+                        let avail = H2_DATA_PAYLOAD_MAX.saturating_sub(hdr + piece_len);
+                        let eff = calc_trailing_pad_len(avail, pad_len);
+                        if eff > 0 { 1 + varint_len(eff as u64) + eff } else { 0 }
+                    } else {
+                        0
+                    };
+                    if cur.capacity() < hdr + piece_len + extra_pad {
+                        cur.reserve(hdr + piece_len + extra_pad);
+                    }
+                    encode_data_frame_into(&remaining[rem_off..rem_off + piece_len], &mut cur)?;
                     rem_off += piece_len;
                 }
             }
         }
 
-        if pad_len > 0 {
-            let avail = H2_DATA_PAYLOAD_MAX.saturating_sub(cur.len());
-            if avail >= 2 {
-                let cap_no_hdr = avail - 2;
-                let hdr = if cap_no_hdr <= 63 { 2 } else { 3 };
-                if avail > hdr {
-                    let eff = pad_len.min(avail - hdr).min(MAX_FRAME_LEN);
-                    if eff > 0 {
-                        try_encode_frame_into(&OwfFrame::Pad(eff), &mut cur)?;
-                    }
-                }
-            }
+        let eff_pad = calc_trailing_pad_len(H2_DATA_PAYLOAD_MAX.saturating_sub(cur.len()), pad_len);
+        if eff_pad > 0 {
+            encode_pad_into(eff_pad, &mut cur, rng)?;
         }
 
         if !cur.is_empty() {
@@ -406,50 +512,58 @@ impl OwfFrameEncoder {
         max_record_bytes: usize,
         pad_len: usize,
     ) -> Result<Vec<BytesMut>, OwfEncodeError> {
+        let mut rng = rand::rng();
+        Self::pack_h2_frames_with_rng(frames, max_record_bytes, pad_len, &mut rng)
+    }
+
+    /// Variant of [`Self::pack_h2_frames`] accepting an explicit `rng`.
+    pub fn pack_h2_frames_with_rng<R: rand::Rng + ?Sized>(
+        frames: &[OwfFrame],
+        max_record_bytes: usize,
+        pad_len: usize,
+        rng: &mut R,
+    ) -> Result<Vec<BytesMut>, OwfEncodeError> {
         let max_record_bytes = max_record_bytes.max(1);
         let mut records = Vec::new();
         let mut cur = BytesMut::new();
-        let mut tmp = BytesMut::new();
 
         for frame in frames {
             if matches!(frame, OwfFrame::Pad(0)) {
                 continue;
             }
-            tmp.clear();
-            try_encode_frame_into(frame, &mut tmp)?;
-            if !cur.is_empty() && cur.len() + tmp.len() > max_record_bytes {
-                records.push(cur);
-                cur = BytesMut::new();
+            let start = cur.len();
+            match frame {
+                OwfFrame::Pad(len) => encode_pad_into(*len, &mut cur, rng)?,
+                _ => try_encode_frame_into(frame, &mut cur)?,
             }
-            if tmp.len() > max_record_bytes {
-                let mut off = 0usize;
-                let mut pieces = even_piece_lens(tmp.len(), max_record_bytes).peekable();
-                while let Some(piece_len) = pieces.next() {
-                    let slice = &tmp[off..off + piece_len];
-                    off += piece_len;
-                    if pieces.peek().is_some() {
-                        records.push(BytesMut::from(slice));
-                    } else {
-                        cur.extend_from_slice(slice);
-                    }
+            let encoded_len = cur.len() - start;
+            if encoded_len <= max_record_bytes {
+                if start > 0 && cur.len() > max_record_bytes {
+                    let overflow = cur.split_off(start);
+                    records.push(cur);
+                    cur = overflow;
                 }
             } else {
-                cur.extend_from_slice(&tmp);
+                let mut oversized = cur.split_off(start);
+                if !cur.is_empty() {
+                    records.push(cur);
+                    cur = BytesMut::new();
+                }
+                let mut pieces = even_piece_lens(oversized.len(), max_record_bytes).peekable();
+                while let Some(piece_len) = pieces.next() {
+                    let chunk = oversized.split_to(piece_len);
+                    if pieces.peek().is_some() {
+                        records.push(chunk);
+                    } else {
+                        cur = chunk;
+                    }
+                }
             }
         }
 
-        if pad_len > 0 {
-            let avail = max_record_bytes.saturating_sub(cur.len());
-            if avail >= 2 {
-                let cap_no_hdr = avail - 2;
-                let hdr = if cap_no_hdr <= 63 { 2 } else { 3 };
-                if avail > hdr {
-                    let eff = pad_len.min(avail - hdr).min(MAX_FRAME_LEN);
-                    if eff > 0 {
-                        try_encode_frame_into(&OwfFrame::Pad(eff), &mut cur)?;
-                    }
-                }
-            }
+        let eff_pad = calc_trailing_pad_len(max_record_bytes.saturating_sub(cur.len()), pad_len);
+        if eff_pad > 0 {
+            encode_pad_into(eff_pad, &mut cur, rng)?;
         }
 
         if !cur.is_empty() {

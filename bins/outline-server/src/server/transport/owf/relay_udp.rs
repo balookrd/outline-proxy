@@ -917,7 +917,7 @@ pub(super) async fn run_owf_udp_session(
                     h3_route = None;
                     continue;
                 };
-                match decode_owf_h3_datagram_body(route_qsid, &raw) {
+                match decode_owf_h3_datagram_body(route_qsid, raw) {
                     Ok(decoded) => {
                         last_activity = Instant::now();
                         if let Some(len) = resolve_queue
