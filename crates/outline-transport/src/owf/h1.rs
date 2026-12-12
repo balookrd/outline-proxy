@@ -62,17 +62,31 @@ struct OwfH1ServerKey {
     host: Arc<str>,
     port: u16,
     mark: Option<u32>,
+    dscp: Option<u8>,
 }
 
 static H1_FLOW_SEMAPHORES: OnceLock<StdMutex<HashMap<OwfH1ServerKey, Weak<Semaphore>>>> =
     OnceLock::new();
 
-fn semaphore_for_server(host: &str, port: u16, mark: Option<u32>) -> Arc<Semaphore> {
+pub(crate) fn gc_semaphores() {
+    let Some(map) = H1_FLOW_SEMAPHORES.get() else {
+        return;
+    };
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    guard.retain(|_, weak| weak.strong_count() > 0);
+}
+
+pub(super) fn semaphore_for_server(
+    host: &str,
+    port: u16,
+    mark: crate::SocketMark,
+) -> Arc<Semaphore> {
     let map = H1_FLOW_SEMAPHORES.get_or_init(|| StdMutex::new(HashMap::new()));
     let key = OwfH1ServerKey {
         host: Arc::from(host.to_ascii_lowercase().as_str()),
         port,
-        mark,
+        mark: mark.fwmark,
+        dscp: mark.dscp,
     };
     let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
     guard.retain(|_, weak| weak.strong_count() > 0);
@@ -87,7 +101,7 @@ fn semaphore_for_server(host: &str, port: u16, mark: Option<u32>) -> Arc<Semapho
 async fn acquire_h1_flow_permit(
     host: &str,
     port: u16,
-    mark: Option<u32>,
+    mark: crate::SocketMark,
 ) -> Result<OwnedSemaphorePermit> {
     let sem = semaphore_for_server(host, port, mark);
     match timeout(OWF_H1_FLOW_ACQUIRE_TIMEOUT, sem.acquire_owned()).await {
@@ -191,7 +205,11 @@ impl OwfH1FlowLifetime {
         if self.aborted.load(Ordering::Acquire) {
             anyhow::bail!("OWF H1 flow retired for migration");
         }
-        self.uplink.lock().await.send_post(payload, close_after).await
+        let res = self.uplink.lock().await.send_post(payload, close_after).await;
+        if close_after {
+            self.up_conn.lock().unwrap_or_else(|e| e.into_inner()).take();
+        }
+        res
     }
 
     pub(super) async fn send_reset_and_close(&self, code: OwfResetCode) {
@@ -223,8 +241,7 @@ pub(super) async fn connect_owf_h1_with_kind(
 ) -> Result<ConnectedOwfTcp> {
     let parsed = parse_owf_url(options.url)?;
     let permit =
-        acquire_h1_flow_permit(&parsed.host, parsed.port, options.network.socket_mark().fwmark)
-            .await?;
+        acquire_h1_flow_permit(&parsed.host, parsed.port, options.network.socket_mark()).await?;
 
     let profile = crate::fingerprint_profile::select(options.url);
     let browser_case = h1_browser_case(profile);
@@ -240,17 +257,36 @@ pub(super) async fn connect_owf_h1_with_kind(
             options.network.ipv4_only,
         )
         .await?;
-        let server_addr = *addrs.first().ok_or_else(|| {
-            anyhow::Error::new(TransportOperation::DnsResolveNoAddresses {
+        if addrs.is_empty() {
+            return Err(anyhow::Error::new(TransportOperation::DnsResolveNoAddresses {
                 host: parsed.host.clone(),
-            })
-        })?;
+            }));
+        }
 
         let mark = options.network.socket_mark();
-        let (mut down_send, down_conn) =
-            h1_handshake(server_addr, &parsed.host, parsed.use_tls, mark, browser_case).await?;
-        let (up_send, up_conn) =
-            h1_handshake(server_addr, &parsed.host, parsed.use_tls, mark, browser_case).await?;
+        let mut last_err = None;
+        let mut handshakes = None;
+        for &server_addr in addrs.iter() {
+            match tokio::try_join!(
+                h1_handshake(server_addr, &parsed.host, parsed.use_tls, mark, browser_case),
+                h1_handshake(server_addr, &parsed.host, parsed.use_tls, mark, browser_case),
+            ) {
+                Ok(pair) => {
+                    handshakes = Some(pair);
+                    break;
+                },
+                Err(err) => {
+                    last_err = Some(err);
+                },
+            }
+        }
+        let ((mut down_send, down_conn), (up_send, up_conn)) = match handshakes {
+            Some(pair) => pair,
+            None => {
+                let err = last_err.expect("addrs non-empty");
+                return Err(super::tcp::tag_endpoint_unreachable_if_l4(err));
+            },
+        };
 
         let stream_id = generate_owf_stream_id();
         let (cookie_header, cookie_nonce) = fresh_cookie_header(

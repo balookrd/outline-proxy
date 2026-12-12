@@ -43,7 +43,7 @@ use crate::owf::{
 };
 use crate::{OwfConfigRejected, find_typed};
 
-fn test_auth_key() -> OwfAuthKey {
+pub(super) fn test_auth_key() -> OwfAuthKey {
     OwfAuthKey::derive(&OwfSecret::from_bytes([0x42; 32]))
 }
 
@@ -929,7 +929,8 @@ async fn owf_h2_multiplexes_concurrent_streams_over_pooled_connection() {
 }
 
 #[cfg(feature = "h3")]
-fn test_quic_server_config() -> (rustls::pki_types::CertificateDer<'static>, quinn::ServerConfig) {
+pub(super) fn test_quic_server_config()
+-> (rustls::pki_types::CertificateDer<'static>, quinn::ServerConfig) {
     let (cert_der, key_bytes) = crate::tls::shared_test_localhost_identity();
     let key_der = rustls::pki_types::PrivateKeyDer::Pkcs8(key_bytes.clone().into());
     let mut tls_cfg = rustls::ServerConfig::builder()
@@ -1324,8 +1325,18 @@ async fn connect_owf_tcp_uses_xhttp_h1_from_cache_and_probe_bypasses_it() {
         }));
 
         let url = Url::parse(&format!("https://localhost:{port}/owf")).unwrap();
-        crate::xhttp_mode_cache::record_failure(&url, TransportMode::XhttpH3).await;
-        crate::xhttp_mode_cache::record_failure(&url, TransportMode::XhttpH2).await;
+        crate::xhttp_mode_cache::record_failure_for(
+            crate::xhttp_mode_cache::ModeNamespace::Owf,
+            &url,
+            TransportMode::XhttpH3,
+        )
+        .await;
+        crate::xhttp_mode_cache::record_failure_for(
+            crate::xhttp_mode_cache::ModeNamespace::Owf,
+            &url,
+            TransportMode::XhttpH2,
+        )
+        .await;
 
         let dns = DnsCache::default();
         let cache = OwfCookieCache::new();
@@ -5205,4 +5216,335 @@ async fn owf_h1_and_cleartext_never_reuse_cookie_nonce_across_streams() {
         recorded[0], recorded[1],
         "H1 streams must never reuse cached cookie_nonce across streams"
     );
+}
+
+#[tokio::test]
+async fn owf_h2_reused_stream_error_does_not_evict_live_carrier_with_active_streams() {
+    let auth_key = test_auth_key();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let tcp_accepts = Arc::new(AtomicUsize::new(0));
+    let tcp_accepts_srv = Arc::clone(&tcp_accepts);
+    let stream_idx = Arc::new(AtomicUsize::new(0));
+    let stream_idx_srv = Arc::clone(&stream_idx);
+    let auth_srv = auth_key.clone();
+
+    let _srv = AbortOnDrop::new(tokio::spawn(async move {
+        while let Ok((tcp, _)) = listener.accept().await {
+            tcp_accepts_srv.fetch_add(1, Ordering::SeqCst);
+            let auth = auth_srv.clone();
+            let stream_idx = Arc::clone(&stream_idx_srv);
+            tokio::spawn(async move {
+                let svc = service_fn(move |req: Request<Incoming>| {
+                    let auth = auth.clone();
+                    let idx = stream_idx.fetch_add(1, Ordering::SeqCst);
+                    async move {
+                        let now_sec = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap()
+                            .as_secs();
+                        let (_user, nonce) = verify_cookie_headers(
+                            req.headers(),
+                            "sid",
+                            &format!("127.0.0.1:{port}"),
+                            "/owf-live",
+                            now_sec,
+                            std::iter::once(&auth),
+                        )
+                        .expect("valid cookie");
+                        let (tx, rx) = mpsc::channel::<Bytes>(8);
+                        if idx == 2 {
+                            // Stream 2: fail mid-accept_tag (transport stream error without killing H2 conn).
+                            drop(tx);
+                        } else {
+                            tx.send(build_accept_marker_frame(&auth, &nonce, &[0u8; 4]))
+                                .await
+                                .unwrap();
+                            let mut body = req.into_body();
+                            tokio::spawn(async move {
+                                let mut dec = OwfStreamDecoder::new();
+                                let mut buf = BytesMut::new();
+                                while let Some(Ok(frame)) = body.frame().await {
+                                    if let Ok(data) = frame.into_data() {
+                                        buf.extend_from_slice(&data);
+                                        while let Ok(Some(f)) = dec.decode(&mut buf) {
+                                            if matches!(f, OwfFrame::Open(_)) {
+                                                let mut out = BytesMut::new();
+                                                encode_frame_into(
+                                                    &OwfFrame::OpenOk(OwfOpenOk {
+                                                        status: OwfOpenStatus::Ok,
+                                                        issued_session: None,
+                                                        resume_hit: None,
+                                                        dgram_ok: false,
+                                                    }),
+                                                    &mut out,
+                                                );
+                                                let _ = tx.send(out.freeze()).await;
+                                            } else if matches!(f, OwfFrame::Fin) {
+                                                let mut out = BytesMut::new();
+                                                encode_frame_into(&OwfFrame::Fin, &mut out);
+                                                let _ = tx.send(out.freeze()).await;
+                                                return;
+                                            }
+                                        }
+                                    }
+                                }
+                            });
+                        }
+                        let body_stream = futures_util::stream::unfold(rx, |mut rx| async move {
+                            rx.recv()
+                                .await
+                                .map(|b| (Ok::<_, std::convert::Infallible>(Frame::data(b)), rx))
+                        });
+                        let resp_body: BoxBody<Bytes, std::convert::Infallible> =
+                            StreamBody::new(body_stream).boxed();
+                        Ok::<_, std::convert::Infallible>(
+                            Response::builder().status(StatusCode::OK).body(resp_body).unwrap(),
+                        )
+                    }
+                });
+                let _ = H2ServerBuilder::new(TokioExecutor::new())
+                    .serve_connection(TokioIo::new(tcp), svc)
+                    .await;
+            });
+        }
+    }));
+
+    let url = Url::parse(&format!("http://127.0.0.1:{port}/owf-live")).unwrap();
+    let dns = DnsCache::default();
+    let cache = OwfCookieCache::new();
+
+    // Fill both OWF_H2_CARRIER_MIN=2 slots with live streams s0 and s1.
+    let mut s0 = connect_owf_tcp(OwfDialOptions {
+        cache: &dns,
+        url: &url,
+        mode: TransportMode::XhttpH2,
+        source: DialSource::Traffic,
+        network: DialNetworkOptions::default(),
+        target: TargetAddr::Domain("example.com".into(), 443),
+        auth_key: &auth_key,
+        cookie_name: "sid",
+        cookie_cache: Some(&cache),
+        resume_capable: false,
+        home_affinity: None,
+        resume: None,
+        on_session_id: None,
+    })
+    .await
+    .expect("stream 0 connect");
+    s0.writer.flush_pending_open().await.unwrap();
+
+    let mut s1 = connect_owf_tcp(OwfDialOptions {
+        cache: &dns,
+        url: &url,
+        mode: TransportMode::XhttpH2,
+        source: DialSource::Traffic,
+        network: DialNetworkOptions::default(),
+        target: TargetAddr::Domain("example.com".into(), 443),
+        auth_key: &auth_key,
+        cookie_name: "sid",
+        cookie_cache: Some(&cache),
+        resume_capable: false,
+        home_affinity: None,
+        resume: None,
+        on_session_id: None,
+    })
+    .await
+    .expect("stream 1 connect");
+    s1.writer.flush_pending_open().await.unwrap();
+    assert_eq!(tcp_accepts.load(Ordering::SeqCst), 2);
+
+    // Stream 2 fails before accept_tag while the reused H2 connection is still alive!
+    let err = connect_owf_tcp(OwfDialOptions {
+        cache: &dns,
+        url: &url,
+        mode: TransportMode::XhttpH2,
+        source: DialSource::Traffic,
+        network: DialNetworkOptions::default(),
+        target: TargetAddr::Domain("example.com".into(), 443),
+        auth_key: &auth_key,
+        cookie_name: "sid",
+        cookie_cache: Some(&cache),
+        resume_capable: false,
+        home_affinity: None,
+        resume: None,
+        on_session_id: None,
+    })
+    .await
+    .err()
+    .expect("stream 2 must fail");
+    assert!(find_typed::<OwfConfigRejected>(&err).is_some());
+
+    // Live H2 carriers must NOT be evicted; stream 3 reuses one of the 2 existing connections!
+    let mut s3 = connect_owf_tcp(OwfDialOptions {
+        cache: &dns,
+        url: &url,
+        mode: TransportMode::XhttpH2,
+        source: DialSource::Traffic,
+        network: DialNetworkOptions::default(),
+        target: TargetAddr::Domain("example.com".into(), 443),
+        auth_key: &auth_key,
+        cookie_name: "sid",
+        cookie_cache: Some(&cache),
+        resume_capable: false,
+        home_affinity: None,
+        resume: None,
+        on_session_id: None,
+    })
+    .await
+    .expect("stream 3 must reuse live H2 carrier");
+    assert_eq!(tcp_accepts.load(Ordering::SeqCst), 2, "live H2 carrier must not be evicted");
+    s0.writer.finish().await.unwrap();
+    assert_eq!(s0.reader.read_chunk().await.unwrap(), None);
+    s1.writer.finish().await.unwrap();
+    assert_eq!(s1.reader.read_chunk().await.unwrap(), None);
+    s3.writer.finish().await.unwrap();
+    assert_eq!(s3.reader.read_chunk().await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn owf_dial_falls_back_across_dual_stack_addresses_and_tags_endpoint_unreachable() {
+    use hyper::server::conn::http1::Builder as H1ServerBuilder;
+    use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+
+    let auth_key = test_auth_key();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let auth_srv = auth_key.clone();
+
+    let _srv = AbortOnDrop::new(tokio::spawn(async move {
+        while let Ok((tcp, _)) = listener.accept().await {
+            let auth = auth_srv.clone();
+            tokio::spawn(async move {
+                let svc = service_fn(move |req: Request<Incoming>| {
+                    let auth = auth.clone();
+                    async move {
+                        let now_sec = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap()
+                            .as_secs();
+                        let (_user, nonce) = verify_cookie_headers(
+                            req.headers(),
+                            "sid",
+                            &format!("dual.test:{port}"),
+                            "/owf-ds",
+                            now_sec,
+                            std::iter::once(&auth),
+                        )
+                        .expect("valid cookie");
+                        let (tx, rx) = mpsc::channel::<Bytes>(4);
+                        tx.send(build_accept_marker_frame(&auth, &nonce, &[0u8; 4]))
+                            .await
+                            .unwrap();
+                        let body_stream = futures_util::stream::unfold(rx, |mut rx| async move {
+                            rx.recv()
+                                .await
+                                .map(|b| (Ok::<_, std::convert::Infallible>(Frame::data(b)), rx))
+                        });
+                        let resp_body: BoxBody<Bytes, std::convert::Infallible> =
+                            StreamBody::new(body_stream).boxed();
+                        Ok::<_, std::convert::Infallible>(
+                            Response::builder().status(StatusCode::OK).body(resp_body).unwrap(),
+                        )
+                    }
+                });
+                let _ = H1ServerBuilder::new().serve_connection(TokioIo::new(tcp), svc).await;
+            });
+        }
+    }));
+
+    // Insert [::1 (dead on `port`), 127.0.0.1 (live on `port`)] into DnsCache.
+    let dns = DnsCache::default();
+    dns.insert(
+        "dual.test",
+        port,
+        false,
+        Arc::from([
+            SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), port),
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port),
+        ]),
+    );
+
+    let url = Url::parse(&format!("http://dual.test:{port}/owf-ds")).unwrap();
+    let cache = OwfCookieCache::new();
+    let conn = connect_owf_tcp(OwfDialOptions {
+        cache: &dns,
+        url: &url,
+        mode: TransportMode::XhttpH1,
+        source: DialSource::Traffic,
+        network: DialNetworkOptions::default(),
+        target: TargetAddr::Domain("example.com".into(), 443),
+        auth_key: &auth_key,
+        cookie_name: "sid",
+        cookie_cache: Some(&cache),
+        resume_capable: false,
+        home_affinity: None,
+        resume: None,
+        on_session_id: None,
+    })
+    .await
+    .expect("must fall back from dead [::1] to live 127.0.0.1");
+    drop(conn);
+
+    // When all addresses are unreachable, error must be tagged EndpointUnreachable.
+    let dead_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.expect("bind");
+    let dead_port = dead_listener.local_addr().expect("addr").port();
+    drop(dead_listener);
+    dns.insert(
+        "dual.test",
+        dead_port,
+        false,
+        Arc::from([
+            SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), dead_port),
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), dead_port),
+        ]),
+    );
+    let dead_url = Url::parse(&format!("http://dual.test:{dead_port}/owf-ds")).unwrap();
+    let err = connect_owf_tcp(OwfDialOptions {
+        cache: &dns,
+        url: &dead_url,
+        mode: TransportMode::XhttpH2,
+        source: DialSource::Traffic,
+        network: DialNetworkOptions::default(),
+        target: TargetAddr::Domain("example.com".into(), 443),
+        auth_key: &auth_key,
+        cookie_name: "sid",
+        cookie_cache: Some(&cache),
+        resume_capable: false,
+        home_affinity: None,
+        resume: None,
+        on_session_id: None,
+    })
+    .await
+    .err()
+    .expect("dead endpoint must fail");
+    assert!(
+        find_typed::<crate::EndpointUnreachable>(&err).is_some(),
+        "expected EndpointUnreachable tag, got: {err:#}"
+    );
+}
+
+#[tokio::test]
+async fn owf_h1_separates_semaphores_by_dscp_and_gc_cleans_dead_entries() {
+    let s1 = crate::owf::h1::semaphore_for_server(
+        "gc-dscp.test",
+        443,
+        crate::SocketMark::with_dscp(Some(46)),
+    );
+    let s2 = crate::owf::h1::semaphore_for_server(
+        "gc-dscp.test",
+        443,
+        crate::SocketMark::with_dscp(Some(10)),
+    );
+    assert!(!Arc::ptr_eq(&s1, &s2), "distinct DSCP values must have separate H1 semaphores");
+    drop(s1);
+    drop(s2);
+    crate::gc_shared_connections().await;
+    // Re-acquiring after GC yields a fresh Semaphore instance.
+    let s3 = crate::owf::h1::semaphore_for_server(
+        "gc-dscp.test",
+        443,
+        crate::SocketMark::with_dscp(Some(46)),
+    );
+    assert_eq!(Arc::strong_count(&s3), 1);
 }

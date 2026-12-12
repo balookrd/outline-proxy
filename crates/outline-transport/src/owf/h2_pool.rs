@@ -219,24 +219,34 @@ pub(crate) async fn acquire(
     mark: crate::SocketMark,
 ) -> Result<AcquiredOwfH2> {
     let tls = crate::fingerprint_profile::dial_tls_family();
-    let slot = pick_slot(host, port, use_tls, mark, tls).await;
-    let key = OwfH2Key::new(host, port, use_tls, mark, slot, tls);
+    for attempt in 0..=usize::from(OWF_H2_CARRIER_MAX) {
+        let slot = pick_slot(host, port, use_tls, mark, tls).await;
+        let key = OwfH2Key::new(host, port, use_tls, mark, slot, tls);
 
-    if let Some(carrier) = registry().cached(&key).await {
-        return Ok(reused(key, carrier));
+        if let Some(carrier) = registry().cached(&key).await {
+            return Ok(reused(key, carrier));
+        }
+
+        let lock = registry().connect_lock(&key);
+        let guard = lock.lock().await;
+        if let Some(carrier) = registry().cached(&key).await {
+            let better = pick_slot(host, port, use_tls, mark, tls).await;
+            if (carrier.active() >= OWF_H2_CARRIER_CAP || better != slot)
+                && attempt < usize::from(OWF_H2_CARRIER_MAX)
+            {
+                drop(guard);
+                continue;
+            }
+            return Ok(reused(key, carrier));
+        }
+
+        let carrier = dial_into(&key, server_addr, host, use_tls, mark).await?;
+        return Ok(AcquiredOwfH2 {
+            carrier: session_on(carrier),
+            reused: None,
+        });
     }
-
-    let lock = registry().connect_lock(&key);
-    let _guard = lock.lock().await;
-    if let Some(carrier) = registry().cached(&key).await {
-        return Ok(reused(key, carrier));
-    }
-
-    let carrier = dial_into(&key, server_addr, host, use_tls, mark).await?;
-    Ok(AcquiredOwfH2 {
-        carrier: session_on(carrier),
-        reused: None,
-    })
+    unreachable!("loop returns within OWF_H2_CARRIER_MAX + 1 attempts")
 }
 
 /// Soft-retire `stale` and dial a fresh OWF H2 carrier in the same slot.

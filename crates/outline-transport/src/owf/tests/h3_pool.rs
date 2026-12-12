@@ -37,3 +37,240 @@ fn owf_h3_keys_isolate_browser_family_and_dscp() {
     assert_ne!(k1, k3);
     assert_ne!(k1.pool(), k3.pool());
 }
+
+#[cfg(feature = "h3")]
+#[tokio::test]
+async fn owf_h3_pool_redials_when_server_sends_goaway() {
+    use std::net::Ipv4Addr;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use bytes::BytesMut;
+    use http::{Response, StatusCode};
+    use outline_wire::TargetAddr;
+    use outline_wire::owf::{
+        OwfFrame, OwfOpenOk, OwfOpenStatus, OwfStreamDecoder,
+        build_accept_marker_frame as try_build_accept_marker_frame, try_encode_frame_into,
+        verify_cookie_headers,
+    };
+    use url::Url;
+
+    use crate::DnsCache;
+    use crate::config::TransportMode;
+    use crate::dial_plan::DialNetworkOptions;
+    use crate::guards::AbortOnDrop;
+    use crate::owf::{DialSource, OwfCookieCache, OwfDialOptions, connect_owf_tcp};
+
+    let auth_key = crate::owf::tests::test_auth_key();
+    let (cert_der, server_config) = crate::owf::tests::test_quic_server_config();
+    crate::tls::install_test_tls_root(cert_der);
+
+    let udp = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("udp bind");
+    let port = udp.local_addr().unwrap().port();
+    let endpoint = quinn::Endpoint::new(
+        quinn::EndpointConfig::default(),
+        Some(server_config),
+        udp,
+        Arc::new(quinn::TokioRuntime),
+    )
+    .expect("quinn server endpoint");
+
+    let quic_accepts = Arc::new(AtomicUsize::new(0));
+    let quic_accepts_srv = Arc::clone(&quic_accepts);
+    let auth_srv = auth_key.clone();
+
+    let _srv = AbortOnDrop::new(tokio::spawn(async move {
+        while let Some(incoming) = endpoint.accept().await {
+            let conn_idx = quic_accepts_srv.fetch_add(1, Ordering::SeqCst);
+            let auth = auth_srv.clone();
+            tokio::spawn(async move {
+                let conn = incoming.await.expect("quic accept");
+                let mut h3_conn = h3::server::Connection::new(h3_quinn::Connection::new(conn))
+                    .await
+                    .expect("h3 conn");
+                while let Ok(Some(resolver)) = h3_conn.accept().await {
+                    let auth = auth.clone();
+                    let (req, mut stream) = resolver.resolve_request().await.expect("resolve");
+                    let now_sec = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap()
+                        .as_secs();
+                    let (_user, nonce) = verify_cookie_headers(
+                        req.headers(),
+                        "sid",
+                        &format!("localhost:{port}"),
+                        "/owf-goaway",
+                        now_sec,
+                        std::iter::once(&auth),
+                    )
+                    .expect("valid cookie");
+                    let resp = Response::builder().status(StatusCode::OK).body(()).unwrap();
+                    stream.send_response(resp).await.expect("send_response");
+                    let marker = try_build_accept_marker_frame(&auth, &nonce, &[0u8; 4]).unwrap();
+                    stream.send_data(marker).await.expect("send marker");
+
+                    tokio::spawn(async move {
+                        use bytes::Buf;
+                        let mut dec = OwfStreamDecoder::new();
+                        let mut buf = BytesMut::new();
+                        while let Ok(Some(mut chunk)) = stream.recv_data().await {
+                            let len = chunk.remaining();
+                            buf.extend_from_slice(&chunk.copy_to_bytes(len));
+                            while let Ok(Some(f)) = dec.decode(&mut buf) {
+                                if matches!(f, OwfFrame::Open(_)) {
+                                    let mut out = BytesMut::new();
+                                    try_encode_frame_into(
+                                        &OwfFrame::OpenOk(OwfOpenOk {
+                                            status: OwfOpenStatus::Ok,
+                                            issued_session: None,
+                                            resume_hit: None,
+                                            dgram_ok: false,
+                                        }),
+                                        &mut out,
+                                    )
+                                    .unwrap();
+                                    let _ = stream.send_data(out.freeze()).await;
+                                } else if matches!(f, OwfFrame::Fin) {
+                                    let mut out = BytesMut::new();
+                                    try_encode_frame_into(&OwfFrame::Fin, &mut out).unwrap();
+                                    let _ = stream.send_data(out.freeze()).await;
+                                    let _ = stream.finish().await;
+                                    return;
+                                }
+                            }
+                        }
+                    });
+
+                    if conn_idx == 0 {
+                        // Send H3 GOAWAY(0) after first stream without closing QUIC immediately.
+                        let _ = h3_conn.shutdown(0).await;
+                        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                        break;
+                    }
+                }
+            });
+        }
+    }));
+
+    let url = Url::parse(&format!("https://localhost:{port}/owf-goaway")).unwrap();
+    let dns = DnsCache::default();
+    let cache = OwfCookieCache::new();
+
+    let mut c1 = connect_owf_tcp(OwfDialOptions {
+        cache: &dns,
+        url: &url,
+        mode: TransportMode::XhttpH3,
+        source: DialSource::Traffic,
+        network: DialNetworkOptions::default(),
+        target: TargetAddr::Domain("example.com".into(), 443),
+        auth_key: &auth_key,
+        cookie_name: "sid",
+        cookie_cache: Some(&cache),
+        resume_capable: false,
+        home_affinity: None,
+        resume: None,
+        on_session_id: None,
+    })
+    .await
+    .expect("first H3 connect");
+    c1.writer.flush_pending_open().await.unwrap();
+    c1.writer.finish().await.unwrap();
+    assert_eq!(c1.reader.read_chunk().await.unwrap(), None);
+
+    // Give GOAWAY a moment to reach the client H3 driver.
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+    let mut c2 = connect_owf_tcp(OwfDialOptions {
+        cache: &dns,
+        url: &url,
+        mode: TransportMode::XhttpH3,
+        source: DialSource::Traffic,
+        network: DialNetworkOptions::default(),
+        target: TargetAddr::Domain("example.com".into(), 443),
+        auth_key: &auth_key,
+        cookie_name: "sid",
+        cookie_cache: Some(&cache),
+        resume_capable: false,
+        home_affinity: None,
+        resume: None,
+        on_session_id: None,
+    })
+    .await
+    .expect("second H3 connect must redial H3 instead of failing or downgrading to H2");
+    assert_eq!(c2.downgraded_from, None, "must stay on H3 via redial");
+    assert!(quic_accepts.load(Ordering::SeqCst) >= 2, "must open a fresh QUIC connection");
+    c2.writer.flush_pending_open().await.unwrap();
+    c2.writer.finish().await.unwrap();
+    assert_eq!(c2.reader.read_chunk().await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn owf_h2_pool_burst_spreads_across_min_slots_without_exceeding_cap() {
+    use std::net::Ipv4Addr;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use bytes::Bytes;
+    use http::{Request, Response, StatusCode};
+    use http_body_util::{BodyExt, Empty, combinators::BoxBody};
+    use hyper::body::Incoming;
+    use hyper::server::conn::http2::Builder as H2ServerBuilder;
+    use hyper::service::service_fn;
+    use hyper_util::rt::{TokioExecutor, TokioIo};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let tcp_accepts = Arc::new(AtomicUsize::new(0));
+    let tcp_accepts_srv = Arc::clone(&tcp_accepts);
+
+    let _srv = crate::guards::AbortOnDrop::new(tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            tcp_accepts_srv.fetch_add(1, Ordering::SeqCst);
+            tokio::spawn(async move {
+                let svc = service_fn(|_req: Request<Incoming>| async move {
+                    let body: BoxBody<Bytes, std::convert::Infallible> = Empty::new().boxed();
+                    Ok::<_, std::convert::Infallible>(
+                        Response::builder().status(StatusCode::OK).body(body).unwrap(),
+                    )
+                });
+                let _ = H2ServerBuilder::new(TokioExecutor::new())
+                    .serve_connection(TokioIo::new(stream), svc)
+                    .await;
+            });
+        }
+    }));
+
+    let mut set = tokio::task::JoinSet::new();
+    for _ in 0..40 {
+        let host = format!("burst-test-{}", addr.port());
+        set.spawn(async move {
+            crate::owf::h2_pool::acquire(
+                addr,
+                &host,
+                addr.port(),
+                false,
+                crate::SocketMark::default(),
+            )
+            .await
+            .expect("acquire")
+        });
+    }
+    let mut carriers = Vec::new();
+    while let Some(res) = set.join_next().await {
+        carriers.push(res.unwrap());
+    }
+
+    let mut counts = std::collections::HashMap::<u64, usize>::new();
+    for acq in &carriers {
+        *counts.entry(acq.carrier.id()).or_default() += 1;
+    }
+    assert_eq!(
+        tcp_accepts.load(Ordering::SeqCst),
+        2,
+        "cold burst of 40 must spread across OWF_H2_CARRIER_MIN=2 connections, got {counts:?}"
+    );
+    for (&id, &cnt) in &counts {
+        assert!(cnt <= 32, "carrier {id} exceeded cap 32 with {cnt} sessions");
+    }
+}

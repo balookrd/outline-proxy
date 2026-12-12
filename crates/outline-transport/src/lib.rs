@@ -596,6 +596,7 @@ pub(crate) fn ws_client_config() -> tokio_tungstenite::tungstenite::protocol::We
 pub async fn gc_shared_connections() {
     h2::gc_shared_h2_connections().await;
     owf::h2_pool::gc().await;
+    owf::h1::gc_semaphores();
     #[cfg(feature = "h3")]
     crate::h3::gc_shared_h3_connections().await;
     #[cfg(feature = "h3")]

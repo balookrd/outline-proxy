@@ -41,8 +41,25 @@ use crate::resumption::SessionId;
 use crate::xhttp::authority_for;
 use crate::{
     OwfCarrierBroken, OwfConfigRejected, OwfServerReset, OwfUpstreamReset, TargetConnectRejected,
-    TransportOperation, WsClosed, xhttp_mode_cache,
+    TransportOperation, WsClosed,
+    xhttp_mode_cache::{self, ModeNamespace},
 };
+
+pub(super) fn tag_endpoint_unreachable_if_l4(err: anyhow::Error) -> anyhow::Error {
+    if find_typed::<crate::L4ConnectError>(&err).is_some()
+        && find_typed::<crate::EndpointUnreachable>(&err).is_none()
+    {
+        err.context(crate::EndpointUnreachable)
+    } else {
+        err
+    }
+}
+
+#[cfg(feature = "h3")]
+fn is_h3_goaway_or_closing(err: &anyhow::Error) -> bool {
+    let msg = format!("{err:#}").to_ascii_lowercase();
+    msg.contains("goaway") || msg.contains("closing") || msg.contains("h3_no_error")
+}
 
 pub(super) enum OwfUdpReadError {
     Plain(anyhow::Error),
@@ -1567,7 +1584,12 @@ async fn connect_owf_with_kind(
             let effective_mode = match options.source {
                 DialSource::Probe => requested_mode,
                 DialSource::Traffic => {
-                    xhttp_mode_cache::effective_mode(options.url, requested_mode).await
+                    xhttp_mode_cache::effective_mode_for(
+                        ModeNamespace::Owf,
+                        options.url,
+                        requested_mode,
+                    )
+                    .await
                 },
             };
             let (mut connected, actual_mode) = match effective_mode {
@@ -1577,10 +1599,17 @@ async fn connect_owf_with_kind(
                 TransportMode::XhttpH2 => {
                     connect_owf_h2_or_fallback(options, cookie_name, false, is_udp).await?
                 },
-                TransportMode::XhttpH1 => (
-                    super::h1::connect_owf_h1_with_kind(&options, cookie_name, is_udp).await?,
-                    TransportMode::XhttpH1,
-                ),
+                TransportMode::XhttpH1 => {
+                    let c =
+                        super::h1::connect_owf_h1_with_kind(&options, cookie_name, is_udp).await?;
+                    xhttp_mode_cache::record_success_for(
+                        ModeNamespace::Owf,
+                        options.url,
+                        TransportMode::XhttpH1,
+                    )
+                    .await;
+                    (c, TransportMode::XhttpH1)
+                },
                 other => bail!("unsupported transport mode for OWF: {other}"),
             };
             connected.downgraded_from = (actual_mode != requested_mode).then_some(requested_mode);
@@ -1658,7 +1687,12 @@ async fn connect_owf_h3_or_fallback(
     match Box::pin(connect_owf_h3(&options, cookie_name, is_udp)).await {
         Ok(connected) => {
             connect_guard.finish("success");
-            xhttp_mode_cache::record_success(options.url, TransportMode::XhttpH3).await;
+            xhttp_mode_cache::record_success_for(
+                ModeNamespace::Owf,
+                options.url,
+                TransportMode::XhttpH3,
+            )
+            .await;
             Ok((connected, TransportMode::XhttpH3))
         },
         Err(err) => {
@@ -1672,7 +1706,12 @@ async fn connect_owf_h3_or_fallback(
                 fallback = "xhttp_h2",
                 "OWF h3 dial failed, falling back to h2"
             );
-            xhttp_mode_cache::record_failure(options.url, TransportMode::XhttpH3).await;
+            xhttp_mode_cache::record_failure_for(
+                ModeNamespace::Owf,
+                options.url,
+                TransportMode::XhttpH3,
+            )
+            .await;
             Box::pin(connect_owf_h2_or_fallback(options, cookie_name, true, is_udp)).await
         },
     }
@@ -1700,7 +1739,12 @@ async fn connect_owf_h2_or_fallback(
         Ok(connected) => {
             connect_guard.finish("success");
             if !via_h3_fallback {
-                xhttp_mode_cache::record_success(options.url, TransportMode::XhttpH2).await;
+                xhttp_mode_cache::record_success_for(
+                    ModeNamespace::Owf,
+                    options.url,
+                    TransportMode::XhttpH2,
+                )
+                .await;
             }
             Ok((connected, TransportMode::XhttpH2))
         },
@@ -1717,9 +1761,20 @@ async fn connect_owf_h2_or_fallback(
                 fallback = "xhttp_h1",
                 "OWF h2 dial failed, falling back to h1"
             );
-            xhttp_mode_cache::record_failure(options.url, TransportMode::XhttpH2).await;
+            xhttp_mode_cache::record_failure_for(
+                ModeNamespace::Owf,
+                options.url,
+                TransportMode::XhttpH2,
+            )
+            .await;
             let connected =
                 super::h1::connect_owf_h1_with_kind(&options, cookie_name, is_udp).await?;
+            xhttp_mode_cache::record_success_for(
+                ModeNamespace::Owf,
+                options.url,
+                TransportMode::XhttpH1,
+            )
+            .await;
             Ok((connected, TransportMode::XhttpH1))
         },
     }
@@ -1909,57 +1964,71 @@ async fn connect_owf_h3(
             options.network.ipv4_only,
         )
         .await?;
-        let server_addr = *addrs.first().ok_or_else(|| {
-            anyhow::Error::new(TransportOperation::DnsResolveNoAddresses {
+        if addrs.is_empty() {
+            return Err(anyhow::Error::new(TransportOperation::DnsResolveNoAddresses {
                 host: parsed.host.clone(),
-            })
-        })?;
+            }));
+        }
 
-        let acquired = super::h3_pool::acquire(
-            server_addr,
-            &parsed.host,
-            parsed.port,
-            options.network.socket_mark(),
-            options.network.disable_udp_gso,
-        )
-        .await?;
-
-        let Some(reused) = acquired.reused else {
-            return open_on(
-                acquired.carrier,
-                options.target.clone(),
-                options.resume_capable,
-                options.home_affinity,
+        let mut last_err = None;
+        for &server_addr in addrs.iter() {
+            let acquired = match super::h3_pool::acquire(
+                server_addr,
+                &parsed.host,
+                parsed.port,
+                options.network.socket_mark(),
+                options.network.disable_udp_gso,
             )
             .await
-            .map(|pair| Step::Opened(Box::new(pair)));
-        };
+            {
+                Ok(acq) => acq,
+                Err(err) if find_typed::<crate::L4ConnectError>(&err).is_some() => {
+                    last_err = Some(err);
+                    continue;
+                },
+                Err(err) => return Err(err),
+            };
 
-        let budget = crate::dial_timeouts::reused_h3_open_budget(reused.rtt());
-        let reason = match timeout(
-            budget,
-            open_on(
-                acquired.carrier,
-                options.target.clone(),
-                options.resume_capable,
-                options.home_affinity,
-            ),
-        )
-        .await
-        {
-            Ok(Ok(opened)) => return Ok(Step::Opened(Box::new(opened))),
-            Ok(Err(err)) if find_typed::<OwfConfigRejected>(&err).is_some() => return Err(err),
-            Ok(Err(err)) if reused.connection_alive() => return Err(err),
-            Ok(Err(err)) => format!("{err:#}"),
-            Err(_) => format!("no OWF accept_tag within {budget:?}"),
-        };
-        warn!(
-            url = %options.url,
-            carrier = reused.id(),
-            %reason,
-            "pooled OWF h3 carrier did not verify accept_tag; redialing"
-        );
-        Ok(Step::Redial(reused, server_addr))
+            let Some(reused) = acquired.reused else {
+                return open_on(
+                    acquired.carrier,
+                    options.target.clone(),
+                    options.resume_capable,
+                    options.home_affinity,
+                )
+                .await
+                .map(|pair| Step::Opened(Box::new(pair)));
+            };
+
+            let budget = crate::dial_timeouts::reused_h3_open_budget(reused.rtt());
+            let reason = match timeout(
+                budget,
+                open_on(
+                    acquired.carrier,
+                    options.target.clone(),
+                    options.resume_capable,
+                    options.home_affinity,
+                ),
+            )
+            .await
+            {
+                Ok(Ok(opened)) => return Ok(Step::Opened(Box::new(opened))),
+                Ok(Err(err)) if find_typed::<OwfConfigRejected>(&err).is_some() => return Err(err),
+                Ok(Err(err)) if reused.connection_alive() && !is_h3_goaway_or_closing(&err) => {
+                    return Err(err);
+                },
+                Ok(Err(err)) => format!("{err:#}"),
+                Err(_) => format!("no OWF accept_tag within {budget:?}"),
+            };
+            warn!(
+                url = %options.url,
+                carrier = reused.id(),
+                %reason,
+                "pooled OWF h3 carrier did not verify accept_tag; redialing"
+            );
+            return Ok(Step::Redial(reused, server_addr));
+        }
+        Err(tag_endpoint_unreachable_if_l4(last_err.expect("addrs non-empty")))
     };
 
     let step = timeout(fresh_connect_timeout(), first)
@@ -2232,60 +2301,73 @@ async fn connect_owf_h2(
             options.network.ipv4_only,
         )
         .await?;
-        let server_addr = *addrs.first().ok_or_else(|| {
-            anyhow::Error::new(TransportOperation::DnsResolveNoAddresses {
+        if addrs.is_empty() {
+            return Err(anyhow::Error::new(TransportOperation::DnsResolveNoAddresses {
                 host: parsed.host.clone(),
-            })
-        })?;
-
-        let acquired = super::h2_pool::acquire(
-            server_addr,
-            &parsed.host,
-            parsed.port,
-            parsed.use_tls,
-            options.network.socket_mark(),
-        )
-        .await?;
-
-        let Some(reused) = acquired.reused else {
-            return open_h2_on(
-                acquired.carrier,
-                options.target.clone(),
-                options.resume_capable,
-                options.home_affinity,
-            )
-            .await
-            .map(|c| Step::Opened(Box::new(c)));
-        };
-
-        if !reused.is_alive() {
-            return Ok(Step::Redial(reused, server_addr));
+            }));
         }
 
-        let budget = crate::dial_timeouts::reused_h3_open_floor();
-        let reason = match timeout(
-            budget,
-            open_h2_on(
-                acquired.carrier,
-                options.target.clone(),
-                options.resume_capable,
-                options.home_affinity,
-            ),
-        )
-        .await
-        {
-            Ok(Ok(opened)) => return Ok(Step::Opened(Box::new(opened))),
-            Ok(Err(err)) if find_typed::<OwfConfigRejected>(&err).is_some() => return Err(err),
-            Ok(Err(err)) => format!("{err:#}"),
-            Err(_) => format!("no OWF accept_tag within {budget:?}"),
-        };
-        warn!(
-            url = %options.url,
-            carrier = reused.id(),
-            %reason,
-            "pooled OWF h2 carrier did not verify accept_tag; redialing"
-        );
-        Ok(Step::Redial(reused, server_addr))
+        let mut last_err = None;
+        for &server_addr in addrs.iter() {
+            let acquired = match super::h2_pool::acquire(
+                server_addr,
+                &parsed.host,
+                parsed.port,
+                parsed.use_tls,
+                options.network.socket_mark(),
+            )
+            .await
+            {
+                Ok(acq) => acq,
+                Err(err) if find_typed::<crate::L4ConnectError>(&err).is_some() => {
+                    last_err = Some(err);
+                    continue;
+                },
+                Err(err) => return Err(err),
+            };
+
+            let Some(reused) = acquired.reused else {
+                return open_h2_on(
+                    acquired.carrier,
+                    options.target.clone(),
+                    options.resume_capable,
+                    options.home_affinity,
+                )
+                .await
+                .map(|c| Step::Opened(Box::new(c)));
+            };
+
+            if !reused.is_alive() {
+                return Ok(Step::Redial(reused, server_addr));
+            }
+
+            let budget = crate::dial_timeouts::reused_h3_open_floor();
+            let reason = match timeout(
+                budget,
+                open_h2_on(
+                    acquired.carrier,
+                    options.target.clone(),
+                    options.resume_capable,
+                    options.home_affinity,
+                ),
+            )
+            .await
+            {
+                Ok(Ok(opened)) => return Ok(Step::Opened(Box::new(opened))),
+                Ok(Err(err)) if find_typed::<OwfConfigRejected>(&err).is_some() => return Err(err),
+                Ok(Err(err)) if reused.is_alive() => return Err(err),
+                Ok(Err(err)) => format!("{err:#}"),
+                Err(_) => format!("no OWF accept_tag within {budget:?}"),
+            };
+            warn!(
+                url = %options.url,
+                carrier = reused.id(),
+                %reason,
+                "pooled OWF h2 carrier did not verify accept_tag; redialing"
+            );
+            return Ok(Step::Redial(reused, server_addr));
+        }
+        Err(tag_endpoint_unreachable_if_l4(last_err.expect("addrs non-empty")))
     };
 
     let step = timeout(fresh_connect_timeout(), first)

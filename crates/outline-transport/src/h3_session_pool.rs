@@ -268,24 +268,34 @@ impl H3SessionPool {
         disable_udp_gso: bool,
     ) -> Result<Acquired> {
         let tls = crate::fingerprint_profile::dial_tls_family();
-        let slot = self.pick_slot(host, port, mark, disable_udp_gso, tls).await;
-        let key = H3SessionKey::new(host, port, mark, disable_udp_gso, slot, tls);
+        for attempt in 0..=usize::from(self.policy.max) {
+            let slot = self.pick_slot(host, port, mark, disable_udp_gso, tls).await;
+            let key = H3SessionKey::new(host, port, mark, disable_udp_gso, slot, tls);
 
-        if let Some(carrier) = self.registry().cached(&key).await {
-            return Ok(reused(key, carrier));
+            if let Some(carrier) = self.registry().cached(&key).await {
+                return Ok(reused(key, carrier));
+            }
+
+            let lock = self.registry().connect_lock(&key);
+            let guard = lock.lock().await;
+            if let Some(carrier) = self.registry().cached(&key).await {
+                let better = self.pick_slot(host, port, mark, disable_udp_gso, tls).await;
+                if (carrier.active() >= self.policy.cap || better != slot)
+                    && attempt < usize::from(self.policy.max)
+                {
+                    drop(guard);
+                    continue;
+                }
+                return Ok(reused(key, carrier));
+            }
+
+            let carrier = self.dial_into(&key, server_addr, host, mark, disable_udp_gso).await?;
+            return Ok(Acquired {
+                carrier: session_on(carrier),
+                reused: None,
+            });
         }
-
-        let lock = self.registry().connect_lock(&key);
-        let _guard = lock.lock().await;
-        if let Some(carrier) = self.registry().cached(&key).await {
-            return Ok(reused(key, carrier));
-        }
-
-        let carrier = self.dial_into(&key, server_addr, host, mark, disable_udp_gso).await?;
-        Ok(Acquired {
-            carrier: session_on(carrier),
-            reused: None,
-        })
+        unreachable!("loop returns within policy.max + 1 attempts")
     }
 
     pub(crate) async fn redial(
