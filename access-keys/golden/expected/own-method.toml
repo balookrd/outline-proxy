@@ -49,10 +49,7 @@ group = "main"
 weight = 1.0
 shuffle_wires = true
 shuffle_timer = "52m"
-link = "ss://MjAyMi1ibGFrZTMtY2hhY2hhMjAtcG9seTEzMDU6Y0dGemMzZHZjbVF0TXpJdFlubDBaWE10Wm05eUxUSXdNakl0YTJWNWN3PT0@cloud1.example.com:443?type=ws&security=tls&alpn=h3%2Ch2%2Chttp%2F1.1&path=%2FGLOBAL%2Fss#cloud1:own-method-ss-ws"
-
-  [[outline.uplinks.fallbacks]]
-  link = "ss://MjAyMi1ibGFrZTMtY2hhY2hhMjAtcG9seTEzMDU6Y0dGemMzZHZjbVF0TXpJdFlubDBaWE10Wm05eUxUSXdNakl0YTJWNWN3PT0@cloud1.example.com:443?type=xhttp&mode=stream-one&security=tls&alpn=h3%2Ch2&path=%2FGLOBAL%2Fssx#cloud1:own-method-ss-xhttp-stream-one"
+link = "ss://MjAyMi1ibGFrZTMtY2hhY2hhMjAtcG9seTEzMDU6Y0dGemMzZHZjbVF0TXpJdFlubDBaWE10Wm05eUxUSXdNakl0YTJWNWN3PT0@cloud1.example.com:443?type=xhttp&mode=stream-one&security=tls&alpn=h3%2Ch2&path=%2FGLOBAL%2Fssx#cloud1:own-method-ss-xhttp-stream-one"
 
 [[outline.uplinks]]
 name = "cloud2"
@@ -60,7 +57,4 @@ group = "main"
 weight = 1.0
 shuffle_wires = true
 shuffle_timer = "46m"
-link = "ss://MjAyMi1ibGFrZTMtY2hhY2hhMjAtcG9seTEzMDU6Y0dGemMzZHZjbVF0TXpJdFlubDBaWE10Wm05eUxUSXdNakl0YTJWNWN3PT0@cloud2.example.com:443?type=ws&security=tls&alpn=h3%2Ch2%2Chttp%2F1.1&path=%2FGLOBAL%2Fss#cloud2:own-method-ss-ws"
-
-  [[outline.uplinks.fallbacks]]
-  link = "ss://MjAyMi1ibGFrZTMtY2hhY2hhMjAtcG9seTEzMDU6Y0dGemMzZHZjbVF0TXpJdFlubDBaWE10Wm05eUxUSXdNakl0YTJWNWN3PT0@cloud2.example.com:443?type=xhttp&mode=stream-one&security=tls&alpn=h3%2Ch2&path=%2FGLOBAL%2Fssx#cloud2:own-method-ss-xhttp-stream-one"
+link = "ss://MjAyMi1ibGFrZTMtY2hhY2hhMjAtcG9seTEzMDU6Y0dGemMzZHZjbVF0TXpJdFlubDBaWE10Wm05eUxUSXdNakl0YTJWNWN3PT0@cloud2.example.com:443?type=xhttp&mode=stream-one&security=tls&alpn=h3%2Ch2&path=%2FGLOBAL%2Fssx#cloud2:own-method-ss-xhttp-stream-one"

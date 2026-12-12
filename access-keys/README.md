@@ -192,11 +192,13 @@ sudo jq -r '.[0].outbounds[].tag' <keys-dir>/<user>.json   # <keys-dir> = [acces
 `method`. Своих путей у них нет — носители задаёт глобальный список
 `[[endpoint]]` со строками `{path, kind, padded, cookie_name}`, и юзер работает
 на каждом эндпоинте своего типа: с `password` — на SS-эндпоинтах
-(`ws_ss*` / `xhttp_ss*`), с `vless_id` — на VLESS-эндпоинтах
-(`ws_vless` / `xhttp_vless`), с `owf_secret` (43 символа, unpadded base64url
-от 32-байтового секрета) — на OWF-эндпоинтах (`kind = "owf"`). `method` берётся
-на юзера: своё значение в `[[users]]` бьёт глобальное из `[shadowsocks]`, без
-обоих — `chacha20-ietf-poly1305`. Так же это разрешает сервер.
+(`xhttp_ss`), с `vless_id` — на XHTTP VLESS-эндпоинтах (`xhttp_vless`), с
+`owf_secret` (43 символа, unpadded base64url от 32-байтового секрета) — на
+OWF-эндпоинтах (`kind = "owf"`). Legacy `ws_ss` и `ws_vless` генератором
+`<user>.toml` / `<user>.txt` / `<user>.json` больше не выпускаются: WebSocket
+остаётся только для `<user>.conf` (`ws_ss_tcp` + `ws_ss_udp` для Outline App).
+`method` берётся на юзера: своё значение в `[[users]]` бьёт глобальное из
+`[shadowsocks]`, без обоих — `chacha20-ietf-poly1305`. Так же это разрешает сервер.
 
 `enabled = false` исключает юзера целиком; юзер без `password`, `vless_id`
 и `owf_secret` пропускается. Юзер без `password` не получает `.conf`, без
@@ -263,12 +265,11 @@ sudo jq -r '.[0].outbounds[].tag' <keys-dir>/<user>.json   # <keys-dir> = [acces
 внутри ссылки и в самом аплинке не повторяются.
 
 Порядок цепочки при генерации: `owf` (если у юзера есть `owf_secret` и на
-сервере настроен `kind = "owf"`) → `vless-xhttp stream-one` → `vless-ws` →
-`ss-ws` → `ss-xhttp stream-one` → `vless-xhttp packet-up`. Для пользователей с
-активным OWF (задан `owf_secret` и есть `kind = "owf"`) legacy `ws`-коннекты
-(`ws_vless`, `ws_ss`) исключаются из `<user>.toml`, `<user>.txt` и `share_links`,
-оставляя только `owf://` и `xhttp` (при этом `<user>.conf` и `<user>.json`
-для сторонних клиентов сохраняются без изменений). Отсутствующий
+сервере настроен `kind = "owf"`) → `vless-xhttp stream-one` →
+`ss-xhttp stream-one` → `vless-xhttp packet-up`. Для всех пользователей legacy
+`ws`-коннекты (`ws_vless`, `ws_ss`) исключаются из `<user>.toml`, `<user>.txt` и
+`share_links` (а также не используются в `<user>.json`), оставляя WS только в
+`<user>.conf` (`ws_ss_tcp` + `ws_ss_udp` для Outline App). Отсутствующий
 эндпоинт или кред убирает свой wire. Сплит-ноги `ws_ss_tcp` / `ws_ss_udp` в
 цепочку не попадают — у них нет share-ссылки.
 

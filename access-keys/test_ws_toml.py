@@ -77,18 +77,18 @@ class BuildWiresTest(unittest.TestCase):
         wires = gen.build_wires(make_user(), NODE, make_server(has_h3=True))
         self.assertEqual(
             [w.path for w in wires],
-            ["/SECRET/xhttp", "/SECRET/vless", "/SECRET/ss", "/SECRET/ssx", "/SECRET/xhttp"],
+            ["/SECRET/xhttp", "/SECRET/ssx", "/SECRET/xhttp"],
         )
         self.assertIn("type=xhttp&mode=stream-one", wires[0].link)
-        self.assertIn("type=ws", wires[1].link)
-        self.assertTrue(wires[2].link.startswith("ss://"))
-        self.assertIn("type=xhttp&mode=stream-one", wires[3].link)
-        self.assertIn("type=xhttp&mode=packet-up", wires[4].link)
+        self.assertTrue(wires[1].link.startswith("ss://"))
+        self.assertIn("type=xhttp&mode=stream-one", wires[1].link)
+        self.assertIn("type=xhttp&mode=packet-up", wires[2].link)
+        self.assertFalse(any("type=ws" in w.link for w in wires))
 
     def test_h3_alpn_leads_every_link(self):
         wires = gen.build_wires(make_user(), NODE, make_server(has_h3=True))
         self.assertIn("alpn=h3", wires[0].link)
-        self.assertIn("alpn=h3", wires[2].link)
+        self.assertIn("alpn=h3", wires[1].link)
 
     def test_without_h3_links_lead_with_h2(self):
         wires = gen.build_wires(make_user(), NODE, make_server(has_h3=False))
@@ -98,27 +98,23 @@ class BuildWiresTest(unittest.TestCase):
 
     def test_ss_only_user_keeps_ss_wires(self):
         wires = gen.build_wires(make_user(vless_id=None), NODE, make_server())
-        self.assertEqual([w.path for w in wires], ["/SECRET/ss", "/SECRET/ssx"])
+        self.assertEqual([w.path for w in wires], ["/SECRET/ssx"])
         self.assertTrue(all(w.link.startswith("ss://") for w in wires))
 
     def test_vless_only_user_keeps_vless_wires(self):
         wires = gen.build_wires(make_user(password=None), NODE, make_server())
-        self.assertEqual(
-            [w.path for w in wires], ["/SECRET/xhttp", "/SECRET/vless", "/SECRET/xhttp"]
-        )
+        self.assertEqual([w.path for w in wires], ["/SECRET/xhttp", "/SECRET/xhttp"])
         self.assertTrue(all(w.link.startswith("vless://") for w in wires))
 
     def test_missing_endpoints_shrink_the_chain(self):
-        # No xhttp_vless / xhttp_ss on the server → those carriers drop out.
+        # No xhttp_vless / xhttp_ss on the server (only ws_*) → no wires emitted.
         wires = gen.build_wires(make_user(), NODE, make_server(endpoints=WS_ONLY_EPS))
-        self.assertEqual([w.path for w in wires], ["/SECRET/vless", "/SECRET/ss"])
+        self.assertEqual(wires, [])
 
     def test_each_wire_carries_its_endpoint_padded_flag(self):
         wires = gen.build_wires(make_user(), NODE, make_server(endpoints=SS_PADDED_EPS))
         padded = {w.path: w.padded for w in wires}
-        self.assertTrue(padded["/SECRET/ss"])
         self.assertTrue(padded["/SECRET/ssx"])
-        self.assertFalse(padded["/SECRET/vless"])
         self.assertFalse(padded["/SECRET/xhttp"])
 
     def test_links_address_the_requested_node(self):
@@ -172,9 +168,9 @@ class BuildConfigTest(unittest.TestCase):
         doc = self.parsed()
         uplink = doc["outline"]["uplinks"][0]
         self.assertIn("type=xhttp&mode=stream-one", uplink["link"])
-        self.assertEqual(len(uplink["fallbacks"]), 4)
-        self.assertIn("type=ws", uplink["fallbacks"][0]["link"])
-        self.assertTrue(uplink["fallbacks"][1]["link"].startswith("ss://"))
+        self.assertEqual(len(uplink["fallbacks"]), 2)
+        self.assertTrue(uplink["fallbacks"][0]["link"].startswith("ss://"))
+        self.assertIn("type=xhttp&mode=packet-up", uplink["fallbacks"][1]["link"])
 
     def test_uplinks_shuffle_wires(self):
         doc = self.parsed()
@@ -244,8 +240,7 @@ class BuildConfigTest(unittest.TestCase):
         self.assertTrue(doc["padding"]["enabled"])
         uplink = doc["outline"]["uplinks"][0]
         self.assertTrue(uplink["link"].startswith("ss://"))
-        self.assertEqual(len(uplink["fallbacks"]), 1)
-        self.assertTrue(uplink["fallbacks"][0]["link"].startswith("ss://"))
+        self.assertNotIn("fallbacks", uplink)
 
     def test_mixed_plain_ws_and_padded_xhttp_keeps_only_the_xhttp_wires(self):
         # Only the xhttp endpoints pad: padding turns on, the chain keeps just
@@ -350,8 +345,7 @@ class WarningsTest(unittest.TestCase):
     def test_reports_dropped_plain_fallbacks_when_padding_is_on(self):
         text = " ".join(self.warn(endpoints=SS_PADDED_EPS))
         self.assertIn("padding", text)
-        # The dropped plain VLESS carriers are named by path.
-        self.assertIn("/SECRET/vless", text)
+        # The dropped plain VLESS carriers are named by path (legacy WS is not in the chain).
         self.assertIn("/SECRET/xhttp", text)
 
     def test_silent_about_padding_when_nothing_is_padded(self):
@@ -417,14 +411,15 @@ class OwfWsTomlTest(unittest.TestCase):
         self.assertEqual(len(fallbacks), 3)
         self.assertFalse(any("type=ws" in link for link in fallbacks))
 
-    def test_owf_secret_without_owf_endpoint_keeps_ws_wires(self):
+    def test_owf_secret_without_owf_endpoint_falls_back_to_xhttp_without_ws(self):
         user = self._owf_user()
         server = make_server(users=[user], endpoints=FULL_EPS)
         doc = tomllib.loads(gen.build_config(user, NODES, server))
         uplink = doc["outline"]["uplinks"][0]
         self.assertFalse(uplink["link"].startswith("owf://"))
         all_links = [uplink["link"]] + [fb["link"] for fb in uplink["fallbacks"]]
-        self.assertTrue(any("type=ws" in link for link in all_links))
+        self.assertFalse(any("type=ws" in link for link in all_links))
+        self.assertTrue(all("type=xhttp" in link for link in all_links))
 
     def test_owf_only_user_produces_valid_single_leg_config(self):
         user = self._owf_user(password=None, vless_id=None)
