@@ -688,7 +688,6 @@ pub(in crate::server) async fn relay_owf_udp_via_mesh(
     let user_counters = udp_ctx.metrics.user_counters(&user.id);
     let udp_in_counter = user_counters.udp_in(AppProtocol::Owf, protocol);
     let udp_out_counter = user_counters.udp_out(AppProtocol::Owf, protocol);
-    let mut dgram_encode_buf = Vec::with_capacity(1500);
     let dgram_pad_range = owf_dgram_pad_range();
 
     for (target, payload) in initial_udps {
@@ -735,7 +734,6 @@ pub(in crate::server) async fn relay_owf_udp_via_mesh(
                         payload,
                         udp_ctx,
                         udp_out_counter,
-                        &mut dgram_encode_buf,
                         dgram_pad_range,
                     )
                     .await

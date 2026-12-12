@@ -151,6 +151,10 @@ impl<T> BudgetedSender<T> {
             .await
             .map_err(|e| SendError(e.0.item))
     }
+
+    pub(crate) async fn closed(&self) {
+        self.tx.closed().await;
+    }
 }
 
 /// Builds a byte-budgeted queue with an `async fn send` producer half.

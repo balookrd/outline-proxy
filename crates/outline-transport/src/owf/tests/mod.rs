@@ -5548,3 +5548,142 @@ async fn owf_h1_separates_semaphores_by_dscp_and_gc_cleans_dead_entries() {
     );
     assert_eq!(Arc::strong_count(&s3), 1);
 }
+
+#[tokio::test]
+async fn owf_reader_releases_idle_read_buf_after_grace() {
+    use outline_net::{RELAY_BUF_IDLE_GRACE, RelayReadBuf};
+
+    let auth_key = test_auth_key();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let auth_srv = auth_key.clone();
+
+    let _srv = AbortOnDrop::new(tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.expect("accept");
+        let svc = service_fn(move |req: Request<Incoming>| {
+            let auth = auth_srv.clone();
+            async move {
+                let now_sec = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs();
+                let (_user, nonce) = verify_cookie_headers(
+                    req.headers(),
+                    "sid",
+                    &format!("127.0.0.1:{}", addr.port()),
+                    "/owf",
+                    now_sec,
+                    std::iter::once(&auth),
+                )
+                .expect("valid cookie");
+
+                let (tx, rx) = mpsc::channel::<Bytes>(32);
+                let marker = build_accept_marker_frame(&auth, &nonce, &[0u8; 4]);
+                tx.send(marker).await.unwrap();
+
+                let mut req_body = req.into_body();
+                tokio::spawn(async move {
+                    let mut dec = OwfStreamDecoder::new();
+                    let mut buf = BytesMut::new();
+                    while let Some(Ok(frame)) = req_body.frame().await {
+                        if let Some(data) = frame.data_ref() {
+                            buf.extend_from_slice(data);
+                            if let Ok(Some(OwfFrame::Open(_))) = dec.decode(&mut buf) {
+                                let mut open_ok = BytesMut::new();
+                                encode_frame_into(
+                                    &OwfFrame::OpenOk(OwfOpenOk {
+                                        status: OwfOpenStatus::Ok,
+                                        issued_session: None,
+                                        resume_hit: None,
+                                        dgram_ok: false,
+                                    }),
+                                    &mut open_ok,
+                                );
+                                let _ = tx.send(open_ok.freeze()).await;
+
+                                // Send a large burst (> 64 KiB) in one chunk so read_buf grows > 64 KiB.
+                                let mut burst = BytesMut::new();
+                                for _ in 0..8 {
+                                    encode_frame_into(
+                                        &OwfFrame::Data(Bytes::from(vec![0x42u8; 16_000])),
+                                        &mut burst,
+                                    );
+                                }
+                                let _ = tx.send(burst.freeze()).await;
+                                break;
+                            }
+                        }
+                    }
+                    // Keep stream open briefly, then drop tx cleanly.
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                });
+
+                let body_stream = futures_util::stream::unfold(rx, |mut rx| async move {
+                    rx.recv()
+                        .await
+                        .map(|b| (Ok::<_, std::convert::Infallible>(Frame::data(b)), rx))
+                });
+                Ok::<_, std::convert::Infallible>(
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .body(BodyExt::boxed(StreamBody::new(body_stream)))
+                        .unwrap(),
+                )
+            }
+        });
+        let _ = H2ServerBuilder::new(TokioExecutor::new())
+            .serve_connection(TokioIo::new(stream), svc)
+            .await;
+    }));
+
+    let dns = DnsCache::default();
+    let url = Url::parse(&format!("http://127.0.0.1:{}/owf", addr.port())).unwrap();
+    let conn = connect_owf_tcp(OwfDialOptions {
+        cache: &dns,
+        url: &url,
+        mode: TransportMode::XhttpH2,
+        source: DialSource::Traffic,
+        network: DialNetworkOptions::default(),
+        target: TargetAddr::Domain("example.com".into(), 443),
+        auth_key: &auth_key,
+        cookie_name: "sid",
+        cookie_cache: None,
+        resume_capable: false,
+        home_affinity: None,
+        resume: None,
+        on_session_id: None,
+    })
+    .await
+    .expect("connect");
+
+    let (mut writer, mut reader) = (conn.writer, conn.reader);
+    writer.send_chunk(b"hi").await.expect("send");
+
+    let mut total = 0usize;
+    while total < 8 * 16_000 {
+        let chunk = reader.read_chunk().await.expect("read").expect("data");
+        total += chunk.len();
+    }
+    assert!(
+        reader.read_buf_capacity() <= 64 * 1024,
+        "OwfTcpReader must shrink/release oversized read_buf (> 64 KiB) once drained, got {}",
+        reader.read_buf_capacity()
+    );
+
+    // Also verify RelayReadBuf shrinks back to 0 after idle grace.
+    tokio::time::pause();
+    let mut relay_buf = RelayReadBuf::adaptive(16_384, 65_536);
+    relay_buf.ready().extend_from_slice(&[1u8; 16_384]);
+    assert!(relay_buf.allocated() >= 16_384);
+    let _ = relay_buf
+        .park::<(), (), _>(async {
+            tokio::time::sleep(RELAY_BUF_IDLE_GRACE + Duration::from_secs(1)).await;
+            Ok(())
+        })
+        .await;
+    assert_eq!(
+        relay_buf.allocated(),
+        0,
+        "RelayReadBuf must release allocation after idle grace"
+    );
+}

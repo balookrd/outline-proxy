@@ -10,7 +10,7 @@ use outline_wire::owf::{
     MAX_FRAME_LEN, OwfFrame, OwfOpenOk, OwfOpenStatus, OwfResetCode, OwfResumeHit,
     OwfStreamDecoder, try_encode_frame_into,
 };
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::time::Instant;
 use tracing::debug;
@@ -140,7 +140,7 @@ pub(super) async fn splice_owf_tcp_home(
         mut send,
         mut recv,
         park_id,
-        mut read_half,
+        read_half,
         mut write_half,
         mut up_acked,
         mut downlink_ring,
@@ -208,13 +208,17 @@ pub(super) async fn splice_owf_tcp_home(
     let mut shutdown = services.shutdown_signal();
     let mut mesh_buf = BytesMut::new();
     let mut decoder = OwfStreamDecoder::new_after_open(false);
-    let mut read_buf = vec![0u8; MAX_FRAME_LEN];
+    let mut read_buf = outline_net::RelayReadBuf::fixed(MAX_FRAME_LEN);
     let mut encode_buf = BytesMut::with_capacity(MAX_FRAME_LEN + 8);
 
     let exit = loop {
         tokio::select! {
-            read_res = read_half.read(&mut read_buf), if !server_fin_sent => {
-                match read_res {
+            ready_res = read_buf.park(read_half.readable()), if !server_fin_sent => {
+                if ready_res.is_err() {
+                    let _ = write_owf_mesh_frame(&mut send, &OwfFrame::Reset(OwfResetCode::UpstreamReset), budget).await;
+                    break HomeTcpExit::AbortedOrReset;
+                }
+                match read_half.try_read_buf(read_buf.ready()) {
                     Ok(0) => {
                         if write_owf_mesh_frame(&mut send, &OwfFrame::Fin, budget).await.is_err() {
                             break HomeTcpExit::CarrierBroken;
@@ -227,14 +231,11 @@ pub(super) async fn splice_owf_tcp_home(
                     },
                     Ok(n) => {
                         idle_deadline = Instant::now() + idle_timeout;
-                        let data = &read_buf[..n];
+                        let data = read_buf.filled();
                         downlink_ring.push(data);
                         encode_buf.clear();
-                        if try_encode_frame_into(
-                            &OwfFrame::Data(Bytes::copy_from_slice(data)),
-                            &mut encode_buf,
-                        )
-                        .is_err()
+                        if outline_wire::owf::encode_data_frame_into(data, &mut encode_buf)
+                            .is_err()
                         {
                             break HomeTcpExit::AbortedOrReset;
                         }
@@ -243,6 +244,7 @@ pub(super) async fn splice_owf_tcp_home(
                             _ => break HomeTcpExit::CarrierBroken,
                         }
                     },
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
                     Err(_) => {
                         let _ = write_owf_mesh_frame(&mut send, &OwfFrame::Reset(OwfResetCode::UpstreamReset), budget).await;
                         break HomeTcpExit::AbortedOrReset;

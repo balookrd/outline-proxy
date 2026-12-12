@@ -10,7 +10,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use bytes::Bytes;
 use outline_wire::owf::{OwfAuthKey, OwfOpenStatus, OwfResumeHit};
 #[cfg(feature = "h3")]
-use outline_wire::owf::{decode_owf_h3_datagram_body, encode_owf_h3_datagram};
+use outline_wire::owf::{decode_owf_h3_datagram_body, encode_owf_h3_datagram_bytes};
 use parking_lot::Mutex as SyncMutex;
 use socks5_proto::TargetAddr;
 use tokio::sync::{Mutex, Notify, mpsc};
@@ -31,16 +31,17 @@ use super::cookie_cache::OwfCookieCache;
 use super::tcp::OwfH3ClientDatagram;
 use super::tcp::{DialSource, OwfDialOptions, OwfTcpReader, OwfTcpWriter, connect_owf_udp_stream};
 
-const OWF_UDP_DOWNLINK_CAPACITY: usize = 256;
 #[cfg(feature = "h3")]
 const OWF_CLIENT_DGRAM_PAD_MAX: usize = 64;
 
 fn socks5_udp_pack(target: &TargetAddr, payload: &[u8]) -> Result<Bytes> {
-    let mut out = target
+    let addr_bytes = target
         .to_wire_bytes()
         .context("failed to encode OWF UDP target address")?;
+    let mut out = bytes::BytesMut::with_capacity(addr_bytes.len() + payload.len());
+    out.extend_from_slice(&addr_bytes);
     out.extend_from_slice(payload);
-    Ok(Bytes::from(out))
+    Ok(out.freeze())
 }
 
 /// Dial parameters for [`connect_owf_udp`].
@@ -114,8 +115,8 @@ struct LazyDialConfig {
 pub struct OwfUdpTransport {
     lazy: Option<Box<LazyDialConfig>>,
     session: Mutex<Option<ActiveOwfUdp>>,
-    down_tx: SyncMutex<Option<mpsc::Sender<Result<Bytes>>>>,
-    down_rx: Mutex<mpsc::Receiver<Result<Bytes>>>,
+    down_tx: SyncMutex<Option<crate::carrier_queue::BudgetedSender<Result<Bytes>>>>,
+    down_rx: Mutex<mpsc::Receiver<crate::carrier_queue::Queued<Result<Bytes>>>>,
     pending_err: SyncMutex<Option<anyhow::Error>>,
     closed: AtomicBool,
 }
@@ -133,7 +134,7 @@ impl OwfUdpTransport {
         cookie_cache: Option<OwfCookieCache>,
         source: DialSource,
     ) -> Self {
-        let (tx, rx) = mpsc::channel(OWF_UDP_DOWNLINK_CAPACITY);
+        let (tx, rx) = crate::carrier_queue::channel::<Result<Bytes>>();
         Self {
             lazy: Some(Box::new(LazyDialConfig {
                 dns_cache,
@@ -312,9 +313,13 @@ impl OwfUdpTransport {
         let wire_target = (pkt_target != *default_target).then_some(pkt_target);
 
         #[cfg(feature = "h3")]
-        if let Some((ref conn, qsid)) = active.h3_dgram {
+        if let Some((conn, qsid, dgram_armed)) = active
+            .h3_dgram
+            .as_ref()
+            .map(|(conn, qsid)| (conn.clone(), *qsid, active.dgram_gate.load(Ordering::Acquire)))
+        {
             const H3_TRANSPORT: &str = outline_metrics::H3_ENDPOINT_KIND_OWF;
-            if !active.dgram_gate.load(Ordering::Acquire) {
+            if !dgram_armed {
                 outline_metrics::record_udp_h3_datagram_fallback(
                     "up",
                     H3_TRANSPORT,
@@ -329,16 +334,15 @@ impl OwfUdpTransport {
                     "domain",
                 );
             } else if let Some(max_dgram) = conn.max_datagram_size() {
-                let mut out = Vec::with_capacity(64 + payload.len());
-                match encode_owf_h3_datagram(
+                match encode_owf_h3_datagram_bytes(
                     qsid,
                     wire_target.as_ref(),
                     payload,
                     (0, OWF_CLIENT_DGRAM_PAD_MAX),
                     max_dgram,
-                    &mut out,
+                    &mut rand::rng(),
                 ) {
-                    Ok(()) => match conn.send_datagram(Bytes::from(out)) {
+                    Ok(encoded) => match conn.send_datagram(encoded) {
                         Ok(()) => {
                             outline_metrics::record_udp_h3_datagram("up", H3_TRANSPORT, "owf");
                             return Ok(());
@@ -398,8 +402,10 @@ impl OwfUdpTransport {
             return Err(err);
         }
         match rx.recv().await {
-            Some(Ok(pkt)) => Ok(pkt),
-            Some(Err(err)) => Err(err),
+            Some(queued) => match queued.into_parts().0 {
+                Ok(pkt) => Ok(pkt),
+                Err(err) => Err(err),
+            },
             None => Err(anyhow::Error::from(WsClosed)),
         }
     }
@@ -417,18 +423,27 @@ impl OwfUdpTransport {
             return Ok(None);
         };
         match rx.try_recv() {
-            Ok(Ok(pkt)) => Ok(Some(pkt)),
-            Ok(Err(err)) => {
-                let mut slot = self.pending_err.lock();
-                if slot.is_none() {
-                    *slot = Some(err);
-                }
-                Ok(None)
+            Ok(queued) => match queued.into_parts().0 {
+                Ok(pkt) => Ok(Some(pkt)),
+                Err(err) => {
+                    let mut slot = self.pending_err.lock();
+                    if slot.is_none() {
+                        *slot = Some(err);
+                    }
+                    Ok(None)
+                },
             },
             Err(mpsc::error::TryRecvError::Empty | mpsc::error::TryRecvError::Disconnected) => {
                 Ok(None)
             },
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_clone_down_tx(
+        &self,
+    ) -> Option<crate::carrier_queue::BudgetedSender<Result<Bytes>>> {
+        self.down_tx.lock().clone()
     }
 
     /// Closes the OWF UDP session cleanly, sending `OwfFrame::Fin` if `OPEN` was sent
@@ -468,7 +483,7 @@ impl OwfUdpTransport {
 /// Eagerly opens an OWF UDP stream (`200 OK` + `accept_tag`, plus `DatagramDemux` on H3)
 /// without sending `OPEN` until the first [`OwfUdpTransport::send_packet`] call.
 pub async fn connect_owf_udp(options: OwfUdpDialOptions<'_>) -> Result<ConnectedOwfUdp> {
-    let (tx, rx) = mpsc::channel(OWF_UDP_DOWNLINK_CAPACITY);
+    let (tx, rx) = crate::carrier_queue::channel::<Result<Bytes>>();
     let opened = open_active_owf_udp(options, tx).await?;
     let transport = OwfUdpTransport {
         lazy: None,
@@ -536,7 +551,7 @@ async fn connect_owf_udp_resume_stream(
 
 async fn open_active_owf_udp(
     options: OwfUdpDialOptions<'_>,
-    down_tx: mpsc::Sender<Result<Bytes>>,
+    down_tx: crate::carrier_queue::BudgetedSender<Result<Bytes>>,
 ) -> Result<OpenedActiveOwfUdp> {
     enum DialState {
         Resumed {
@@ -702,7 +717,7 @@ fn spawn_owf_udp_reader(
     resume_store: UdpResumeStore,
     resume_key: Option<String>,
     resumed_dgram_ok: Option<bool>,
-    down_tx: mpsc::Sender<Result<Bytes>>,
+    down_tx: crate::carrier_queue::BudgetedSender<Result<Bytes>>,
 ) -> AbortOnDrop {
     AbortOnDrop::new(tokio::spawn(async move {
         #[cfg(feature = "h3")]
@@ -745,7 +760,7 @@ fn spawn_owf_udp_reader(
             let open_ok = match open_ok_res {
                 Ok(ok) => ok,
                 Err(err) => {
-                    let _ = down_tx.send(Err(err)).await;
+                    let _ = down_tx.send_control(Err(err)).await;
                     return;
                 },
             };
@@ -844,22 +859,23 @@ fn spawn_owf_udp_reader(
                     let target = target_opt.as_ref().unwrap_or(&default_target);
                     match socks5_udp_pack(target, &payload) {
                         Ok(pkt) => {
-                            if down_tx.send(Ok(pkt)).await.is_err() {
+                            let len = pkt.len();
+                            if down_tx.send(Ok(pkt), len).await.is_err() {
                                 return;
                             }
                         },
                         Err(err) => {
-                            let _ = down_tx.send(Err(err)).await;
+                            let _ = down_tx.send_control(Err(err)).await;
                             return;
                         },
                     }
                 },
                 Ok(None) => {
-                    let _ = down_tx.send(Err(anyhow::Error::from(WsClosed))).await;
+                    let _ = down_tx.send_control(Err(anyhow::Error::from(WsClosed))).await;
                     return;
                 },
                 Err(err) => {
-                    let _ = down_tx.send(Err(err)).await;
+                    let _ = down_tx.send_control(Err(err)).await;
                     return;
                 },
             }

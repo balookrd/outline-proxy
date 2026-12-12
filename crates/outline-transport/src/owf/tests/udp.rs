@@ -1622,3 +1622,64 @@ async fn owf_udp_concurrent_dials_do_not_reuse_same_resume_session_id() {
     c1.transport.close().await.ok();
     c2.transport.close().await.ok();
 }
+
+#[tokio::test]
+async fn owf_h2_and_udp_queues_enforce_carrier_queue_bytes_budget() {
+    use crate::carrier_queue::CARRIER_QUEUE_BYTES;
+
+    let (tx, mut rx) = crate::carrier_queue::channel::<Bytes>();
+    // 70 messages of 64 KiB = 4.375 MiB (> CARRIER_QUEUE_BYTES = 4 MiB, < CARRIER_QUEUE_SLOTS = 256).
+    let chunk = Bytes::from(vec![0x7au8; 64 * 1024]);
+    let mut sent = 0usize;
+    for _ in 0..70 {
+        match tokio::time::timeout(Duration::from_millis(20), tx.send(chunk.clone(), chunk.len()))
+            .await
+        {
+            Ok(Ok(())) => sent += 1,
+            Ok(Err(_)) => panic!("unexpected closed queue"),
+            Err(_) => break,
+        }
+    }
+    let queued_bytes = sent * chunk.len();
+    assert!(
+        queued_bytes <= CARRIER_QUEUE_BYTES,
+        "queue exceeded CARRIER_QUEUE_BYTES ({queued_bytes} > {CARRIER_QUEUE_BYTES})"
+    );
+    assert!(sent < 70, "queue must apply backpressure before 70 x 64 KiB");
+
+    // Draining releases byte permits for further sends.
+    let _ = rx.recv().await.unwrap();
+    tokio::time::timeout(Duration::from_millis(50), tx.send(chunk.clone(), chunk.len()))
+        .await
+        .expect("draining one 64 KiB chunk frees permits")
+        .unwrap();
+
+    // Also verify OwfUdpTransport downlink uses BudgetedSender (byte-bounded queue).
+    let transport = OwfUdpTransport::new(
+        Arc::new(DnsCache::default()),
+        Url::parse("http://127.0.0.1:1/owf").unwrap(),
+        TransportMode::XhttpH2,
+        DialNetworkOptions::default(),
+        crate::owf::tests::test_auth_key(),
+        "sid".to_owned(),
+        None,
+        DialSource::Traffic,
+    );
+    let down_tx = transport.test_clone_down_tx().expect("down_tx present");
+    let mut udp_sent = 0usize;
+    for _ in 0..70 {
+        match tokio::time::timeout(
+            Duration::from_millis(10),
+            down_tx.send(Ok(chunk.clone()), chunk.len()),
+        )
+        .await
+        {
+            Ok(Ok(())) => udp_sent += 1,
+            _ => break,
+        }
+    }
+    assert!(
+        udp_sent < 70 && udp_sent * chunk.len() <= CARRIER_QUEUE_BYTES,
+        "OwfUdpTransport down_tx must enforce CARRIER_QUEUE_BYTES, sent={udp_sent}"
+    );
+}

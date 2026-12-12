@@ -14,7 +14,7 @@ use outline_wire::owf::{
 use outline_wire::padding_frames::draw_in;
 use rand::RngExt;
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::AsyncWriteExt,
     net::tcp::{OwnedReadHalf, OwnedWriteHalf},
     sync::mpsc,
     time::Instant,
@@ -762,7 +762,7 @@ async fn run_owf_tcp_fresh(
         0
     });
 
-    let (mut tcp_read, mut tcp_write) = tcp_stream.into_split();
+    let (tcp_read, mut tcp_write) = tcp_stream.into_split();
     let had_initial_data = !initial_data.is_empty();
     let mut up_acked: u64 = 0;
     for chunk in initial_data {
@@ -784,24 +784,29 @@ async fn run_owf_tcp_fresh(
         SERVER_FIRST_HOLD
     };
     let hold_deadline = Instant::now() + hold_dur;
-    let mut read_buf = vec![0u8; TCP_READ_BUF_SIZE];
+    let mut read_buf = outline_net::RelayReadBuf::adaptive(TCP_READ_BUF_SIZE, 65_536);
     let mut first_chunk: Option<Bytes> = None;
     let mut tcp_eof = false;
     let mut shutdown = services.shutdown_signal();
 
     loop {
         tokio::select! {
-            read_res = tcp_read.read(&mut read_buf) => {
-                match read_res {
+            ready_res = read_buf.park(tcp_read.readable()) => {
+                if ready_res.is_err() {
+                    send_reset_and_finish(sink, OwfResetCode::UpstreamReset).await;
+                    return;
+                }
+                match tcp_read.try_read_buf(read_buf.ready()) {
                     Ok(0) => {
                         tcp_eof = true;
                         break;
                     },
                     Ok(n) => {
                         tcp_out_counter.increment(n as u64);
-                        first_chunk = Some(Bytes::copy_from_slice(&read_buf[..n]));
+                        first_chunk = Some(Bytes::copy_from_slice(read_buf.filled()));
                         break;
                     },
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
                     Err(_) => {
                         send_reset_and_finish(sink, OwfResetCode::UpstreamReset).await;
                         return;
@@ -1007,7 +1012,7 @@ async fn run_owf_tcp_resume(
     };
 
     let tcp_ctx = &services.tcp_server;
-    let read_buf = vec![0u8; TCP_READ_BUF_SIZE];
+    let read_buf = outline_net::RelayReadBuf::adaptive(TCP_READ_BUF_SIZE, 65_536);
     let tcp_eof = parked.server_fin_sent;
 
     // Never pre-drain `parked.read_half` into `downlink_ring` before `replay_from`:
@@ -1230,7 +1235,7 @@ async fn run_owf_tcp_post_open_ok(
     protocol: Protocol,
     mut decoder: OwfStreamDecoder,
     mut uplink_buf: BytesMut,
-    mut tcp_read: OwnedReadHalf,
+    tcp_read: OwnedReadHalf,
     mut tcp_write: OwnedWriteHalf,
     mut up_acked: u64,
     mut downlink_ring: DownlinkRing,
@@ -1241,7 +1246,7 @@ async fn run_owf_tcp_post_open_ok(
     user_counters: Arc<PerUserCounters>,
     upstream_guard: TcpUpstreamGuard,
     mut shaper: Option<EarlyShaper>,
-    mut read_buf: Vec<u8>,
+    mut read_buf: outline_net::RelayReadBuf,
 ) {
     let mut live_guard = active_session_id.map(|id| {
         services
@@ -1298,8 +1303,12 @@ async fn run_owf_tcp_post_open_ok(
 
     let exit = loop {
         tokio::select! {
-            read_res = tcp_read.read(&mut read_buf), if !server_fin_sent => {
-                match read_res {
+            ready_res = read_buf.park(tcp_read.readable()), if !server_fin_sent => {
+                if ready_res.is_err() {
+                    let _ = send_reset_bytes(&mut sink, OwfResetCode::UpstreamReset).await;
+                    break TcpRelayExit::AbortedOrReset;
+                }
+                match tcp_read.try_read_buf(read_buf.ready()) {
                     Ok(0) => {
                         let Ok(records) = OwfFrameEncoder::pack_h2_record(
                             Some(&OwfFrame::Fin),
@@ -1320,12 +1329,13 @@ async fn run_owf_tcp_post_open_ok(
                     Ok(n) => {
                         idle_deadline = Instant::now() + idle_timeout;
                         tcp_out_counter.increment(n as u64);
-                        let data = &read_buf[..n];
+                        let data = read_buf.filled();
                         downlink_ring.push(data);
                         if send_downlink_data(&mut sink, &mut shaper, data).await.is_err() {
                             break TcpRelayExit::CarrierBroken;
                         }
                     },
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
                     Err(_) => {
                         let _ = send_reset_bytes(&mut sink, OwfResetCode::UpstreamReset).await;
                         break TcpRelayExit::AbortedOrReset;
