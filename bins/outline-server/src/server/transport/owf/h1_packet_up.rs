@@ -84,8 +84,49 @@ pub(in crate::server) enum OwfH1CreateOutcome {
     Rejected(&'static str),
 }
 
+trait SessionKeyPair {
+    fn key_pair(&self) -> (&str, &str);
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct OwfH1SessionKey(Arc<str>, Arc<str>);
+
+impl SessionKeyPair for OwfH1SessionKey {
+    fn key_pair(&self) -> (&str, &str) {
+        (&self.0, &self.1)
+    }
+}
+
+struct BorrowedSessionKey<'a>(&'a str, &'a str);
+
+impl SessionKeyPair for BorrowedSessionKey<'_> {
+    fn key_pair(&self) -> (&str, &str) {
+        (self.0, self.1)
+    }
+}
+
+impl PartialEq for dyn SessionKeyPair + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.key_pair() == other.key_pair()
+    }
+}
+
+impl Eq for dyn SessionKeyPair + '_ {}
+
+impl std::hash::Hash for dyn SessionKeyPair + '_ {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.key_pair().hash(state);
+    }
+}
+
+impl<'a> std::borrow::Borrow<dyn SessionKeyPair + 'a> for OwfH1SessionKey {
+    fn borrow(&self) -> &(dyn SessionKeyPair + 'a) {
+        self
+    }
+}
+
 pub(in crate::server) struct OwfH1Registry {
-    sessions: DashMap<(Arc<str>, Arc<str>), Arc<OwfH1Session>>,
+    sessions: DashMap<OwfH1SessionKey, Arc<OwfH1Session>>,
     max_sessions: usize,
     max_sessions_per_ip: usize,
     per_ip: Arc<PerIpCounts>,
@@ -135,8 +176,8 @@ impl OwfH1Registry {
         source_ip: IpAddr,
         owner_user_id: Arc<str>,
     ) -> OwfH1CreateOutcome {
-        let key: (Arc<str>, Arc<str>) = (Arc::from(base_path), Arc::from(stream_id));
-        if self.sessions.contains_key(&key) {
+        let query: &dyn SessionKeyPair = &BorrowedSessionKey(base_path, stream_id);
+        if self.sessions.contains_key(query) {
             return OwfH1CreateOutcome::Rejected("duplicate_session");
         }
         if self.max_sessions > 0 && self.sessions.len() >= self.max_sessions {
@@ -145,11 +186,17 @@ impl OwfH1Registry {
         let Some(mut ip_guard) = self.reserve_source_slot(source_ip) else {
             return OwfH1CreateOutcome::Rejected("max_sessions_per_ip");
         };
-        match self.sessions.entry(key.clone()) {
+        let key = OwfH1SessionKey(Arc::from(base_path), Arc::from(stream_id));
+        match self.sessions.entry(key) {
             Entry::Occupied(_) => OwfH1CreateOutcome::Rejected("duplicate_session"),
             Entry::Vacant(entry) => {
-                let session =
-                    Arc::new(OwfH1Session::new(key.0, key.1, owner_user_id, ip_guard.take()));
+                let OwfH1SessionKey(bp, sid) = entry.key();
+                let session = Arc::new(OwfH1Session::new(
+                    Arc::clone(bp),
+                    Arc::clone(sid),
+                    owner_user_id,
+                    ip_guard.take(),
+                ));
                 entry.insert(Arc::clone(&session));
                 OwfH1CreateOutcome::Created(session)
             },
@@ -161,14 +208,15 @@ impl OwfH1Registry {
         base_path: &str,
         stream_id: &str,
     ) -> Option<Arc<OwfH1Session>> {
-        let key = (Arc::<str>::from(base_path), Arc::<str>::from(stream_id));
-        self.sessions.get(&key).map(|entry| Arc::clone(entry.value()))
+        let query: &dyn SessionKeyPair = &BorrowedSessionKey(base_path, stream_id);
+        self.sessions.get(query).map(|entry| Arc::clone(entry.value()))
     }
 
     pub(in crate::server) fn remove_session_if_same(&self, expected: &Arc<OwfH1Session>) -> bool {
-        let key = (Arc::clone(&expected.base_path), Arc::clone(&expected.stream_id));
+        let query: &dyn SessionKeyPair =
+            &BorrowedSessionKey(&expected.base_path, &expected.stream_id);
         self.sessions
-            .remove_if(&key, |_, current| Arc::ptr_eq(current, expected))
+            .remove_if(query, |_, current| Arc::ptr_eq(current, expected))
             .is_some()
     }
 

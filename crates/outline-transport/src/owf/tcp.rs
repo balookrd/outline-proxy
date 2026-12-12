@@ -20,7 +20,7 @@ use outline_wire::owf::{
 };
 use rand::RngExt;
 use socks5_proto::TargetAddr;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 use tokio::time::{Instant, timeout, timeout_at};
 #[cfg(not(feature = "h3"))]
 use tracing::debug;
@@ -28,7 +28,6 @@ use tracing::warn;
 use url::Url;
 
 use crate::carrier_padding::draw_in;
-use crate::carrier_queue::CARRIER_QUEUE_SLOTS;
 use crate::config::TransportMode;
 use crate::dial_plan::DialNetworkOptions;
 use crate::dial_timeouts::fresh_connect_timeout;
@@ -211,7 +210,7 @@ pub struct ConnectedOwfTcp {
     pub(super) h3_datagram: Option<OwfH3ClientDatagram>,
 }
 
-type H2BodyFrameTx = mpsc::Sender<Result<Frame<Bytes>, std::io::Error>>;
+type H2BodyFrameTx = crate::carrier_queue::BudgetedSender<Result<Frame<Bytes>, std::io::Error>>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum H2StreamControl {
@@ -222,7 +221,7 @@ enum H2StreamControl {
 
 enum EitherAbortOrRecv {
     Abort(std::result::Result<(), watch::error::RecvError>),
-    Recv(Option<std::result::Result<Frame<Bytes>, std::io::Error>>),
+    Recv(Option<crate::carrier_queue::Queued<Result<Frame<Bytes>, std::io::Error>>>),
 }
 
 #[cfg(feature = "h3")]
@@ -604,8 +603,10 @@ impl OwfTcpWriter {
             return Err(self.terminal.writer_error("OWF H2 writer sink missing", None));
         };
         for rec in records {
+            let bytes = rec.freeze();
+            let len = bytes.len();
             frame_tx
-                .send(Ok(Frame::data(rec.freeze())))
+                .send(Ok(Frame::data(bytes)), len)
                 .await
                 .map_err(|_| self.terminal.writer_error("OWF H2 request body closed", None))?;
         }
@@ -717,7 +718,9 @@ impl OwfTcpWriter {
                     return Err(self.terminal.writer_error("OWF H2 writer sink missing", None));
                 };
                 for rec in records {
-                    frame_tx.send(Ok(Frame::data(rec.freeze()))).await.map_err(|_| {
+                    let bytes = rec.freeze();
+                    let len = bytes.len();
+                    frame_tx.send(Ok(Frame::data(bytes)), len).await.map_err(|_| {
                         self.terminal.writer_error("OWF H2 request body closed", None)
                     })?;
                 }
@@ -794,7 +797,7 @@ impl OwfTcpWriter {
                 Ok(())
             },
             Some(WriterSink::H2 { frame_tx, .. }) => {
-                let _ = frame_tx.send(Ok(Frame::data(fin_bytes))).await;
+                let _ = frame_tx.send_control(Ok(Frame::data(fin_bytes))).await;
                 drop(frame_tx);
                 Ok(())
             },
@@ -1078,6 +1081,17 @@ impl OwfTcpReader {
                 }
             },
         }
+    }
+
+    fn maybe_shrink_read_buf(&mut self) {
+        if self.read_buf.is_empty() && self.read_buf.capacity() > 64 * 1024 {
+            self.read_buf = BytesMut::new();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn read_buf_capacity(&self) -> usize {
+        self.read_buf.capacity()
     }
 
     async fn recv_raw_chunk(&mut self) -> Result<Option<Bytes>> {
@@ -1489,8 +1503,14 @@ impl OwfTcpReader {
 
         loop {
             match self.decoder.decode(&mut self.read_buf) {
-                Ok(Some(OwfFrame::Pad(_))) => continue,
-                Ok(Some(OwfFrame::Data(data))) => return Ok(Some(data)),
+                Ok(Some(OwfFrame::Pad(_))) => {
+                    self.maybe_shrink_read_buf();
+                    continue;
+                },
+                Ok(Some(OwfFrame::Data(data))) => {
+                    self.maybe_shrink_read_buf();
+                    return Ok(Some(data));
+                },
                 Ok(Some(OwfFrame::Fin)) => {
                     self.record_clean_fin();
                     self.drain_post_fin("TCP", false).await?;
@@ -2097,7 +2117,7 @@ async fn connect_owf_h2(
             };
             let expected_tag = compute_accept_tag(&auth_key, &cookie_nonce);
             let (frame_tx, frame_rx) =
-                mpsc::channel::<Result<Frame<Bytes>, std::io::Error>>(CARRIER_QUEUE_SLOTS);
+                crate::carrier_queue::channel::<Result<Frame<Bytes>, std::io::Error>>();
             let (abort_tx, abort_rx) = watch::channel(H2StreamControl::Active);
             let body_stream = futures_util::stream::unfold(
                 (frame_rx, Some(abort_rx), false),
@@ -2154,22 +2174,26 @@ async fn connect_owf_h2(
                                             )),
                                             (rx, Some(abort), false),
                                         )),
-                                        H2StreamControl::Active => rx
-                                            .recv()
-                                            .await
-                                            .map(|item| (item, (rx, Some(abort), false))),
+                                        H2StreamControl::Active => rx.recv().await.map(|queued| {
+                                            (queued.into_parts().0, (rx, Some(abort), false))
+                                        }),
                                     }
                                 },
                                 EitherAbortOrRecv::Abort(Err(_)) => {
                                     // All abort_tx senders dropped; drain remaining queued frames.
-                                    rx.recv().await.map(|item| (item, (rx, None, false)))
+                                    rx.recv()
+                                        .await
+                                        .map(|queued| (queued.into_parts().0, (rx, None, false)))
                                 },
-                                EitherAbortOrRecv::Recv(maybe) => {
-                                    maybe.map(|item| (item, (rx, Some(abort), false)))
-                                },
+                                EitherAbortOrRecv::Recv(maybe) => maybe.map(|queued| {
+                                    (queued.into_parts().0, (rx, Some(abort), false))
+                                }),
                             }
                         },
-                        None => rx.recv().await.map(|item| (item, (rx, None, false))),
+                        None => rx
+                            .recv()
+                            .await
+                            .map(|queued| (queued.into_parts().0, (rx, None, false))),
                     }
                 },
             );

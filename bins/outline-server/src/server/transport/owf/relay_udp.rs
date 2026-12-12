@@ -9,7 +9,7 @@ use outline_wire::TargetAddr;
 use outline_wire::owf::{
     H2_DATA_PAYLOAD_MAX, MAX_FRAME_LEN, OwfFrame, OwfFrameEncoder, OwfOpenOk, OwfOpenStatus,
     OwfResetCode, OwfResumeHit, OwfStreamDecoder, decode_owf_h3_datagram_body,
-    encode_owf_h3_datagram, udp_frame_body_len,
+    encode_owf_h3_datagram_bytes, udp_frame_body_len,
 };
 use tokio::{
     net::UdpSocket,
@@ -310,7 +310,6 @@ pub(in crate::server) async fn send_downlink_udp_packet(
     payload: Bytes,
     udp_ctx: &UdpServerCtx,
     udp_out_counter: &Counter,
-    dgram_encode_buf: &mut Vec<u8>,
     dgram_pad_range: (usize, usize),
 ) -> Result<(), ()> {
     let target_opt = (from != default_resolved).then(|| TargetAddr::from(from));
@@ -321,7 +320,6 @@ pub(in crate::server) async fn send_downlink_udp_packet(
         payload,
         udp_ctx,
         udp_out_counter,
-        dgram_encode_buf,
         dgram_pad_range,
     )
     .await
@@ -335,29 +333,22 @@ pub(in crate::server) async fn send_downlink_udp_target(
     payload: Bytes,
     udp_ctx: &UdpServerCtx,
     udp_out_counter: &Counter,
-    dgram_encode_buf: &mut Vec<u8>,
     dgram_pad_range: (usize, usize),
 ) -> Result<(), ()> {
     let payload_len = payload.len() as u64;
 
     if let Some(route) = h3_route {
         let max_dgram = route.connection.max_datagram_size().unwrap_or(0);
-        dgram_encode_buf.clear();
         let sent_via_dgram = if max_dgram > 0
-            && encode_owf_h3_datagram(
+            && let Ok(encoded) = encode_owf_h3_datagram_bytes(
                 route.quarter_stream_id,
                 target_opt.as_ref(),
                 &payload,
                 dgram_pad_range,
                 max_dgram,
-                dgram_encode_buf,
-            )
-            .is_ok()
-        {
-            match route
-                .connection
-                .send_datagram(Bytes::copy_from_slice(dgram_encode_buf))
-            {
+                &mut rand::rng(),
+            ) {
+            match route.connection.send_datagram(encoded) {
                 Ok(()) => {
                     udp_ctx.metrics.record_udp_h3_datagram(
                         "down",
@@ -795,7 +786,6 @@ pub(super) async fn run_owf_udp_session(
     let user_counters = udp_ctx.metrics.user_counters(&user.id);
     let udp_in_counter = user_counters.udp_in(AppProtocol::Owf, protocol);
     let udp_out_counter = user_counters.udp_out(AppProtocol::Owf, protocol);
-    let mut dgram_encode_buf = Vec::with_capacity(1500);
     let dgram_pad_range = owf_dgram_pad_range();
 
     let mut live_guard = active_session_id.map(|id| {
@@ -813,7 +803,6 @@ pub(super) async fn run_owf_udp_session(
             payload.clone(),
             udp_ctx,
             udp_out_counter,
-            &mut dgram_encode_buf,
             dgram_pad_range,
         )
         .await
@@ -898,7 +887,6 @@ pub(super) async fn run_owf_udp_session(
                     payload.clone(),
                     udp_ctx,
                     udp_out_counter,
-                    &mut dgram_encode_buf,
                     dgram_pad_range,
                 )
                 .await
