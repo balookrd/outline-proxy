@@ -4,8 +4,9 @@
 use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use bytes::Bytes;
 use outline_wire::owf::{OwfAuthKey, OwfOpenStatus, OwfResumeHit};
 #[cfg(feature = "h3")]
@@ -21,7 +22,7 @@ use crate::guards::AbortOnDrop;
 use crate::resumption::{OwfUdpResumeEntry, SessionId};
 use crate::vless::{VlessUdpCarrierNotifier, VlessUdpDowngradeNotifier};
 use crate::{
-    DnsCache, TargetConnectRejected, UdpResumeStore, UplinkConnectionBinding,
+    DnsCache, OwfCarrierBroken, TargetConnectRejected, UdpResumeStore, UplinkConnectionBinding,
     UpstreamTransportGuard, WsClosed, find_typed,
 };
 
@@ -549,15 +550,18 @@ async fn open_active_owf_udp(
     let cached = options
         .resume_key
         .as_deref()
-        .and_then(|k| options.resume_store.owf().load_owf_udp(k));
+        .and_then(|k| options.resume_store.owf().take_owf_udp(k));
 
     let dial_state = if let Some(entry) = cached {
         let mut connected = connect_owf_udp_resume_stream(&options, &entry).await?;
-        let resume_res = async {
+        let resume_res = tokio::time::timeout(Duration::from_secs(4), async {
             connected.writer.flush_pending_open().await?;
             connected.reader.await_udp_open_ok().await
-        }
-        .await;
+        })
+        .await
+        .unwrap_or_else(|_| {
+            Err(anyhow!("OWF UDP resume OPEN_OK timed out").context(OwfCarrierBroken))
+        });
         match resume_res {
             Ok(open_ok) => {
                 if open_ok.status != OwfOpenStatus::Ok
@@ -565,17 +569,16 @@ async fn open_active_owf_udp(
                 {
                     bail!("OWF UDP resume returned unexpected OPEN_OK state: {:?}", open_ok);
                 }
-                if let Some(k) = options.resume_key.as_deref() {
-                    match open_ok.issued_session {
-                        Some(new_id) => options.resume_store.owf().store_owf_udp(
-                            k,
-                            OwfUdpResumeEntry {
-                                session_id: new_id,
-                                default_target: entry.default_target.clone(),
-                            },
-                        ),
-                        None => options.resume_store.owf().forget_owf_udp(k),
-                    }
+                if let Some(k) = options.resume_key.as_deref()
+                    && let Some(new_id) = open_ok.issued_session
+                {
+                    options.resume_store.owf().store_owf_udp(
+                        k,
+                        OwfUdpResumeEntry {
+                            session_id: new_id,
+                            default_target: entry.default_target.clone(),
+                        },
+                    );
                 }
                 if let Some(cb) = options.on_session_id_fn.as_ref() {
                     cb(None, open_ok.issued_session);
@@ -590,9 +593,6 @@ async fn open_active_owf_udp(
                 if find_typed::<TargetConnectRejected>(&err)
                     .is_some_and(|r| r.0 == OwfOpenStatus::ResumeMiss) =>
             {
-                if let Some(k) = options.resume_key.as_deref() {
-                    options.resume_store.owf().forget_owf_udp(k);
-                }
                 drop(connected);
                 DialState::Fresh(connect_owf_udp_fresh_stream(&options).await?)
             },
@@ -732,46 +732,14 @@ fn spawn_owf_udp_reader(
                 if let Some(t) = default_target_cell.get() {
                     break t.clone();
                 }
-                #[cfg(feature = "h3")]
-                {
-                    tokio::select! {
-                        _ = notified => {},
-                        _ = down_tx.closed() => return,
-                        dgram_opt = recv_client_h3_datagram(&mut h3_dgram), if h3_dgram.is_some() => {
-                            match dgram_opt {
-                                Some(_) => outline_metrics::record_udp_h3_datagram_dropped("early"),
-                                None => h3_dgram = None,
-                            }
-                        }
-                    }
-                }
-                #[cfg(not(feature = "h3"))]
-                {
-                    tokio::select! {
-                        _ = notified => {},
-                        _ = down_tx.closed() => return,
-                    }
+                tokio::select! {
+                    _ = notified => {},
+                    _ = down_tx.closed() => return,
                 }
             };
 
             // Phase 2: wait for OPEN_OK (14s OPEN_OK_TIMEOUT starts after OPEN was written).
-            #[cfg(feature = "h3")]
-            let open_ok_res = {
-                let fut = reader.await_udp_open_ok();
-                tokio::pin!(fut);
-                loop {
-                    tokio::select! {
-                        res = &mut fut => break res,
-                        dgram_opt = recv_client_h3_datagram(&mut h3_dgram), if h3_dgram.is_some() => {
-                            match dgram_opt {
-                                Some(_) => outline_metrics::record_udp_h3_datagram_dropped("early"),
-                                None => h3_dgram = None,
-                            }
-                        }
-                    }
-                }
-            };
-            #[cfg(not(feature = "h3"))]
+            // Any early H3 datagrams remain queued in `DatagramRegistration` until Phase 3.
             let open_ok_res = reader.await_udp_open_ok().await;
 
             let open_ok = match open_ok_res {
@@ -815,21 +783,26 @@ fn spawn_owf_udp_reader(
         loop {
             #[cfg(feature = "h3")]
             enum Inbound {
-                Stream(Result<Option<(Option<TargetAddr>, Bytes)>>),
+                Stream(
+                    std::result::Result<
+                        Option<(Option<TargetAddr>, Bytes)>,
+                        super::tcp::OwfUdpReadError,
+                    >,
+                ),
                 Datagram(Option<Bytes>),
             }
 
             #[cfg(feature = "h3")]
             let next_pkt: Result<Option<(Option<TargetAddr>, Bytes)>> = {
                 let inbound = tokio::select! {
-                    stream_res = reader.read_next_udp_frame() => Inbound::Stream(stream_res),
+                    stream_res = reader.read_next_udp_frame_no_abort() => Inbound::Stream(stream_res),
                     dgram_opt = recv_client_h3_datagram(&mut h3_dgram), if h3_dgram.is_some() => {
                         Inbound::Datagram(dgram_opt)
                     }
                 };
                 match inbound {
-                    Inbound::Stream(res) => {
-                        if matches!(res, Ok(Some(_))) && dgram_negotiated {
+                    Inbound::Stream(Ok(pkt)) => {
+                        if pkt.is_some() && dgram_negotiated {
                             outline_metrics::record_udp_h3_datagram_fallback(
                                 "down",
                                 outline_metrics::H3_ENDPOINT_KIND_OWF,
@@ -837,8 +810,9 @@ fn spawn_owf_udp_reader(
                                 "stream",
                             );
                         }
-                        res
+                        Ok(pkt)
                     },
+                    Inbound::Stream(Err(action)) => Err(reader.finish_udp_read_error(action).await),
                     Inbound::Datagram(None) => {
                         h3_dgram = None;
                         continue;

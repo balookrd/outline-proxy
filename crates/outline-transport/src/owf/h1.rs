@@ -26,7 +26,7 @@ use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
 use tracing::debug;
 
-use super::cookie_cache::{OwfCookieCache, global_cookie_cache};
+use super::cookie_cache::fresh_cookie_header;
 use super::tcp::{
     ConnectedOwfTcp, OwfDialOptions, OwfOpenInit, OwfReaderResumeInit, OwfTcpReader, OwfTcpWriter,
     parse_owf_url, warn_config_rejected,
@@ -110,7 +110,6 @@ pub(super) struct OwfH1UplinkSender {
     authority: String,
     base_path: String,
     cookie_name: String,
-    cookie_cache: OwfCookieCache,
     closed: bool,
 }
 
@@ -130,7 +129,7 @@ impl OwfH1UplinkSender {
             .await
             .context("OWF H1 uplink connection not ready")?;
 
-        let (cookie_header, _) = self.cookie_cache.get_or_insert(
+        let (cookie_header, _) = fresh_cookie_header(
             &self.auth_key,
             &self.authority,
             &self.base_path,
@@ -229,10 +228,7 @@ pub(super) async fn connect_owf_h1_with_kind(
 
     let profile = crate::fingerprint_profile::select(options.url);
     let browser_case = h1_browser_case(profile);
-    let cookie_cache = match options.cookie_cache {
-        Some(c) => c.clone(),
-        None => global_cookie_cache().clone(),
-    };
+    let _ = options.cookie_cache;
 
     let dial_fut = async {
         let addrs = resolve_host_with_preference(
@@ -257,7 +253,7 @@ pub(super) async fn connect_owf_h1_with_kind(
             h1_handshake(server_addr, &parsed.host, parsed.use_tls, mark, browser_case).await?;
 
         let stream_id = generate_owf_stream_id();
-        let (cookie_header, cookie_nonce) = cookie_cache.get_or_insert(
+        let (cookie_header, cookie_nonce) = fresh_cookie_header(
             options.auth_key,
             &parsed.authority,
             &parsed.base_path,
@@ -384,7 +380,6 @@ pub(super) async fn connect_owf_h1_with_kind(
                 authority: parsed.authority,
                 base_path: parsed.base_path,
                 cookie_name: cookie_name.to_owned(),
-                cookie_cache,
                 closed: false,
             }),
         });

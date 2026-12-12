@@ -168,6 +168,12 @@ pub(crate) struct PooledCarrier {
     pub(crate) datagrams: Option<Arc<DatagramDemux>>,
 }
 
+impl PooledCarrier {
+    pub(crate) fn id(&self) -> u64 {
+        self.connection.stable_id() as u64
+    }
+}
+
 fn session_on(carrier: Arc<SharedH3SessionConnection>) -> PooledCarrier {
     let send_request = carrier.send_request.clone();
     let connection = carrier.connection.clone();
