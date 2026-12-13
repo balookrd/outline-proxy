@@ -168,11 +168,12 @@ pub(in crate::owf) async fn connect_owf_h3(
         let cookie_name = cookie_name.to_owned();
         let cookie_cache = cookie_cache.clone();
         async move {
-            let (cookie_header, cookie_nonce) = cookie_cache.get_or_insert_for_carrier(
+            let (cookie_header, cookie_nonce) = cookie_cache.get_or_insert_for_carrier_kind(
                 &auth_key,
                 &authority,
                 &base_path,
                 &cookie_name,
+                super::cookie_cache::OwfCookieCarrierKind::H3,
                 carrier.id(),
             )?;
             let expected_tag = compute_accept_tag(&auth_key, &cookie_nonce);

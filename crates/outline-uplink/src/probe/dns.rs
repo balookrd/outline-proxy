@@ -106,13 +106,18 @@ pub(super) async fn run_dns_probe(
     warm_slot: Option<&WarmUdpProbeSlot>,
     budget: Duration,
     owf_carrier_confirmed: Option<Arc<AtomicBool>>,
+    owf_downgraded: Option<&std::sync::Mutex<Option<TransportMode>>>,
 ) -> Result<(bool, Option<TransportMode>)> {
     let started = Instant::now();
     let deadline = started + budget.saturating_sub(FRESH_DIAL_SLACK);
     let warm_ready = warm_slot.is_some_and(|slot| warm_udp::peek_matches(slot, effective_udp_mode));
     let mut warm_error = None;
     if warm_ready {
-        let warm_budget = budget / 2;
+        let warm_budget = if uplink.transport == UplinkTransport::Owf {
+            (budget / 3).min(Duration::from_secs(2))
+        } else {
+            budget / 2
+        };
         let mut used_warm = false;
         let phase = PhaseMark::new();
         let attempt = run_dns_probe_once(
@@ -127,6 +132,7 @@ pub(super) async fn run_dns_probe(
             &mut used_warm,
             &phase,
             owf_carrier_confirmed.as_deref(),
+            owf_downgraded,
         );
         let error = match timeout(warm_budget, attempt).await {
             Ok(Ok(outcome)) => return Ok(outcome),
@@ -160,6 +166,7 @@ pub(super) async fn run_dns_probe(
         &mut used_warm,
         &phase,
         owf_carrier_confirmed.as_deref(),
+        owf_downgraded,
     );
     let result = match timeout_at(deadline, attempt).await {
         Ok(result) => result,
@@ -190,6 +197,7 @@ async fn run_dns_probe_once(
     used_warm: &mut bool,
     phase: &PhaseMark,
     owf_carrier_confirmed: Option<&AtomicBool>,
+    owf_downgraded: Option<&std::sync::Mutex<Option<TransportMode>>>,
 ) -> Result<(bool, Option<TransportMode>)> {
     let dns_server = probe.target_addr()?;
     let query = build_dns_query(&probe.name);
@@ -505,6 +513,14 @@ async fn run_dns_probe_once(
                         if let Some(flag) = owf_carrier_confirmed {
                             flag.store(true, Ordering::Release);
                         }
+                        if let Some(marker) = connected.downgraded_from
+                            && let Some(slot) = owf_downgraded
+                        {
+                            let mut guard = slot.lock().unwrap();
+                            if guard.is_none() {
+                                *guard = Some(marker);
+                            }
+                        }
                         (connected.transport, connected.downgraded_from)
                     };
                     (t, downgraded, true)
@@ -512,15 +528,28 @@ async fn run_dns_probe_once(
             };
             *used_warm = !dialed_fresh;
 
+            struct CloseOwfOnDrop(Option<outline_transport::owf::OwfUdpTransport>);
+            impl Drop for CloseOwfOnDrop {
+                fn drop(&mut self) {
+                    if let Some(t) = self.0.take() {
+                        tokio::spawn(async move {
+                            let _ = t.close().await;
+                        });
+                    }
+                }
+            }
+            let mut transport_guard = CloseOwfOnDrop(Some(transport));
+            let transport_ref = transport_guard.0.as_ref().expect("transport present");
+
             let result = async {
                 phase.set(Phase::Send);
-                transport
+                transport_ref
                     .send_packet(&payload)
                     .await
                     .context("failed to send OWF DNS probe packet")?;
                 bytes.outgoing(payload.len());
                 phase.set(Phase::Read);
-                let response = transport
+                let response = transport_ref
                     .read_packet()
                     .await
                     .context("failed to read OWF DNS probe response")?;
@@ -534,6 +563,7 @@ async fn run_dns_probe_once(
 
             // Never retain a warm OWF H1 transport: each packet-up session holds 2 TLS
             // sockets and a slot in `OWF_H1_MAX_CONCURRENT_FLOWS` (6 per server).
+            let transport = transport_guard.0.take().expect("transport present");
             let keep_warm = result.is_ok()
                 && downgraded_from.is_none()
                 && warm_slot.is_some()

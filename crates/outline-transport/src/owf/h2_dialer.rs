@@ -114,11 +114,12 @@ pub(in crate::owf) async fn connect_owf_h2(
         let cookie_cache = cookie_cache.clone();
         async move {
             let (cookie_header, cookie_nonce) = if use_tls {
-                cookie_cache.get_or_insert_for_carrier(
+                cookie_cache.get_or_insert_for_carrier_kind(
                     &auth_key,
                     &authority,
                     &base_path,
                     &cookie_name,
+                    super::cookie_cache::OwfCookieCarrierKind::H2,
                     carrier.id(),
                 )?
             } else {
