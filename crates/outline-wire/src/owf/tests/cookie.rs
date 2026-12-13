@@ -323,3 +323,18 @@ fn normalize_authority_rejects_trailing_garbage_on_ipv6_and_handles_trailing_dot
     assert_eq!(normalize_authority("Example.COM:443."), "example.com");
     assert_eq!(normalize_authority("Example.COM.:8443."), "example.com:8443");
 }
+
+#[test]
+fn owf_secret_and_auth_key_partial_eq() {
+    let s1 = OwfSecret::from_bytes([0x11; 32]);
+    let s2 = OwfSecret::from_bytes([0x11; 32]);
+    let s3 = OwfSecret::from_bytes([0x12; 32]);
+    assert_eq!(s1, s2);
+    assert_ne!(s1, s3);
+
+    let k1 = OwfAuthKey::derive(&s1);
+    let k2 = OwfAuthKey::derive(&s2);
+    let k3 = OwfAuthKey::derive(&s3);
+    assert_eq!(k1, k2);
+    assert_ne!(k1, k3);
+}

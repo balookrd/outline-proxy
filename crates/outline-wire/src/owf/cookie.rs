@@ -66,8 +66,14 @@ pub enum OwfKeyError {
 }
 
 /// 32-byte per-user OWF secret stored in configuration and share links.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Eq)]
 pub struct OwfSecret([u8; 32]);
+
+impl PartialEq for OwfSecret {
+    fn eq(&self, other: &Self) -> bool {
+        bool::from(self.0.ct_eq(&other.0))
+    }
+}
 
 impl Zeroize for OwfSecret {
     fn zeroize(&mut self) {
@@ -99,11 +105,18 @@ impl OwfSecret {
     }
 
     pub fn from_base64url(s: &str) -> Result<Self, OwfKeyError> {
-        let decoded = URL_SAFE_NO_PAD.decode(s.trim())?;
+        let mut decoded = URL_SAFE_NO_PAD.decode(s.trim())?;
         let actual = decoded.len();
-        let bytes: [u8; 32] = decoded
-            .try_into()
-            .map_err(|_| OwfKeyError::InvalidLength { actual })?;
+        let bytes: [u8; 32] = match decoded.as_slice().try_into() {
+            Ok(bytes) => {
+                decoded.zeroize();
+                bytes
+            },
+            Err(_) => {
+                decoded.zeroize();
+                return Err(OwfKeyError::InvalidLength { actual });
+            },
+        };
         Ok(Self(bytes))
     }
 
@@ -113,8 +126,14 @@ impl OwfSecret {
 }
 
 /// Derived 32-byte key used to authenticate OWF cookies and `accept_tag`s.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Eq)]
 pub struct OwfAuthKey([u8; 32]);
+
+impl PartialEq for OwfAuthKey {
+    fn eq(&self, other: &Self) -> bool {
+        bool::from(self.0.ct_eq(&other.0))
+    }
+}
 
 impl Zeroize for OwfAuthKey {
     fn zeroize(&mut self) {
