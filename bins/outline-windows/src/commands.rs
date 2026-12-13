@@ -226,6 +226,41 @@ pub async fn install_update(
     result
 }
 
+pub(crate) struct UpdateTempGuard {
+    zip_path: Option<std::path::PathBuf>,
+    staging_dir: Option<std::path::PathBuf>,
+}
+
+impl UpdateTempGuard {
+    pub(crate) fn new(zip_path: std::path::PathBuf, staging_dir: std::path::PathBuf) -> Self {
+        Self {
+            zip_path: Some(zip_path),
+            staging_dir: Some(staging_dir),
+        }
+    }
+
+    pub(crate) fn remove_zip_now(&mut self) {
+        if let Some(zip) = self.zip_path.take() {
+            let _ = std::fs::remove_file(zip);
+        }
+    }
+
+    pub(crate) fn disarm_staging(&mut self) {
+        self.staging_dir = None;
+    }
+}
+
+impl Drop for UpdateTempGuard {
+    fn drop(&mut self) {
+        if let Some(zip) = self.zip_path.take() {
+            let _ = std::fs::remove_file(zip);
+        }
+        if let Some(dir) = self.staging_dir.take() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
 async fn run_install_update(
     update: crate::updater::UpdateInfo,
     app: &AppHandle,
@@ -254,10 +289,11 @@ async fn run_install_update(
     // 2. Create temporary staging directory and extract update archive
     let staging_dir =
         std::env::temp_dir().join(format!("outline-update-{}", rand::random::<u64>()));
+    let mut temp_guard = UpdateTempGuard::new(zip_path.clone(), staging_dir.clone());
     crate::updater::UpdateInstaller::stage_update(&zip_path, &staging_dir)?;
 
     // 3. Remove downloaded zip archive after successful extraction
-    let _ = std::fs::remove_file(&zip_path);
+    temp_guard.remove_zip_now();
 
     // 4. If tunnel is active, mark for auto-reconnect and stop it right before launch
     let was_running = state.process_controller.is_running();
@@ -280,6 +316,7 @@ async fn run_install_update(
     let current_exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let current_pid = std::process::id();
     crate::updater::UpdateInstaller::launch_updater(&staging_dir, &current_exe, current_pid)?;
+    temp_guard.disarm_staging();
 
     // 6. Terminate application
     app.exit(0);

@@ -300,13 +300,13 @@ fn inject_implicit_owf_mode_h2(toml: &str) -> String {
             if t.starts_with('#') {
                 continue;
             }
-            if t.starts_with("owf_url=") || t.starts_with("owf_url =") {
+            if line_has_toml_key(t, "owf_url") {
                 has_owf_url = true;
             }
-            if t.starts_with("owf_mode=") || t.starts_with("owf_mode =") {
+            if line_has_toml_key(t, "owf_mode") {
                 has_owf_mode = true;
             }
-            if t.starts_with("link=") || t.starts_with("link =") {
+            if line_has_toml_key(t, "link") {
                 has_link = true;
             }
         }
@@ -315,8 +315,7 @@ fn inject_implicit_owf_mode_h2(toml: &str) -> String {
             out.push(line.to_string());
             if has_owf_url && !has_owf_mode && !has_link && !injected {
                 let t = line.trim_start();
-                if !t.starts_with('#') && (t.starts_with("owf_url=") || t.starts_with("owf_url ="))
-                {
+                if !t.starts_with('#') && line_has_toml_key(t, "owf_url") {
                     let indent: String =
                         line.chars().take_while(|&c| c == ' ' || c == '\t').collect();
                     out.push(format!("{indent}owf_mode = \"xhttp_h2\""));
@@ -344,23 +343,31 @@ fn find_ascii_ci(haystack: &str, needle: &str) -> Option<usize> {
     h.windows(n.len()).position(|w| w.eq_ignore_ascii_case(n))
 }
 
-fn is_h3_transport_line(trimmed: &str) -> bool {
-    let prefixes = [
-        "transport =",
-        "transport=",
-        "owf_mode =",
-        "owf_mode=",
-        "vless_mode =",
-        "vless_mode=",
-        "ss_mode =",
-        "ss_mode=",
-        "tcp_mode =",
-        "tcp_mode=",
-        "udp_mode =",
-        "udp_mode=",
-    ];
+fn line_has_toml_key(trimmed: &str, key: &str) -> bool {
+    if let Some(rest) = trimmed.strip_prefix(key)
+        && rest.trim_start_matches([' ', '\t']).starts_with('=')
+    {
+        return true;
+    }
+    for quote in ['"', '\''] {
+        if let Some(after_open) = trimmed.strip_prefix(quote)
+            && let Some(after_key) = after_open.strip_prefix(key)
+            && let Some(after_close) = after_key.strip_prefix(quote)
+            && after_close.trim_start_matches([' ', '\t']).starts_with('=')
+        {
+            return true;
+        }
+    }
+    false
+}
 
-    prefixes.iter().any(|prefix| trimmed.starts_with(prefix))
+fn is_h3_transport_line(trimmed: &str) -> bool {
+    if trimmed.starts_with('#') {
+        return false;
+    }
+    const KEYS: &[&str] =
+        &["transport", "owf_mode", "vless_mode", "ss_mode", "tcp_mode", "udp_mode"];
+    KEYS.iter().any(|key| line_has_toml_key(trimmed, key))
         && (trimmed.contains("xhttp_h3") || trimmed.contains("ws_h3"))
 }
 
@@ -369,8 +376,7 @@ fn replace_h3_transport(line: &str) -> String {
 }
 
 fn is_link_line(trimmed: &str) -> bool {
-    let is_link_key = trimmed.starts_with("link =") || trimmed.starts_with("link=");
-    if !is_link_key {
+    if trimmed.starts_with('#') || !line_has_toml_key(trimmed, "link") {
         return false;
     }
     let lower = trimmed.to_ascii_lowercase();
@@ -378,25 +384,64 @@ fn is_link_line(trimmed: &str) -> bool {
 }
 
 fn replace_link_line(line: &str) -> String {
-    // Extract quotes around link
-    if let Some(first_quote) = line.find(&['"', '\''][..]) {
-        let quote_char = line.chars().nth(first_quote).unwrap();
-        if let Some(last_quote) = line[first_quote + 1..].rfind(quote_char) {
-            let abs_last = first_quote + 1 + last_quote;
-            let link = &line[first_quote + 1..abs_last];
-            let sanitized = TcpOnlyConfig::enforce_link(link);
-            return format!(
-                "{}{}{}{}",
-                &line[..=first_quote],
-                sanitized,
-                quote_char,
-                &line[abs_last + 1..]
-            );
+    let Some(eq_idx) = line.find('=') else {
+        return line.to_string();
+    };
+    let after_eq = &line[eq_idx + 1..];
+    let ws_len = after_eq.len() - after_eq.trim_start_matches([' ', '\t']).len();
+    let val_start = eq_idx + 1 + ws_len;
+    let Some(&quote_byte) = line.as_bytes().get(val_start) else {
+        return line.to_string();
+    };
+    if quote_byte != b'"' && quote_byte != b'\'' {
+        return line.to_string();
+    }
+    let quote_char = quote_byte as char;
+    let rest = &line[val_start + 1..];
+    let mut escaped = false;
+    let mut end_rel = None;
+    for (idx, ch) in rest.char_indices() {
+        if quote_char == '"' {
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            if ch == '\\' {
+                escaped = true;
+                continue;
+            }
+        }
+        if ch == quote_char {
+            end_rel = Some(idx);
+            break;
         }
     }
-    line.to_string()
+    let Some(end_rel) = end_rel else {
+        return line.to_string();
+    };
+    let abs_last = val_start + 1 + end_rel;
+    let link = &line[val_start + 1..abs_last];
+    let sanitized = TcpOnlyConfig::enforce_link(link);
+    format!("{}{}{}{}", &line[..=val_start], sanitized, quote_char, &line[abs_last + 1..])
 }
 
 pub(crate) fn escape_toml(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"")
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{0008}' => out.push_str("\\b"),
+            '\u{000c}' => out.push_str("\\f"),
+            c if (c as u32) < 0x20 || c == '\u{007f}' => {
+                use std::fmt::Write as _;
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            },
+            c => out.push(c),
+        }
+    }
+    out
 }

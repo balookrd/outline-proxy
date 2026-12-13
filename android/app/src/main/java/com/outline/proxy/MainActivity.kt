@@ -725,6 +725,7 @@ private fun ProfileEditorDialog(
     val scope = rememberCoroutineScope()
     val isSubscription = configUrl.isNotBlank()
     val isOwf = transport == "owf"
+    val owfInvalidMsg = stringResource(R.string.dlg_owf_invalid)
 
     fun onLinkChange(newValue: String) {
         val detected = detectTransportFromLink(newValue)
@@ -742,7 +743,7 @@ private fun ProfileEditorDialog(
         if (transport == "owf" && !isSubscription && rawOverride.isBlank() &&
             !ServerProfile.isValidOwfShareLink(owfLink)
         ) {
-            error = "Invalid owf:// share link"
+            error = owfInvalidMsg
             return
         }
         // Blank Name → derive from the link the user pasted: its #remark, else host.

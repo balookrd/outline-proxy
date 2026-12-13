@@ -358,6 +358,85 @@ func testSubscriptionNormalizationAndConfigGenerator() {
             if SubscriptionFetcher.normalizeSubscriptionBody(strayUrl) != nil {
                 fail("Stray URL with ?sni= must be rejected")
             }
+
+            // 7. DeviceIdStore: cross-platform vector, UTF-8 BOM strip, quoted keys
+            if DeviceIdStore.deriveFromHostId("test-host-id") != "06b0ba6d5b6227ac" {
+                fail("DeviceIdStore.deriveFromHostId vector mismatch")
+            }
+            let bomToml = "\u{FEFF}[outline]\nname = \"a\"\n"
+            let injectedBom = DeviceIdStore.injectIntoToml(bomToml, deviceId: "06b0ba6d5b6227ac")
+            if injectedBom.contains("\u{FEFF}") || !injectedBom.hasPrefix("device_id = \"06b0ba6d5b6227ac\"\n[outline]") {
+                fail("DeviceIdStore.injectIntoToml must strip UTF-8 BOM before prepending device_id:\n\(injectedBom)")
+            }
+            let quotedId = "\"device_id\" = \"fedcba9876543210\"\n[outline]\n"
+            if DeviceIdStore.injectIntoToml(quotedId, deviceId: "06b0ba6d5b6227ac") != quotedId {
+                fail("DeviceIdStore.injectIntoToml must detect double-quoted device_id key")
+            }
+            let singleQuotedId = "'device_id' = 'fedcba9876543210'\n[outline]\n"
+            if DeviceIdStore.injectIntoToml(singleQuotedId, deviceId: "06b0ba6d5b6227ac") != singleQuotedId {
+                fail("DeviceIdStore.injectIntoToml must detect single-quoted device_id key")
+            }
+
+            // 8. TcpOnlyConfig: extra spaces around '=', apostrophes in link, trailing # "comment"
+            let alignedOwf = """
+            [[outline.uplinks]]
+            name = "aligned"
+            transport = "owf"
+            owf_url   = "https://owf.fleet.example:443/api/v1/sync"
+            """
+            let alignedOut = TcpOnlyConfig.apply(to: alignedOwf)
+            if !alignedOut.contains("owf_mode = \"xhttp_h2\"") {
+                fail("TcpOnlyConfig must inject owf_mode when owf_url has 2+ spaces before '=':\n\(alignedOut)")
+            }
+
+            let alignedExplicitMode = """
+            [[outline.uplinks]]
+            name = "explicit"
+            transport = "owf"
+            owf_url = "https://owf.fleet.example:443/api/v1/sync"
+            owf_mode   = "xhttp_h1"
+            """
+            let alignedExplicitOut = TcpOnlyConfig.apply(to: alignedExplicitMode)
+            if alignedExplicitOut.contains("owf_mode = \"xhttp_h2\"") {
+                fail("TcpOnlyConfig must not duplicate owf_mode when existing key has 2+ spaces before '=':\n\(alignedExplicitOut)")
+            }
+
+            let apostropheLink = "link = \"owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@owf.fleet.example:443/sync?cookie=a'b#tag\""
+            let apostropheOut = TcpOnlyConfig.apply(to: apostropheLink)
+            if !apostropheOut.contains("cookie=a'b&alpn=h2#tag\"") {
+                fail("TcpOnlyConfig must preserve apostrophe inside double-quoted link:\n\(apostropheOut)")
+            }
+
+            let commentQuoteLink = "link = \"owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@owf.fleet.example:443/sync\" # \"primary\""
+            let commentQuoteOut = TcpOnlyConfig.apply(to: commentQuoteLink)
+            if !commentQuoteOut.contains("sync?alpn=h2\" # \"primary\"") {
+                fail("TcpOnlyConfig must not leak into trailing # \"comment\":\n\(commentQuoteOut)")
+            }
+
+            // 9. Strict owf:// validation parity with OwfShareLink::parse
+            let invalidOwfLinks = [
+                "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB@edge.example.com:443/api/v1/sync",
+                "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/api/v1/sync?cookie=auth_attempts",
+                "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/api/v1/sync?cookie=bad;name",
+                "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/api/v1/sync?cookie=",
+                "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/..",
+                "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/.",
+                "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/%2e%2e/sync",
+                "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/?path=/",
+                "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/a?path=/b",
+                "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/sync?sni=other.example.com",
+                "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/sync?host=other.example.com:8443",
+                "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/sync?host=edge.example.com:8443"
+            ]
+            for badLink in invalidOwfLinks {
+                if ServerProfile.from(link: badLink) != nil {
+                    fail("ServerProfile.from(link:) must reject invalid owf:// link: \(badLink)")
+                }
+            }
+            let matchingPathLink = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/api/v1/sync?path=%2Fapi%2Fv1%2Fsync&sni=EDGE.EXAMPLE.COM&host=edge.example.com:443&cookie=session_id"
+            if ServerProfile.from(link: matchingPathLink) == nil {
+                fail("ServerProfile.from(link:) must accept valid owf:// link with matching path/sni/host/cookie")
+            }
         }
     }
     """#

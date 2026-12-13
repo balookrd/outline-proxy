@@ -1,6 +1,8 @@
 use crate::updater::{
-    DownloadRetryConfig, UpdateCheckResult, UpdateInfo, UpdateManager, WEEKLY_CHECK_INTERVAL_SECS,
-    download_resumable_to_path, is_periodic_check_due, parse_content_range,
+    DownloadRetryConfig, GithubAsset, GithubRelease, UpdateCheckResult, UpdateChecker, UpdateInfo,
+    UpdateInstaller, UpdateManager, WEEKLY_CHECK_INTERVAL_SECS, download_resumable_to_path,
+    is_newer_version, is_periodic_check_due, parse_checksums, parse_content_range,
+    parse_nightly_asset, parse_semver, to_hex,
 };
 
 fn sample_update() -> UpdateInfo {
@@ -288,4 +290,207 @@ fn test_download_resumable_200_fallback_and_404_and_stall() {
         .expect_err("503 must stall");
     assert!(err_503.contains("stalled"));
     assert_eq!(reqs_503.load(std::sync::atomic::Ordering::SeqCst), 3);
+}
+
+#[test]
+fn test_parse_checksums_txt_with_asterisk_and_space() {
+    let content = "\
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  OutlineProxy-nightly-971282b6-Windows-x86_64.zip\n\
+ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb *OutlineProxy-v1.9.2-Windows-x86_64.zip\n\
+";
+    let c1 = parse_checksums(content, "OutlineProxy-nightly-971282b6-Windows-x86_64.zip");
+    assert_eq!(
+        c1.as_deref(),
+        Some("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+    );
+
+    let c2 = parse_checksums(content, "OutlineProxy-v1.9.2-Windows-x86_64.zip");
+    assert_eq!(
+        c2.as_deref(),
+        Some("ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb")
+    );
+
+    let c3 = parse_checksums(content, "non-existent-file.zip");
+    assert_eq!(c3, None);
+}
+
+#[test]
+fn test_evaluate_nightly_release_asset_name() {
+    let valid = "OutlineProxy-nightly-971282b6-Windows-x86_64.zip";
+    assert_eq!(parse_nightly_asset(valid).as_deref(), Some("971282b6"));
+
+    let valid_dirty = "OutlineProxy-nightly-971282b6-dirty-Windows-x86_64.zip";
+    assert_eq!(parse_nightly_asset(valid_dirty).as_deref(), Some("971282b6-dirty"));
+
+    let invalid1 = "OutlineProxy-v1.9.2-Windows-x86_64.zip";
+    assert_eq!(parse_nightly_asset(invalid1), None);
+
+    let invalid2 = "OutlineProxy-nightly-971282b6-Linux-x86_64.tar.gz";
+    assert_eq!(parse_nightly_asset(invalid2), None);
+}
+
+#[test]
+fn test_zip_slip_protection() {
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+
+    let temp_dir = tempfile::tempdir().expect("tempdir");
+    let zip_path = temp_dir.path().join("malicious.zip");
+    let staging_dir = temp_dir.path().join("staging");
+
+    {
+        let file = std::fs::File::create(&zip_path).expect("create zip");
+        let mut zip = zip::ZipWriter::new(file);
+        let options =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        zip.start_file("../../evil.txt", options).expect("start file");
+        zip.write_all(b"malicious content").expect("write evil file");
+        zip.finish().expect("finish zip");
+    }
+
+    let result = UpdateInstaller::stage_update(&zip_path, &staging_dir);
+    assert!(result.is_err(), "Stage update must reject zip slip paths");
+    let err = result.unwrap_err();
+    assert!(
+        err.to_lowercase().contains("slip")
+            || err.to_lowercase().contains("invalid")
+            || err.to_lowercase().contains("traversal"),
+        "Error should indicate path traversal / zip slip: {err}"
+    );
+
+    let evil_target = temp_dir.path().join("evil.txt");
+    assert!(!evil_target.exists(), "Evil file must not exist");
+}
+
+#[test]
+fn test_stage_update_valid_zip() {
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+
+    let temp_dir = tempfile::tempdir().expect("tempdir");
+    let zip_path = temp_dir.path().join("good.zip");
+    let staging_dir = temp_dir.path().join("staging");
+
+    {
+        let file = std::fs::File::create(&zip_path).expect("create zip");
+        let mut zip = zip::ZipWriter::new(file);
+        let options =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        zip.start_file("OutlineProxy.exe", options).expect("start file");
+        zip.write_all(b"binary content").expect("write file");
+
+        zip.add_directory("subfolder/", options).expect("add dir");
+        zip.start_file("subfolder/config.json", options)
+            .expect("start nested file");
+        zip.write_all(b"{}").expect("write nested file");
+        zip.finish().expect("finish zip");
+    }
+
+    let res = UpdateInstaller::stage_update(&zip_path, &staging_dir);
+    assert!(res.is_ok(), "Expected valid unpack: {:?}", res);
+    assert!(staging_dir.join("OutlineProxy.exe").exists());
+    assert!(staging_dir.join("subfolder/config.json").exists());
+}
+
+#[test]
+fn test_semver_and_version_comparison() {
+    assert_eq!(parse_semver("1.9.2"), Some((1, 9, 2)));
+    assert_eq!(parse_semver("v1.9.2"), Some((1, 9, 2)));
+    assert_eq!(parse_semver("v26.11.0"), Some((26, 11, 0)));
+    assert_eq!(parse_semver("26.11.0"), Some((26, 11, 0)));
+    assert_eq!(parse_semver("windows-v1.10.0"), Some((1, 10, 0)));
+    assert_eq!(parse_semver("windows-1.10.0-rc1"), Some((1, 10, 0)));
+
+    assert!(is_newer_version("1.9.3", "1.9.2"));
+    assert!(is_newer_version("1.10.0", "1.9.9"));
+    assert!(is_newer_version("2.0.0", "1.99.99"));
+    assert!(is_newer_version("26.11.0", "1.9.2"));
+    assert!(is_newer_version("26.12.0", "26.11.5"));
+    assert!(is_newer_version("27.1.0", "26.12.9"));
+    assert!(!is_newer_version("26.11.0", "26.11.0"));
+    assert!(!is_newer_version("1.9.2", "1.9.2"));
+    assert!(!is_newer_version("1.9.1", "1.9.2"));
+}
+
+#[test]
+fn test_evaluate_release_calver() {
+    let release = GithubRelease {
+        tag_name: "v26.11.0".to_string(),
+        draft: false,
+        body: Some("Unified release".to_string()),
+        target_commitish: Some("abcdef12".to_string()),
+        assets: vec![
+            GithubAsset {
+                name: "OutlineProxy-v26.11.0-Windows-x86_64.zip".to_string(),
+                browser_download_url: "https://example.invalid/win.zip".to_string(),
+            },
+            GithubAsset {
+                name: "SHA256SUMS.txt".to_string(),
+                browser_download_url: "https://example.invalid/SHA256SUMS.txt".to_string(),
+            },
+        ],
+    };
+
+    let avail = UpdateChecker::evaluate_release(release, "1.9.2").expect("available");
+    assert_eq!(
+        avail,
+        UpdateCheckResult::Available(UpdateInfo {
+            label: "v26.11.0".to_string(),
+            asset_name: "OutlineProxy-v26.11.0-Windows-x86_64.zip".to_string(),
+            download_url: "https://example.invalid/win.zip".to_string(),
+            checksums_url: Some("https://example.invalid/SHA256SUMS.txt".to_string()),
+            notes: "Unified release".to_string(),
+            commit: "abcdef12".to_string(),
+        })
+    );
+
+    let same_ver = GithubRelease {
+        tag_name: "v26.11.0".to_string(),
+        draft: false,
+        body: None,
+        target_commitish: None,
+        assets: vec![],
+    };
+    assert_eq!(
+        UpdateChecker::evaluate_release(same_ver, "26.11.0").expect("up-to-date"),
+        UpdateCheckResult::UpToDate
+    );
+}
+
+#[test]
+fn test_to_hex() {
+    let bytes = [0xde, 0xad, 0xbe, 0xef];
+    assert_eq!(to_hex(&bytes), "deadbeef");
+}
+
+#[test]
+fn test_build_update_script_removes_legacy_binary() {
+    let staging = std::path::PathBuf::from("Temp").join("outline-staging");
+    let target_exe = std::path::PathBuf::from("OutlineProxy").join("OutlineProxy.exe");
+    let script = UpdateInstaller::build_update_script(&staging, &target_exe, 4242)
+        .expect("script generation should succeed");
+
+    let copy_cmd = "copy /Y \"%STAGING_DIR%\\*.*\" \"%TARGET_DIR%\\\" >NUL";
+    let cleanup_cmd = "if exist \"%TARGET_DIR%\\outline-ws-rust.exe\" del /F /Q \"%TARGET_DIR%\\outline-ws-rust.exe\" >NUL 2>&1";
+    let start_cmd = "start \"\" \"%TARGET_EXE%\"";
+
+    let copy_pos = script.find(copy_cmd).expect("copy fallback present");
+    let cleanup_pos = script.find(cleanup_cmd).expect("legacy binary cleanup present");
+    let start_pos = script.find(start_cmd).expect("restart command present");
+
+    assert!(copy_pos < cleanup_pos, "cleanup must run after copy");
+    assert!(cleanup_pos < start_pos, "cleanup must run before restarting app");
+    assert!(script.contains("set TARGET_PID=4242\r\n"));
+}
+
+#[test]
+fn test_build_update_script_rejects_bare_filename() {
+    let staging = std::path::PathBuf::from("Temp").join("outline-staging");
+    let err = UpdateInstaller::build_update_script(
+        &staging,
+        std::path::Path::new("OutlineProxy.exe"),
+        4242,
+    )
+    .expect_err("bare executable filename without parent directory should fail");
+    assert!(err.contains("no parent directory"), "unexpected error: {err}");
 }

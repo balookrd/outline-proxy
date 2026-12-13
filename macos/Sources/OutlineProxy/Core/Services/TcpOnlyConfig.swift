@@ -11,8 +11,13 @@ public enum TcpOnlyConfig {
         return try! NSRegularExpression(pattern: pattern)
     }()
 
-    private static let linkLineRegex: NSRegularExpression = {
-        let pattern = #"(?m)^(\s*link\s*=\s*["'])(.+?)(["'])"#
+    private static let linkDoubleQuoteRegex: NSRegularExpression = {
+        let pattern = #"(?m)^(\s*link\s*=\s*")((?:[^"\\]|\\.)*)(")"#
+        return try! NSRegularExpression(pattern: pattern)
+    }()
+
+    private static let linkSingleQuoteRegex: NSRegularExpression = {
+        let pattern = #"(?m)^(\s*link\s*=\s*')([^']*)(')"#
         return try! NSRegularExpression(pattern: pattern)
     }()
 
@@ -42,20 +47,19 @@ public enum TcpOnlyConfig {
         }
 
         // 2. Sanitize embedded links in TOML
-        let updatedNsString = result as NSString
-        let linkMatches = linkLineRegex.matches(in: result, range: NSRange(location: 0, length: updatedNsString.length))
-        for match in linkMatches.reversed() {
-            guard match.numberOfRanges == 4 else { continue }
-            let fullRange = match.range(at: 0)
-            let prefixRange = match.range(at: 1)
-            let linkRange = match.range(at: 2)
-            let suffixRange = match.range(at: 3)
-            let prefix = updatedNsString.substring(with: prefixRange)
-            let linkText = updatedNsString.substring(with: linkRange)
-            let suffix = updatedNsString.substring(with: suffixRange)
-            let sanitizedLink = enforceLink(linkText)
-            let replacement = "\(prefix)\(sanitizedLink)\(suffix)"
-            result = (result as NSString).replacingCharacters(in: fullRange, with: replacement)
+        for regex in [linkDoubleQuoteRegex, linkSingleQuoteRegex] {
+            let updatedNsString = result as NSString
+            let linkMatches = regex.matches(in: result, range: NSRange(location: 0, length: updatedNsString.length))
+            for match in linkMatches.reversed() {
+                guard match.numberOfRanges == 4 else { continue }
+                let fullRange = match.range(at: 0)
+                let prefix = updatedNsString.substring(with: match.range(at: 1))
+                let linkText = updatedNsString.substring(with: match.range(at: 2))
+                let suffix = updatedNsString.substring(with: match.range(at: 3))
+                let sanitizedLink = enforceLink(linkText)
+                let replacement = "\(prefix)\(sanitizedLink)\(suffix)"
+                result = (result as NSString).replacingCharacters(in: fullRange, with: replacement)
+            }
         }
 
         return injectImplicitOwfModeH2(result)
@@ -77,9 +81,9 @@ public enum TcpOnlyConfig {
             for k in i..<end {
                 let t = lines[k].trimmingCharacters(in: .whitespaces)
                 if t.hasPrefix("#") { continue }
-                if t.hasPrefix("owf_url=") || t.hasPrefix("owf_url =") { hasOwfUrl = true }
-                if t.hasPrefix("owf_mode=") || t.hasPrefix("owf_mode =") { hasOwfMode = true }
-                if t.hasPrefix("link=") || t.hasPrefix("link =") { hasLink = true }
+                if lineHasTomlKey(t, key: "owf_url") { hasOwfUrl = true }
+                if lineHasTomlKey(t, key: "owf_mode") { hasOwfMode = true }
+                if lineHasTomlKey(t, key: "link") { hasLink = true }
             }
             var injected = false
             for k in i..<end {
@@ -87,7 +91,7 @@ public enum TcpOnlyConfig {
                 out.append(line)
                 if hasOwfUrl && !hasOwfMode && !hasLink && !injected {
                     let t = line.trimmingCharacters(in: .whitespaces)
-                    if !t.hasPrefix("#") && (t.hasPrefix("owf_url=") || t.hasPrefix("owf_url =")) {
+                    if !t.hasPrefix("#") && lineHasTomlKey(t, key: "owf_url") {
                         let indent = String(line.prefix { $0 == " " || $0 == "\t" })
                         out.append("\(indent)owf_mode = \"xhttp_h2\"")
                         injected = true
@@ -97,6 +101,18 @@ public enum TcpOnlyConfig {
             i = end
         }
         return out.joined(separator: "\n")
+    }
+
+    private static func lineHasTomlKey(_ trimmed: String, key: String) -> Bool {
+        for candidate in [key, "\"\(key)\"", "'\(key)'"] {
+            if trimmed.hasPrefix(candidate) {
+                let rest = trimmed.dropFirst(candidate.count).trimmingCharacters(in: .whitespaces)
+                if rest.hasPrefix("=") {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     /// Rewrites `alpn=...` query parameters in a link string so that `h3` is eliminated and replaced with `h2` if necessary.

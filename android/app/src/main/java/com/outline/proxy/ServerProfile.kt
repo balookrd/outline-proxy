@@ -149,9 +149,12 @@ data class ServerProfile(
 
         private fun isValidOwfSecret(secret: String): Boolean {
             if (secret.length != 43) return false
-            return secret.all { ch ->
-                ch in 'A'..'Z' || ch in 'a'..'z' || ch in '0'..'9' || ch == '-' || ch == '_'
+            if (!secret.all { ch ->
+                    ch in 'A'..'Z' || ch in 'a'..'z' || ch in '0'..'9' || ch == '-' || ch == '_'
+                }) {
+                return false
             }
+            return secret[42] in "AEIMQUYcgkosw048"
         }
 
         private fun isIpLiteral(value: String): Boolean {
@@ -163,22 +166,96 @@ data class ServerProfile(
             }
         }
 
+        private fun isValidCookieName(name: String): Boolean {
+            if (name.isEmpty()) return false
+            val forbidden = "()<>@,;:\\\"/[]?={}"
+            return name.all { ch ->
+                val code = ch.code
+                code in 0x21..0x7e && ch !in forbidden
+            }
+        }
+
+        private fun isValidRawOwfPath(raw: String): Boolean {
+            var i = 0
+            while (i < raw.length) {
+                val ch = raw[i]
+                val code = ch.code
+                if (code <= 0x20 || code == 0x7f || ch == '?' || ch == '#') return false
+                if (ch == '%') {
+                    if (i + 2 >= raw.length) return false
+                    val decoded = raw.substring(i + 1, i + 3).toIntOrNull(16) ?: return false
+                    if (decoded <= 0x20 || decoded == 0x7f) return false
+                    i += 3
+                    continue
+                }
+                i++
+            }
+            for (seg in raw.split('/')) {
+                val decoded = runCatching {
+                    java.net.URLDecoder.decode(seg.replace("+", "%2B"), "UTF-8")
+                }.getOrNull() ?: return false
+                if (decoded == "." || decoded == ".." || '/' in decoded || '\\' in decoded) {
+                    return false
+                }
+            }
+            return true
+        }
+
+        private fun normalizeBasePath(raw: String): String {
+            val trimmed = raw.trimEnd('/')
+            return when {
+                trimmed.isEmpty() -> ""
+                trimmed.startsWith('/') -> trimmed
+                else -> "/$trimmed"
+            }
+        }
+
+        private fun parseHostParam(raw: String): Pair<String, Int?>? {
+            if (raw.startsWith("[")) {
+                val close = raw.indexOf(']')
+                if (close <= 1) return null
+                val inner = raw.substring(1, close)
+                val rest = raw.substring(close + 1)
+                if (rest.isEmpty()) return inner to null
+                if (!rest.startsWith(":")) return null
+                val port = rest.substring(1).toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
+                return inner to port
+            }
+            if (raw.count { it == ':' } > 1) return raw to null
+            val colon = raw.lastIndexOf(':')
+            if (colon > 0 && raw.indexOf(':') == colon) {
+                val h = raw.substring(0, colon)
+                val port = raw.substring(colon + 1).toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
+                return h to port
+            }
+            return raw to null
+        }
+
         /** Structural validation for `owf://` share links on import, aligned with macOS/Windows. */
         fun isValidOwfShareLink(link: String): Boolean {
             val base = link.trim().substringBefore('#')
+            if (base.startsWith("owf://", ignoreCase = true)) {
+                val beforeQ = base.substring(6).substringBefore('?')
+                val slashIdx = beforeQ.indexOf('/')
+                if (slashIdx >= 0 && !isValidRawOwfPath(beforeQ.substring(slashIdx))) {
+                    return false
+                }
+            }
             val uri = runCatching { java.net.URI(base) }.getOrNull() ?: return false
             if (!uri.scheme.equals("owf", ignoreCase = true)) return false
             val userInfo = uri.rawUserInfo ?: return false
             if (!isValidOwfSecret(userInfo)) return false
             val host = uri.host ?: return false
-            if (host.isBlank() || uri.port !in 1..65535) return false
+            val port = uri.port
+            if (host.isBlank() || port !in 1..65535) return false
+            val bareHost = host.trim('[', ']')
 
             val query = uri.rawQuery ?: ""
             val allowedKeys = setOf("sni", "fp", "alpn", "path", "host", "security", "cookie")
             val seenKeys = mutableSetOf<String>()
             var securityNone = false
             var alpnRaw: String? = null
-            var hasQueryPath = false
+            var queryPathRaw: String? = null
             if (query.isNotEmpty()) {
                 for (pair in query.split('&')) {
                     if (pair.isEmpty()) return false
@@ -197,9 +274,20 @@ data class ServerProfile(
                     }
                     when (k) {
                         "sni" -> {
-                            if (v.isNotEmpty() && (v.contains('[') || v.contains(']') || isIpLiteral(v))) {
+                            if (v.isNotEmpty() && (v.contains('[') || v.contains(']') || isIpLiteral(v) || !v.equals(bareHost, ignoreCase = true))) {
                                 return false
                             }
+                        }
+                        "host" -> {
+                            if (v.isNotEmpty()) {
+                                val (paramHost, paramPort) = parseHostParam(v) ?: return false
+                                if (!paramHost.equals(bareHost, ignoreCase = true) || (paramPort != null && paramPort != port)) {
+                                    return false
+                                }
+                            }
+                        }
+                        "cookie" -> {
+                            if (!isValidCookieName(v) || v == "auth_attempts") return false
                         }
                         "fp" -> {
                             if (v.isNotEmpty()) {
@@ -215,9 +303,7 @@ data class ServerProfile(
                             securityNone = (sec == "none")
                         }
                         "alpn" -> alpnRaw = v.lowercase()
-                        "path" -> {
-                            if (v.isNotBlank()) hasQueryPath = true
-                        }
+                        "path" -> queryPathRaw = v
                     }
                 }
             }
@@ -231,8 +317,18 @@ data class ServerProfile(
                     }
                 }
             }
-            val path = uri.rawPath ?: ""
-            return (path.isNotEmpty() && path != "/") || hasQueryPath
+            val rawUrlPath = uri.rawPath ?: ""
+            if (!isValidRawOwfPath(rawUrlPath)) return false
+            val fromUrl = normalizeBasePath(rawUrlPath)
+            val resolvedPath = if (queryPathRaw != null) {
+                if (!isValidRawOwfPath(queryPathRaw)) return false
+                val fromQuery = normalizeBasePath(queryPathRaw)
+                if (fromUrl.isNotEmpty() && fromQuery != fromUrl) return false
+                fromUrl.ifEmpty { fromQuery }
+            } else {
+                fromUrl
+            }
+            return resolvedPath.isNotEmpty()
         }
 
         /** The `#remark` label of a share link, percent-decoded and sanitized; null when absent/blank. */

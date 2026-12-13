@@ -42,4 +42,20 @@ class DeviceIdStoreTest {
         assertTrue(injectedComment.startsWith("device_id = \"$id\"\n# device_id"))
         assertFalse(DeviceIdStore.injectIntoToml("", id).contains("device_id"))
     }
+
+    @Test
+    fun injectIntoTomlStripsUtf8BomAndRecognizesQuotedKeys() {
+        val id = "0123456789abcdef"
+
+        val withBom = "\uFEFF[socks5]\nlisten = \"127.0.0.1:1080\"\n"
+        val injected = DeviceIdStore.injectIntoToml(withBom, id)
+        assertFalse(injected.contains('\uFEFF'))
+        assertTrue(injected.startsWith("device_id = \"$id\"\n[socks5]"))
+
+        val doubleQuoted = "\"device_id\" = \"fedcba9876543210\"\n[socks5]\n"
+        assertEquals(doubleQuoted, DeviceIdStore.injectIntoToml(doubleQuoted, id))
+
+        val singleQuoted = "'device_id' = 'fedcba9876543210'\n[socks5]\n"
+        assertEquals(singleQuoted, DeviceIdStore.injectIntoToml(singleQuoted, id))
+    }
 }

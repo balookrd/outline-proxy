@@ -266,3 +266,47 @@ fn test_normalized_txt_subscription_respects_custom_socks_port() {
     assert!(!tun_toml.contains("127.0.0.1:1080"));
     assert!(tun_toml.contains("[tun]"));
 }
+
+#[test]
+fn test_tcp_only_handles_aligned_equals_comments_and_escape_toml() {
+    let aligned_owf = r#"
+[[outline.uplinks]]
+name = "aligned"
+transport   = "xhttp_h3"
+owf_url   = "https://owf.example.com:443/api/v1/sync"
+"#;
+    let out = TcpOnlyConfig::apply(aligned_owf);
+    assert!(
+        out.contains("transport   = \"xhttp_h2\""),
+        "must rewrite aligned transport:\n{out}"
+    );
+    assert!(
+        out.contains("owf_mode = \"xhttp_h2\""),
+        "must inject owf_mode for aligned owf_url:\n{out}"
+    );
+
+    let aligned_explicit = r#"
+[[outline.uplinks]]
+name = "explicit"
+transport = "owf"
+owf_url = "https://owf.example.com:443/api/v1/sync"
+owf_mode   = "xhttp_h1"
+"#;
+    let out_explicit = TcpOnlyConfig::apply(aligned_explicit);
+    assert!(
+        !out_explicit.contains("owf_mode = \"xhttp_h2\""),
+        "must not duplicate aligned owf_mode:\n{out_explicit}"
+    );
+
+    let link_with_comment_and_unicode = format!(
+        "\u{00a0}link   = \"owf://{OWF_SECRET_A}@edge.example.com:443/sync\" # \"primary\""
+    );
+    let out_link = TcpOnlyConfig::apply(&link_with_comment_and_unicode);
+    assert!(
+        out_link.contains("sync?alpn=h2\" # \"primary\""),
+        "must insert ?alpn=h2 inside link quotes without touching trailing comment:\n{out_link}"
+    );
+
+    let escaped = crate::config_generator::escape_toml("a\\b\"c\nd\re\tf\u{0008}\u{000c}\u{0001}");
+    assert_eq!(escaped, "a\\\\b\\\"c\\nd\\re\\tf\\b\\f\\u0001");
+}

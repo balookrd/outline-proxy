@@ -130,12 +130,25 @@ public enum UpdateChecker {
 
     /// The expected digest of [assetName] from a `sha256sum` listing.
     static func expectedDigest(in checksums: String, for assetName: String) -> String? {
-        for line in checksums.split(whereSeparator: \.isNewline) {
-            let fields = line.split(separator: " ", omittingEmptySubsequences: true)
+        let targetName = (assetName.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? assetName)
+            .lowercased()
+        for rawLine in checksums.split(whereSeparator: \.isNewline) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty || line.hasPrefix("#") { continue }
+            let fields = line.split(whereSeparator: \.isWhitespace)
             guard fields.count >= 2 else { continue }
+            let hash = String(fields[0])
+            guard hash.count == 64,
+                  hash.unicodeScalars.allSatisfy({
+                      ($0 >= "0" && $0 <= "9") || ($0 >= "a" && $0 <= "f") || ($0 >= "A" && $0 <= "F")
+                  }) else {
+                continue
+            }
             // `sha256sum` marks binary mode with a leading `*` on the name.
-            let name = fields[1].hasPrefix("*") ? String(fields[1].dropFirst()) : String(fields[1])
-            if name == assetName { return fields[0].lowercased() }
+            let rawName = fields[1].hasPrefix("*") ? String(fields[1].dropFirst()) : String(fields[1])
+            let basename = (rawName.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? rawName)
+                .lowercased()
+            if basename == targetName { return hash.lowercased() }
         }
         return nil
     }
@@ -155,7 +168,10 @@ public enum UpdateChecker {
     }
 
     private static func get(_ url: String) async throws -> Data {
-        var request = URLRequest(url: URL(string: url)!)
+        guard let parsedURL = URL(string: url) else {
+            throw NSError(domain: "UpdateChecker", code: -1, userInfo: [NSLocalizedDescriptionKey: "Некорректный URL обновления"])
+        }
+        var request = URLRequest(url: parsedURL)
         request.timeoutInterval = 15
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("OutlineProxy-macOS/\(AppVersion.version)", forHTTPHeaderField: "User-Agent")

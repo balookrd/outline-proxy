@@ -559,7 +559,7 @@ private final class ResumableDownloader: NSObject, URLSessionDataDelegate, @unch
                 bytesWritten: bytesThisAttempt,
                 expectedTotal: expectedTotal,
                 resetPartial: false,
-                resetFromZero: false,
+                resetFromZero: self.resetFromZero,
                 etag: responseETag
             )
             completionHandler(.cancel)
@@ -621,8 +621,8 @@ private final class ResumableDownloader: NSObject, URLSessionDataDelegate, @unch
         case 200:
             do {
                 let handle = try FileHandle(forWritingTo: partURL)
+                try handle.truncate(atOffset: 0)
                 if currentOffset > 0 {
-                    try handle.truncate(atOffset: 0)
                     currentOffset = 0
                     lastPercent = -1
                     resetFromZero = true

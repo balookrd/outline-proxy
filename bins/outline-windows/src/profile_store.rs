@@ -231,8 +231,11 @@ impl ServerProfile {
             trimmed = normalize_scheme_prefix(&trimmed);
         }
 
-        // Subscriptions
-        if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+        // Subscriptions (HTTPS only)
+        if trimmed.starts_with("http://") {
+            bail!("plaintext http:// subscription URLs are not allowed, use https://");
+        }
+        if trimmed.starts_with("https://") {
             return Ok(Self {
                 id: generate_id(),
                 name: "Subscription".to_string(),
@@ -338,8 +341,118 @@ fn is_valid_owf_secret(secret: &str) -> bool {
     URL_SAFE_NO_PAD.decode(secret).is_ok_and(|bytes| bytes.len() == 32)
 }
 
+fn is_valid_cookie_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.bytes().all(|b| {
+            b.is_ascii_graphic()
+                && !matches!(
+                    b,
+                    b'(' | b')'
+                        | b'<'
+                        | b'>'
+                        | b'@'
+                        | b','
+                        | b';'
+                        | b':'
+                        | b'\\'
+                        | b'"'
+                        | b'/'
+                        | b'['
+                        | b']'
+                        | b'?'
+                        | b'='
+                        | b'{'
+                        | b'}'
+                )
+        })
+}
+
+fn validate_raw_owf_path(raw: &str) -> Result<()> {
+    let bytes = raw.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_whitespace() || b.is_ascii_control() || b == b'?' || b == b'#' {
+            bail!("owf:// share link path contains forbidden characters");
+        }
+        if b == b'%' {
+            if i + 2 >= bytes.len()
+                || !bytes[i + 1].is_ascii_hexdigit()
+                || !bytes[i + 2].is_ascii_hexdigit()
+            {
+                bail!("invalid percent-encoding in owf:// path");
+            }
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).expect("ascii hex");
+            let decoded = u8::from_str_radix(hex, 16).expect("valid hex");
+            if decoded.is_ascii_whitespace() || decoded.is_ascii_control() {
+                bail!("owf:// share link path contains percent-encoded whitespace or control");
+            }
+            i += 3;
+            continue;
+        }
+        i += 1;
+    }
+    for segment in raw.split('/') {
+        let decoded = percent_decode(segment);
+        if decoded == "." || decoded == ".." || decoded.contains('/') || decoded.contains('\\') {
+            bail!("owf:// share link path must not contain dot segments or encoded separators");
+        }
+    }
+    Ok(())
+}
+
+fn normalize_base_path(raw: &str) -> String {
+    let trimmed = raw.trim_end_matches('/');
+    if trimmed.is_empty() {
+        String::new()
+    } else if trimmed.starts_with('/') {
+        trimmed.to_owned()
+    } else {
+        format!("/{trimmed}")
+    }
+}
+
+fn parse_host_param(raw: &str) -> Result<(&str, Option<u16>)> {
+    if let Some(after_open) = raw.strip_prefix('[') {
+        let Some((inner, rest)) = after_open.split_once(']') else {
+            bail!("invalid bracketed host parameter {raw:?}");
+        };
+        if rest.is_empty() {
+            return Ok((inner, None));
+        }
+        let Some(port_str) = rest.strip_prefix(':') else {
+            bail!("invalid host parameter {raw:?}");
+        };
+        let port: u16 = port_str.parse().context("invalid port in owf host parameter")?;
+        return Ok((inner, Some(port)));
+    }
+    if raw.parse::<std::net::IpAddr>().is_ok() {
+        return Ok((raw, None));
+    }
+    if let Some((host, port_str)) = raw.rsplit_once(':')
+        && !host.contains(':')
+    {
+        let port: u16 = port_str.parse().context("invalid port in owf host parameter")?;
+        return Ok((host, Some(port)));
+    }
+    Ok((raw, None))
+}
+
+fn hosts_match(a: &str, b: &str) -> bool {
+    if let (Ok(ip_a), Ok(ip_b)) = (a.parse::<std::net::IpAddr>(), b.parse::<std::net::IpAddr>()) {
+        return ip_a == ip_b;
+    }
+    a.eq_ignore_ascii_case(b)
+}
+
 fn validate_owf_share_link(link: &str) -> Result<()> {
     let base = link.split('#').next().unwrap_or(link);
+    if let Some(after_scheme) = strip_prefix_ascii_ci(base, "owf://") {
+        let before_q = after_scheme.split('?').next().unwrap_or("");
+        if let Some(slash_idx) = before_q.find('/') {
+            validate_raw_owf_path(&before_q[slash_idx..])?;
+        }
+    }
     let parsed = url::Url::parse(base).context("invalid owf:// share link URL")?;
     if parsed.scheme() != "owf" {
         bail!("owf:// share link must use owf scheme");
@@ -355,12 +468,14 @@ fn validate_owf_share_link(link: &str) -> Result<()> {
     if host.is_empty() {
         bail!("owf:// share link is missing host");
     }
-    if parsed.port().filter(|&p| p > 0).is_none() {
-        bail!("owf:// share link is missing valid :port");
-    }
+    let port = parsed
+        .port()
+        .filter(|&p| p > 0)
+        .ok_or_else(|| anyhow!("owf:// share link is missing valid :port"))?;
+    let bare_host = host.trim_matches(['[', ']']);
 
     let mut seen_params = std::collections::HashSet::new();
-    let mut has_query_path = false;
+    let mut query_path: Option<String> = None;
     let mut security_none = false;
     let mut alpn_value: Option<String> = None;
     for (k, v) in parsed.query_pairs() {
@@ -369,12 +484,31 @@ fn validate_owf_share_link(link: &str) -> Result<()> {
             bail!("owf:// share link contains duplicate query parameter `{k}`");
         }
         match key.as_str() {
-            "pad" | "padding" => bail!("owf:// share link does not support pad or padding parameters"),
+            "pad" | "padding" => {
+                bail!("owf:// share link does not support pad or padding parameters")
+            },
             "sni" => {
-                if !v.is_empty()
-                    && (v.contains('[') || v.contains(']') || v.parse::<std::net::IpAddr>().is_ok())
-                {
-                    bail!("owf:// share link sni={v} must be a hostname, not an IP literal");
+                if !v.is_empty() {
+                    if v.contains('[') || v.contains(']') || v.parse::<std::net::IpAddr>().is_ok() {
+                        bail!("owf:// share link sni={v} must be a hostname, not an IP literal");
+                    }
+                    if !hosts_match(&v, bare_host) {
+                        bail!("owf:// share link sni={v} differs from authority host {host}");
+                    }
+                }
+            },
+            "host" => {
+                if !v.is_empty() {
+                    let (param_host, param_port) = parse_host_param(&v)?;
+                    if !hosts_match(param_host, bare_host) || param_port.is_some_and(|p| p != port)
+                    {
+                        bail!("owf:// share link host={v} differs from authority {host}:{port}");
+                    }
+                }
+            },
+            "cookie" => {
+                if !is_valid_cookie_name(&v) || v == "auth_attempts" {
+                    bail!("owf:// share link has invalid or reserved cookie name {v:?}");
                 }
             },
             "fp" => {
@@ -395,11 +529,8 @@ fn validate_owf_share_link(link: &str) -> Result<()> {
                 alpn_value = Some(v.to_ascii_lowercase());
             },
             "path" => {
-                if !v.trim().is_empty() {
-                    has_query_path = true;
-                }
+                query_path = Some(v.into_owned());
             },
-            "host" | "cookie" => {},
             other => bail!("unsupported OWF query parameter `{other}`"),
         }
     }
@@ -419,8 +550,25 @@ fn validate_owf_share_link(link: &str) -> Result<()> {
         }
     }
 
-    let has_url_path = !parsed.path().is_empty() && parsed.path() != "/";
-    if !has_url_path && !has_query_path {
+    validate_raw_owf_path(parsed.path())?;
+    let from_url = normalize_base_path(parsed.path());
+    let base_path = match (from_url.is_empty(), query_path.as_deref()) {
+        (false, Some(q)) => {
+            validate_raw_owf_path(q)?;
+            let from_query = normalize_base_path(q);
+            if from_query != from_url {
+                bail!("owf:// share link specifies conflicting path and ?path=");
+            }
+            from_url
+        },
+        (false, None) => from_url,
+        (true, Some(q)) => {
+            validate_raw_owf_path(q)?;
+            normalize_base_path(q)
+        },
+        (true, None) => String::new(),
+    };
+    if base_path.is_empty() {
         bail!("owf:// share link must specify a non-empty path");
     }
     Ok(())
@@ -772,9 +920,14 @@ fn build_toml_from_links(profiles: &[ServerProfile]) -> String {
     lines.join("\n")
 }
 
+pub const MAX_SUBSCRIPTION_BYTES: usize = 512 * 1024;
+
 /// Normalizes a subscription response body (TOML or plain/base64 `.txt` list of share links)
 /// into an `outline-client` TOML configuration, rejecting HTML/XML error pages and malformed links.
 pub fn normalize_subscription_payload(raw: &str) -> Result<String> {
+    if raw.len() > MAX_SUBSCRIPTION_BYTES {
+        bail!("subscription payload exceeds {} KiB limit", MAX_SUBSCRIPTION_BYTES / 1024);
+    }
     let content = raw.strip_prefix('\u{feff}').unwrap_or(raw);
     let trimmed = content.trim();
     if trimmed.is_empty() {
@@ -819,28 +972,48 @@ impl SubscriptionFetcher {
     /// Accepts ready TOML configs as well as plain-text or base64-encoded `.txt` lists
     /// of `owf://`, `vless://`, and `ss://` share links. Rejects HTML/XML error pages.
     pub async fn fetch_subscription_content(url: &str) -> Result<String> {
+        let trimmed_url = url.trim();
+        if strip_prefix_ascii_ci(trimmed_url, "https://").is_none() {
+            bail!("subscription URL must use https://");
+        }
+
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(15))
             .build()
             .context("failed to build HTTP client")?;
 
-        let response = client
-            .get(url)
+        let mut response = client
+            .get(trimmed_url)
             .header("User-Agent", "OutlineProxy-Windows/1.0")
             .send()
             .await
-            .with_context(|| format!("HTTP request to '{url}' failed"))?;
+            .with_context(|| format!("HTTP request to '{trimmed_url}' failed"))?;
 
         if !response.status().is_success() {
             bail!("subscription HTTP request failed with status: {}", response.status());
         }
 
-        let body = response
-            .text()
-            .await
-            .context("failed to read response body as text")?;
+        if response
+            .content_length()
+            .is_some_and(|len| len > MAX_SUBSCRIPTION_BYTES as u64)
+        {
+            bail!("subscription payload exceeds {} KiB limit", MAX_SUBSCRIPTION_BYTES / 1024);
+        }
 
-        normalize_subscription_payload(&body)
+        let mut raw_bytes = Vec::new();
+        while let Some(chunk) =
+            response.chunk().await.context("failed to read response body chunk")?
+        {
+            if raw_bytes.len().saturating_add(chunk.len()) > MAX_SUBSCRIPTION_BYTES {
+                bail!("subscription payload exceeds {} KiB limit", MAX_SUBSCRIPTION_BYTES / 1024);
+            }
+            raw_bytes.extend_from_slice(&chunk);
+        }
+
+        let body =
+            std::str::from_utf8(&raw_bytes).context("subscription response is not valid UTF-8")?;
+
+        normalize_subscription_payload(body)
     }
 
     /// Updates the specified subscription profile in the store with freshly downloaded content.
@@ -865,32 +1038,5 @@ impl SubscriptionFetcher {
         profile.updated_at = current_timestamp();
         store.update_profile(profile.clone())?;
         Ok(profile)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_settings_reconnect_after_update_serialization() {
-        let settings = AppSettings::default();
-        assert!(!settings.reconnect_after_update);
-
-        let json_without_flag = r#"{"proxyMode":"socks5","tcpOnly":false,"socksPort":1080,"autostart":false,"startMinimized":false}"#;
-        let parsed: AppSettings =
-            serde_json::from_str(json_without_flag).expect("deserialize without flag");
-        assert!(!parsed.reconnect_after_update);
-
-        let custom = AppSettings {
-            reconnect_after_update: true,
-            ..Default::default()
-        };
-        let serialized = serde_json::to_string(&custom).expect("serialize settings");
-        assert!(serialized.contains("reconnectAfterUpdate"));
-
-        let deserialized: AppSettings =
-            serde_json::from_str(&serialized).expect("deserialize with flag");
-        assert!(deserialized.reconnect_after_update);
     }
 }

@@ -8,7 +8,9 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
@@ -17,6 +19,7 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.util.Locale
 
 /**
  * Checks GitHub for a newer build of *this* app's channel and hands the APK to
@@ -80,9 +83,13 @@ object UpdateChecker {
      * — an updater must never be the reason the app misbehaves.
      */
     suspend fun check(): Result = withContext(Dispatchers.IO) {
-        runCatching {
-            if (BuildConfig.CHANNEL == "release") checkRelease() else checkNightly()
-        }.getOrElse { error ->
+        try {
+            runInterruptible {
+                if (BuildConfig.CHANNEL == "release") checkRelease() else checkNightly()
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (error: Throwable) {
             Log.w(TAG, "update check failed", error)
             Result.Failed(error.message ?: error.javaClass.simpleName)
         }
@@ -195,7 +202,11 @@ object UpdateChecker {
         onProgress: (Int) -> Unit = {},
     ): Download =
         withContext(Dispatchers.IO) {
-            runCatching { save(context, update, onProgress) }.getOrElse { error ->
+            try {
+                runInterruptible { save(context, update, onProgress) }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (error: Throwable) {
                 Log.w(TAG, "update download failed", error)
                 Download.Failed(error.message ?: error.javaClass.simpleName)
             }
@@ -235,7 +246,7 @@ object UpdateChecker {
             val name = (if (rest.startsWith("*")) rest.substring(1) else rest).trim()
             val basename = name.substringAfterLast('/').substringAfterLast('\\')
             if (basename.equals(targetName, ignoreCase = true)) {
-                return hash.lowercase()
+                return hash.lowercase(Locale.ROOT)
             }
         }
         return null
@@ -251,7 +262,7 @@ object UpdateChecker {
                 if (read > 0) digest.update(buffer, 0, read)
             }
         }
-        return digest.digest().joinToString("") { "%02x".format(it) }
+        return digest.digest().joinToString("") { String.format(Locale.ROOT, "%02x", it) }
     }
 
     private fun save(
@@ -318,6 +329,9 @@ object UpdateChecker {
         }
 
         while (true) {
+            if (Thread.currentThread().isInterrupted) {
+                throw InterruptedException("download cancelled")
+            }
             totalAttempts += 1
             if (totalAttempts > maxTotalAttempts) {
                 throw IllegalStateException(
@@ -350,9 +364,13 @@ object UpdateChecker {
                 when {
                     code == HttpURLConnection.HTTP_PARTIAL -> {
                         val cr = parseContentRange(connection.getHeaderField("Content-Range"))
-                        if (cr == null || cr.start != downloaded || (expectedTotal > 0 && cr.total != expectedTotal)) {
+                        val eTagMismatch = pinnedETag != null && strongETag != null && strongETag != pinnedETag
+                        if (eTagMismatch || cr == null || cr.start != downloaded || (expectedTotal > 0 && cr.total != expectedTotal)) {
                             resetPartial()
-                            attemptError = IllegalStateException("server returned mismatched Content-Range")
+                            attemptError = IllegalStateException(
+                                if (eTagMismatch) "server returned mismatched ETag on 206"
+                                else "server returned mismatched Content-Range"
+                            )
                         } else {
                             if (pinnedETag == null) pinnedETag = strongETag
                             expectedTotal = cr.total
@@ -588,8 +606,15 @@ object UpdateChecker {
     ): String {
         var lastError: Throwable? = null
         for (attempt in 1..maxAttempts) {
+            if (Thread.currentThread().isInterrupted) {
+                throw InterruptedException("request cancelled")
+            }
             try {
                 return get(url, acceptJson = acceptJson)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (ie: InterruptedException) {
+                throw ie
             } catch (fatal: FatalHttpException) {
                 throw fatal
             } catch (t: Throwable) {

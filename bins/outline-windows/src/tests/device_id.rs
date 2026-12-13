@@ -41,28 +41,50 @@ fn inject_into_toml_prepends_without_duplicating() {
 }
 
 #[test]
+fn inject_into_toml_strips_utf8_bom_and_recognizes_quoted_keys() {
+    let id = "0123456789abcdef";
+
+    let with_bom = "\u{feff}[socks5]\nlisten = \"127.0.0.1:1080\"\n";
+    let injected = inject_into_toml(with_bom, id);
+    assert!(!injected.contains('\u{feff}'));
+    assert!(injected.starts_with("device_id = \"0123456789abcdef\"\n[socks5]"));
+
+    let double_quoted = "\"device_id\" = \"fedcba9876543210\"\n[socks5]\n";
+    assert_eq!(inject_into_toml(double_quoted, id), double_quoted);
+
+    let single_quoted = "'device_id' = 'fedcba9876543210'\n[socks5]\n";
+    assert_eq!(inject_into_toml(single_quoted, id), single_quoted);
+}
+
+#[test]
 fn config_generator_injects_device_id_across_all_three_branches() {
     let id = "0123456789abcdef";
 
     // 1. Generated profile
-    let mut profile = ServerProfile::default();
-    profile.name = "test".to_string();
-    profile.transport = "owf".to_string();
-    profile.link =
-        "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@example.com:443/api/v1/sync".to_string();
+    let profile = ServerProfile {
+        name: "test".to_string(),
+        transport: "owf".to_string(),
+        link: "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@example.com:443/api/v1/sync"
+            .to_string(),
+        ..Default::default()
+    };
     let generated = ConfigGenerator::generate_with_device_id(&profile, false, 1080, false, id);
     assert!(generated.starts_with("device_id = \"0123456789abcdef\"\n"));
 
     // 2. raw_toml_override
-    let mut raw_profile = ServerProfile::default();
-    raw_profile.raw_toml_override = "[socks5]\nlisten = \"127.0.0.1:1080\"\n".to_string();
+    let raw_profile = ServerProfile {
+        raw_toml_override: "[socks5]\nlisten = \"127.0.0.1:1080\"\n".to_string(),
+        ..Default::default()
+    };
     let raw_out = ConfigGenerator::generate_with_device_id(&raw_profile, false, 1080, false, id);
     assert!(raw_out.starts_with("device_id = \"0123456789abcdef\"\n"));
 
     // 3. cached_toml (subscription)
-    let mut sub_profile = ServerProfile::default();
-    sub_profile.config_url = "https://example.com/sub".to_string();
-    sub_profile.cached_toml = "[socks5]\nlisten = \"127.0.0.1:1080\"\n".to_string();
+    let sub_profile = ServerProfile {
+        config_url: "https://example.com/sub".to_string(),
+        cached_toml: "[socks5]\nlisten = \"127.0.0.1:1080\"\n".to_string(),
+        ..Default::default()
+    };
     let sub_out = ConfigGenerator::generate_with_device_id(&sub_profile, false, 1080, false, id);
     assert!(sub_out.starts_with("device_id = \"0123456789abcdef\"\n"));
 }

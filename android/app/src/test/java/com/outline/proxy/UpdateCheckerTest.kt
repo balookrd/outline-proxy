@@ -378,4 +378,102 @@ class UpdateCheckerTest {
             tmp.delete()
         }
     }
+
+    @Test
+    fun `downloadResumableToFile resets partial on ETag mismatch in 206, respects Locale ROOT, and checks interruption`() {
+        val payload1 = ByteArray(80 * 1024) { 0x11 }
+        val payload2 = ByteArray(80 * 1024) { 0x22 }
+        val server = ServerSocket(0)
+        val requests = AtomicInteger(0)
+        val serverThread = thread {
+            try {
+                while (!server.isClosed) {
+                    val sock = try { server.accept() } catch (_: Exception) { break }
+                    sock.use {
+                        val reader = it.getInputStream().bufferedReader()
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isEmpty()) break
+                        }
+                        val out = it.getOutputStream()
+                        when (requests.incrementAndGet()) {
+                            1 -> {
+                                out.write("HTTP/1.1 200 OK\r\nContent-Length: ${payload1.size}\r\nETag: \"v1\"\r\nConnection: close\r\n\r\n".toByteArray())
+                                out.write(payload1, 0, 32 * 1024)
+                                out.flush()
+                            }
+                            2 -> {
+                                out.write("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes ${32 * 1024}-${payload2.size - 1}/${payload2.size}\r\nContent-Length: ${payload2.size - 32 * 1024}\r\nETag: \"v2\"\r\nConnection: close\r\n\r\n".toByteArray())
+                                out.write(payload2, 32 * 1024, payload2.size - 32 * 1024)
+                                out.flush()
+                            }
+                            else -> {
+                                out.write("HTTP/1.1 200 OK\r\nContent-Length: ${payload2.size}\r\nETag: \"v2\"\r\nConnection: close\r\n\r\n".toByteArray())
+                                out.write(payload2)
+                                out.flush()
+                            }
+                        }
+                    }
+                }
+            } finally {
+                runCatching { server.close() }
+            }
+        }
+
+        val tmp = File.createTempFile("upd-etag-mismatch-", ".apk")
+        try {
+            val total = UpdateChecker.downloadResumableToFile(
+                url = "http://127.0.0.1:${server.localPort}/app.apk",
+                targetFile = tmp,
+                sleepFn = {},
+            )
+            assertEquals(payload2.size.toLong(), total)
+            assertArrayEquals(payload2, tmp.readBytes())
+        } finally {
+            runCatching { server.close() }
+            serverThread.join(2000)
+            tmp.delete()
+        }
+
+        // Locale independence for sha256Hex / expectedDigest (Turkish & Arabic locales)
+        val prevLocale = java.util.Locale.getDefault()
+        try {
+            java.util.Locale.setDefault(java.util.Locale("tr", "TR"))
+            val upperHex = "0123456789ABCDEF".repeat(4)
+            assertEquals(
+                upperHex.lowercase(java.util.Locale.ROOT),
+                UpdateChecker.expectedDigest("$upperHex  outline-proxy-v1.apk\n", "outline-proxy-v1.apk"),
+            )
+            java.util.Locale.setDefault(java.util.Locale("ar", "EG"))
+            val f = File.createTempFile("sha-", ".bin")
+            try {
+                f.writeBytes(byteArrayOf(1, 2, 3))
+                val hex = UpdateChecker.sha256Hex(f)
+                assertTrue("sha256Hex must produce ASCII hex under ar_EG: $hex", hex.all { it in '0'..'9' || it in 'a'..'f' })
+            } finally {
+                f.delete()
+            }
+        } finally {
+            java.util.Locale.setDefault(prevLocale)
+        }
+
+        // Interruption fast-fail
+        val tmpInt = File.createTempFile("upd-int-", ".apk")
+        try {
+            Thread.currentThread().interrupt()
+            try {
+                UpdateChecker.downloadResumableToFile(
+                    url = "http://127.0.0.1:1/unreachable.apk",
+                    targetFile = tmpInt,
+                    sleepFn = {},
+                )
+                fail("expected InterruptedException when thread is interrupted")
+            } catch (_: InterruptedException) {
+                // expected
+            }
+        } finally {
+            Thread.interrupted()
+            tmpInt.delete()
+        }
+    }
 }

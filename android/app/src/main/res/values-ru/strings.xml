@@ -71,6 +71,7 @@
     <string name="dlg_transport_vless">VLESS</string>
     <string name="dlg_transport_ss">Shadowsocks</string>
     <string name="dlg_owf_link">Ссылка owf://</string>
+    <string name="dlg_owf_invalid">Некорректная ссылка owf://</string>
     <string name="dlg_vless_link">Ссылка vless://</string>
     <string name="dlg_ss_link">Ссылка ss://</string>
     <string name="dlg_padding">Заполнение</string>

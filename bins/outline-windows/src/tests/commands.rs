@@ -77,3 +77,31 @@ fn test_get_app_version_command() {
         assert!(!version.display_string.is_empty());
     });
 }
+
+#[test]
+fn test_update_temp_guard_cleans_up_on_error_and_preserves_staging_when_disarmed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let zip_fail = dir.path().join("fail.zip");
+    let staging_fail = dir.path().join("staging-fail");
+    std::fs::write(&zip_fail, b"bad").unwrap();
+    std::fs::create_dir_all(&staging_fail).unwrap();
+    std::fs::write(staging_fail.join("partial.bin"), b"123").unwrap();
+
+    {
+        let _guard = crate::commands::UpdateTempGuard::new(zip_fail.clone(), staging_fail.clone());
+    }
+    assert!(!zip_fail.exists(), "zip must be deleted on failure drop");
+    assert!(!staging_fail.exists(), "staging_dir must be deleted on failure drop");
+
+    let zip_ok = dir.path().join("ok.zip");
+    let staging_ok = dir.path().join("staging-ok");
+    std::fs::write(&zip_ok, b"good").unwrap();
+    std::fs::create_dir_all(&staging_ok).unwrap();
+    {
+        let mut guard = crate::commands::UpdateTempGuard::new(zip_ok.clone(), staging_ok.clone());
+        guard.remove_zip_now();
+        assert!(!zip_ok.exists(), "zip must be deleted after stage_update");
+        guard.disarm_staging();
+    }
+    assert!(staging_ok.exists(), "staging_dir must survive after disarm_staging");
+}

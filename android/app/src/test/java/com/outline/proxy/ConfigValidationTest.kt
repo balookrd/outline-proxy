@@ -125,4 +125,40 @@ class ConfigValidationTest {
         assertNull(ConfigValidation.normalizeSubscriptionBody("hello world, this is not a config"))
         assertNull(ConfigValidation.normalizeSubscriptionBody("ssconf://edge.example.com/__KEYS_PREFIX__/alice.json"))
     }
+
+    @Test
+    fun `isValidOwfShareLink enforces cookie, dot-segments, path, sni, host, and canonical secret`() {
+        val valid = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/api/v1/sync?path=%2Fapi%2Fv1%2Fsync&sni=EDGE.EXAMPLE.COM&host=edge.example.com:443&cookie=session_id"
+        assertTrue(ServerProfile.isValidOwfShareLink(valid))
+
+        val invalid = listOf(
+            "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB@edge.example.com:443/api/v1/sync",
+            "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/api/v1/sync?cookie=auth_attempts",
+            "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/api/v1/sync?cookie=bad;name",
+            "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/api/v1/sync?cookie=",
+            "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/..",
+            "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/.",
+            "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/%2e%2e/sync",
+            "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/?path=/",
+            "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/a?path=/b",
+            "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/sync?sni=other.example.com",
+            "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/sync?host=other.example.com:8443",
+            "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/sync?host=edge.example.com:8443",
+        )
+        for (bad in invalid) {
+            assertFalse("must reject invalid owf:// link: $bad", ServerProfile.isValidOwfShareLink(bad))
+        }
+    }
+
+    @Test
+    fun `looksLikeConfig and normalizeSubscriptionBody reject HTML mentioning sections and strip BOM`() {
+        val htmlWithSection = "<!DOCTYPE html><html><body>Docs about [tun] and [[outline.uplinks]]</body></html>"
+        assertFalse(ConfigValidation.looksLikeConfig(htmlWithSection))
+        assertNull(ConfigValidation.normalizeSubscriptionBody(htmlWithSection))
+
+        val bomToml = "\uFEFF[tun]\npath = \"vpn\"\n"
+        val normalized = ConfigValidation.normalizeSubscriptionBody(bomToml)
+        assertNotNull(normalized)
+        assertFalse(normalized!!.contains('\uFEFF'))
+    }
 }

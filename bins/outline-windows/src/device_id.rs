@@ -29,14 +29,15 @@ pub fn derive_from_host_id(raw_host_id: &str) -> String {
 /// Prepends `device_id = "<16hex>"` at the top of `toml` (before the first `[section]`)
 /// unless a `device_id = ...` assignment is already present.
 pub fn inject_into_toml(toml: &str, device_id: &str) -> String {
-    if toml.trim().is_empty() {
-        return toml.to_string();
+    let clean = toml.strip_prefix('\u{feff}').unwrap_or(toml);
+    if clean.trim().is_empty() {
+        return clean.to_string();
     }
     let normalized = device_id.trim().to_ascii_lowercase();
-    if !is_valid_hex16(&normalized) || contains_device_id_assignment(toml) {
-        return toml.to_string();
+    if !is_valid_hex16(&normalized) || contains_device_id_assignment(clean) {
+        return clean.to_string();
     }
-    format!("device_id = \"{normalized}\"\n{toml}")
+    format!("device_id = \"{normalized}\"\n{clean}")
 }
 
 fn contains_device_id_assignment(toml: &str) -> bool {
@@ -45,10 +46,12 @@ fn contains_device_id_assignment(toml: &str) -> bool {
         if trimmed.starts_with('#') {
             continue;
         }
-        if let Some(rest) = trimmed.strip_prefix("device_id")
-            && rest.trim_start().starts_with('=')
-        {
-            return true;
+        for key in ["device_id", "\"device_id\"", "'device_id'"] {
+            if let Some(rest) = trimmed.strip_prefix(key)
+                && rest.trim_start().starts_with('=')
+            {
+                return true;
+            }
         }
     }
     false
