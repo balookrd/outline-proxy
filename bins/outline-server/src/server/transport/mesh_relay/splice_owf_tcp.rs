@@ -32,9 +32,9 @@ use crate::server::resumption::{
 use crate::server::state::Services;
 use crate::server::transport::owf::relay_tcp::{
     OwfDownlinkSink, OwfUplinkSource, await_with_pre_open_uplink, draw_owf_pad_len,
-    finish_pre_open_await_error, new_server_shaper, push_pre_open_tcp_frame, send_downlink_data,
-    send_open_error_and_finish, send_open_ok_with_optional_data, send_reset_and_finish,
-    send_reset_bytes,
+    finish_pre_open_await_error, maybe_shrink_buf, new_server_shaper, push_pre_open_tcp_frame,
+    send_downlink_data, send_open_error_and_finish, send_open_ok_with_optional_data,
+    send_reset_and_finish, send_reset_bytes,
 };
 use crate::server::transport::owf::{
     FIRST_RESPONSE_HOLD_WITH_DATA, OWF_CONNECT_BUDGET, OwfUser, SERVER_FIRST_HOLD,
@@ -560,6 +560,7 @@ pub(in crate::server) async fn relay_owf_tcp_fresh_via_mesh(
                 },
             }
         }
+        maybe_shrink_buf(&mut mesh_buf);
 
         tokio::select! {
             chunk_res = mesh_recv.read_chunk(MESH_HOME_SPLICE_CHUNK, true) => {
@@ -617,6 +618,7 @@ pub(in crate::server) async fn relay_owf_tcp_fresh_via_mesh(
                                 Ok(None) => break,
                             }
                         }
+                        maybe_shrink_buf(&mut uplink_buf);
                     },
                     Some(Err(())) | None => {
                         // Client carrier ended before OPEN_OK: tell home to abort so it does
@@ -704,16 +706,16 @@ pub(in crate::server) async fn relay_owf_tcp_resume_via_mesh(
 ) {
     let (mut mesh_send, mut mesh_recv, _permit) = pooled.into_parts();
     let OwfTcpEdgeResumeArgs {
-        uplink,
+        mut uplink,
         mut sink,
         services,
         user,
         protocol,
         next_session_id,
         device_id,
-        decoder,
-        uplink_buf,
-        client_fin,
+        mut decoder,
+        mut uplink_buf,
+        mut client_fin,
     } = args;
 
     let budget = cluster.relay_budget;
@@ -728,28 +730,48 @@ pub(in crate::server) async fn relay_owf_tcp_resume_via_mesh(
     }
 
     let ack_wait = open_ack_wait(budget);
-    let (up_acked, replay_len) =
-        match tokio::time::timeout(ack_wait, read_owf_mesh_reply(&mut mesh_recv)).await {
-            Ok(Ok(crate::server::cluster::mesh::OwfMeshReply::ResumeTcpHit {
-                up_acked,
-                replay_len,
-            })) => (up_acked, replay_len),
-            Ok(Ok(crate::server::cluster::mesh::OwfMeshReply::OpenStatus(status))) => {
-                let _ = mesh_send.finish();
-                send_open_error_and_finish(sink, status).await;
-                return;
-            },
-            Ok(Ok(crate::server::cluster::mesh::OwfMeshReply::Reset(code))) => {
-                let _ = mesh_send.finish();
-                send_reset_and_finish(sink, code).await;
-                return;
-            },
-            _ => {
-                let _ = mesh_send.finish();
-                send_open_error_and_finish(sink, OwfOpenStatus::ResumeMiss).await;
-                return;
-            },
-        };
+    let mut shutdown = services.shutdown_signal();
+    let mut initial_data: Vec<Bytes> = Vec::new();
+    let reply_res = match await_with_pre_open_uplink(
+        tokio::time::timeout(ack_wait, read_owf_mesh_reply(&mut mesh_recv)),
+        &mut shutdown,
+        &mut uplink,
+        &mut decoder,
+        &mut uplink_buf,
+        &mut client_fin,
+        |frame| push_pre_open_tcp_frame(&mut initial_data, frame),
+    )
+    .await
+    {
+        Ok(res) => res,
+        Err(err) => {
+            let _ = mesh_send.write_all(&[0u8]).await;
+            let _ = mesh_send.finish();
+            finish_pre_open_await_error(sink, err).await;
+            return;
+        },
+    };
+    let (up_acked, replay_len) = match reply_res {
+        Ok(Ok(crate::server::cluster::mesh::OwfMeshReply::ResumeTcpHit {
+            up_acked,
+            replay_len,
+        })) => (up_acked, replay_len),
+        Ok(Ok(crate::server::cluster::mesh::OwfMeshReply::OpenStatus(status))) => {
+            let _ = mesh_send.finish();
+            send_open_error_and_finish(sink, status).await;
+            return;
+        },
+        Ok(Ok(crate::server::cluster::mesh::OwfMeshReply::Reset(code))) => {
+            let _ = mesh_send.finish();
+            send_reset_and_finish(sink, code).await;
+            return;
+        },
+        _ => {
+            let _ = mesh_send.finish();
+            send_open_error_and_finish(sink, OwfOpenStatus::ResumeMiss).await;
+            return;
+        },
+    };
 
     let Ok(replay_len_usize) = usize::try_from(replay_len) else {
         let _ = mesh_send.write_all(&[2u8]).await;
@@ -800,6 +822,26 @@ pub(in crate::server) async fn relay_owf_tcp_resume_via_mesh(
         return;
     }
 
+    let user_counters = services.tcp_server.metrics.user_counters(&user.id);
+    let device_entry =
+        device_id.map(|id| services.tcp_server.metrics.record_device(&user.id, id, protocol));
+    let tcp_in_counter = user_counters.tcp_in(AppProtocol::Owf, protocol);
+    for chunk in initial_data {
+        let len = chunk.len() as u64;
+        if write_owf_mesh_frame(&mut mesh_send, &OwfFrame::Data(chunk), budget)
+            .await
+            .is_err()
+        {
+            let _ = mesh_send.finish();
+            sink.finish().await;
+            return;
+        }
+        tcp_in_counter.increment(len);
+        if let Some(d) = device_entry.as_deref() {
+            d.record_up(len);
+        }
+    }
+
     if client_fin
         && write_owf_mesh_frame(&mut mesh_send, &OwfFrame::Fin, budget)
             .await
@@ -810,9 +852,6 @@ pub(in crate::server) async fn relay_owf_tcp_resume_via_mesh(
         return;
     }
 
-    let user_counters = services.tcp_server.metrics.user_counters(&user.id);
-    let device_entry =
-        device_id.map(|id| services.tcp_server.metrics.record_device(&user.id, id, protocol));
     run_owf_tcp_edge_loop(OwfTcpEdgeLoopArgs {
         uplink,
         sink,
@@ -962,6 +1001,7 @@ async fn run_owf_tcp_edge_loop(args: OwfTcpEdgeLoopArgs) {
                 Ok(None) => break,
             }
         }
+        maybe_shrink_buf(&mut mesh_buf);
         if let Some(ex) = pre_exit {
             break ex;
         }
@@ -1040,6 +1080,7 @@ async fn run_owf_tcp_edge_loop(args: OwfTcpEdgeLoopArgs) {
                                 Ok(None) => break,
                             }
                         }
+                        maybe_shrink_buf(&mut uplink_buf);
                         if let Some(ex) = loop_exit {
                             break ex;
                         }

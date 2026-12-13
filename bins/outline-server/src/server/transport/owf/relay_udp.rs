@@ -26,8 +26,8 @@ use super::super::mesh_relay::{
 };
 use super::super::resume_headers::EdgeResumeAdvert;
 use super::relay_tcp::{
-    OwfDownlinkSink, OwfUplinkSource, draw_owf_pad_len, map_connect_error, send_fin_and_finish,
-    send_open_error_and_finish, send_reset_and_finish, send_reset_bytes,
+    OwfDownlinkSink, OwfUplinkSource, draw_owf_pad_len, map_connect_error, maybe_shrink_buf,
+    send_fin_and_finish, send_open_error_and_finish, send_reset_and_finish, send_reset_bytes,
 };
 use super::{OWF_CONNECT_BUDGET, OwfUser};
 use crate::{
@@ -156,7 +156,7 @@ pub(in crate::server) async fn send_udp_to_resolved_upstream(
 /// stalled DNS lookup never head-of-line blocks concurrent IPv4/IPv6 packets.
 pub(in crate::server) struct UdpResolveQueue {
     sem: Arc<Semaphore>,
-    tx: mpsc::Sender<(SocketAddr, Bytes)>,
+    tx: Option<mpsc::Sender<(SocketAddr, Bytes)>>,
     rx: mpsc::Receiver<(SocketAddr, Bytes)>,
 }
 
@@ -165,9 +165,13 @@ impl UdpResolveQueue {
         let (tx, rx) = mpsc::channel(16);
         Self {
             sem: Arc::new(Semaphore::new(MAX_INFLIGHT_UDP_RESOLVES_PER_SESSION)),
-            tx,
+            tx: Some(tx),
             rx,
         }
+    }
+
+    pub(in crate::server) fn close_sender(&mut self) {
+        self.tx = None;
     }
 
     pub(in crate::server) async fn recv(&mut self) -> Option<(SocketAddr, Bytes)> {
@@ -175,7 +179,7 @@ impl UdpResolveQueue {
     }
 
     /// Sends literal IP / omitted-target packets immediately without DNS; offloads
-    /// `TargetAddr::Domain` lookups to a bounded background task.
+    /// `TargetAddr::Domain` lookups to a bounded background task on cache miss.
     /// Returns `Some(payload_len)` when sent synchronously, `None` when offloaded or dropped.
     pub(in crate::server) async fn dispatch(
         &self,
@@ -200,13 +204,23 @@ impl UdpResolveQueue {
                             return None;
                         },
                     }
+                } else if let TargetAddr::Domain(host, port) = addr
+                    && let Some(resolved) =
+                        udp_ctx
+                            .dns_cache
+                            .lookup_one(host, *port, udp_ctx.prefer_ipv4_upstream)
+                    && !udp_ctx.outbound_filter.is_blocked(resolved.ip())
+                {
+                    resolved
                 } else {
+                    let Some(tx) = self.tx.clone() else {
+                        return None;
+                    };
                     let Ok(permit) = Arc::clone(&self.sem).try_acquire_owned() else {
                         debug!(%addr, "dropping OWF UDP domain packet: resolve concurrency cap reached");
                         return None;
                     };
                     let udp_ctx = Arc::clone(udp_ctx);
-                    let tx = self.tx.clone();
                     let addr = addr.clone();
                     tokio::spawn(async move {
                         let _permit = permit;
@@ -872,6 +886,24 @@ pub(super) async fn run_owf_udp_session(
     }
 
     if client_fin {
+        resolve_queue.close_sender();
+        while let Some((dst, payload)) = resolve_queue.recv().await {
+            let len = payload.len();
+            if send_udp_to_resolved_upstream(&mut sockets, dst, &payload).await {
+                udp_in_counter.increment(len as u64);
+                if let Some(d) = device_entry.as_deref() {
+                    d.record_up(len as u64);
+                }
+                if dgram_ok {
+                    udp_ctx.metrics.record_udp_h3_datagram_fallback(
+                        "up",
+                        XHTTP_H3_CARRIER,
+                        OWF_PROTO_LABEL,
+                        "stream",
+                    );
+                }
+            }
+        }
         drop(live_guard);
         send_fin_and_finish(sink).await;
         return;
@@ -892,6 +924,14 @@ pub(super) async fn run_owf_udp_session(
                     udp_in_counter.increment(len as u64);
                     if let Some(d) = device_entry.as_deref() {
                         d.record_up(len as u64);
+                    }
+                    if dgram_ok {
+                        udp_ctx.metrics.record_udp_h3_datagram_fallback(
+                            "up",
+                            XHTTP_H3_CARRIER,
+                            OWF_PROTO_LABEL,
+                            "stream",
+                        );
                     }
                 }
             }
@@ -1030,6 +1070,7 @@ pub(super) async fn run_owf_udp_session(
                                 Ok(None) => break,
                             }
                         }
+                        maybe_shrink_buf(&mut uplink_buf);
                         if let Some(ex) = loop_exit {
                             break ex;
                         }

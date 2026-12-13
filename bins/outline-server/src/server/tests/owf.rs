@@ -5944,3 +5944,77 @@ async fn owf_h1_slow_get_consumer_evicted_and_releases_relay_permit() -> Result<
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn owf_udp_open_domain_and_fin_in_same_chunk_delivers_packet() -> Result<()> {
+    use super::super::transport::{OwfDownlinkSink, OwfUplinkSource, OwfUser, run_owf_session};
+
+    let echo_sock = tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let echo_port = echo_sock.local_addr()?.port();
+
+    let secret = test_owf_secret();
+    let mut cfg = sample_config("127.0.0.1:0".parse().unwrap());
+    cfg.prefer_ipv4_upstream = true;
+    cfg.endpoints.push(owf_endpoint(OWF_PATH));
+    cfg.users = vec![owf_user("alice", &secret)];
+    let (_routes, services, _auth) = build_test_state(
+        &cfg,
+        Metrics::new(&cfg),
+        NatTable::new(Duration::from_secs(300)),
+        DnsCache::new(Duration::from_secs(30)),
+        false,
+        cfg.http_root_realm.clone(),
+    );
+    let user = OwfUser::from_entry(&cfg.users[0])?.expect("owf user");
+
+    let (up_tx, mut up_rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(16);
+    let uplink = OwfUplinkSource::H2(
+        axum::body::Body::from_stream(futures_util::stream::poll_fn(move |cx| up_rx.poll_recv(cx)))
+            .into_data_stream(),
+    );
+    let (dn_tx, mut dn_rx) = mpsc::channel::<Bytes>(16);
+    let task = tokio::spawn(run_owf_session(
+        uplink,
+        OwfDownlinkSink::H2(dn_tx),
+        services,
+        user,
+        "127.0.0.1:40014".parse().unwrap(),
+        crate::metrics::Protocol::XhttpH2,
+        None,
+    ));
+
+    let mut pkt = BytesMut::new();
+    encode_frame_into(
+        &OwfFrame::Open(OwfOpenMode::Fresh {
+            is_udp: true,
+            resume_capable: false,
+            dgram_capable: false,
+            target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, echo_port),
+            home_affinity: None,
+            device_id: None,
+        }),
+        &mut pkt,
+    );
+    encode_frame_into(
+        &OwfFrame::Udp {
+            target: Some(TargetAddr::Domain("localhost".to_string(), echo_port)),
+            payload: Bytes::from_static(b"domain-before-fin"),
+        },
+        &mut pkt,
+    );
+    encode_frame_into(&OwfFrame::Fin, &mut pkt);
+    up_tx.send(Ok(pkt.freeze())).await.unwrap();
+
+    let mut recv_buf = [0u8; 64];
+    let (n, _) = tokio::time::timeout(Duration::from_secs(2), echo_sock.recv_from(&mut recv_buf))
+        .await
+        .expect("domain UDP packet sent before FIN in the same chunk must be delivered")?;
+    assert_eq!(&recv_buf[..n], b"domain-before-fin");
+
+    while let Ok(Some(_)) = tokio::time::timeout(Duration::from_secs(2), dn_rx.recv()).await {}
+    tokio::time::timeout(Duration::from_secs(2), task)
+        .await
+        .expect("relay task must finish after draining pending domain resolves")
+        .unwrap();
+    Ok(())
+}

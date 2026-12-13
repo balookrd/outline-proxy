@@ -1629,3 +1629,98 @@ async fn owf_mesh_udp_initial_packet_mesh_write_failure_after_open_ok_omits_rese
         "downlink must end with clean EOF after OpenOk without Reset(UpstreamReset), got: {frames:?}"
     );
 }
+
+#[tokio::test]
+async fn owf_mesh_tcp_resume_cancels_promptly_when_client_drops() {
+    use super::super::home::read_user_frame;
+    use super::super::splice_owf_tcp::{OwfTcpEdgeResumeArgs, relay_owf_tcp_resume_via_mesh};
+    use crate::server::cluster::mesh::read_optional_session_id;
+
+    let psk = b"owf-tcp-resume-cancel-on-drop-psk";
+    let home_shard = ShardId::new(1).unwrap();
+    let home_endpoint =
+        MeshEndpoint::bind(loopback(), &MeshIdentity::derive(psk).unwrap()).unwrap();
+    let home_addr = home_endpoint.local_addr().unwrap();
+
+    let mut edge_peers = HashMap::new();
+    edge_peers.insert(home_shard, home_addr);
+    let edge = OwfClusterNode::new(psk, 2, edge_peers, false);
+
+    let (headers_read_tx, headers_read_rx) = tokio::sync::oneshot::channel::<()>();
+    let _home_task = tokio::spawn(async move {
+        let conn = home_endpoint.accept().await.unwrap().unwrap();
+        let (_send, mut recv) = conn.accept_bi().await.unwrap();
+        let mut len_buf = [0u8; 4];
+        recv.read_exact(&mut len_buf).await.unwrap();
+        let hdr_len = u32::from_be_bytes(len_buf) as usize;
+        let mut hdr_buf = vec![0u8; hdr_len];
+        recv.read_exact(&mut hdr_buf).await.unwrap();
+        let _header = OpenHeader::parse(&hdr_buf).unwrap();
+        let _user = read_user_frame(&mut recv).await.unwrap();
+        let _next_sid = read_optional_session_id(&mut recv).await.unwrap();
+        let _ = headers_read_tx.send(());
+        // Hang without sending OwfMeshReply.
+        tokio::time::sleep(Duration::from_secs(30)).await;
+    });
+
+    let orig_sid = SessionId::random_with_shard(&mut rand::rng(), &edge.key, home_shard);
+    let next_sid = SessionId::random_with_shard(&mut rand::rng(), &edge.key, home_shard);
+    let header = OpenHeader {
+        framing: MeshFraming::Tcp,
+        protocol: MeshProtocol::Owf,
+        session_id: *orig_sid.as_bytes(),
+        resume_capable: true,
+        ack_prefix: false,
+        symmetric_replay: false,
+        client_down_acked: 0,
+        peer_addr: Some(SocketAddr::from((Ipv4Addr::LOCALHOST, 49102))),
+        home_affinity: true,
+    };
+    let pooled = edge.cluster.pool.open_relay(home_shard, &header).await.unwrap();
+
+    let (up_tx, mut up_rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(8);
+    let up_stream = futures_util::stream::poll_fn(move |cx| up_rx.poll_recv(cx));
+    let uplink = OwfUplinkSource::H2(Body::from_stream(up_stream).into_data_stream());
+    let (dn_tx, _dn_rx) = mpsc::channel::<Bytes>(8);
+    let sink = OwfDownlinkSink::H2(dn_tx);
+
+    let edge_cluster = Arc::clone(&edge.cluster);
+    let edge_services = Arc::clone(&edge.services);
+    let edge_task = tokio::spawn(async move {
+        relay_owf_tcp_resume_via_mesh(
+            pooled,
+            &edge_cluster,
+            OwfTcpEdgeResumeArgs {
+                uplink,
+                sink,
+                services: edge_services,
+                user: owf_test_user("alice", 0x63),
+                protocol: Protocol::XhttpH2,
+                next_session_id: Some(next_sid),
+                device_id: None,
+                decoder: OwfStreamDecoder::new_after_open(false),
+                uplink_buf: BytesMut::new(),
+                client_fin: false,
+            },
+        )
+        .await;
+    });
+
+    tokio::time::timeout(Duration::from_secs(2), headers_read_rx)
+        .await
+        .expect("home must read resume headers")
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+
+    let started = Instant::now();
+    drop(up_tx);
+    tokio::time::timeout(Duration::from_millis(500), edge_task)
+        .await
+        .expect("TCP resume must cancel promptly (<500ms) when client uplink drops")
+        .unwrap();
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "cancellation took {:?}",
+        started.elapsed()
+    );
+}
