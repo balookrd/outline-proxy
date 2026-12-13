@@ -300,6 +300,7 @@ async fn dial(
             "OWF h2 fresh connect timed out after {}s to {server_addr}",
             fresh_connect_timeout().as_secs()
         )
+        .context(crate::L4ConnectError)
     })??;
 
     let id = registry().next_id();

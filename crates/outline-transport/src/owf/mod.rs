@@ -23,6 +23,16 @@ pub use tcp::{
 };
 pub use udp::{ConnectedOwfUdp, OwfUdpDialOptions, OwfUdpTransport, connect_owf_udp};
 
+/// Total outer dial/redial budget across resolved dual-stack addresses,
+/// allowing fallback to subsequent addresses after an L4 connect timeout on an
+/// earlier address (capped at 4 addresses).
+pub(crate) fn dual_stack_dial_budget(
+    per_addr: std::time::Duration,
+    addr_count: usize,
+) -> std::time::Duration {
+    per_addr * (addr_count.clamp(1, 4) as u32)
+}
+
 #[cfg(test)]
 #[path = "tests/mod.rs"]
 mod tests;

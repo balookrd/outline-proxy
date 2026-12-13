@@ -287,22 +287,23 @@ pub(in crate::owf) async fn connect_owf_h3(
         Redial(super::h3_pool::ReusedCarrier, std::sync::Arc<[SocketAddr]>, usize),
     }
 
-    let first = async {
-        let addrs = resolve_host_with_preference(
-            options.cache,
-            &parsed.host,
-            parsed.port,
-            "failed to resolve OWF h3 host",
-            options.network.ipv6_first,
-            options.network.ipv4_only,
-        )
-        .await?;
-        if addrs.is_empty() {
-            return Err(anyhow::Error::new(TransportOperation::DnsResolveNoAddresses {
-                host: parsed.host.clone(),
-            }));
-        }
+    let addrs = resolve_host_with_preference(
+        options.cache,
+        &parsed.host,
+        parsed.port,
+        "failed to resolve OWF h3 host",
+        options.network.ipv6_first,
+        options.network.ipv4_only,
+    )
+    .await?;
+    if addrs.is_empty() {
+        return Err(anyhow::Error::new(TransportOperation::DnsResolveNoAddresses {
+            host: parsed.host.clone(),
+        }));
+    }
+    let addr_count = addrs.len();
 
+    let first = async {
         let mut last_err = None;
         for (idx, &server_addr) in addrs.iter().enumerate() {
             let acquired = match super::h3_pool::acquire(
@@ -364,7 +365,7 @@ pub(in crate::owf) async fn connect_owf_h3(
         Err(tag_endpoint_unreachable_if_l4(last_err.expect("addrs non-empty")))
     };
 
-    let step = timeout(fresh_connect_timeout(), first)
+    let step = timeout(super::dual_stack_dial_budget(fresh_connect_timeout(), addr_count), first)
         .await
         .with_context(|| format!("OWF h3 dial to {} timed out", options.url))??;
 
@@ -426,7 +427,7 @@ pub(in crate::owf) async fn connect_owf_h3(
         }
         Err(tag_endpoint_unreachable_if_l4(last_err.expect("redial L4 error present")))
     };
-    timeout(fresh_connect_timeout(), retry)
+    timeout(super::dual_stack_dial_budget(fresh_connect_timeout(), addr_count), retry)
         .await
         .with_context(|| format!("OWF h3 redial to {} timed out", options.url))?
 }

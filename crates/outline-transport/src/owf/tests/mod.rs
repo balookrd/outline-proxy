@@ -5887,3 +5887,49 @@ fn owf_cookie_cache_separates_h2_and_h3_carrier_ids() {
         "H2 and H3 carriers with the same numeric id=1 must not share a cookie_nonce"
     );
 }
+
+#[tokio::test]
+async fn owf_h2_pool_timeout_is_tagged_as_l4_connect_error() {
+    struct ResetDialTimeout;
+    impl Drop for ResetDialTimeout {
+        fn drop(&mut self) {
+            crate::dial_timeouts::set_dial_timeout(None);
+        }
+    }
+
+    crate::dial_timeouts::set_dial_timeout(Some(Duration::from_secs(2)));
+    let _reset = ResetDialTimeout;
+
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let _srv = AbortOnDrop::new(tokio::spawn(async move {
+        let mut accepted = Vec::new();
+        while let Ok((stream, _)) = listener.accept().await {
+            // Keep stream open without sending HTTP/2 or TLS handshake bytes.
+            accepted.push(stream);
+        }
+    }));
+
+    let host = format!("h2-timeout-{}", addr.port());
+    let err =
+        match super::h2_pool::acquire(addr, &host, addr.port(), true, crate::SocketMark::default())
+            .await
+        {
+            Ok(_) => panic!("expected h2 pool acquire to time out"),
+            Err(err) => err,
+        };
+    assert!(
+        find_typed::<crate::L4ConnectError>(&err).is_some(),
+        "expected L4ConnectError in error chain, got: {err:#}"
+    );
+}
+
+#[test]
+fn dual_stack_dial_budget_scales_for_multiple_addresses() {
+    let per_addr = Duration::from_secs(10);
+    assert_eq!(super::dual_stack_dial_budget(per_addr, 0), per_addr);
+    assert_eq!(super::dual_stack_dial_budget(per_addr, 1), per_addr);
+    assert_eq!(super::dual_stack_dial_budget(per_addr, 2), per_addr * 2);
+    assert_eq!(super::dual_stack_dial_budget(per_addr, 4), per_addr * 4);
+    assert_eq!(super::dual_stack_dial_budget(per_addr, 8), per_addr * 4);
+}
