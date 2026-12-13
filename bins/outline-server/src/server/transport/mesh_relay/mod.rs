@@ -58,6 +58,7 @@ mod close;
 mod edge;
 mod home;
 mod splice_owf_tcp;
+#[cfg(any(feature = "control", test))]
 pub(in crate::server) use splice_owf_tcp::MAX_MESH_REPLAY_BYTES;
 mod splice_owf_udp;
 mod splice_tcp;
