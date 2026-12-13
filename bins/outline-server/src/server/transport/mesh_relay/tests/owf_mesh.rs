@@ -1231,3 +1231,88 @@ async fn owf_udp_edge_mesh_write_error_closes_as_carrier_broken_without_upstream
         .expect("edge session task must exit")
         .unwrap();
 }
+
+#[tokio::test]
+async fn owf_mesh_udp_home_blocks_literal_private_ip_by_outbound_filter() {
+    let psk = b"owf-cluster-udp-ssrf-psk";
+    let shard_home = ShardId::new(1).unwrap();
+    let key = ObfuscationKey::derive_from_psk(psk);
+    let metrics = test_metrics();
+    let registry = Arc::new(
+        OrphanRegistry::new(owf_resumption_config(), Arc::clone(&metrics))
+            .with_cluster(key, shard_home),
+    );
+    let endpoint = MeshEndpoint::bind(loopback(), &MeshIdentity::derive(psk).unwrap()).unwrap();
+    let cluster = Arc::new(ClusterCtx {
+        pool: Arc::new(MeshPeerPool::new(endpoint.clone(), HashMap::new(), 16)),
+        endpoint,
+        relay_budget: Duration::from_secs(5),
+        relay_permits: Arc::new(Semaphore::new(16)),
+        metrics: Arc::clone(&metrics),
+    });
+    let home_filter =
+        Arc::new(OutboundFilter::new(true, &["198.51.100.1/32".to_string()]).unwrap());
+    let home_services = Arc::new(Services::with_outbound_filter(
+        metrics,
+        DnsCache::new(Duration::from_secs(30)),
+        false,
+        None,
+        UdpServices {
+            nat_table: NatTable::new(Duration::from_secs(300)),
+            replay_store: ReplayStore::new(Duration::from_secs(300), 0, 0),
+            relay_semaphore: None,
+        },
+        Some(Arc::clone(&registry)),
+        16,
+        XhttpRegistryLimits::unbounded(),
+        SaltReplayStore::new(Duration::from_secs(60), 0),
+        home_filter,
+    ));
+    home_services.set_cluster(Arc::clone(&cluster));
+    let home_addr = cluster.endpoint.local_addr().unwrap();
+    let _home_listener = tokio::spawn({
+        let c = Arc::clone(&cluster);
+        let s = Arc::clone(&home_services);
+        async move {
+            let _ = run_mesh_listener(c, s, ShutdownSignal::never()).await;
+        }
+    });
+
+    let mut edge_peers = HashMap::new();
+    edge_peers.insert(shard_home, home_addr);
+    let edge = OwfClusterNode::new(psk, 2, edge_peers, false);
+
+    let blocked_sock = tokio::net::UdpSocket::bind(loopback()).await.unwrap();
+    let blocked_port = blocked_sock.local_addr().unwrap().port();
+    let alice = owf_test_user("alice", 0x45);
+    let affinity = SessionId::random_with_shard(&mut rand::rng(), &edge.key, shard_home);
+
+    let mut client = OwfClientHandle::spawn(&edge.services, alice, 49010, true);
+    client
+        .send_frame(&OwfFrame::Open(OwfOpenMode::Fresh {
+            is_udp: true,
+            resume_capable: true,
+            dgram_capable: false,
+            target: TargetAddr::IpV4(Ipv4Addr::new(198, 51, 100, 1), 9999),
+            home_affinity: Some(affinity),
+        }))
+        .await;
+    let ok = client.expect_open_ok().await;
+    assert_eq!(ok.status, OwfOpenStatus::Ok);
+
+    client
+        .send_frame(&OwfFrame::Udp {
+            target: Some(TargetAddr::IpV4(Ipv4Addr::LOCALHOST, blocked_port)),
+            payload: Bytes::from_static(b"mesh-ssrf-v4"),
+        })
+        .await;
+
+    let mut buf = [0u8; 64];
+    let got =
+        tokio::time::timeout(Duration::from_millis(150), blocked_sock.recv_from(&mut buf)).await;
+    assert!(
+        got.is_err(),
+        "home must block multi-target literal 127.0.0.1 UDP packet via OutboundFilter"
+    );
+    client.abort_carrier();
+}

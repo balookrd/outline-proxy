@@ -5547,3 +5547,246 @@ async fn owf_tcp_trailing_invalid_frame_after_fin_during_connect_cancels_immedia
     drop(up_tx);
     Ok(())
 }
+
+#[tokio::test]
+async fn owf_udp_multi_target_literal_ip_respects_outbound_filter_and_prefer_ipv4() -> Result<()> {
+    use super::super::transport::{OwfDownlinkSink, OwfUplinkSource, OwfUser, run_owf_session};
+
+    let blocked_v4 = tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let blocked_v4_port = blocked_v4.local_addr()?.port();
+    let allowed_v4 = tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let allowed_v4_port = allowed_v4.local_addr()?.port();
+    let blocked_v6 = tokio::net::UdpSocket::bind((std::net::Ipv6Addr::LOCALHOST, 0)).await?;
+    let blocked_v6_port = blocked_v6.local_addr()?.port();
+
+    let secret = test_owf_secret();
+    let mut cfg = sample_config("127.0.0.1:0".parse().unwrap());
+    cfg.endpoints.push(owf_endpoint(OWF_PATH));
+    cfg.users = vec![owf_user("alice", &secret)];
+    let user = OwfUser::from_entry(&cfg.users[0])?.expect("owf user");
+
+    // Case 1: OutboundFilter blocks private/loopback 127.0.0.1 while 198.51.100.1 is whitelisted as default target.
+    let services1 = Arc::new(Services::with_outbound_filter(
+        Metrics::new(&cfg),
+        DnsCache::new(Duration::from_secs(30)),
+        false,
+        None,
+        UdpServices {
+            nat_table: NatTable::new(Duration::from_secs(300)),
+            replay_store: super::super::replay::ReplayStore::new(Duration::from_secs(300), 0, 0),
+            relay_semaphore: None,
+        },
+        None,
+        16,
+        XhttpRegistryLimits::unbounded(),
+        super::super::salt_replay::SaltReplayStore::new(Duration::from_secs(60), 0),
+        Arc::new(OutboundFilter::new(true, &["198.51.100.1/32".to_string()])?),
+    ));
+
+    let (up_tx1, mut up_rx1) = mpsc::channel::<Result<Bytes, std::io::Error>>(16);
+    let uplink1 = OwfUplinkSource::H2(
+        axum::body::Body::from_stream(futures_util::stream::poll_fn(move |cx| {
+            up_rx1.poll_recv(cx)
+        }))
+        .into_data_stream(),
+    );
+    let (dn_tx1, mut dn_rx1) = mpsc::channel::<Bytes>(16);
+    let task1 = tokio::spawn(run_owf_session(
+        uplink1,
+        OwfDownlinkSink::H2(dn_tx1),
+        services1,
+        user.clone(),
+        "127.0.0.1:40011".parse().unwrap(),
+        crate::metrics::Protocol::XhttpH2,
+        None,
+    ));
+
+    let mut pkt1 = BytesMut::new();
+    encode_frame_into(
+        &OwfFrame::Open(OwfOpenMode::Fresh {
+            is_udp: true,
+            resume_capable: false,
+            dgram_capable: false,
+            target: TargetAddr::IpV4(Ipv4Addr::new(198, 51, 100, 1), 9999),
+            home_affinity: None,
+        }),
+        &mut pkt1,
+    );
+    encode_frame_into(
+        &OwfFrame::Udp {
+            target: Some(TargetAddr::IpV4(Ipv4Addr::LOCALHOST, blocked_v4_port)),
+            payload: Bytes::from_static(b"ssrf-v4"),
+        },
+        &mut pkt1,
+    );
+    up_tx1.send(Ok(pkt1.freeze())).await.unwrap();
+
+    // Wait for OPEN_OK
+    let _ = tokio::time::timeout(Duration::from_secs(2), dn_rx1.recv()).await?;
+    let mut recv_buf = [0u8; 64];
+    let got_blocked =
+        tokio::time::timeout(Duration::from_millis(120), blocked_v4.recv_from(&mut recv_buf)).await;
+    assert!(
+        got_blocked.is_err(),
+        "OutboundFilter must block multi-target literal 127.0.0.1 UDP packet"
+    );
+    drop(up_tx1);
+    let _ = tokio::time::timeout(Duration::from_secs(2), task1).await;
+
+    // Case 2: prefer_ipv4_upstream = true must reject multi-target literal IpV6(::1) even when whitelisted.
+    let services2 = Arc::new(Services::with_outbound_filter(
+        Metrics::new(&cfg),
+        DnsCache::new(Duration::from_secs(30)),
+        true,
+        None,
+        UdpServices {
+            nat_table: NatTable::new(Duration::from_secs(300)),
+            replay_store: super::super::replay::ReplayStore::new(Duration::from_secs(300), 0, 0),
+            relay_semaphore: None,
+        },
+        None,
+        16,
+        XhttpRegistryLimits::unbounded(),
+        super::super::salt_replay::SaltReplayStore::new(Duration::from_secs(60), 0),
+        Arc::new(OutboundFilter::new(true, &["127.0.0.1/32".to_string(), "::1/128".to_string()])?),
+    ));
+
+    let (up_tx2, mut up_rx2) = mpsc::channel::<Result<Bytes, std::io::Error>>(16);
+    let uplink2 = OwfUplinkSource::H2(
+        axum::body::Body::from_stream(futures_util::stream::poll_fn(move |cx| {
+            up_rx2.poll_recv(cx)
+        }))
+        .into_data_stream(),
+    );
+    let (dn_tx2, mut dn_rx2) = mpsc::channel::<Bytes>(16);
+    let task2 = tokio::spawn(run_owf_session(
+        uplink2,
+        OwfDownlinkSink::H2(dn_tx2),
+        services2,
+        user,
+        "127.0.0.1:40012".parse().unwrap(),
+        crate::metrics::Protocol::XhttpH2,
+        None,
+    ));
+
+    let mut pkt2 = BytesMut::new();
+    encode_frame_into(
+        &OwfFrame::Open(OwfOpenMode::Fresh {
+            is_udp: true,
+            resume_capable: false,
+            dgram_capable: false,
+            target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, allowed_v4_port),
+            home_affinity: None,
+        }),
+        &mut pkt2,
+    );
+    encode_frame_into(
+        &OwfFrame::Udp {
+            target: Some(TargetAddr::IpV6(std::net::Ipv6Addr::LOCALHOST, blocked_v6_port)),
+            payload: Bytes::from_static(b"ssrf-v6"),
+        },
+        &mut pkt2,
+    );
+    encode_frame_into(
+        &OwfFrame::Udp {
+            target: None,
+            payload: Bytes::from_static(b"ok-v4"),
+        },
+        &mut pkt2,
+    );
+    up_tx2.send(Ok(pkt2.freeze())).await.unwrap();
+
+    let _ = tokio::time::timeout(Duration::from_secs(2), dn_rx2.recv()).await?;
+    let (n, _) = tokio::time::timeout(Duration::from_secs(2), allowed_v4.recv_from(&mut recv_buf))
+        .await
+        .expect("default IPv4 packet must arrive")?;
+    assert_eq!(&recv_buf[..n], b"ok-v4");
+
+    let got_v6 =
+        tokio::time::timeout(Duration::from_millis(120), blocked_v6.recv_from(&mut recv_buf)).await;
+    assert!(
+        got_v6.is_err(),
+        "prefer_ipv4_upstream must reject multi-target literal IPv6 packet"
+    );
+    drop(up_tx2);
+    let _ = tokio::time::timeout(Duration::from_secs(2), task2).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn owf_udp_initial_domain_packets_do_not_stall_loop_beyond_timeout() -> Result<()> {
+    use super::super::transport::{OwfDownlinkSink, OwfUplinkSource, OwfUser, run_owf_session};
+
+    let echo_sock = tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let echo_port = echo_sock.local_addr()?.port();
+
+    let secret = test_owf_secret();
+    let mut cfg = sample_config("127.0.0.1:0".parse().unwrap());
+    cfg.endpoints.push(owf_endpoint(OWF_PATH));
+    cfg.users = vec![owf_user("alice", &secret)];
+    let (_routes, services, _auth) = build_test_state(
+        &cfg,
+        Metrics::new(&cfg),
+        NatTable::new(Duration::from_secs(300)),
+        DnsCache::new(Duration::from_secs(30)),
+        false,
+        cfg.http_root_realm.clone(),
+    );
+    let user = OwfUser::from_entry(&cfg.users[0])?.expect("owf user");
+
+    let (up_tx, mut up_rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(16);
+    let uplink = OwfUplinkSource::H2(
+        axum::body::Body::from_stream(futures_util::stream::poll_fn(move |cx| up_rx.poll_recv(cx)))
+            .into_data_stream(),
+    );
+    let (dn_tx, mut dn_rx) = mpsc::channel::<Bytes>(16);
+    let task = tokio::spawn(run_owf_session(
+        uplink,
+        OwfDownlinkSink::H2(dn_tx),
+        services,
+        user,
+        "127.0.0.1:40013".parse().unwrap(),
+        crate::metrics::Protocol::XhttpH2,
+        None,
+    ));
+
+    let mut pkt = BytesMut::new();
+    encode_frame_into(
+        &OwfFrame::Open(OwfOpenMode::Fresh {
+            is_udp: true,
+            resume_capable: false,
+            dgram_capable: false,
+            target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, echo_port),
+            home_affinity: None,
+        }),
+        &mut pkt,
+    );
+    for i in 0..4u8 {
+        encode_frame_into(
+            &OwfFrame::Udp {
+                target: Some(TargetAddr::Domain(format!("slow-dns-{i}.invalid"), 53)),
+                payload: Bytes::from_static(b"dns-stall"),
+            },
+            &mut pkt,
+        );
+    }
+    encode_frame_into(
+        &OwfFrame::Udp {
+            target: Some(TargetAddr::IpV4(Ipv4Addr::LOCALHOST, echo_port)),
+            payload: Bytes::from_static(b"fast-ip"),
+        },
+        &mut pkt,
+    );
+    up_tx.send(Ok(pkt.freeze())).await.unwrap();
+
+    let _ = tokio::time::timeout(Duration::from_secs(2), dn_rx.recv()).await?;
+    let mut recv_buf = [0u8; 64];
+    let (n, _) = tokio::time::timeout(Duration::from_secs(1), echo_sock.recv_from(&mut recv_buf))
+        .await
+        .expect("initial literal IP packet must arrive promptly without waiting for domain DNS")?;
+    assert_eq!(&recv_buf[..n], b"fast-ip");
+
+    drop(up_tx);
+    let _ = tokio::time::timeout(Duration::from_secs(2), task).await;
+    Ok(())
+}

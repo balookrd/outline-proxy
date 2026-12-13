@@ -80,31 +80,46 @@ fn parse_inner(bytes: &[u8]) -> Result<ParseOutcome, TargetAddrError> {
 }
 
 impl TargetAddr {
-    /// Encodes into the SOCKS5 ATYP wire shape.
-    pub fn to_wire_bytes(&self) -> Result<Vec<u8>, TargetAddrError> {
-        let mut out = Vec::new();
+    /// Returns the exact wire byte length of this address in SOCKS5 ATYP format.
+    pub fn wire_len(&self) -> Result<usize, TargetAddrError> {
+        match self {
+            Self::IpV4(..) => Ok(7),
+            Self::IpV6(..) => Ok(19),
+            Self::Domain(host, _) => {
+                let _: u8 = host.len().try_into().map_err(|_| TargetAddrError::DomainTooLong)?;
+                Ok(2 + host.len() + 2)
+            },
+        }
+    }
+
+    /// Appends the SOCKS5 ATYP wire encoding into `out`.
+    pub fn encode_wire_into<B: bytes::BufMut>(&self, out: &mut B) -> Result<(), TargetAddrError> {
         match self {
             Self::IpV4(addr, port) => {
-                out.reserve_exact(7);
-                out.push(SOCKS_ATYP_IPV4);
-                out.extend_from_slice(&addr.octets());
-                out.extend_from_slice(&port.to_be_bytes());
+                out.put_u8(SOCKS_ATYP_IPV4);
+                out.put_slice(&addr.octets());
+                out.put_u16(*port);
             },
             Self::IpV6(addr, port) => {
-                out.reserve_exact(19);
-                out.push(SOCKS_ATYP_IPV6);
-                out.extend_from_slice(&addr.octets());
-                out.extend_from_slice(&port.to_be_bytes());
+                out.put_u8(SOCKS_ATYP_IPV6);
+                out.put_slice(&addr.octets());
+                out.put_u16(*port);
             },
             Self::Domain(host, port) => {
                 let len: u8 = host.len().try_into().map_err(|_| TargetAddrError::DomainTooLong)?;
-                out.reserve_exact(2 + host.len() + 2);
-                out.push(SOCKS_ATYP_DOMAIN);
-                out.push(len);
-                out.extend_from_slice(host.as_bytes());
-                out.extend_from_slice(&port.to_be_bytes());
+                out.put_u8(SOCKS_ATYP_DOMAIN);
+                out.put_u8(len);
+                out.put_slice(host.as_bytes());
+                out.put_u16(*port);
             },
         }
+        Ok(())
+    }
+
+    /// Encodes into the SOCKS5 ATYP wire shape.
+    pub fn to_wire_bytes(&self) -> Result<Vec<u8>, TargetAddrError> {
+        let mut out = Vec::with_capacity(self.wire_len()?);
+        self.encode_wire_into(&mut out)?;
         Ok(out)
     }
 
