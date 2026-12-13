@@ -156,8 +156,8 @@ pub(in crate::server) async fn send_udp_to_resolved_upstream(
 /// stalled DNS lookup never head-of-line blocks concurrent IPv4/IPv6 packets.
 pub(in crate::server) struct UdpResolveQueue {
     sem: Arc<Semaphore>,
-    tx: Option<mpsc::Sender<(SocketAddr, Bytes)>>,
-    rx: mpsc::Receiver<(SocketAddr, Bytes)>,
+    tx: Option<mpsc::Sender<(SocketAddr, Bytes, bool)>>,
+    rx: mpsc::Receiver<(SocketAddr, Bytes, bool)>,
 }
 
 impl UdpResolveQueue {
@@ -174,7 +174,7 @@ impl UdpResolveQueue {
         self.tx = None;
     }
 
-    pub(in crate::server) async fn recv(&mut self) -> Option<(SocketAddr, Bytes)> {
+    pub(in crate::server) async fn recv(&mut self) -> Option<(SocketAddr, Bytes, bool)> {
         self.rx.recv().await
     }
 
@@ -188,6 +188,7 @@ impl UdpResolveQueue {
         default_resolved: SocketAddr,
         target: Option<TargetAddr>,
         payload: Bytes,
+        from_stream: bool,
     ) -> Option<usize> {
         let dst = match target {
             None => default_resolved,
@@ -234,7 +235,7 @@ impl UdpResolveQueue {
                         .await
                         {
                             Ok(Ok(resolved)) => {
-                                let _ = tx.send((resolved, payload)).await;
+                                let _ = tx.send((resolved, payload, from_stream)).await;
                             },
                             Ok(Err(err)) => {
                                 debug!(%addr, %err, "owf udp packet target rejected or dns failed");
@@ -865,7 +866,7 @@ pub(super) async fn run_owf_udp_session(
     let mut resolve_queue = UdpResolveQueue::new();
     for (target, payload) in initial_udps {
         if let Some(len) = resolve_queue
-            .dispatch(&mut sockets, udp_ctx, default_resolved, target, payload)
+            .dispatch(&mut sockets, udp_ctx, default_resolved, target, payload, true)
             .await
         {
             udp_in_counter.increment(len as u64);
@@ -885,23 +886,26 @@ pub(super) async fn run_owf_udp_session(
 
     if client_fin {
         resolve_queue.close_sender();
-        while let Some((dst, payload)) = resolve_queue.recv().await {
-            let len = payload.len();
-            if send_udp_to_resolved_upstream(&mut sockets, dst, &payload).await {
-                udp_in_counter.increment(len as u64);
-                if let Some(d) = device_entry.as_deref() {
-                    d.record_up(len as u64);
-                }
-                if dgram_ok {
-                    udp_ctx.metrics.record_udp_h3_datagram_fallback(
-                        "up",
-                        XHTTP_H3_CARRIER,
-                        OWF_PROTO_LABEL,
-                        "stream",
-                    );
+        let _ = tokio::time::timeout(Duration::from_secs(2), async {
+            while let Some((dst, payload, from_stream)) = resolve_queue.recv().await {
+                let len = payload.len();
+                if send_udp_to_resolved_upstream(&mut sockets, dst, &payload).await {
+                    udp_in_counter.increment(len as u64);
+                    if let Some(d) = device_entry.as_deref() {
+                        d.record_up(len as u64);
+                    }
+                    if dgram_ok && from_stream {
+                        udp_ctx.metrics.record_udp_h3_datagram_fallback(
+                            "up",
+                            XHTTP_H3_CARRIER,
+                            OWF_PROTO_LABEL,
+                            "stream",
+                        );
+                    }
                 }
             }
-        }
+        })
+        .await;
         drop(live_guard);
         send_fin_and_finish(sink).await;
         return;
@@ -915,7 +919,7 @@ pub(super) async fn run_owf_udp_session(
     let exit = loop {
         let idle_deadline = last_activity + idle_timeout;
         tokio::select! {
-            Some((dst, payload)) = resolve_queue.recv() => {
+            Some((dst, payload, from_stream)) = resolve_queue.recv() => {
                 last_activity = Instant::now();
                 let len = payload.len();
                 if send_udp_to_resolved_upstream(&mut sockets, dst, &payload).await {
@@ -923,7 +927,13 @@ pub(super) async fn run_owf_udp_session(
                     if let Some(d) = device_entry.as_deref() {
                         d.record_up(len as u64);
                     }
-                    if dgram_ok {
+                    if !from_stream {
+                        udp_ctx.metrics.record_udp_h3_datagram(
+                            "up",
+                            XHTTP_H3_CARRIER,
+                            OWF_PROTO_LABEL,
+                        );
+                    } else if dgram_ok {
                         udp_ctx.metrics.record_udp_h3_datagram_fallback(
                             "up",
                             XHTTP_H3_CARRIER,
@@ -975,6 +985,7 @@ pub(super) async fn run_owf_udp_session(
                                 default_resolved,
                                 decoded.target,
                                 decoded.payload,
+                                false,
                             )
                             .await
                         {
@@ -1011,6 +1022,7 @@ pub(super) async fn run_owf_udp_session(
                                             default_resolved,
                                             target,
                                             payload,
+                                            true,
                                         )
                                         .await
                                     {
@@ -1109,6 +1121,33 @@ pub(super) async fn run_owf_udp_session(
 
     match exit {
         UdpRelayExit::CleanFinOrIdle => {
+            resolve_queue.close_sender();
+            let _ = tokio::time::timeout(Duration::from_secs(2), async {
+                while let Some((dst, payload, from_stream)) = resolve_queue.recv().await {
+                    let len = payload.len();
+                    if send_udp_to_resolved_upstream(&mut sockets, dst, &payload).await {
+                        udp_in_counter.increment(len as u64);
+                        if let Some(d) = device_entry.as_deref() {
+                            d.record_up(len as u64);
+                        }
+                        if !from_stream {
+                            udp_ctx.metrics.record_udp_h3_datagram(
+                                "up",
+                                XHTTP_H3_CARRIER,
+                                OWF_PROTO_LABEL,
+                            );
+                        } else if dgram_ok {
+                            udp_ctx.metrics.record_udp_h3_datagram_fallback(
+                                "up",
+                                XHTTP_H3_CARRIER,
+                                OWF_PROTO_LABEL,
+                                "stream",
+                            );
+                        }
+                    }
+                }
+            })
+            .await;
             drop(live_guard);
             send_fin_and_finish(sink).await;
         },

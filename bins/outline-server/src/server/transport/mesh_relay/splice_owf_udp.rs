@@ -284,7 +284,7 @@ pub(super) async fn splice_owf_udp_home(
     let exit = loop {
         let idle_deadline = last_activity + idle_timeout;
         tokio::select! {
-            Some((dst, payload)) = resolve_queue.recv() => {
+            Some((dst, payload, _)) = resolve_queue.recv() => {
                 last_activity = Instant::now();
                 let len = payload.len() as u64;
                 if send_udp_to_resolved_upstream(&mut sockets, dst, &payload).await {
@@ -325,6 +325,7 @@ pub(super) async fn splice_owf_udp_home(
                                             default_resolved,
                                             target,
                                             payload,
+                                            true,
                                         )
                                         .await
                                     {
@@ -370,6 +371,17 @@ pub(super) async fn splice_owf_udp_home(
 
     match exit {
         HomeUdpExit::CleanFinOrIdle => {
+            resolve_queue.close_sender();
+            let _ = tokio::time::timeout(Duration::from_secs(2), async {
+                while let Some((dst, payload, _)) = resolve_queue.recv().await {
+                    let len = payload.len() as u64;
+                    if send_udp_to_resolved_upstream(&mut sockets, dst, &payload).await {
+                        up_bytes.increment(len);
+                        up_datagrams.increment(1);
+                    }
+                }
+            })
+            .await;
             drop(live_guard);
             cluster
                 .metrics
@@ -504,7 +516,9 @@ pub(in crate::server) async fn relay_owf_udp_via_mesh(
             {
                 Ok(res) => res,
                 Err(err) => {
-                    let _ = mesh_send.write_all(&[0u8]).await;
+                    let _ =
+                        write_owf_mesh_udp_control(&mut mesh_send, OWF_MESH_UDP_TAG_RESET, budget)
+                            .await;
                     let _ = mesh_send.finish();
                     finish_pre_open_await_error(sink, err).await;
                     return;

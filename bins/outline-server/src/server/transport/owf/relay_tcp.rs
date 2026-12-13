@@ -340,9 +340,12 @@ enum InitialOpenError {
     ProtocolError,
 }
 
+pub(in crate::server) const MAX_PRE_OPEN_BUFFERED_BYTES: usize = 256 * 1024;
+
 pub(in crate::server) enum PreOpenAwaitError {
     Aborted,
     ProtocolError,
+    ResourceLimit,
 }
 
 pub(crate) fn maybe_shrink_buf(buf: &mut BytesMut) {
@@ -394,6 +397,7 @@ where
     F: FnMut(OwfFrame) -> bool,
 {
     tokio::pin!(fut);
+    let mut pre_open_bytes: usize = 0;
     loop {
         tokio::select! {
             res = &mut fut => return Ok(res),
@@ -402,6 +406,11 @@ where
                 match chunk_opt {
                     Some(Ok(bytes)) => {
                         uplink_buf.extend_from_slice(&bytes);
+                        if uplink_buf.len()
+                            > MAX_PRE_OPEN_BUFFERED_BYTES + outline_wire::owf::MAX_FRAME_LEN
+                        {
+                            return Err(PreOpenAwaitError::ResourceLimit);
+                        }
                         loop {
                             match decoder.decode(uplink_buf) {
                                 Ok(Some(OwfFrame::Pad(_))) => continue,
@@ -414,6 +423,15 @@ where
                                     return Err(PreOpenAwaitError::Aborted);
                                 },
                                 Ok(Some(frame)) => {
+                                    let frame_bytes = match &frame {
+                                        OwfFrame::Data(d) => d.len(),
+                                        OwfFrame::Udp { payload, .. } => payload.len(),
+                                        _ => 0,
+                                    };
+                                    pre_open_bytes = pre_open_bytes.saturating_add(frame_bytes);
+                                    if pre_open_bytes > MAX_PRE_OPEN_BUFFERED_BYTES {
+                                        return Err(PreOpenAwaitError::ResourceLimit);
+                                    }
                                     if !on_payload(frame) {
                                         return Err(PreOpenAwaitError::ProtocolError);
                                     }
@@ -438,6 +456,9 @@ pub(in crate::server) async fn finish_pre_open_await_error(
         PreOpenAwaitError::Aborted => sink.finish().await,
         PreOpenAwaitError::ProtocolError => {
             send_reset_and_finish(sink, OwfResetCode::ProtocolError).await;
+        },
+        PreOpenAwaitError::ResourceLimit => {
+            send_reset_and_finish(sink, OwfResetCode::ResourceLimit).await;
         },
     }
 }
