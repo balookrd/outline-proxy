@@ -124,6 +124,11 @@ impl TryFrom<ResolvedUplinkInput> for UplinkConfig {
             wire.vless_id,
             wire.owf_secret,
         )?;
+        if wire.transport == outline_uplink::UplinkTransport::Owf && padding == Some(false) {
+            anyhow::bail!(
+                "uplink `{name}`: `padding = false` is not supported on OWF uplinks; OWF padding is always enabled"
+            );
+        }
 
         let parent = UplinkConfig {
             name,

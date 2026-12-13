@@ -139,3 +139,12 @@ fn owf_upstream_reset_is_not_upstream_runtime_failure() {
     assert!(!is_ws_closed(&error));
     assert!(!is_upstream_runtime_failure(&error));
 }
+
+#[test]
+fn owf_server_reset_is_upstream_runtime_failure() {
+    use outline_transport::OwfServerReset;
+    let error = anyhow!("OWF stream reset by peer: ResourceLimit")
+        .context(OwfServerReset(outline_wire::owf::OwfResetCode::ResourceLimit));
+    assert!(!is_ws_closed(&error));
+    assert!(is_upstream_runtime_failure(&error));
+}

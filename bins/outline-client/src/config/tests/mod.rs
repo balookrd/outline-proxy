@@ -3016,3 +3016,40 @@ async fn device_id_top_level_and_outline_section_without_deprecation_warning() {
         "non-hex device_id must fail config validation"
     );
 }
+
+#[tokio::test]
+async fn owf_config_rejects_userinfo_fragment_unknown_query_spaces_and_padding_false() {
+    let dir = tempfile::tempdir().unwrap();
+    for (idx, bad_snippet) in [
+        r#"owf_url = "https://secret@example.com/api/v1/sync""#,
+        r#"owf_url = "https://example.com/api/v1/sync#frag""#,
+        r#"owf_url = "https://example.com/api/v1/sync?unknown=1""#,
+        r#"owf_url = "https://example.com/api/v1/sync%20bad""#,
+        "owf_url = \"https://example.com/api/v1/sync\"\npadding = false",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let path = dir.path().join(format!("bad_{idx}.toml"));
+        std::fs::write(
+            &path,
+            format!(
+                r#"
+[socks5]
+listen = "127.0.0.1:1080"
+
+[[outline.uplinks]]
+name = "owf-up"
+transport = "owf"
+owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+{bad_snippet}
+"#
+            ),
+        )
+        .unwrap();
+        assert!(
+            load_config(&path, &super::Args::parse_from(["test"])).await.is_err(),
+            "expected config rejection for: {bad_snippet}"
+        );
+    }
+}

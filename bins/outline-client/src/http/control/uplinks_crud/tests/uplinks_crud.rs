@@ -1280,3 +1280,140 @@ owf_cookie_name = "__Host-fb"
     assert!(after_redacted.contains("switched.example.com"), "{after_redacted}");
     assert!(after_redacted.contains("switched-link.example.com"), "{after_redacted}");
 }
+
+#[tokio::test]
+async fn default_group_reorder_delete_and_redacted_fallback_swap_do_not_panic_or_corrupt_secrets() {
+    use clap::Parser as _;
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use crate::http::control::server::{ControlState, handle_connection};
+
+    let dir = tempfile::tempdir().unwrap();
+    let cfg_path = dir.path().join("client.toml");
+    tokio::fs::write(
+        &cfg_path,
+        r#"
+[socks5]
+listen = "127.0.0.1:1080"
+
+[[outline.uplinks]]
+link = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@primary.example.com:443/api/v1/sync#node-100%25fast"
+
+  [[outline.uplinks.fallbacks]]
+  link = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@fb1.example.com:443/api/v1/sync"
+
+  [[outline.uplinks.fallbacks]]
+  link = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQ@fb2.example.com:443/api/v1/sync"
+
+[[outline.uplinks]]
+name = "explicit-default"
+group = "default"
+transport = "owf"
+owf_url = "https://explicit.example.com:443/api/v1/sync"
+owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+"#,
+    )
+    .await
+    .unwrap();
+
+    let args = crate::config::Args::parse_from(["test"]);
+    let loaded = crate::config::load_config(&cfg_path, &args).await.unwrap();
+    let registry = outline_uplink::UplinkRegistry::new_for_test(loaded.groups).unwrap();
+    let state = Arc::new(ControlState {
+        token: "token".to_string(),
+        uplinks: registry,
+        config_path: Some(cfg_path.clone()),
+        config_write_lock: tokio::sync::Mutex::new(()),
+        apply: None,
+    });
+
+    async fn http_req(state: Arc<ControlState>, method: &str, path: &str, body: &str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            handle_connection(stream, state).await.unwrap();
+        });
+        let raw = format!(
+            "{method} {path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer token\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        client.write_all(raw.as_bytes()).await.unwrap();
+        let mut resp = Vec::new();
+        client.read_to_end(&mut resp).await.unwrap();
+        srv.await.unwrap();
+        String::from_utf8(resp).unwrap()
+    }
+
+    // 1. Reorder implicit "default" entry to index 1 must not panic.
+    let reorder_resp = http_req(
+        Arc::clone(&state),
+        "POST",
+        "/control/uplinks/reorder",
+        r#"{"group":"default","name":"node-100%fast","to":1}"#,
+    )
+    .await;
+    assert!(
+        reorder_resp.contains("202 Accepted"),
+        "reorder with implicit default group and literal % in fragment must succeed: {reorder_resp}"
+    );
+
+    // 2. Swap fallbacks with [REDACTED] must keep fb2's AA...Q secret, not overwrite with AAA...!
+    let swap_fb = http_req(
+        Arc::clone(&state),
+        "PATCH",
+        "/control/uplinks",
+        r#"{"group":"default","name":"node-100%fast","patch":{"fallbacks":[{"link":"owf://[REDACTED]@fb2.example.com:443/api/v1/sync"},{"link":"owf://[REDACTED]@fb1.example.com:443/api/v1/sync"}]}}"#,
+    )
+    .await;
+    assert!(swap_fb.contains("202 Accepted"), "{swap_fb}");
+
+    let after_swap = tokio::fs::read_to_string(&cfg_path).await.unwrap();
+    assert!(
+        after_swap.contains(
+            "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQ@fb2.example.com:443/api/v1/sync"
+        ),
+        "swapping redacted fallbacks must preserve fb2 secret:\n{after_swap}"
+    );
+    assert!(
+        after_swap.contains(
+            "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@fb1.example.com:443/api/v1/sync"
+        ),
+        "swapping redacted fallbacks must preserve fb1 secret:\n{after_swap}"
+    );
+
+    // 3. Switching link->explicit on an uplink without explicit `name` must materialize `name`.
+    let switch_resp = http_req(
+        Arc::clone(&state),
+        "PATCH",
+        "/control/uplinks",
+        r#"{"group":"default","name":"node-100%fast","patch":{"transport":"owf","owf_url":"https://new.example.com:443/api/v1/sync","owf_secret":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}}"#,
+    )
+    .await;
+    assert!(switch_resp.contains("202 Accepted"), "{switch_resp}");
+    let after_switch = tokio::fs::read_to_string(&cfg_path).await.unwrap();
+    assert!(
+        after_switch.contains(r#"name = "node-100%fast""#),
+        "switching link->explicit must preserve effective name:\n{after_switch}"
+    );
+
+    // 4. redact_link_or_url must mask uppercase SS:// and preserve @ in path.
+    assert!(
+        crate::http::control::uplinks_crud::payload::redact_link_or_url(
+            "SS://c2VjcmV0@1.2.3.4:8388#n"
+        )
+        .contains("[REDACTED]"),
+        "uppercase SS:// must be redacted"
+    );
+    assert_eq!(
+        crate::http::control::uplinks_crud::payload::redact_link_or_url(
+            "https://example.com/api/@v1/sync"
+        ),
+        "https://example.com/api/@v1/sync",
+        "@ in URL path must not be treated as userinfo"
+    );
+}

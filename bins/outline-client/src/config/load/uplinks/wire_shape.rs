@@ -9,11 +9,20 @@ pub(super) fn validate_owf_dial_url(url: &Url, context: &str) -> Result<()> {
     if !matches!(url.scheme(), "http" | "https") {
         bail!("{context}: `owf_url` scheme must be http or https, got {:?}", url.scheme());
     }
+    if !url.username().is_empty() || url.password().is_some() {
+        bail!("{context}: `owf_url` must not contain userinfo");
+    }
     if url.host_str().is_none_or(str::is_empty) {
         bail!("{context}: `owf_url` is missing a host");
     }
     if url.port() == Some(0) {
         bail!("{context}: `owf_url` port must be in 1..=65535");
+    }
+    if url.fragment().is_some() {
+        bail!("{context}: `owf_url` must not contain a #fragment");
+    }
+    if url.as_str().contains("%20") || url.as_str().bytes().any(|b| b <= 0x20 || b == 0x7f) {
+        bail!("{context}: `owf_url` must not contain whitespace or control characters");
     }
     if url.path().trim_end_matches('/').is_empty() {
         bail!("{context}: `owf_url` must have a non-empty normalized path (e.g. /api/v1/sync)");
@@ -24,7 +33,10 @@ pub(super) fn validate_owf_dial_url(url: &Url, context: &str) -> Result<()> {
                 "{context}: OWF `owf_url` does not allow ?{k}= query parameter; OWF padding is always enabled"
             );
         }
-        if k.eq_ignore_ascii_case("fp") && !v.is_empty() {
+        if !k.eq_ignore_ascii_case("fp") {
+            bail!("{context}: unsupported OWF query parameter ?{k}=; only ?fp= is allowed");
+        }
+        if !v.is_empty() {
             let lower = v.to_ascii_lowercase();
             if !matches!(lower.as_str(), "chrome" | "firefox" | "safari") {
                 bail!("{context}: unsupported OWF ?fp={v:?}; expected chrome, firefox, or safari");

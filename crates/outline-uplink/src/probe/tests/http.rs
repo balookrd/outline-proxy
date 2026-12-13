@@ -163,6 +163,7 @@ async fn owf_http_probe_reuses_and_retains_warm_tcp_slot_for_h2() {
             std::time::Duration::from_secs(10),
             Some(&slot),
             Some(Arc::clone(&flag)),
+            None,
         ),
     )
     .await
@@ -323,6 +324,7 @@ async fn owf_http_probe_stale_warm_slot_retries_fresh_dial_and_does_not_retain_h
             std::time::Duration::from_secs(10),
             Some(&slot),
             Some(Arc::clone(&flag)),
+            None,
         ),
     )
     .await
@@ -369,6 +371,7 @@ async fn owf_warm_tcp_probe_non_2xx_response_still_confirms_carrier() {
             std::time::Duration::from_secs(10),
             Some(&slot),
             Some(Arc::clone(&flag)),
+            None,
         ),
     )
     .await

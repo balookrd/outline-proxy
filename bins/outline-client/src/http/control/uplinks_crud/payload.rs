@@ -301,11 +301,7 @@ fn find_matching_existing_fallback<'a>(
     {
         if let Some(same_pos) = arr.get(idx)
             && let Some(old_link) = same_pos.get("link").and_then(Item::as_str)
-            && (redact_link_or_url(old_link) == fb_link
-                || fb_link
-                    .split_once("://")
-                    .zip(old_link.split_once("://"))
-                    .is_some_and(|((a, _), (b, _))| a.eq_ignore_ascii_case(b)))
+            && redact_link_or_url(old_link) == fb_link
         {
             return Some(same_pos);
         }
@@ -315,6 +311,15 @@ fn find_matching_existing_fallback<'a>(
                 .is_some_and(|old_link| redact_link_or_url(old_link) == fb_link)
         }) {
             return Some(exact);
+        }
+        if let Some(same_pos) = arr.get(idx)
+            && let Some(old_link) = same_pos.get("link").and_then(Item::as_str)
+            && fb_link
+                .split_once("://")
+                .zip(old_link.trim().split_once("://"))
+                .is_some_and(|((a, _), (b, _))| a.eq_ignore_ascii_case(b))
+        {
+            return Some(same_pos);
         }
     }
     arr.get(idx)
@@ -665,11 +670,14 @@ pub(super) fn table_to_section(tbl: &Table) -> Result<UplinkSection, String> {
     toml::from_str::<UplinkSection>(&text).map_err(|e| e.to_string())
 }
 
-fn redact_link_or_url(s: &str) -> String {
+pub(super) fn redact_link_or_url(s: &str) -> String {
+    let s = s.trim();
     if let Some((schema, rest)) = s.split_once("://") {
-        if let Some((_userinfo, host_and_beyond)) = rest.split_once('@') {
-            format!("{schema}://[REDACTED]@{host_and_beyond}")
-        } else if matches!(schema, "ss" | "owf") {
+        let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let (authority, suffix) = rest.split_at(authority_end);
+        if let Some((_userinfo, host)) = authority.split_once('@') {
+            format!("{schema}://[REDACTED]@{host}{suffix}")
+        } else if matches!(schema.to_ascii_lowercase().as_str(), "ss" | "owf") {
             format!("{schema}://[REDACTED]")
         } else {
             s.to_string()
