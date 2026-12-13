@@ -5513,13 +5513,18 @@ async fn owf_tcp_trailing_invalid_frame_after_fin_during_connect_cancels_immedia
     let mut uplink_buf = BytesMut::new();
     let mut client_fin = false;
     let mut initial_data = Vec::new();
+    let (dn_tx, _dn_rx) = mpsc::channel::<Bytes>(1);
+    let sink_dummy = OwfDownlinkSink::H2(dn_tx);
+    let mut pre_open_budget = crate::server::transport::owf::relay_tcp::PreOpenBudget::default();
     let res = await_with_pre_open_uplink(
         tokio::time::sleep(Duration::from_millis(40)),
         &mut shutdown,
         &mut uplink,
+        &sink_dummy,
         &mut decoder,
         &mut uplink_buf,
         &mut client_fin,
+        &mut pre_open_budget,
         |frame| push_pre_open_tcp_frame(&mut initial_data, frame),
     )
     .await;
@@ -5558,15 +5563,20 @@ async fn owf_tcp_trailing_invalid_frame_after_fin_during_connect_cancels_immedia
     let mut uplink_buf = BytesMut::new();
     let mut client_fin = false;
     let mut initial_data = Vec::new();
+    let mut pre_open_budget = crate::server::transport::owf::relay_tcp::PreOpenBudget::default();
+    let (dn_tx_unused, _dn_rx_unused) = mpsc::channel::<Bytes>(1);
+    let sink_unused = OwfDownlinkSink::H2(dn_tx_unused);
     let outcome = tokio::time::timeout(
         Duration::from_secs(1),
         await_with_pre_open_uplink(
             std::future::pending::<()>(),
             &mut shutdown,
             &mut uplink,
+            &sink_unused,
             &mut decoder,
             &mut uplink_buf,
             &mut client_fin,
+            &mut pre_open_budget,
             |frame| push_pre_open_tcp_frame(&mut initial_data, frame),
         ),
     )
@@ -5616,6 +5626,7 @@ async fn await_with_pre_open_uplink_enforces_buffer_cap_with_resource_limit() ->
     let mut uplink_buf = BytesMut::new();
     let mut client_fin = false;
     let mut initial_data = Vec::new();
+    let mut pre_open_budget = crate::server::transport::owf::relay_tcp::PreOpenBudget::default();
 
     // Send enough DATA frames to exceed MAX_PRE_OPEN_BUFFERED_BYTES (256 KiB).
     let chunk_payload = Bytes::from(vec![0x5a; 8 * 1024]);
@@ -5625,15 +5636,19 @@ async fn await_with_pre_open_uplink_enforces_buffer_cap_with_resource_limit() ->
     }
     up_tx.send(Ok(over_buf.freeze())).await.unwrap();
 
+    let (dn_tx_unused, _dn_rx_unused) = mpsc::channel::<Bytes>(1);
+    let sink_unused = OwfDownlinkSink::H2(dn_tx_unused);
     let outcome = tokio::time::timeout(
         Duration::from_secs(1),
         await_with_pre_open_uplink(
             std::future::pending::<()>(),
             &mut shutdown,
             &mut uplink,
+            &sink_unused,
             &mut decoder,
             &mut uplink_buf,
             &mut client_fin,
+            &mut pre_open_budget,
             |frame| push_pre_open_tcp_frame(&mut initial_data, frame),
         ),
     )
@@ -6173,6 +6188,7 @@ async fn await_with_pre_open_uplink_continues_reading_after_client_fin() -> Resu
     let mut uplink_buf = BytesMut::new();
     let mut client_fin = false;
     let mut shutdown = crate::server::shutdown::ShutdownSignal::never();
+    let mut pre_open_budget = crate::server::transport::owf::relay_tcp::PreOpenBudget::default();
 
     let mut fin_pkt = BytesMut::new();
     encode_frame_into(&OwfFrame::Fin, &mut fin_pkt);
@@ -6185,15 +6201,19 @@ async fn await_with_pre_open_uplink_continues_reading_after_client_fin() -> Resu
         let _ = up_tx.send(Ok(reset_pkt.freeze())).await;
     });
 
+    let (dn_tx_unused, _dn_rx_unused) = mpsc::channel::<Bytes>(1);
+    let sink_unused = super::super::transport::OwfDownlinkSink::H2(dn_tx_unused);
     let res = tokio::time::timeout(
         Duration::from_millis(500),
         await_with_pre_open_uplink(
             std::future::pending::<()>(),
             &mut shutdown,
             &mut uplink,
+            &sink_unused,
             &mut decoder,
             &mut uplink_buf,
             &mut client_fin,
+            &mut pre_open_budget,
             |_| true,
         ),
     )
@@ -6202,5 +6222,345 @@ async fn await_with_pre_open_uplink_continues_reading_after_client_fin() -> Resu
 
     assert!(res.is_err(), "Reset arriving after Fin must cancel pre-open wait");
     let _ = PreOpenAwaitError::Aborted;
+    Ok(())
+}
+
+#[tokio::test]
+async fn owf_pre_open_zero_byte_udp_frames_hit_resource_limit() -> Result<()> {
+    use super::super::transport::{OwfDownlinkSink, OwfUplinkSource, OwfUser, run_owf_session};
+    use outline_wire::owf::{OwfFrame, OwfOpenMode, OwfResetCode};
+
+    let secret = test_owf_secret();
+    let mut cfg = sample_config("127.0.0.1:0".parse().unwrap());
+    cfg.endpoints.push(owf_endpoint(OWF_PATH));
+    cfg.users = vec![owf_user("alice", &secret)];
+    let (_routes, services, _auth) = build_test_state(
+        &cfg,
+        Metrics::new(&cfg),
+        NatTable::new(Duration::from_secs(300)),
+        DnsCache::new(Duration::from_secs(30)),
+        false,
+        cfg.http_root_realm.clone(),
+    );
+    let user = OwfUser::from_entry(&cfg.users[0])?.expect("owf user");
+
+    let (up_tx, mut up_rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(16);
+    let uplink = OwfUplinkSource::H2(
+        axum::body::Body::from_stream(futures_util::stream::poll_fn(move |cx| up_rx.poll_recv(cx)))
+            .into_data_stream(),
+    );
+    let (dn_tx, mut dn_rx) = mpsc::channel::<Bytes>(16);
+
+    let mut pkt = BytesMut::new();
+    encode_frame_into(
+        &OwfFrame::Open(OwfOpenMode::Fresh {
+            is_udp: true,
+            resume_capable: false,
+            dgram_capable: false,
+            home_affinity: None,
+            target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, 5353),
+            device_id: None,
+        }),
+        &mut pkt,
+    );
+    for _ in 0..300 {
+        encode_frame_into(&OwfFrame::Udp { target: None, payload: Bytes::new() }, &mut pkt);
+    }
+    up_tx.send(Ok(pkt.freeze())).await.unwrap();
+
+    let task = tokio::spawn(run_owf_session(
+        uplink,
+        OwfDownlinkSink::H2(dn_tx),
+        services,
+        user,
+        "127.0.0.1:41000".parse().unwrap(),
+        crate::metrics::Protocol::XhttpH2,
+        None,
+    ));
+
+    let mut dn_buf = BytesMut::new();
+    while let Ok(Some(chunk)) = tokio::time::timeout(Duration::from_secs(2), dn_rx.recv()).await {
+        dn_buf.extend_from_slice(&chunk);
+    }
+    let mut dec = OwfStreamDecoder::new_for_response(true);
+    let mut saw_resource_limit = false;
+    while let Ok(Some(frame)) = dec.decode(&mut dn_buf) {
+        if matches!(frame, OwfFrame::Reset(OwfResetCode::ResourceLimit)) {
+            saw_resource_limit = true;
+        }
+    }
+    assert!(
+        saw_resource_limit,
+        "300 zero-byte UDP frames in pre-open buffer must fail with Reset(ResourceLimit)"
+    );
+    let _ = tokio::time::timeout(Duration::from_secs(2), task).await.unwrap();
+    Ok(())
+}
+
+#[tokio::test]
+async fn owf_local_tcp_resume_with_initial_data_drops_parked_session() -> Result<()> {
+    use super::super::resumption::downlink_ring::DownlinkRing;
+    use super::super::resumption::{Parked, ParkedOwfTcp};
+    use super::super::transport::{OwfDownlinkSink, OwfUplinkSource, OwfUser, run_owf_session};
+    use outline_wire::owf::{OwfFrame, OwfOpenMode, OwfResetCode};
+
+    let secret = test_owf_secret();
+    let mut cfg = sample_config("127.0.0.1:0".parse().unwrap());
+    cfg.endpoints.push(owf_endpoint(OWF_PATH));
+    cfg.users = vec![owf_user("alice", &secret)];
+    let (_routes, services, _auth) = {
+        let metrics = Metrics::new(&cfg);
+        let mut r_cfg = ResumptionConfig::defaults_disabled();
+        r_cfg.enabled = true;
+        r_cfg.downlink_buffer_bytes = 65_536;
+        let orphan_registry = Arc::new(OrphanRegistry::new(r_cfg, Arc::clone(&metrics)));
+        build_owf_state_with_registry(&cfg, metrics, orphan_registry)
+    };
+    let user = OwfUser::from_entry(&cfg.users[0])?.expect("owf user");
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let (client_sock, _) =
+        tokio::try_join!(tokio::net::TcpStream::connect(addr), listener.accept())?;
+    let (read_half, write_half) = client_sock.into_split();
+
+    let sid = services.orphan_registry.mint_session_id().expect("sid");
+    let metrics = Arc::clone(&services.tcp_server.metrics);
+    let counters = metrics.user_counters(&user.id);
+    services.orphan_registry.park(
+        sid,
+        Parked::OwfTcp(ParkedOwfTcp {
+            read_half,
+            write_half,
+            up_acked: 0,
+            downlink_ring: DownlinkRing::new(64 * 1024),
+            client_fin_received: false,
+            server_fin_sent: false,
+            target_host: Arc::from("127.0.0.1"),
+            owner: Arc::clone(&user.id),
+            user_counters: counters,
+            device_entry: None,
+            upstream_guard: metrics.open_tcp_upstream_connection(
+                Arc::clone(&user.id),
+                crate::metrics::Protocol::XhttpH2,
+                crate::metrics::AppProtocol::Owf,
+            ),
+        }),
+    );
+    assert_eq!(services.orphan_registry.len(), 1);
+
+    let (up_tx, mut up_rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(8);
+    let uplink = OwfUplinkSource::H2(
+        axum::body::Body::from_stream(futures_util::stream::poll_fn(move |cx| up_rx.poll_recv(cx)))
+            .into_data_stream(),
+    );
+    let (dn_tx, mut dn_rx) = mpsc::channel::<Bytes>(8);
+
+    let mut pkt = BytesMut::new();
+    encode_frame_into(
+        &OwfFrame::Open(OwfOpenMode::Resume {
+            is_udp: false,
+            dgram_capable: false,
+            session_id: sid,
+            down_acked: 0,
+            device_id: None,
+        }),
+        &mut pkt,
+    );
+    encode_frame_into(&OwfFrame::Data(Bytes::from_static(b"illegal-resume-data")), &mut pkt);
+    up_tx.send(Ok(pkt.freeze())).await.unwrap();
+
+    let task = tokio::spawn(run_owf_session(
+        uplink,
+        OwfDownlinkSink::H2(dn_tx),
+        Arc::clone(&services),
+        user,
+        "127.0.0.1:41005".parse().unwrap(),
+        crate::metrics::Protocol::XhttpH2,
+        None,
+    ));
+
+    let mut dn_buf = BytesMut::new();
+    while let Ok(Some(chunk)) = tokio::time::timeout(Duration::from_secs(2), dn_rx.recv()).await {
+        dn_buf.extend_from_slice(&chunk);
+    }
+    let mut dec = OwfStreamDecoder::new_for_response(false);
+    let mut saw_proto_err = false;
+    while let Ok(Some(frame)) = dec.decode(&mut dn_buf) {
+        if matches!(frame, OwfFrame::Reset(OwfResetCode::ProtocolError)) {
+            saw_proto_err = true;
+        }
+    }
+    assert!(saw_proto_err, "expected Reset(ProtocolError)");
+    let _ = tokio::time::timeout(Duration::from_secs(2), task).await.unwrap();
+    assert_eq!(
+        services.orphan_registry.len(),
+        0,
+        "OPEN(Resume TCP) with illegal initial DATA must drop the parked session"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn owf_await_with_pre_open_uplink_cancels_on_sink_wait_closed() -> Result<()> {
+    use super::super::shutdown::ShutdownSignal;
+    use super::super::transport::owf::relay_tcp::{
+        PreOpenAwaitError, PreOpenBudget, await_with_pre_open_uplink,
+    };
+    use super::super::transport::{OwfDownlinkSink, OwfUplinkSource};
+
+    let (_up_tx, mut up_rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(8);
+    let mut uplink = OwfUplinkSource::H2(
+        axum::body::Body::from_stream(futures_util::stream::poll_fn(move |cx| up_rx.poll_recv(cx)))
+            .into_data_stream(),
+    );
+    let (dn_tx, dn_rx) = mpsc::channel::<Bytes>(8);
+    let sink = OwfDownlinkSink::H2(dn_tx);
+    let mut decoder = OwfStreamDecoder::new_after_open(false);
+    let mut uplink_buf = BytesMut::new();
+    let mut client_fin = true;
+    let mut shutdown = ShutdownSignal::never();
+    let mut budget = PreOpenBudget::default();
+
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        drop(dn_rx);
+    });
+
+    let res = tokio::time::timeout(
+        Duration::from_millis(500),
+        await_with_pre_open_uplink(
+            std::future::pending::<()>(),
+            &mut shutdown,
+            &mut uplink,
+            &sink,
+            &mut decoder,
+            &mut uplink_buf,
+            &mut client_fin,
+            &mut budget,
+            |_| true,
+        ),
+    )
+    .await
+    .expect("await_with_pre_open_uplink must cancel promptly when downlink sink closes");
+
+    assert!(matches!(res, Err(PreOpenAwaitError::Aborted)));
+    Ok(())
+}
+
+#[tokio::test]
+async fn owf_truncated_frame_after_fin_returns_protocol_error() -> Result<()> {
+    use super::super::transport::{OwfDownlinkSink, OwfUplinkSource, OwfUser, run_owf_session};
+    use outline_wire::owf::{OwfFrame, OwfOpenMode, OwfResetCode};
+
+    let target_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let target_addr = target_listener.local_addr()?;
+    let _target_task = tokio::spawn(async move {
+        if let Ok((_sock, _)) = target_listener.accept().await {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    });
+
+    let secret = test_owf_secret();
+    let mut cfg = sample_config("127.0.0.1:0".parse().unwrap());
+    cfg.endpoints.push(owf_endpoint(OWF_PATH));
+    cfg.users = vec![owf_user("alice", &secret)];
+    let (_routes, services, _auth) = build_test_state(
+        &cfg,
+        Metrics::new(&cfg),
+        NatTable::new(Duration::from_secs(300)),
+        DnsCache::new(Duration::from_secs(30)),
+        false,
+        cfg.http_root_realm.clone(),
+    );
+    let user = OwfUser::from_entry(&cfg.users[0])?.expect("owf user");
+
+    let (up_tx, mut up_rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(8);
+    let uplink = OwfUplinkSource::H2(
+        axum::body::Body::from_stream(futures_util::stream::poll_fn(move |cx| up_rx.poll_recv(cx)))
+            .into_data_stream(),
+    );
+    let (dn_tx, mut dn_rx) = mpsc::channel::<Bytes>(8);
+
+    let mut pkt = BytesMut::new();
+    encode_frame_into(
+        &OwfFrame::Open(OwfOpenMode::Fresh {
+            is_udp: false,
+            resume_capable: false,
+            dgram_capable: false,
+            target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, target_addr.port()),
+            home_affinity: None,
+            device_id: None,
+        }),
+        &mut pkt,
+    );
+    encode_frame_into(&OwfFrame::Fin, &mut pkt);
+    // Truncated PAD frame (header says 5 bytes, only 1 byte provided) before EOF.
+    pkt.extend_from_slice(&[0x01, 0x05, 0xaa]);
+    up_tx.send(Ok(pkt.freeze())).await.unwrap();
+    drop(up_tx);
+
+    let task = tokio::spawn(run_owf_session(
+        uplink,
+        OwfDownlinkSink::H2(dn_tx),
+        services,
+        user,
+        "127.0.0.1:41010".parse().unwrap(),
+        crate::metrics::Protocol::XhttpH2,
+        None,
+    ));
+
+    let mut dn_buf = BytesMut::new();
+    while let Ok(Some(chunk)) = tokio::time::timeout(Duration::from_secs(2), dn_rx.recv()).await {
+        dn_buf.extend_from_slice(&chunk);
+    }
+    let mut dec = OwfStreamDecoder::new_for_response(false);
+    let mut saw_proto_err = false;
+    while let Ok(Some(frame)) = dec.decode(&mut dn_buf) {
+        if matches!(frame, OwfFrame::Reset(OwfResetCode::ProtocolError)) {
+            saw_proto_err = true;
+        }
+    }
+    assert!(
+        saw_proto_err,
+        "truncated frame after FIN followed by EOF must emit Reset(ProtocolError)"
+    );
+    let _ = tokio::time::timeout(Duration::from_secs(2), task).await.unwrap();
+    Ok(())
+}
+
+#[tokio::test]
+async fn owf_h1_stalled_get_not_kept_alive_by_drip_pad_posts() -> Result<()> {
+    use super::super::transport::owf::h1_packet_up::{OwfH1CreateOutcome, OwfH1Registry};
+
+    let registry = OwfH1Registry::with_limits(XhttpRegistryLimits::unbounded());
+    let session = match registry.create_session(
+        OWF_PATH,
+        "dripPostStream1",
+        Ipv4Addr::LOCALHOST.into(),
+        Arc::from("alice"),
+    ) {
+        OwfH1CreateOutcome::Created(s) => s,
+        OwfH1CreateOutcome::Rejected(r) => panic!("session rejected: {r}"),
+    };
+
+    session
+        .ingest_uplink_waiting(0, Bytes::from_static(b"first"), Duration::from_secs(1))
+        .await
+        .unwrap();
+
+    tokio::time::sleep(Duration::from_millis(25)).await;
+    let cutoff = std::time::Instant::now();
+    tokio::time::sleep(Duration::from_millis(25)).await;
+
+    session
+        .ingest_uplink_waiting(1, Bytes::from_static(&[0x01, 0x01, 0x00]), Duration::from_secs(1))
+        .await
+        .unwrap();
+
+    assert!(
+        session.is_evictable(cutoff),
+        "drip POST while ready queue is unread must not refresh last_progress"
+    );
     Ok(())
 }

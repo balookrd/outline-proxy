@@ -835,9 +835,10 @@ fn patch_toml_config(original: &str, patch: &ServerConfigPatch) -> Result<String
                                 let is_owf = tbl.get("kind").and_then(Item::as_str) == Some("owf");
                                 tbl.remove("padding");
                                 if !is_owf {
-                                    tbl.insert("padded", Item::Value(ep.effective_padded().into()));
-                                }
-                                if is_owf {
+                                    if let Some(padded) = ep.padded {
+                                        tbl.insert("padded", Item::Value(padded.into()));
+                                    }
+                                } else {
                                     match classify_legacy_owf_cookie(ep.cookie_name.as_deref()) {
                                         LegacyCookieAction::Keep => {},
                                         LegacyCookieAction::Remove => {
@@ -862,9 +863,10 @@ fn patch_toml_config(original: &str, patch: &ServerConfigPatch) -> Result<String
                                     inline.get("kind").and_then(Value::as_str) == Some("owf");
                                 inline.remove("padding");
                                 if !is_owf {
-                                    inline.insert("padded", Value::from(ep.effective_padded()));
-                                }
-                                if is_owf {
+                                    if let Some(padded) = ep.padded {
+                                        inline.insert("padded", Value::from(padded));
+                                    }
+                                } else {
                                     match classify_legacy_owf_cookie(ep.cookie_name.as_deref()) {
                                         LegacyCookieAction::Keep => {},
                                         LegacyCookieAction::Remove => {

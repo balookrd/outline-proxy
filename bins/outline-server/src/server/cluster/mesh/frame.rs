@@ -780,7 +780,11 @@ where
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::server) enum OwfMeshReply {
     FreshOk,
-    ResumeTcpHit { up_acked: u64, replay_len: u64 },
+    ResumeTcpHit {
+        up_acked: u64,
+        replay_len: u64,
+        client_fin_received: bool,
+    },
     ResumeUdpHit,
     OpenStatus(outline_wire::owf::OwfOpenStatus),
     Reset(outline_wire::owf::OwfResetCode),
@@ -791,6 +795,7 @@ const OWF_REPLY_RESUME_TCP_HIT: u8 = 0x01;
 const OWF_REPLY_RESUME_UDP_HIT: u8 = 0x02;
 const OWF_REPLY_OPEN_STATUS: u8 = 0x03;
 const OWF_REPLY_RESET: u8 = 0x04;
+const OWF_REPLY_RESUME_TCP_HIT_CLIENT_FIN: u8 = 0x05;
 
 pub(in crate::server) async fn write_owf_mesh_reply<W>(
     writer: &mut W,
@@ -802,9 +807,17 @@ where
     use tokio::io::AsyncWriteExt;
     match reply {
         OwfMeshReply::FreshOk => writer.write_all(&[OWF_REPLY_FRESH_OK]).await?,
-        OwfMeshReply::ResumeTcpHit { up_acked, replay_len } => {
+        OwfMeshReply::ResumeTcpHit {
+            up_acked,
+            replay_len,
+            client_fin_received,
+        } => {
             let mut buf = [0u8; 17];
-            buf[0] = OWF_REPLY_RESUME_TCP_HIT;
+            buf[0] = if *client_fin_received {
+                OWF_REPLY_RESUME_TCP_HIT_CLIENT_FIN
+            } else {
+                OWF_REPLY_RESUME_TCP_HIT
+            };
             buf[1..9].copy_from_slice(&up_acked.to_be_bytes());
             buf[9..17].copy_from_slice(&replay_len.to_be_bytes());
             writer.write_all(&buf).await?;
@@ -829,12 +842,16 @@ where
     reader.read_exact(&mut tag).await?;
     match tag[0] {
         OWF_REPLY_FRESH_OK => Ok(OwfMeshReply::FreshOk),
-        OWF_REPLY_RESUME_TCP_HIT => {
+        OWF_REPLY_RESUME_TCP_HIT | OWF_REPLY_RESUME_TCP_HIT_CLIENT_FIN => {
             let mut body = [0u8; 16];
             reader.read_exact(&mut body).await?;
             let up_acked = u64::from_be_bytes(body[0..8].try_into().expect("8 bytes"));
             let replay_len = u64::from_be_bytes(body[8..16].try_into().expect("8 bytes"));
-            Ok(OwfMeshReply::ResumeTcpHit { up_acked, replay_len })
+            Ok(OwfMeshReply::ResumeTcpHit {
+                up_acked,
+                replay_len,
+                client_fin_received: tag[0] == OWF_REPLY_RESUME_TCP_HIT_CLIENT_FIN,
+            })
         },
         OWF_REPLY_RESUME_UDP_HIT => Ok(OwfMeshReply::ResumeUdpHit),
         OWF_REPLY_OPEN_STATUS => {

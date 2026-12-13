@@ -54,6 +54,7 @@ mod tests;
 /// could never attest over the mesh. Kept a re-export rather than a second
 /// constant so the config check and the wire parser can never disagree.
 pub(crate) use self::cluster::mesh::MAX_USER_LEN;
+pub(crate) use self::transport::mesh_relay::MAX_MESH_REPLAY_BYTES;
 #[allow(unused_imports)]
 pub(in crate::server) use outbound_filter::OutboundFilter;
 

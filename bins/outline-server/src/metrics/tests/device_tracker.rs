@@ -138,3 +138,22 @@ fn record_up_and_down_refresh_last_seen_unix() {
     let after_down = entry.last_seen_unix.load(Ordering::Relaxed);
     assert!(after_down > 100, "record_down must refresh last_seen_unix");
 }
+
+#[test]
+fn device_tracker_removes_deleted_user() {
+    let tracker = DeviceTracker::new();
+    let alice: Arc<str> = Arc::from("alice");
+    let entry = tracker.record_or_get_at(&alice, dev(1), Protocol::XhttpH3, 100);
+    entry.record_up(512);
+    assert_eq!(tracker.snapshot(110).len(), 1);
+
+    tracker.remove_user("alice");
+    assert!(tracker.snapshot(110).is_empty(), "snapshot must not contain deleted user");
+
+    let mut out = String::new();
+    tracker.append_to_prometheus_output(&mut out, 110);
+    assert!(
+        !out.contains("alice"),
+        "prometheus output must not contain deleted user:\n{out}"
+    );
+}

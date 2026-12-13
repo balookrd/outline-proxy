@@ -808,3 +808,64 @@ password = "pw"
         "invalid config must not be overwritten on validation failure"
     );
 }
+
+#[test]
+fn persist_legacy_endpoints_keeps_non_owf_and_owf_padded() {
+    let raw = r#"[server]
+listen = "127.0.0.1:443"
+cert_path = "cert.pem"
+key_path = "key.pem"
+
+[server.h3]
+listen = "127.0.0.1:443"
+
+[[endpoint]]
+path = "/ws"
+kind = "ws_ss"
+padded = true
+
+[[endpoint]]
+path = "/sync"
+kind = "owf"
+
+[[users]]
+id = "alice"
+method = "chacha20-ietf-poly1305"
+password = "pw"
+owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+"#;
+
+    let keep_padded_patch = ServerConfigPatch {
+        endpoints: FieldPatch::Set(Some(vec![EndpointPatch {
+            path: "/ws".to_string(),
+            kind: None,
+            padded: None,
+            cookie_name: None,
+        }])),
+        ..Default::default()
+    };
+    let after_keep =
+        patch_toml_config(raw, &keep_padded_patch).expect("legacy patch without padded");
+    let parsed_keep = crate::config::parse_and_validate(&after_keep).expect("valid config");
+    assert!(
+        parsed_keep.endpoints[0].padded,
+        "legacy patch with padded: None must preserve existing padded = true on non-owf endpoint"
+    );
+
+    let keep_owf_padded_patch = ServerConfigPatch {
+        endpoints: FieldPatch::Set(Some(vec![EndpointPatch {
+            path: "/sync".to_string(),
+            kind: None,
+            padded: Some(false),
+            cookie_name: None,
+        }])),
+        ..Default::default()
+    };
+    let after_owf =
+        patch_toml_config(raw, &keep_owf_padded_patch).expect("legacy patch on owf keeps padded");
+    let parsed_owf = crate::config::parse_and_validate(&after_owf).expect("valid config");
+    assert!(
+        parsed_owf.endpoints[1].padded,
+        "legacy patch must keep padded = true on owf endpoint"
+    );
+}

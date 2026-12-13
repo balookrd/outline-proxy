@@ -32,9 +32,9 @@ use crate::server::resumption::{LiveOwfGuard, ParkShape, Parked, ParkedOwfUdp, S
 use crate::server::state::Services;
 use crate::server::transport::h3_datagram::{H3DatagramRoute, XHTTP_H3_CARRIER};
 use crate::server::transport::owf::relay_tcp::{
-    OwfDownlinkSink, OwfUplinkSource, await_with_pre_open_uplink, draw_owf_pad_len,
-    finish_pre_open_await_error, maybe_shrink_buf, push_pre_open_udp_frame, send_fin_and_finish,
-    send_open_error_and_finish, send_reset_and_finish, send_reset_bytes,
+    OwfDownlinkSink, OwfUplinkSource, PreOpenAwaitError, await_with_pre_open_uplink,
+    draw_owf_pad_len, finish_pre_open_await_error, maybe_shrink_buf, push_pre_open_udp_frame,
+    send_fin_and_finish, send_open_error_and_finish, send_reset_and_finish, send_reset_bytes,
 };
 use crate::server::transport::owf::relay_udp::{
     UdpResolveQueue, UdpSocketPair, owf_dgram_pad_range, recv_h3_datagram,
@@ -210,23 +210,32 @@ pub(super) async fn splice_owf_udp_home(
 
     let budget = cluster.relay_budget;
 
-    if is_resume && read_resume_open_ok_ack(&mut recv).await != ResumeOpenOkAck::Delivered {
-        // Edge failed to deliver OPEN_OK to the client: re-park under the original session id.
-        let _ = send.finish();
-        if let Some(orig) = original_id
-            && services.orphan_registry.enabled()
-        {
-            park_owf_udp_on_home(
-                services,
-                orig,
-                sockets,
-                rx_upstream,
-                nat_slot_guard,
-                default_resolved,
-                queued_packets,
-            );
+    if is_resume {
+        match read_resume_open_ok_ack(&mut recv).await {
+            ResumeOpenOkAck::Delivered => {},
+            ResumeOpenOkAck::NotDelivered => {
+                // Edge failed to deliver OPEN_OK to the client: re-park under the original session id.
+                let _ = send.finish();
+                if let Some(orig) = original_id
+                    && services.orphan_registry.enabled()
+                {
+                    park_owf_udp_on_home(
+                        services,
+                        orig,
+                        sockets,
+                        rx_upstream,
+                        nat_slot_guard,
+                        default_resolved,
+                        queued_packets,
+                    );
+                }
+                return Ok(());
+            },
+            ResumeOpenOkAck::TruncatedByEdge => {
+                let _ = send.finish();
+                return Ok(());
+            },
         }
-        return Ok(());
     }
 
     let up_bytes = cluster.metrics.mesh_bytes_counter("home", "up", "udp");
@@ -452,6 +461,7 @@ pub(in crate::server) struct OwfUdpEdgeArgs {
     pub(in crate::server) uplink_buf: BytesMut,
     pub(in crate::server) initial_udps: Vec<(Option<TargetAddr>, Bytes)>,
     pub(in crate::server) client_fin: bool,
+    pub(in crate::server) pre_open_budget: crate::server::transport::owf::relay_tcp::PreOpenBudget,
 }
 
 enum EdgeUdpExit {
@@ -479,6 +489,7 @@ pub(in crate::server) async fn relay_owf_udp_via_mesh(
         mut uplink_buf,
         mut initial_udps,
         mut client_fin,
+        mut pre_open_budget,
     } = args;
 
     let udp_ctx = &services.udp_server;
@@ -507,9 +518,11 @@ pub(in crate::server) async fn relay_owf_udp_via_mesh(
                 tokio::time::timeout(reply_wait, read_owf_mesh_reply(&mut mesh_recv)),
                 &mut shutdown,
                 &mut uplink,
+                &sink,
                 &mut decoder,
                 &mut uplink_buf,
                 &mut client_fin,
+                &mut pre_open_budget,
                 |frame| push_pre_open_udp_frame(&mut initial_udps, frame),
             )
             .await
@@ -562,16 +575,28 @@ pub(in crate::server) async fn relay_owf_udp_via_mesh(
                 tokio::time::timeout(ack_wait, read_owf_mesh_reply(&mut mesh_recv)),
                 &mut shutdown,
                 &mut uplink,
+                &sink,
                 &mut decoder,
                 &mut uplink_buf,
                 &mut client_fin,
+                &mut pre_open_budget,
                 |frame| push_pre_open_udp_frame(&mut initial_udps, frame),
             )
             .await
             {
                 Ok(res) => res,
                 Err(err) => {
-                    let _ = mesh_send.write_all(&[0u8]).await;
+                    let ack = if matches!(
+                        err,
+                        PreOpenAwaitError::ClientReset
+                            | PreOpenAwaitError::ProtocolError
+                            | PreOpenAwaitError::ResourceLimit
+                    ) {
+                        2u8
+                    } else {
+                        0u8
+                    };
+                    let _ = mesh_send.write_all(&[ack]).await;
                     let _ = mesh_send.finish();
                     finish_pre_open_await_error(sink, err).await;
                     return;
@@ -816,7 +841,12 @@ pub(in crate::server) async fn relay_owf_udp_via_mesh(
                                     while !uplink_buf.is_empty() {
                                         match decoder.decode(&mut uplink_buf) {
                                             Ok(Some(OwfFrame::Pad(_))) => continue,
-                                            Ok(None) => break,
+                                            Ok(None) => {
+                                                if !uplink_buf.is_empty() {
+                                                    trailing_err = true;
+                                                }
+                                                break;
+                                            },
                                             Ok(Some(OwfFrame::Reset(_))) => {
                                                 trailing_reset = true;
                                                 break;

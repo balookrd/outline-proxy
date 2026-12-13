@@ -331,6 +331,7 @@ struct InitialOpen {
     initial_data: Vec<Bytes>,
     initial_udps: Vec<(Option<TargetAddr>, Bytes)>,
     client_fin: bool,
+    pre_open_budget: PreOpenBudget,
 }
 
 enum InitialOpenError {
@@ -342,6 +343,43 @@ enum InitialOpenError {
 }
 
 pub(in crate::server) const MAX_PRE_OPEN_BUFFERED_BYTES: usize = 256 * 1024;
+pub(in crate::server) const MAX_PRE_OPEN_FRAMES: usize = 256;
+const PRE_OPEN_FRAME_OVERHEAD_BYTES: usize = 64;
+
+#[derive(Debug, Default, Clone, Copy)]
+pub(in crate::server) struct PreOpenBudget {
+    pub bytes: usize,
+    pub frames: usize,
+}
+
+impl PreOpenBudget {
+    pub(in crate::server) fn try_record(&mut self, frame: &OwfFrame) -> bool {
+        let target_bytes = match frame {
+            OwfFrame::Udp { target: Some(t), .. } => match t {
+                TargetAddr::IpV4(_, _) => 7,
+                TargetAddr::IpV6(_, _) => 19,
+                TargetAddr::Domain(d, _) => 4 + d.len(),
+            },
+            _ => 0,
+        };
+        let payload_bytes = match frame {
+            OwfFrame::Data(d) => d.len(),
+            OwfFrame::Udp { payload, .. } => payload.len(),
+            _ => 0,
+        };
+        let frame_bytes = PRE_OPEN_FRAME_OVERHEAD_BYTES
+            .saturating_add(target_bytes)
+            .saturating_add(payload_bytes);
+        let next_bytes = self.bytes.saturating_add(frame_bytes);
+        let next_frames = self.frames.saturating_add(1);
+        if next_bytes > MAX_PRE_OPEN_BUFFERED_BYTES || next_frames > MAX_PRE_OPEN_FRAMES {
+            return false;
+        }
+        self.bytes = next_bytes;
+        self.frames = next_frames;
+        true
+    }
+}
 
 pub(in crate::server) enum PreOpenAwaitError {
     Aborted,
@@ -385,13 +423,16 @@ pub(in crate::server) fn push_pre_open_udp_frame(
 /// Waits for `fut` while draining pre-`OPEN_OK` uplink frames (`Pad`, payload via
 /// `on_payload`, and `Fin` without skipping trailing `AfterFin` frames) and
 /// cancelling promptly on shutdown, uplink drop, or protocol violations.
+#[allow(clippy::too_many_arguments)]
 pub(in crate::server) async fn await_with_pre_open_uplink<Fut, F>(
     fut: Fut,
     shutdown: &mut crate::server::shutdown::ShutdownSignal,
     uplink: &mut OwfUplinkSource,
+    sink: &OwfDownlinkSink,
     decoder: &mut OwfStreamDecoder,
     uplink_buf: &mut BytesMut,
     client_fin: &mut bool,
+    pre_open_budget: &mut PreOpenBudget,
     mut on_payload: F,
 ) -> Result<Fut::Output, PreOpenAwaitError>
 where
@@ -399,15 +440,16 @@ where
     F: FnMut(OwfFrame) -> bool,
 {
     tokio::pin!(fut);
-    let mut pre_open_bytes: usize = 0;
     let mut transport_eof = false;
     loop {
         tokio::select! {
+            biased;
             res = &mut fut => {
                 maybe_shrink_buf(uplink_buf);
                 return Ok(res);
             },
             _ = shutdown.cancelled() => return Err(PreOpenAwaitError::Aborted),
+            _ = sink.wait_closed() => return Err(PreOpenAwaitError::Aborted),
             chunk_opt = uplink.next_chunk(), if !transport_eof => {
                 match chunk_opt {
                     Some(Ok(bytes)) => {
@@ -429,13 +471,7 @@ where
                                     return Err(PreOpenAwaitError::ClientReset);
                                 },
                                 Ok(Some(frame)) => {
-                                    let frame_bytes = match &frame {
-                                        OwfFrame::Data(d) => d.len(),
-                                        OwfFrame::Udp { payload, .. } => payload.len(),
-                                        _ => 0,
-                                    };
-                                    pre_open_bytes = pre_open_bytes.saturating_add(frame_bytes);
-                                    if pre_open_bytes > MAX_PRE_OPEN_BUFFERED_BYTES {
+                                    if !pre_open_budget.try_record(&frame) {
                                         return Err(PreOpenAwaitError::ResourceLimit);
                                     }
                                     if !on_payload(frame) {
@@ -451,6 +487,9 @@ where
                         }
                     },
                     None if *client_fin => {
+                        if !uplink_buf.is_empty() {
+                            return Err(PreOpenAwaitError::ProtocolError);
+                        }
                         transport_eof = true;
                     },
                     Some(Err(())) | None => return Err(PreOpenAwaitError::Aborted),
@@ -520,22 +559,26 @@ async fn read_initial_open(
     let mut initial_data = Vec::new();
     let mut initial_udps = Vec::new();
     let mut client_fin = false;
-    let mut pre_open_bytes: usize = 0;
+    let mut pre_open_budget = PreOpenBudget::default();
     loop {
         match decoder.decode(uplink_buf) {
             Ok(Some(OwfFrame::Pad(_))) => continue,
-            Ok(Some(OwfFrame::Data(d))) => {
-                pre_open_bytes = pre_open_bytes.saturating_add(d.len());
-                if pre_open_bytes > MAX_PRE_OPEN_BUFFERED_BYTES {
+            Ok(Some(frame @ OwfFrame::Data(_))) => {
+                if !pre_open_budget.try_record(&frame) {
                     return Err(InitialOpenError::ResourceLimit);
                 }
+                let OwfFrame::Data(d) = frame else {
+                    unreachable!();
+                };
                 initial_data.push(d);
             },
-            Ok(Some(OwfFrame::Udp { target, payload })) => {
-                pre_open_bytes = pre_open_bytes.saturating_add(payload.len());
-                if pre_open_bytes > MAX_PRE_OPEN_BUFFERED_BYTES {
+            Ok(Some(frame @ OwfFrame::Udp { .. })) => {
+                if !pre_open_budget.try_record(&frame) {
                     return Err(InitialOpenError::ResourceLimit);
                 }
+                let OwfFrame::Udp { target, payload } = frame else {
+                    unreachable!();
+                };
                 initial_udps.push((target, payload));
             },
             Ok(Some(OwfFrame::Fin)) => {
@@ -556,6 +599,7 @@ async fn read_initial_open(
         initial_data,
         initial_udps,
         client_fin,
+        pre_open_budget,
     })
 }
 
@@ -583,6 +627,7 @@ pub(in crate::server) async fn run_owf_session(
         initial_data,
         initial_udps,
         client_fin,
+        pre_open_budget,
     } = match read_initial_open(&mut uplink, &mut uplink_buf, &mut decoder).await {
         Ok(open) => open,
         Err(InitialOpenError::SilentEof) => {
@@ -638,6 +683,7 @@ pub(in crate::server) async fn run_owf_session(
                 uplink_buf,
                 initial_udps,
                 client_fin,
+                pre_open_budget,
             )
             .await;
         },
@@ -661,6 +707,7 @@ pub(in crate::server) async fn run_owf_session(
                 uplink_buf,
                 initial_udps,
                 client_fin,
+                pre_open_budget,
             )
             .await;
         },
@@ -713,6 +760,7 @@ pub(in crate::server) async fn run_owf_session(
                 uplink_buf,
                 initial_data,
                 client_fin,
+                pre_open_budget,
             )
             .await;
         },
@@ -735,6 +783,7 @@ async fn run_owf_tcp_fresh(
     uplink_buf: BytesMut,
     initial_data: Vec<Bytes>,
     client_fin: bool,
+    mut pre_open_budget: PreOpenBudget,
 ) {
     let (mut uplink, mut sink, mut decoder, mut uplink_buf, mut initial_data, mut client_fin) =
         (uplink, sink, decoder, uplink_buf, initial_data, client_fin);
@@ -764,9 +813,11 @@ async fn run_owf_tcp_fresh(
             ),
             &mut shutdown,
             &mut uplink,
+            &sink,
             &mut decoder,
             &mut uplink_buf,
             &mut client_fin,
+            &mut pre_open_budget,
             |frame| push_pre_open_tcp_frame(&mut initial_data, frame),
         )
         .await
@@ -799,6 +850,7 @@ async fn run_owf_tcp_fresh(
                     uplink_buf,
                     initial_data,
                     client_fin,
+                    pre_open_budget,
                 },
             )
             .await;
@@ -827,9 +879,11 @@ async fn run_owf_tcp_fresh(
         ),
         &mut shutdown,
         &mut uplink,
+        &sink,
         &mut decoder,
         &mut uplink_buf,
         &mut client_fin,
+        &mut pre_open_budget,
         |frame| push_pre_open_tcp_frame(&mut initial_data, frame),
     )
     .await
@@ -1111,6 +1165,7 @@ async fn run_owf_tcp_resume(
     client_fin: bool,
 ) {
     if !initial_data.is_empty() {
+        services.orphan_registry.remove_if_owned(session_id, &user.id);
         send_reset_and_finish(sink, OwfResetCode::ProtocolError).await;
         return;
     }
@@ -1639,6 +1694,10 @@ async fn run_owf_tcp_post_open_ok(
                     },
                     None => {
                         if client_fin_received {
+                            if !uplink_buf.is_empty() {
+                                let _ = send_reset_bytes(&mut sink, OwfResetCode::ProtocolError).await;
+                                break TcpRelayExit::AbortedOrReset;
+                            }
                             uplink_closed = true;
                         } else {
                             break TcpRelayExit::CarrierBroken;
