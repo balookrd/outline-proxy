@@ -470,7 +470,10 @@ cargo client-release-musl-aarch64
   `global_resume_cache`; VLESS-UDP держит durable per-target id в отдельном
   `global_vless_udp_resume_cache` (ключ `<group>#<target>`), прокинутом в mux
   через `VlessUdpSessionMux::with_resume_scope`, — так каждый target мигрирует
-  сам по себе. НЕ возвращай UDP к per-uplink scope и НЕ давай VLESS-UDP один
+  сам по себе. OWF-UDP (`OwfUdpTransport`) также хранит `OwfUdpResumeEntry`
+  (`session_id` + `default_target`) в `global_resume_cache` и возобновляет
+  сессию в `OPEN(Resume)` / `OPEN_OK(RESUME_HIT)` с сохранением
+  `home_affinity` и серверного `Parked::OwfUdp`. НЕ возвращай UDP к per-uplink scope и НЕ давай VLESS-UDP один
   общий id на все target'ы: первое убивает cross-node (Local вместо relay),
   второе ломает home (registry keyed строго по SessionId → wrong-target adoption
   / cross-shape reject на `Parked::VlessUdpSingle`). Клиент не кодирует shard

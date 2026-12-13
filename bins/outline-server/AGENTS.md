@@ -36,7 +36,7 @@ Prometheus metrics и локально пропатченные копии `h3` 
   replay/session cache. SS2022-заголовки, UDP-раскладки (обе половины) и
   session-subkey KDF живут в общем крейте `crates/outline-wire`;
   `ss2022_header.rs` — тонкая обёртка (clock, CryptoError, склейка
-  `target || payload`), AEAD seal/open — `ring` здесь, RustCrypto на клиенте.
+  `target || payload`), AEAD seal/open — на `aws-lc-rs`.
 - `src/protocol/`: реэкспорт wire-кодека (`TargetAddr`, VLESS, mux) из
   `crates/outline-wire` плюс серверная сущность `VlessUser`/`find_user`.
   Сами форматы и их тесты живут в `outline-wire` — меняя wire-поведение,
@@ -132,9 +132,10 @@ Prometheus metrics и локально пропатченные копии `h3` 
   Пользователи при этом path-independent: `[[users]]` не хранит путей вовсе —
   пользователь с `password` работает на **каждом** эндпоинте с kind из
   SS-семейства (`ws_ss`/`ws_ss_tcp`/`ws_ss_udp`/`xhttp_ss`/`xhttp_ss_tcp`/
-  `xhttp_ss_udp`), пользователь с `vless_id` — на каждом эндпоинте с kind из
-  VLESS-семейства (`ws_vless`/`xhttp_vless`); одна запись может держать оба
-  и работать на обоих семействах разом. Padding — атрибут эндпоинта
+  `xhttp_ss_udp`), пользователь с `vless_id` — на каждом эндпоинте с kind из
+  VLESS-семейства (`ws_vless`/`xhttp_vless`), а пользователь с `owf_secret` —
+  на эндпоинтах `kind = "owf"`; одна запись может держать все ключи сразу
+  и работать на всех семействах. Padding — атрибут эндпоинта
   (`padded: bool`), а не отдельный список путей: `[padding]` в файле
   конфига хранит только параметры схемы (диапазон/cover/jitter/
   throttle-детект). Какие пути паддятся, решает `padded` каждого

@@ -556,8 +556,18 @@ owf_cookie_name = "sid"
   in `owf://` links because OWF padding (`0..=256` B) and `EarlyShaper` are
   always enabled. Similarly, server `[[endpoint]] kind = "owf"` rejects
   `padded = false`.
-- **Explicit port and non-empty path:** `:port` and a non-empty base path (such
-  as `/api/v1/sync`) are required.
+- **Explicit non-zero port and non-empty path:** `:port` (`1..=65535`, `:0`
+  is rejected) and a non-empty normalized base path (such as `/api/v1/sync`, via
+  either the URI path or `?path=`) are required. Unencoded `?` or `#` inside the
+  base path / `?path=` and malformed percent-encoding are rejected.
+- **Strict query parameters:** unknown or duplicate query keys are rejected.
+  Only `sni`, `fp`, `alpn`, `path`, `host`, `security`, and `cookie` are
+  accepted.
+- **`sni=` and `host=` validation:** `sni=` must be a hostname matching the
+  authority host (IP literals and bracketed hosts are rejected); `?host=` (if
+  present) must match the authority host and optional `:port`.
+- **`security=none` vs `alpn=h3`:** `alpn=h3` requires TLS and is rejected when
+  combined with `security=none` (plain HTTP defaults to `xhttp_h2`).
 - **`cookie=<name>`:** emitted only when the endpoint uses a cookie name other
   than `"sid"`, and must not match the reserved root auth cookie.
 - **Fallbacks (`[[outline.uplinks.fallbacks]]`):** `owf://` links work inside
