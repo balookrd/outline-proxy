@@ -17,6 +17,7 @@ use tracing::warn;
 use crate::config::{
     CipherKind, Config, EndpointKind, H3Alpn, OneOrManyCidr, TuningOverrides, UserEntry,
 };
+use crate::metrics::{DeviceTracker, UserDevicesSnapshot};
 
 use super::access_keys::{AccessKeysRunnerConfig, validate_node_host};
 use super::manager::{FieldPatch, UserManager, UserPatch, UserView};
@@ -28,6 +29,12 @@ pub(super) struct ControlState {
     pub config: Arc<Config>,
     pub token: Arc<str>,
     pub access_keys: Option<AccessKeysRunnerConfig>,
+    pub device_tracker: Arc<DeviceTracker>,
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct DevicesResponse {
+    pub users: Vec<UserDevicesSnapshot>,
 }
 
 #[derive(Debug, Serialize)]
@@ -123,6 +130,16 @@ pub(super) fn error_response(
 
 pub(super) async fn list_users(State(state): State<ControlState>) -> axum::response::Response {
     ok_json(ListResponse { users: state.manager.list().await })
+}
+
+pub(super) async fn list_devices(State(state): State<ControlState>) -> axum::response::Response {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    ok_json(DevicesResponse {
+        users: state.device_tracker.snapshot(now),
+    })
 }
 
 /// Read-only snapshot of the server-wide default cipher. The dashboard needs

@@ -1196,6 +1196,7 @@ async fn owf_soft_switch_retires_old_leg_without_fin_and_consumes_downlink_repla
         cookie_cache: Some(&cache),
         resume_capable: true,
         home_affinity: None,
+        device_id: None,
         resume: None,
         on_session_id: None,
     })
@@ -1624,6 +1625,7 @@ async fn run_relay_shared_resume_fails_over_cross_uplink_when_primary_redial_fai
         cookie_cache: Some(&cache),
         resume_capable: true,
         home_affinity: None,
+        device_id: None,
         resume: None,
         on_session_id: None,
     })
@@ -1945,6 +1947,7 @@ async fn owf_shared_resume_truncated_does_not_penalize_uplink_or_redial_backup()
         cookie_cache: Some(&cache),
         resume_capable: true,
         home_affinity: None,
+        device_id: None,
         resume: None,
         on_session_id: None,
     })

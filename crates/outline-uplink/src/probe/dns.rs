@@ -501,6 +501,7 @@ async fn run_dns_probe_once(
                             cookie_cache: Some(global_cookie_cache()),
                             resume_capable: false,
                             home_affinity: None,
+                            device_id: None,
                             on_session_id_fn: None,
                             uplink_binding: None,
                             resume_store: outline_transport::UdpResumeStore::default(),

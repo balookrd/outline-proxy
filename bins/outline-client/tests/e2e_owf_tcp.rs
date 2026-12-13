@@ -786,3 +786,116 @@ fn owf_h1_caps_concurrent_flows_at_six_and_stays_healthy() -> Result<(), BoxErro
     server.kill()?;
     Ok(())
 }
+
+fn http_get_local(addr: SocketAddr, path: &str, bearer: Option<&str>) -> Result<String, BoxError> {
+    let mut stream = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(5))?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let auth_header = match bearer {
+        Some(tok) => format!("Authorization: Bearer {tok}\r\n"),
+        None => String::new(),
+    };
+    let req =
+        format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\n{auth_header}Connection: close\r\n\r\n");
+    stream.write_all(req.as_bytes())?;
+    let mut raw = String::new();
+    stream.read_to_string(&mut raw)?;
+    let (_, body) = raw
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| format!("malformed HTTP response from {addr}: {raw}"))?;
+    Ok(body.to_string())
+}
+
+#[test]
+fn owf_device_id_tracked_in_metrics_and_control_devices() -> Result<(), BoxError> {
+    if !e2e_enabled() {
+        skip_notice("owf_device_id_tracked_in_metrics_and_control_devices");
+        return Ok(());
+    }
+
+    let dir = TestDir::new()?;
+    let echo = EchoUpstream::start()?;
+    let fallback = LocalHttpFallback::start()?;
+    let tls = TlsFixture::generate_into(dir.path())?;
+
+    let tcp_addr = reserve_addr()?;
+    let h3_addr = SocketAddr::from(([127, 0, 0, 1], tcp_addr.port()));
+    let metrics_addr = reserve_addr()?;
+    let server_control_addr = reserve_addr()?;
+    let server_control_token = "srv-device-test-token";
+
+    let mut server_cfg =
+        render_owf_server_config(tcp_addr, Some(h3_addr), &tls, fallback.addr, OWF_SECRET_A);
+    server_cfg.push_str(&format!(
+        r#"
+[metrics]
+listen = "{metrics_addr}"
+
+[control]
+listen = "{server_control_addr}"
+token = "{server_control_token}"
+"#
+    ));
+    let server_cfg_path = write_file(dir.path(), "server.toml", &server_cfg)?;
+    let mut server =
+        ServerProcess::start(&server_cfg_path, &dir.path().join("server.log"), tcp_addr)?;
+    server.wait_ready(Duration::from_secs(15))?;
+
+    let socks = reserve_addr()?;
+    let control = reserve_addr()?;
+    let owf_url = format!("https://127.0.0.1:{}{OWF_PATH}", tcp_addr.port());
+    let device_id = "0123456789abcdef";
+    let mut client_cfg = format!("device_id = \"{device_id}\"\n");
+    client_cfg.push_str(&render_owf_client_config(
+        socks,
+        control,
+        &dir.path().join("c.state.toml"),
+        &owf_url,
+        "xhttp_h3",
+        OWF_SECRET_A,
+    ));
+    let client_cfg_path = write_file(dir.path(), "client.toml", &client_cfg)?;
+    let ca = tls.ca_der.to_string_lossy().to_string();
+    let mut client = ProxyProcess::start_with_env(
+        &client_cfg_path,
+        &dir.path().join("client.log"),
+        &[("OUTLINE_WS_TEST_TLS_CA_DER", &ca)],
+    )?;
+    client
+        .wait_ready(socks.port(), Duration::from_secs(15))
+        .map_err(|e| format!("{e}\nclient log:\n{}", client.logs().unwrap_or_default()))?;
+
+    let payload = b"owf-device-tracking-e2e-payload";
+    socks5_echo_roundtrip(socks.port(), echo.tcp_addr(), payload)?;
+
+    let prom = http_get_local(metrics_addr, "/metrics", None)?;
+    let expected_up = format!(
+        "outline_ss_device_payload_bytes_total{{user=\"owf-user\",device=\"{device_id}\",direction=\"up\"}} {}",
+        payload.len()
+    );
+    let expected_down = format!(
+        "outline_ss_device_payload_bytes_total{{user=\"owf-user\",device=\"{device_id}\",direction=\"down\"}} {}",
+        payload.len()
+    );
+    assert!(prom.contains(&expected_up), "missing up device metric ({expected_up}):\n{prom}");
+    assert!(
+        prom.contains(&expected_down),
+        "missing down device metric ({expected_down}):\n{prom}"
+    );
+    assert!(
+        prom.contains("outline_ss_user_active_devices{user=\"owf-user\"} 1"),
+        "missing active devices gauge:\n{prom}"
+    );
+
+    let devices_json =
+        http_get_local(server_control_addr, "/control/devices", Some(server_control_token))?;
+    let parsed: serde_json::Value = serde_json::from_str(&devices_json)?;
+    assert_eq!(parsed["users"][0]["user"], "owf-user");
+    assert_eq!(parsed["users"][0]["active_devices"], 1);
+    assert_eq!(parsed["users"][0]["devices"][0]["device_id"], device_id);
+    assert_eq!(parsed["users"][0]["devices"][0]["bytes_up"], payload.len() as u64);
+    assert_eq!(parsed["users"][0]["devices"][0]["bytes_down"], payload.len() as u64);
+
+    client.stop()?;
+    server.kill()?;
+    Ok(())
+}

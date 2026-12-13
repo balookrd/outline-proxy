@@ -67,6 +67,7 @@ async fn owf_tcp_park_enforces_owner_and_shape_isolation_and_reset_removal() {
             target_host: Arc::from("example.com:443"),
             owner: Arc::clone(&alice),
             user_counters: metrics.user_counters(&alice),
+            device_entry: None,
             upstream_guard: metrics.open_tcp_upstream_connection(
                 Arc::clone(&alice),
                 Protocol::Http3,
@@ -173,6 +174,7 @@ async fn owf_tcp_park_enforces_owner_and_shape_isolation_and_reset_removal() {
             target_host: Arc::from("example.com:443"),
             owner: Arc::clone(&alice),
             user_counters: metrics.user_counters(&alice),
+            device_entry: None,
             upstream_guard: metrics.open_tcp_upstream_connection(
                 Arc::clone(&alice),
                 Protocol::Http3,
@@ -243,6 +245,7 @@ async fn parked_owf_udp_caps_at_32_packets_and_64kib_evicting_oldest() {
         sockets,
         nat_slot_guard,
         default_resolved,
+        device_entry: _,
     } = hit.into_active().await;
     assert_eq!(queued_packets.len(), MAX_PARKED_UDP_PACKETS);
     assert_eq!(&queued_packets[0].1[..], &3u32.to_be_bytes());
@@ -339,6 +342,7 @@ async fn live_owf_session_is_preempted_only_on_matching_owner_and_shape() {
             target_host: Arc::from("example.com:443"),
             owner: Arc::clone(&alice_bg),
             user_counters: metrics_bg.user_counters(&alice_bg),
+            device_entry: None,
             upstream_guard: metrics_bg.open_tcp_upstream_connection(
                 alice_bg,
                 Protocol::Http3,

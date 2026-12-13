@@ -49,6 +49,7 @@ fn state_with_mock_generator(
             python: PathBuf::from("python3"),
             timeout,
         }),
+        device_tracker: Arc::new(crate::metrics::DeviceTracker::new()),
     }
 }
 

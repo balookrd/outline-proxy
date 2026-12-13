@@ -11,7 +11,7 @@ use anyhow::{Result, bail};
 use bytes::{Buf, Bytes, BytesMut};
 use outline_wire::TargetAddr;
 use outline_wire::owf::{
-    OwfFrame, OwfFrameEncoder, OwfOpenOk, OwfOpenStatus, OwfResetCode, OwfResumeHit,
+    OwfDeviceId, OwfFrame, OwfFrameEncoder, OwfOpenOk, OwfOpenStatus, OwfResetCode, OwfResumeHit,
     OwfStreamDecoder, decode_owf_h3_datagram_body,
 };
 use tokio::sync::mpsc;
@@ -433,6 +433,7 @@ pub(in crate::server) struct OwfUdpEdgeArgs {
     pub(in crate::server) user: OwfUser,
     pub(in crate::server) protocol: Protocol,
     pub(in crate::server) mode: OwfUdpEdgeMode,
+    pub(in crate::server) device_id: Option<OwfDeviceId>,
     pub(in crate::server) datagram_route: Option<H3DatagramRoute>,
     pub(in crate::server) decoder: OwfStreamDecoder,
     pub(in crate::server) uplink_buf: BytesMut,
@@ -459,6 +460,7 @@ pub(in crate::server) async fn relay_owf_udp_via_mesh(
         user,
         protocol,
         mode,
+        device_id,
         datagram_route,
         mut decoder,
         mut uplink_buf,
@@ -626,6 +628,7 @@ pub(in crate::server) async fn relay_owf_udp_via_mesh(
     }
 
     let user_counters = udp_ctx.metrics.user_counters(&user.id);
+    let device_entry = device_id.map(|id| udp_ctx.metrics.record_device(&user.id, id, protocol));
     let udp_in_counter = user_counters.udp_in(AppProtocol::Owf, protocol);
     let udp_out_counter = user_counters.udp_out(AppProtocol::Owf, protocol);
     let dgram_pad_range = owf_dgram_pad_range();
@@ -640,6 +643,9 @@ pub(in crate::server) async fn relay_owf_udp_via_mesh(
             return;
         }
         udp_in_counter.increment(len);
+        if let Some(d) = device_entry.as_deref() {
+            d.record_up(len);
+        }
         if dgram_ok {
             udp_ctx.metrics.record_udp_h3_datagram_fallback(
                 "up",
@@ -674,6 +680,7 @@ pub(in crate::server) async fn relay_owf_udp_via_mesh(
                         payload,
                         udp_ctx,
                         udp_out_counter,
+                        device_entry.as_deref(),
                         dgram_pad_range,
                     )
                     .await
@@ -731,6 +738,9 @@ pub(in crate::server) async fn relay_owf_udp_via_mesh(
                             break EdgeUdpExit::CarrierBroken;
                         }
                         udp_in_counter.increment(len);
+                        if let Some(d) = device_entry.as_deref() {
+                            d.record_up(len);
+                        }
                         udp_ctx.metrics.record_udp_h3_datagram(
                             "up",
                             XHTTP_H3_CARRIER,
@@ -765,6 +775,9 @@ pub(in crate::server) async fn relay_owf_udp_via_mesh(
                                         break;
                                     }
                                     udp_in_counter.increment(len);
+                                    if let Some(d) = device_entry.as_deref() {
+                                        d.record_up(len);
+                                    }
                                     if h3_route.is_some() {
                                         udp_ctx.metrics.record_udp_h3_datagram_fallback(
                                             "up",

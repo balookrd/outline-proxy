@@ -99,6 +99,7 @@ The OWF protocol (`crates/outline-wire/src/owf/frames.rs`) embeds session resump
   - `RESUME_CAPABLE` (`0x02`, in `OwfOpenMode::Fresh`): asks the server to issue a `SessionId` so the session can park on disconnect.
   - `HAS_RESUME` (`0x04`, in `OwfOpenMode::Resume`): carries the 16-byte `session_id` to resume and, for TCP (`IS_UDP == 0`), the client's `down_acked` offset encoded as a QUIC varint.
   - `HAS_HOME_AFFINITY` (`0x08`, in `OwfOpenMode::Fresh`, mutually exclusive with `HAS_RESUME`): carries an optional 16-byte `home_affinity` Session ID used by cluster edges to pin a fresh session to an existing home shard.
+  - `HAS_DEVICE_ID` (`0x20`, in both `OwfOpenMode::Fresh` and `OwfOpenMode::Resume`): appends an optional 8-byte client `OwfDeviceId` at the end of the `OPEN` body for server-side per-device metrics and Control API tracking.
   - On a migrating TCP flow (`HAS_RESUME == 1`), the client's first write buffer must contain strictly `[PAD (cover, optional)] + OPEN + [PAD]` **without `DATA`** so the server resolves the resume before any fresh uplink payload arrives.
 - **`OPEN_OK` (`0x03`) flags and status (`OwfOpenOk`)**:
   - `SESSION_ISSUED` (`0x01`): followed by the newly minted 16-byte `issued_session` under which this stream will park next time.

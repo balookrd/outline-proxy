@@ -7,7 +7,7 @@ use anyhow::Result;
 use bytes::{Bytes, BytesMut};
 use outline_wire::early_shape::EarlyShaper;
 use outline_wire::owf::{
-    MAX_FRAME_LEN, OwfFrame, OwfOpenOk, OwfOpenStatus, OwfResetCode, OwfResumeHit,
+    MAX_FRAME_LEN, OwfDeviceId, OwfFrame, OwfOpenOk, OwfOpenStatus, OwfResetCode, OwfResumeHit,
     OwfStreamDecoder, try_encode_frame_into,
 };
 use tokio::io::AsyncWriteExt;
@@ -18,7 +18,7 @@ use tracing::debug;
 use super::MESH_HOME_SPLICE_CHUNK;
 use super::edge::open_ack_wait;
 use super::home::USER_FRAME_WAIT;
-use crate::metrics::{AppProtocol, PerUserCounters, Protocol, TcpUpstreamGuard};
+use crate::metrics::{AppProtocol, DeviceEntry, PerUserCounters, Protocol, TcpUpstreamGuard};
 use crate::server::cluster::ClusterCtx;
 use crate::server::cluster::mesh::{
     CloseIntent, FreshSessionKind, PooledRelay, UserFrame, read_owf_mesh_reply,
@@ -148,6 +148,7 @@ fn park_owf_tcp_on_home_with_reservation(
         target_host,
         owner,
         user_counters,
+        device_entry: None,
         upstream_guard,
     }));
 }
@@ -399,6 +400,7 @@ pub(in crate::server) struct OwfTcpEdgeFreshArgs {
     pub(in crate::server) protocol: Protocol,
     pub(in crate::server) target: outline_wire::TargetAddr,
     pub(in crate::server) issued_session: Option<SessionId>,
+    pub(in crate::server) device_id: Option<OwfDeviceId>,
     pub(in crate::server) decoder: OwfStreamDecoder,
     pub(in crate::server) uplink_buf: BytesMut,
     pub(in crate::server) initial_data: Vec<Bytes>,
@@ -419,6 +421,7 @@ pub(in crate::server) async fn relay_owf_tcp_fresh_via_mesh(
         protocol,
         target,
         issued_session,
+        device_id,
         mut decoder,
         mut uplink_buf,
         mut initial_data,
@@ -482,6 +485,8 @@ pub(in crate::server) async fn relay_owf_tcp_fresh_via_mesh(
     }
 
     let user_counters = services.tcp_server.metrics.user_counters(&user.id);
+    let device_entry =
+        device_id.map(|id| services.tcp_server.metrics.record_device(&user.id, id, protocol));
     let tcp_in_counter = user_counters.tcp_in(AppProtocol::Owf, protocol);
     let tcp_out_counter = user_counters.tcp_out(AppProtocol::Owf, protocol);
     let had_initial_data = !initial_data.is_empty();
@@ -496,6 +501,9 @@ pub(in crate::server) async fn relay_owf_tcp_fresh_via_mesh(
             return;
         }
         tcp_in_counter.increment(len);
+        if let Some(d) = device_entry.as_deref() {
+            d.record_up(len);
+        }
     }
     if client_fin
         && write_owf_mesh_frame(&mut mesh_send, &OwfFrame::Fin, budget)
@@ -529,7 +537,11 @@ pub(in crate::server) async fn relay_owf_tcp_fresh_via_mesh(
             match frame {
                 OwfFrame::Pad(_) => continue,
                 OwfFrame::Data(d) => {
-                    tcp_out_counter.increment(d.len() as u64);
+                    let len = d.len() as u64;
+                    tcp_out_counter.increment(len);
+                    if let Some(dev) = device_entry.as_deref() {
+                        dev.record_down(len);
+                    }
                     first_chunk = Some(d);
                     break;
                 },
@@ -579,6 +591,9 @@ pub(in crate::server) async fn relay_owf_tcp_fresh_via_mesh(
                                         return;
                                     }
                                     tcp_in_counter.increment(len);
+                                    if let Some(dev) = device_entry.as_deref() {
+                                        dev.record_up(len);
+                                    }
                                 },
                                 Ok(Some(OwfFrame::Fin)) => {
                                     if write_owf_mesh_frame(&mut mesh_send, &OwfFrame::Fin, budget).await.is_err() {
@@ -661,6 +676,7 @@ pub(in crate::server) async fn relay_owf_tcp_fresh_via_mesh(
         client_fin_received: client_fin,
         tcp_eof,
         user_counters,
+        device_entry,
         protocol,
         shaper,
         budget,
@@ -675,6 +691,7 @@ pub(in crate::server) struct OwfTcpEdgeResumeArgs {
     pub(in crate::server) user: OwfUser,
     pub(in crate::server) protocol: Protocol,
     pub(in crate::server) next_session_id: Option<SessionId>,
+    pub(in crate::server) device_id: Option<OwfDeviceId>,
     pub(in crate::server) decoder: OwfStreamDecoder,
     pub(in crate::server) uplink_buf: BytesMut,
     pub(in crate::server) client_fin: bool,
@@ -693,6 +710,7 @@ pub(in crate::server) async fn relay_owf_tcp_resume_via_mesh(
         user,
         protocol,
         next_session_id,
+        device_id,
         decoder,
         uplink_buf,
         client_fin,
@@ -793,6 +811,8 @@ pub(in crate::server) async fn relay_owf_tcp_resume_via_mesh(
     }
 
     let user_counters = services.tcp_server.metrics.user_counters(&user.id);
+    let device_entry =
+        device_id.map(|id| services.tcp_server.metrics.record_device(&user.id, id, protocol));
     run_owf_tcp_edge_loop(OwfTcpEdgeLoopArgs {
         uplink,
         sink,
@@ -806,6 +826,7 @@ pub(in crate::server) async fn relay_owf_tcp_resume_via_mesh(
         client_fin_received: client_fin,
         tcp_eof: false,
         user_counters,
+        device_entry,
         protocol,
         shaper,
         budget,
@@ -826,6 +847,7 @@ struct OwfTcpEdgeLoopArgs {
     client_fin_received: bool,
     tcp_eof: bool,
     user_counters: Arc<PerUserCounters>,
+    device_entry: Option<Arc<DeviceEntry>>,
     protocol: Protocol,
     shaper: Option<EarlyShaper>,
     budget: Duration,
@@ -852,6 +874,7 @@ async fn run_owf_tcp_edge_loop(args: OwfTcpEdgeLoopArgs) {
         mut client_fin_received,
         tcp_eof,
         user_counters,
+        device_entry,
         protocol,
         mut shaper,
         budget,
@@ -896,7 +919,11 @@ async fn run_owf_tcp_edge_loop(args: OwfTcpEdgeLoopArgs) {
                 Ok(Some(OwfFrame::Pad(_))) => continue,
                 Ok(Some(OwfFrame::Data(d))) => {
                     idle_deadline = Instant::now() + idle_timeout;
-                    tcp_out_counter.increment(d.len() as u64);
+                    let len = d.len() as u64;
+                    tcp_out_counter.increment(len);
+                    if let Some(dev) = device_entry.as_deref() {
+                        dev.record_down(len);
+                    }
                     if send_downlink_data(&mut sink, &mut shaper, &d).await.is_err() {
                         pre_exit = Some(EdgeTcpExit::CarrierBroken);
                         break;
@@ -982,6 +1009,9 @@ async fn run_owf_tcp_edge_loop(args: OwfTcpEdgeLoopArgs) {
                                     }
                                     idle_deadline = Instant::now() + idle_timeout;
                                     tcp_in_counter.increment(len);
+                                    if let Some(dev) = device_entry.as_deref() {
+                                        dev.record_up(len);
+                                    }
                                 },
                                 Ok(Some(OwfFrame::Fin)) => {
                                     if write_owf_mesh_frame(&mut mesh_send, &OwfFrame::Fin, budget).await.is_err() {

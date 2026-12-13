@@ -12,8 +12,8 @@ use http_body_util::BodyExt;
 use hyper::body::Frame;
 use outline_wire::early_shape::{EarlyShaper, ShapeDirection};
 use outline_wire::owf::{
-    H2_DATA_PAYLOAD_MAX, MAX_FRAME_LEN, OwfFrame, OwfFrameEncoder, OwfOpenMode, OwfOpenOk,
-    OwfOpenStatus, OwfResetCode, OwfResumeHit, OwfStreamDecoder, try_encode_frame_into,
+    H2_DATA_PAYLOAD_MAX, MAX_FRAME_LEN, OwfDeviceId, OwfFrame, OwfFrameEncoder, OwfOpenMode,
+    OwfOpenOk, OwfOpenStatus, OwfResetCode, OwfResumeHit, OwfStreamDecoder, try_encode_frame_into,
     udp_frame_body_len,
 };
 use rand::RngExt;
@@ -119,6 +119,7 @@ pub(in crate::owf) struct OwfOpenInit {
     pub(super) target: TargetAddr,
     pub(super) resume_capable: bool,
     pub(super) home_affinity: Option<SessionId>,
+    pub(super) device_id: Option<OwfDeviceId>,
     pub(super) resume: Option<(SessionId, u64)>,
     pub(super) is_udp: bool,
     pub(super) dgram_capable: bool,
@@ -132,6 +133,7 @@ impl OwfOpenInit {
                 dgram_capable: self.dgram_capable,
                 session_id,
                 down_acked,
+                device_id: self.device_id,
             }),
             None => OwfFrame::Open(OwfOpenMode::Fresh {
                 is_udp: self.is_udp,
@@ -139,6 +141,7 @@ impl OwfOpenInit {
                 dgram_capable: self.dgram_capable,
                 target: self.target,
                 home_affinity: self.home_affinity,
+                device_id: self.device_id,
             }),
         }
     }

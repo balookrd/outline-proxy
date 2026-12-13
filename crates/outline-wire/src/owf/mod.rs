@@ -18,9 +18,9 @@ pub use datagram::{
     encode_owf_h3_datagram, encode_owf_h3_datagram_bytes, owf_h3_datagram_overhead,
 };
 pub use frames::{
-    OwfDecodeError, OwfEncodeError, OwfFrame, OwfFrameEncoder, OwfOpenMode, OwfOpenOk,
-    OwfOpenStatus, OwfResetCode, OwfResumeHit, OwfStreamDecoder, encode_data_frame_into,
-    encode_udp_frame_into, try_encode_frame_into, udp_frame_body_len,
+    OwfDecodeError, OwfDeviceId, OwfDeviceIdParseError, OwfEncodeError, OwfFrame, OwfFrameEncoder,
+    OwfOpenMode, OwfOpenOk, OwfOpenStatus, OwfResetCode, OwfResumeHit, OwfStreamDecoder,
+    encode_data_frame_into, encode_udp_frame_into, try_encode_frame_into, udp_frame_body_len,
 };
 
 /// Current OWF wire protocol version.

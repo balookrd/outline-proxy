@@ -8,20 +8,23 @@ public enum ConfigGenerator {
         for profile: ServerProfile,
         mode: ProxyMode = .socks5,
         socksPort: Int = 1080,
-        forceTcpOnly: Bool = false
+        forceTcpOnly: Bool = false,
+        deviceId: String = DeviceIdStore.getOrCreate()
     ) -> String {
         let effectiveTcpOnly = forceTcpOnly || profile.tcpOnly
 
         // Subscriptions return their cached TOML directly if available
         if profile.isSubscription && !profile.cachedToml.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let config = applyModeConfiguration(to: profile.cachedToml, mode: mode, socksPort: socksPort)
-            return effectiveTcpOnly ? TcpOnlyConfig.apply(to: config) : config
+            let result = effectiveTcpOnly ? TcpOnlyConfig.apply(to: config) : config
+            return DeviceIdStore.injectIntoToml(result, deviceId: deviceId)
         }
 
         // Raw override escape hatch
         if !profile.rawTomlOverride.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let config = applyModeConfiguration(to: profile.rawTomlOverride, mode: mode, socksPort: socksPort)
-            return effectiveTcpOnly ? TcpOnlyConfig.apply(to: config) : config
+            let result = effectiveTcpOnly ? TcpOnlyConfig.apply(to: config) : config
+            return DeviceIdStore.injectIntoToml(result, deviceId: deviceId)
         }
 
         var toml = """
@@ -67,7 +70,8 @@ public enum ConfigGenerator {
         enabled = \(effectivePadding)
 
         """
-        return effectiveTcpOnly ? TcpOnlyConfig.apply(to: toml) : toml
+        let result = effectiveTcpOnly ? TcpOnlyConfig.apply(to: toml) : toml
+        return DeviceIdStore.injectIntoToml(result, deviceId: deviceId)
     }
 
     private static let allowedTransports: Set<String> = [

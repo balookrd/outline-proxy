@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use bytes::Bytes;
-use outline_wire::owf::{OwfAuthKey, OwfOpenStatus, OwfResumeHit};
+use outline_wire::owf::{OwfAuthKey, OwfDeviceId, OwfOpenStatus, OwfResumeHit};
 #[cfg(feature = "h3")]
 use outline_wire::owf::{decode_owf_h3_datagram_body, encode_owf_h3_datagram_bytes};
 use parking_lot::Mutex as SyncMutex;
@@ -59,6 +59,7 @@ pub struct OwfUdpDialOptions<'a> {
     pub cookie_cache: Option<&'a OwfCookieCache>,
     pub resume_capable: bool,
     pub home_affinity: Option<SessionId>,
+    pub device_id: Option<OwfDeviceId>,
     pub on_session_id_fn: Option<Arc<dyn Fn(Option<SessionId>, Option<SessionId>) + Send + Sync>>,
     pub uplink_binding: Option<UplinkConnectionBinding>,
     pub resume_store: UdpResumeStore,
@@ -98,6 +99,7 @@ struct LazyDialConfig {
     source: DialSource,
     resume_capable: bool,
     home_affinity_fn: Option<Arc<dyn Fn() -> Option<SessionId> + Send + Sync>>,
+    device_id: Option<OwfDeviceId>,
     on_session_id_fn: Option<Arc<dyn Fn(Option<SessionId>, Option<SessionId>) + Send + Sync>>,
     on_downgrade: Option<VlessUdpDowngradeNotifier>,
     on_carrier: Option<VlessUdpCarrierNotifier>,
@@ -151,6 +153,7 @@ impl OwfUdpTransport {
                 source,
                 resume_capable: false,
                 home_affinity_fn: None,
+                device_id: None,
                 on_session_id_fn: None,
                 on_downgrade: None,
                 on_carrier: None,
@@ -180,6 +183,13 @@ impl OwfUdpTransport {
     ) -> Self {
         if let Some(lazy) = self.lazy.as_mut() {
             lazy.home_affinity_fn = f;
+        }
+        self
+    }
+
+    pub fn with_device_id(mut self, device_id: Option<OwfDeviceId>) -> Self {
+        if let Some(lazy) = self.lazy.as_mut() {
+            lazy.device_id = device_id;
         }
         self
     }
@@ -232,6 +242,7 @@ impl OwfUdpTransport {
                 cookie_cache: cfg.cookie_cache.as_ref(),
                 resume_capable: cfg.resume_capable,
                 home_affinity,
+                device_id: cfg.device_id,
                 on_session_id_fn: cfg.on_session_id_fn.clone(),
                 uplink_binding: cfg.uplink_binding.clone(),
                 resume_store: cfg.resume_store.clone(),
@@ -548,6 +559,7 @@ async fn connect_owf_udp_fresh_stream(
         cookie_cache: options.cookie_cache,
         resume_capable: options.resume_capable,
         home_affinity: options.home_affinity,
+        device_id: options.device_id,
         resume: None,
         on_session_id: None,
     })
@@ -570,6 +582,7 @@ async fn connect_owf_udp_resume_stream(
         cookie_cache: options.cookie_cache,
         resume_capable: options.resume_capable,
         home_affinity: None,
+        device_id: options.device_id,
         resume: Some((entry.session_id, 0)),
         on_session_id: None,
     })

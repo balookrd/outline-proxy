@@ -45,6 +45,10 @@ pub(super) fn render_prometheus(metrics: &Metrics) -> String {
         append_to_prometheus_output(&mut out, &snapshot);
     }
 
+    metrics
+        .device_tracker
+        .append_to_prometheus_output(&mut out, now.max(0) as u64);
+
     out
 }
 

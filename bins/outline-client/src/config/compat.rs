@@ -35,7 +35,10 @@ pub(crate) fn normalize_outline_section(file: &ConfigFile) -> Option<OutlineSect
 
     let merged = match (top_level_present, file.outline.clone()) {
         (false, None) => None,
-        (false, Some(outline)) => Some(outline),
+        (false, Some(mut outline)) => {
+            outline.device_id = outline.device_id.or_else(|| file.device_id.clone());
+            Some(outline)
+        },
         (true, None) => Some(from_top_level(file)),
         (true, Some(outline)) => Some(merge_top_level_into(file, outline)),
     }?;
@@ -43,7 +46,7 @@ pub(crate) fn normalize_outline_section(file: &ConfigFile) -> Option<OutlineSect
     Some(synthesize_default_uplink(merged))
 }
 
-fn top_level_uplink_fields_present(file: &ConfigFile) -> bool {
+pub(super) fn top_level_uplink_fields_present(file: &ConfigFile) -> bool {
     file.tcp_ws_url.is_some()
         || file.tcp_xhttp_url.is_some()
         || file.transport.is_some()
@@ -92,6 +95,7 @@ fn from_top_level(file: &ConfigFile) -> OutlineSection {
         owf_mode: file.owf_mode,
         owf_secret: file.owf_secret.clone(),
         owf_cookie_name: file.owf_cookie_name.clone(),
+        device_id: file.device_id.clone(),
         link: file.link.clone(),
         method: file.method,
         password: file.password.clone(),
@@ -124,6 +128,7 @@ fn merge_top_level_into(file: &ConfigFile, outline: OutlineSection) -> OutlineSe
         owf_mode: outline.owf_mode.or(file.owf_mode),
         owf_secret: outline.owf_secret.or_else(|| file.owf_secret.clone()),
         owf_cookie_name: outline.owf_cookie_name.or_else(|| file.owf_cookie_name.clone()),
+        device_id: outline.device_id.or_else(|| file.device_id.clone()),
         link: outline.link.or_else(|| file.link.clone()),
         method: outline.method.or(file.method),
         password: outline.password.or_else(|| file.password.clone()),

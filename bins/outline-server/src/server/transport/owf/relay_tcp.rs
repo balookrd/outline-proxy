@@ -8,8 +8,8 @@ use futures_util::StreamExt;
 use outline_wire::TargetAddr;
 use outline_wire::early_shape::{EarlyShaper, ShapeDirection};
 use outline_wire::owf::{
-    OwfDecodeError, OwfFrame, OwfFrameEncoder, OwfOpenMode, OwfOpenOk, OwfOpenStatus, OwfResetCode,
-    OwfResumeHit, OwfStreamDecoder, try_encode_frame_into,
+    OwfDecodeError, OwfDeviceId, OwfFrame, OwfFrameEncoder, OwfOpenMode, OwfOpenOk, OwfOpenStatus,
+    OwfResetCode, OwfResumeHit, OwfStreamDecoder, try_encode_frame_into,
 };
 use outline_wire::padding_frames::draw_in;
 use rand::RngExt;
@@ -34,7 +34,7 @@ use super::{
     FIRST_RESPONSE_HOLD_WITH_DATA, OPEN_READ_TIMEOUT, OWF_CONNECT_BUDGET, OwfUser,
     SERVER_FIRST_HOLD,
 };
-use crate::metrics::{AppProtocol, PerUserCounters, Protocol, TcpUpstreamGuard};
+use crate::metrics::{AppProtocol, DeviceEntry, PerUserCounters, Protocol, TcpUpstreamGuard};
 use crate::server::{
     cluster::{
         RouteDecision, decide,
@@ -554,6 +554,7 @@ pub(in crate::server) async fn run_owf_session(
             dgram_capable,
             target,
             home_affinity,
+            device_id,
         } => {
             run_owf_udp_session(
                 uplink,
@@ -567,6 +568,7 @@ pub(in crate::server) async fn run_owf_session(
                     resume_capable,
                     dgram_capable,
                     home_affinity,
+                    device_id,
                 },
                 datagram_route,
                 decoder,
@@ -577,7 +579,11 @@ pub(in crate::server) async fn run_owf_session(
             .await;
         },
         OwfOpenMode::Resume {
-            is_udp: true, dgram_capable, session_id, ..
+            is_udp: true,
+            dgram_capable,
+            session_id,
+            device_id,
+            ..
         } => {
             run_owf_udp_session(
                 uplink,
@@ -586,7 +592,7 @@ pub(in crate::server) async fn run_owf_session(
                 user,
                 peer_addr,
                 protocol,
-                OwfUdpMode::Resume { session_id, dgram_capable },
+                OwfUdpMode::Resume { session_id, dgram_capable, device_id },
                 datagram_route,
                 decoder,
                 uplink_buf,
@@ -596,7 +602,11 @@ pub(in crate::server) async fn run_owf_session(
             .await;
         },
         OwfOpenMode::Resume {
-            is_udp: false, session_id, down_acked, ..
+            is_udp: false,
+            session_id,
+            down_acked,
+            device_id,
+            ..
         } => {
             drop(datagram_route);
             run_owf_tcp_resume(
@@ -608,6 +618,7 @@ pub(in crate::server) async fn run_owf_session(
                 protocol,
                 session_id,
                 down_acked,
+                device_id,
                 decoder,
                 uplink_buf,
                 initial_data,
@@ -620,6 +631,7 @@ pub(in crate::server) async fn run_owf_session(
             resume_capable,
             target,
             home_affinity,
+            device_id,
             ..
         } => {
             drop(datagram_route);
@@ -633,6 +645,7 @@ pub(in crate::server) async fn run_owf_session(
                 target,
                 resume_capable,
                 home_affinity,
+                device_id,
                 decoder,
                 uplink_buf,
                 initial_data,
@@ -654,6 +667,7 @@ async fn run_owf_tcp_fresh(
     target: TargetAddr,
     resume_capable: bool,
     home_affinity: Option<SessionId>,
+    device_id: Option<OwfDeviceId>,
     decoder: OwfStreamDecoder,
     uplink_buf: BytesMut,
     initial_data: Vec<Bytes>,
@@ -717,6 +731,7 @@ async fn run_owf_tcp_fresh(
                     protocol,
                     target,
                     issued_session,
+                    device_id,
                     decoder,
                     uplink_buf,
                     initial_data,
@@ -817,6 +832,7 @@ async fn run_owf_tcp_fresh(
         AppProtocol::Owf,
     );
     let user_counters = tcp_ctx.metrics.user_counters(&user.id);
+    let device_entry = device_id.map(|id| tcp_ctx.metrics.record_device(&user.id, id, protocol));
     let tcp_in_counter = user_counters.tcp_in(AppProtocol::Owf, protocol);
     let tcp_out_counter = user_counters.tcp_out(AppProtocol::Owf, protocol);
 
@@ -841,6 +857,9 @@ async fn run_owf_tcp_fresh(
         }
         up_acked += chunk.len() as u64;
         tcp_in_counter.increment(chunk.len() as u64);
+        if let Some(d) = device_entry.as_deref() {
+            d.record_up(chunk.len() as u64);
+        }
     }
     if client_fin {
         let _ = tcp_write.shutdown().await;
@@ -872,6 +891,9 @@ async fn run_owf_tcp_fresh(
                     },
                     Ok(n) => {
                         tcp_out_counter.increment(n as u64);
+                        if let Some(d) = device_entry.as_deref() {
+                            d.record_down(n as u64);
+                        }
                         first_chunk = Some(Bytes::copy_from_slice(read_buf.filled()));
                         break;
                     },
@@ -896,6 +918,9 @@ async fn run_owf_tcp_fresh(
                                     }
                                     up_acked += d.len() as u64;
                                     tcp_in_counter.increment(d.len() as u64);
+                                    if let Some(dev) = device_entry.as_deref() {
+                                        dev.record_up(d.len() as u64);
+                                    }
                                 },
                                 Ok(Some(OwfFrame::Fin)) => {
                                     let _ = tcp_write.shutdown().await;
@@ -968,6 +993,7 @@ async fn run_owf_tcp_fresh(
                 target_host,
                 Arc::clone(&user.id),
                 user_counters,
+                device_entry,
                 upstream_guard,
             )
             .await;
@@ -996,6 +1022,7 @@ async fn run_owf_tcp_fresh(
         active_session_id,
         target_host,
         user_counters,
+        device_entry,
         upstream_guard,
         shaper,
         read_buf,
@@ -1013,6 +1040,7 @@ async fn run_owf_tcp_resume(
     protocol: Protocol,
     session_id: SessionId,
     down_acked: u64,
+    device_id: Option<OwfDeviceId>,
     decoder: OwfStreamDecoder,
     uplink_buf: BytesMut,
     initial_data: Vec<Bytes>,
@@ -1056,6 +1084,7 @@ async fn run_owf_tcp_resume(
                     user,
                     protocol,
                     next_session_id,
+                    device_id,
                     decoder,
                     uplink_buf,
                     client_fin,
@@ -1081,6 +1110,10 @@ async fn run_owf_tcp_resume(
     };
 
     let tcp_ctx = &services.tcp_server;
+    let device_entry = match device_id {
+        Some(id) => Some(tcp_ctx.metrics.record_device(&user.id, id, protocol)),
+        None => parked.device_entry.clone(),
+    };
     let read_buf = outline_net::RelayReadBuf::adaptive(TCP_READ_BUF_SIZE, 65_536);
     let tcp_eof = parked.server_fin_sent;
 
@@ -1149,6 +1182,7 @@ async fn run_owf_tcp_resume(
                     parked.target_host,
                     parked.owner,
                     parked.user_counters,
+                    device_entry,
                     parked.upstream_guard,
                 )
                 .await;
@@ -1173,6 +1207,7 @@ async fn run_owf_tcp_resume(
                 parked.target_host,
                 parked.owner,
                 parked.user_counters,
+                device_entry,
                 parked.upstream_guard,
             )
             .await;
@@ -1200,6 +1235,7 @@ async fn run_owf_tcp_resume(
         next_session_id,
         parked.target_host,
         parked.user_counters,
+        device_entry,
         parked.upstream_guard,
         shaper,
         read_buf,
@@ -1230,12 +1266,16 @@ struct LocalUplinkTarget<'a> {
     tcp_write: &'a mut OwnedWriteHalf,
     sink: &'a mut OwfDownlinkSink,
     tcp_in_counter: &'a metrics::Counter,
+    device_entry: Option<&'a DeviceEntry>,
 }
 
 impl OwfUplinkTarget for LocalUplinkTarget<'_> {
     async fn write_data(&mut self, data: &[u8]) -> Result<(), ()> {
         self.tcp_write.write_all(data).await.map_err(|_| ())?;
         self.tcp_in_counter.increment(data.len() as u64);
+        if let Some(d) = self.device_entry {
+            d.record_up(data.len() as u64);
+        }
         Ok(())
     }
 
@@ -1305,6 +1345,7 @@ async fn park_owf_tcp_with_reservation(
     target_host: Arc<str>,
     owner: Arc<str>,
     user_counters: Arc<PerUserCounters>,
+    device_entry: Option<Arc<DeviceEntry>>,
     upstream_guard: TcpUpstreamGuard,
 ) {
     let mut sink = Some(sink);
@@ -1322,6 +1363,7 @@ async fn park_owf_tcp_with_reservation(
         target_host,
         owner,
         user_counters,
+        device_entry,
         upstream_guard,
     }));
     if let Some(s) = sink {
@@ -1344,6 +1386,7 @@ async fn park_owf_tcp(
     target_host: Arc<str>,
     owner: Arc<str>,
     user_counters: Arc<PerUserCounters>,
+    device_entry: Option<Arc<DeviceEntry>>,
     upstream_guard: TcpUpstreamGuard,
 ) {
     let reservation = services.orphan_registry.reserve_park(id);
@@ -1360,6 +1403,7 @@ async fn park_owf_tcp(
         target_host,
         owner,
         user_counters,
+        device_entry,
         upstream_guard,
     )
     .await;
@@ -1390,6 +1434,7 @@ async fn run_owf_tcp_post_open_ok(
     active_session_id: Option<SessionId>,
     target_host: Arc<str>,
     user_counters: Arc<PerUserCounters>,
+    device_entry: Option<Arc<DeviceEntry>>,
     upstream_guard: TcpUpstreamGuard,
     mut shaper: Option<EarlyShaper>,
     mut read_buf: outline_net::RelayReadBuf,
@@ -1426,6 +1471,7 @@ async fn run_owf_tcp_post_open_ok(
                     target_host,
                     Arc::clone(&user.id),
                     user_counters,
+                    device_entry,
                     upstream_guard,
                 )
                 .await;
@@ -1475,6 +1521,9 @@ async fn run_owf_tcp_post_open_ok(
                     Ok(n) => {
                         idle_deadline = Instant::now() + idle_timeout;
                         tcp_out_counter.increment(n as u64);
+                        if let Some(d) = device_entry.as_deref() {
+                            d.record_down(n as u64);
+                        }
                         let data = read_buf.filled();
                         downlink_ring.push(data);
                         if send_downlink_data(&mut sink, &mut shaper, data).await.is_err() {
@@ -1497,6 +1546,7 @@ async fn run_owf_tcp_post_open_ok(
                             tcp_write: &mut tcp_write,
                             sink: &mut sink,
                             tcp_in_counter,
+                            device_entry: device_entry.as_deref(),
                         };
                         let step = drain_owf_tcp_uplink_frames(
                             &mut decoder,
@@ -1582,6 +1632,7 @@ async fn run_owf_tcp_post_open_ok(
                     target_host,
                     Arc::clone(&user.id),
                     user_counters,
+                    device_entry,
                     upstream_guard,
                 )
                 .await;

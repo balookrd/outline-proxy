@@ -1172,6 +1172,7 @@ async fn owf_udp_eager_connect_defers_open_until_first_packet_or_aborts_cleanly(
         uplink_binding: None,
         resume_store: crate::UdpResumeStore::default(),
         resume_key: None,
+        device_id: None,
     })
     .await
     .expect("eager connect succeeds");
@@ -1306,6 +1307,7 @@ async fn owf_udp_resume_hit_reports_none_sent_home_affinity_to_session_callback(
         uplink_binding: None,
         resume_store: store,
         resume_key: Some("uplink:test#owf-udp".to_owned()),
+        device_id: None,
     })
     .await
     .expect("resume connect succeeds");
@@ -1431,6 +1433,7 @@ async fn owf_udp_oversized_datagram_drops_single_packet_without_killing_shared_s
         uplink_binding: None,
         resume_store: crate::UdpResumeStore::private(),
         resume_key: None,
+        device_id: None,
     })
     .await
     .expect("connect_owf_udp");
@@ -1594,6 +1597,7 @@ async fn owf_udp_concurrent_dials_do_not_reuse_same_resume_session_id() {
                 uplink_binding: None,
                 resume_store: store,
                 resume_key: Some("uplink:test#owf-udp".to_owned()),
+                device_id: None,
             })
             .await
         }
@@ -1829,6 +1833,7 @@ async fn owf_udp_transient_resume_dial_error_preserves_resume_entry() {
         uplink_binding: None,
         resume_store: store.clone(),
         resume_key: Some(key.to_owned()),
+        device_id: None,
     })
     .await;
     assert!(res.is_err(), "dial to closed port must fail");
@@ -1958,6 +1963,7 @@ async fn owf_udp_post_fin_error_during_h3_dgram_select_does_not_abort_inside_sel
         home_affinity: None,
         resume: None,
         on_session_id: None,
+        device_id: None,
     })
     .await
     .unwrap();

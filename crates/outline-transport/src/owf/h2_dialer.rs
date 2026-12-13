@@ -105,6 +105,7 @@ pub(in crate::owf) async fn connect_owf_h2(
         let web_origin = parsed.web_origin.clone();
         let url = options.url.clone();
         let resume = options.resume;
+        let device_id = options.device_id;
         let on_session_id = options.on_session_id.clone();
         let authority = parsed.authority.clone();
         let base_path = parsed.base_path.clone();
@@ -263,6 +264,7 @@ pub(in crate::owf) async fn connect_owf_h2(
                     target,
                     resume_capable,
                     home_affinity,
+                    device_id,
                     resume,
                     is_udp,
                     dgram_capable: false,

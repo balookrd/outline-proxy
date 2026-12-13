@@ -1448,6 +1448,7 @@ fn e2e_owf_cluster_cross_node_resume_home_affinity_and_user_isolation() -> Resul
             cookie_cache: Some(&alice_cookies),
             resume_capable: true,
             home_affinity: None,
+            device_id: None,
             resume: None,
             on_session_id: Some(Arc::new(move |id| {
                 *sid_slot_cb.lock().expect("sid") = Some(id);
@@ -1576,6 +1577,7 @@ fn e2e_owf_cluster_cross_node_resume_home_affinity_and_user_isolation() -> Resul
             cookie_cache: Some(&bob_cookies),
             resume_capable: true,
             home_affinity: None,
+            device_id: None,
             resume: Some((alice_iso_sid, 0)),
             on_session_id: None,
         })
@@ -1604,6 +1606,7 @@ fn e2e_owf_cluster_cross_node_resume_home_affinity_and_user_isolation() -> Resul
             cookie_cache: Some(&alice_cookies),
             resume_capable: true,
             home_affinity: None,
+            device_id: None,
             resume: Some((alice_iso_sid, alice_down_acked)),
             on_session_id: None,
         })

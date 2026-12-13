@@ -5,8 +5,8 @@ use proptest::prelude::*;
 
 use crate::owf::{
     H2_DATA_PAYLOAD_MAX, MAX_FRAME_LEN, MAX_PRE_OPEN_PAD_BYTES, OWF_VERSION, OwfDecodeError,
-    OwfFrame, OwfFrameEncoder, OwfOpenMode, OwfOpenOk, OwfOpenStatus, OwfResetCode, OwfResumeHit,
-    OwfStreamDecoder, try_encode_frame_into,
+    OwfDeviceId, OwfDeviceIdParseError, OwfFrame, OwfFrameEncoder, OwfOpenMode, OwfOpenOk,
+    OwfOpenStatus, OwfResetCode, OwfResumeHit, OwfStreamDecoder, try_encode_frame_into,
 };
 use crate::resume::SessionId;
 use crate::target::TargetAddr;
@@ -26,6 +26,10 @@ fn arb_session_id() -> impl Strategy<Value = SessionId> {
     any::<[u8; 16]>().prop_map(SessionId::from_bytes)
 }
 
+fn arb_device_id() -> impl Strategy<Value = OwfDeviceId> {
+    any::<[u8; 8]>().prop_map(OwfDeviceId)
+}
+
 fn arb_open_mode() -> impl Strategy<Value = OwfOpenMode> {
     prop_oneof![
         (
@@ -34,24 +38,36 @@ fn arb_open_mode() -> impl Strategy<Value = OwfOpenMode> {
             any::<bool>(),
             arb_target_addr(),
             prop::option::of(arb_session_id()),
+            prop::option::of(arb_device_id()),
         )
-            .prop_map(|(is_udp, resume_capable, dgram_capable, target, home_affinity)| {
-                OwfOpenMode::Fresh {
+            .prop_map(
+                |(is_udp, resume_capable, dgram_capable, target, home_affinity, device_id)| {
+                    OwfOpenMode::Fresh {
+                        is_udp,
+                        resume_capable,
+                        dgram_capable: is_udp && dgram_capable,
+                        target,
+                        home_affinity,
+                        device_id,
+                    }
+                }
+            ),
+        (
+            any::<bool>(),
+            any::<bool>(),
+            arb_session_id(),
+            0u64..=1_000_000_000,
+            prop::option::of(arb_device_id()),
+        )
+            .prop_map(|(is_udp, dgram_capable, session_id, down_acked, device_id)| {
+                OwfOpenMode::Resume {
                     is_udp,
-                    resume_capable,
                     dgram_capable: is_udp && dgram_capable,
-                    target,
-                    home_affinity,
+                    session_id,
+                    down_acked: if is_udp { 0 } else { down_acked },
+                    device_id,
                 }
             }),
-        (any::<bool>(), any::<bool>(), arb_session_id(), 0u64..=1_000_000_000).prop_map(
-            |(is_udp, dgram_capable, session_id, down_acked)| OwfOpenMode::Resume {
-                is_udp,
-                dgram_capable: is_udp && dgram_capable,
-                session_id,
-                down_acked: if is_udp { 0 } else { down_acked },
-            }
-        ),
     ]
 }
 
@@ -149,18 +165,20 @@ proptest! {
 
         // TCP stream starting with OPEN and OPEN_OK
         let open_tcp = match open.clone() {
-            OwfOpenMode::Fresh { target, home_affinity, .. } => OwfOpenMode::Fresh {
+            OwfOpenMode::Fresh { target, home_affinity, device_id, .. } => OwfOpenMode::Fresh {
                 is_udp: false,
                 resume_capable: false,
                 dgram_capable: false,
                 target,
                 home_affinity,
+                device_id,
             },
-            OwfOpenMode::Resume { session_id, down_acked, .. } => OwfOpenMode::Resume {
+            OwfOpenMode::Resume { session_id, down_acked, device_id, .. } => OwfOpenMode::Resume {
                 is_udp: false,
                 dgram_capable: false,
                 session_id,
                 down_acked,
+                device_id,
             },
         };
         let frames_c2s_tcp = vec![
@@ -205,6 +223,7 @@ proptest! {
                 dgram_capable,
                 target,
                 home_affinity,
+                device_id,
                 ..
             } => OwfOpenMode::Fresh {
                 is_udp: true,
@@ -212,9 +231,16 @@ proptest! {
                 dgram_capable,
                 target,
                 home_affinity,
+                device_id,
             },
-            OwfOpenMode::Resume { dgram_capable, session_id, .. } => {
-                OwfOpenMode::Resume { is_udp: true, dgram_capable, session_id, down_acked: 0 }
+            OwfOpenMode::Resume { dgram_capable, session_id, device_id, .. } => {
+                OwfOpenMode::Resume {
+                    is_udp: true,
+                    dgram_capable,
+                    session_id,
+                    down_acked: 0,
+                    device_id,
+                }
             },
         };
         let frames_c2s_udp = vec![
@@ -286,6 +312,7 @@ fn decoder_enforces_max_frame_len_and_pre_open_pad_budget() {
             dgram_capable: false,
             target: TargetAddr::Domain("example.com".into(), 443),
             home_affinity: None,
+            device_id: None,
         }),
         &mut open_wire,
     )
@@ -311,6 +338,7 @@ fn h2_record_packer_caps_every_record_at_h2_data_payload_max() {
         dgram_capable: false,
         target: TargetAddr::Domain("example.com".into(), 443),
         home_affinity: None,
+        device_id: None,
     });
     let big_data = vec![0x77; 40_000];
     let records = OwfFrameEncoder::pack_h2_record(Some(&open), &big_data, 128).unwrap();
@@ -351,6 +379,7 @@ fn decoder_rejects_data_udp_and_second_fin_after_fin() {
         dgram_capable: false,
         target: TargetAddr::Domain("example.com".into(), 443),
         home_affinity: None,
+        device_id: None,
     });
 
     // After OPEN + FIN, PAD and RESET remain allowed.
@@ -374,6 +403,7 @@ fn decoder_rejects_data_udp_and_second_fin_after_fin() {
         dgram_capable: false,
         target: TargetAddr::Domain("example.com".into(), 443),
         home_affinity: None,
+        device_id: None,
     });
     let mut after_fin = BytesMut::new();
     try_encode_frame_into(&open_tcp, &mut after_fin).unwrap();
@@ -431,6 +461,7 @@ fn decoder_rejects_data_on_udp_stream_and_udp_on_tcp_stream() {
         dgram_capable: false,
         target: TargetAddr::Domain("example.com".into(), 443),
         home_affinity: None,
+        device_id: None,
     });
     let mut wire = BytesMut::new();
     try_encode_frame_into(&open_tcp, &mut wire).unwrap();
@@ -453,6 +484,7 @@ fn decoder_rejects_data_on_udp_stream_and_udp_on_tcp_stream() {
         dgram_capable: false,
         target: TargetAddr::IpV4(std::net::Ipv4Addr::LOCALHOST, 53),
         home_affinity: None,
+        device_id: None,
     });
     wire.clear();
     try_encode_frame_into(&open_udp, &mut wire).unwrap();
@@ -713,6 +745,7 @@ fn decoder_enforces_role_poisoning_flag_consistency_and_canonical_varints() {
             dgram_capable: false,
             target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, 80),
             home_affinity: None,
+            device_id: None,
         }),
         &mut open_buf,
     )
@@ -733,6 +766,7 @@ fn decoder_enforces_role_poisoning_flag_consistency_and_canonical_varints() {
             dgram_capable: false,
             target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, 80),
             home_affinity: None,
+            device_id: None,
         }),
         &mut reset_and_open,
     )
@@ -815,6 +849,7 @@ fn try_encode_frame_into_rejects_dgram_capable_without_udp_and_varint_overflow()
         dgram_capable: true,
         target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, 80),
         home_affinity: None,
+        device_id: None,
     });
     assert!(try_encode_frame_into(&bad_fresh, &mut out).is_err());
 
@@ -823,6 +858,7 @@ fn try_encode_frame_into_rejects_dgram_capable_without_udp_and_varint_overflow()
         dgram_capable: true,
         session_id: SessionId::from_bytes([1; 16]),
         down_acked: 0,
+        device_id: None,
     });
     assert!(try_encode_frame_into(&bad_resume, &mut out).is_err());
 
@@ -831,6 +867,7 @@ fn try_encode_frame_into_rejects_dgram_capable_without_udp_and_varint_overflow()
         dgram_capable: false,
         session_id: SessionId::from_bytes([1; 16]),
         down_acked: crate::varint::MAX_VARINT + 1,
+        device_id: None,
     });
     assert!(try_encode_frame_into(&over_varint, &mut out).is_err());
 
@@ -858,6 +895,7 @@ fn decoder_enforces_max_after_fin_pad_frames_and_mesh_after_open_and_non_canonic
             dgram_capable: false,
             target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, 80),
             home_affinity: None,
+            device_id: None,
         }),
         &mut buf,
     )
@@ -888,6 +926,7 @@ fn decoder_enforces_max_after_fin_pad_frames_and_mesh_after_open_and_non_canonic
             dgram_capable: false,
             target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, 80),
             home_affinity: None,
+            device_id: None,
         }),
         &mut mbuf,
     )
@@ -905,4 +944,107 @@ fn decoder_enforces_max_after_fin_pad_frames_and_mesh_after_open_and_non_canonic
         req_dec.decode(&mut noncanon_open),
         Err(OwfDecodeError::ProtocolViolation(_))
     ));
+}
+
+#[test]
+fn device_id_hex_round_trip_and_validation() {
+    let raw = [0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef];
+    let id = OwfDeviceId(raw);
+    assert_eq!(id.to_hex(), "0123456789abcdef");
+    assert_eq!(id.to_string(), "0123456789abcdef");
+    assert_eq!(OwfDeviceId::from_hex("0123456789abcdef").unwrap(), id);
+    assert_eq!(OwfDeviceId::from_hex("0123456789ABCDEF").unwrap(), id);
+    assert_eq!("0123456789AbCdEf".parse::<OwfDeviceId>().unwrap(), id);
+
+    assert_eq!(OwfDeviceId::from_hex(""), Err(OwfDeviceIdParseError));
+    assert_eq!(OwfDeviceId::from_hex("0123456789abcde"), Err(OwfDeviceIdParseError));
+    assert_eq!(OwfDeviceId::from_hex("0123456789abcdef00"), Err(OwfDeviceIdParseError));
+    assert_eq!(OwfDeviceId::from_hex("0123456789abcdeg"), Err(OwfDeviceIdParseError));
+}
+
+#[test]
+fn open_fresh_and_resume_device_id_round_trip_and_truncated_error() {
+    let dev = OwfDeviceId([0xde, 0xad, 0xbe, 0xef, 0x01, 0x23, 0x45, 0x67]);
+    let sid = SessionId::from_bytes([0x42; 16]);
+    let affinity = SessionId::from_bytes([0x99; 16]);
+
+    let cases = vec![
+        OwfOpenMode::Fresh {
+            is_udp: false,
+            resume_capable: true,
+            dgram_capable: false,
+            target: TargetAddr::Domain("example.com".into(), 443),
+            home_affinity: Some(affinity),
+            device_id: Some(dev),
+        },
+        OwfOpenMode::Fresh {
+            is_udp: true,
+            resume_capable: true,
+            dgram_capable: true,
+            target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, 53),
+            home_affinity: None,
+            device_id: None,
+        },
+        OwfOpenMode::Resume {
+            is_udp: false,
+            dgram_capable: false,
+            session_id: sid,
+            down_acked: 1234,
+            device_id: Some(dev),
+        },
+        OwfOpenMode::Resume {
+            is_udp: true,
+            dgram_capable: true,
+            session_id: sid,
+            down_acked: 0,
+            device_id: Some(dev),
+        },
+    ];
+
+    for mode in cases {
+        assert_eq!(
+            mode.device_id(),
+            match &mode {
+                OwfOpenMode::Fresh { device_id, .. } | OwfOpenMode::Resume { device_id, .. } =>
+                    *device_id,
+            }
+        );
+        let mut wire = BytesMut::new();
+        try_encode_frame_into(&OwfFrame::Open(mode.clone()), &mut wire).unwrap();
+
+        // Verify flag bit 0x20 is set iff device_id is Some.
+        // TLV header: 1 byte type (0x02) + 1 byte len (all test bodies <= 127 bytes) -> body[0] = ver, body[1] = flags.
+        let flags = wire[3];
+        assert_eq!(flags & 0x20 != 0, mode.device_id().is_some());
+
+        let mut dec = OwfStreamDecoder::new_for_request();
+        let decoded = dec.decode(&mut wire).unwrap();
+        assert_eq!(decoded, Some(OwfFrame::Open(mode.clone())));
+        assert!(wire.is_empty());
+
+        // Truncate the 8-byte device_id tail when present and verify decode error.
+        if mode.device_id().is_some() {
+            let mut truncated_wire = BytesMut::new();
+            try_encode_frame_into(&OwfFrame::Open(mode), &mut truncated_wire).unwrap();
+            // Shorten both the encoded body length (1-byte varint at index 1) and the buffer by 1 byte.
+            assert!(truncated_wire[1] < 0x40);
+            truncated_wire[1] -= 1;
+            truncated_wire.truncate(truncated_wire.len() - 1);
+            let mut dec = OwfStreamDecoder::new_for_request();
+            assert!(matches!(
+                dec.decode(&mut truncated_wire),
+                Err(OwfDecodeError::ProtocolViolation("truncated OPEN device_id"))
+            ));
+        }
+    }
+
+    // Reserved bits 0x40 / 0x80 above OPEN_FLAG_HAS_DEVICE_ID (0x20) must still be rejected.
+    for bad_flag in [0x40u8, 0x80u8, 0x60u8] {
+        let mut bad_open = BytesMut::from(&[0x02, 0x02, OWF_VERSION, bad_flag][..]);
+        let mut dec = OwfStreamDecoder::new_for_request();
+        assert!(matches!(
+            dec.decode(&mut bad_open),
+            Err(OwfDecodeError::ProtocolViolation("reserved OPEN flags set"))
+        ));
+    }
 }

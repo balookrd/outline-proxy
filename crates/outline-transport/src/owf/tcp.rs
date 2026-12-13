@@ -22,7 +22,7 @@ use crate::request_headers::{CarrierSlots, HttpVersion, RequestKind, browser_hea
 use crate::resumption::SessionId;
 use crate::xhttp::authority_for;
 use crate::xhttp_mode_cache::{self, ModeNamespace};
-use outline_wire::owf::OwfAuthKey;
+use outline_wire::owf::{OwfAuthKey, OwfDeviceId};
 
 /// Maximum time to wait for `OPEN_OK` after sending `OPEN` (+ initial `DATA`).
 pub const OPEN_OK_TIMEOUT: Duration = Duration::from_secs(14);
@@ -63,6 +63,7 @@ pub struct OwfDialOptions<'a> {
     pub cookie_cache: Option<&'a OwfCookieCache>,
     pub resume_capable: bool,
     pub home_affinity: Option<SessionId>,
+    pub device_id: Option<OwfDeviceId>,
     pub resume: Option<(SessionId, u64)>,
     pub on_session_id: Option<Arc<dyn Fn(SessionId) + Send + Sync>>,
 }

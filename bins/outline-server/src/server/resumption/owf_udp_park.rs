@@ -7,7 +7,7 @@ use outline_net::task::AbortOnDrop;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::{
-    metrics::Metrics,
+    metrics::{DeviceEntry, Metrics},
     server::{nat::NatSessionSlotGuard, transport::owf::relay_udp::UdpSocketPair},
 };
 
@@ -55,6 +55,7 @@ pub(crate) struct ActiveOwfUdpState {
     pub(crate) sockets: UdpSocketPair,
     pub(crate) nat_slot_guard: NatSessionSlotGuard,
     pub(crate) default_resolved: SocketAddr,
+    pub(crate) device_entry: Option<Arc<DeviceEntry>>,
 }
 
 type CollectorHarvest = (VecDeque<(SocketAddr, Bytes)>, mpsc::Receiver<(SocketAddr, Bytes)>);
@@ -63,6 +64,7 @@ pub(crate) struct ParkedOwfUdp {
     sockets: UdpSocketPair,
     nat_slot_guard: NatSessionSlotGuard,
     default_resolved: SocketAddr,
+    device_entry: Option<Arc<DeviceEntry>>,
     stop_tx: oneshot::Sender<()>,
     harvest_rx: oneshot::Receiver<CollectorHarvest>,
     _collector_task: AbortOnDrop<()>,
@@ -71,6 +73,11 @@ pub(crate) struct ParkedOwfUdp {
 impl ParkedOwfUdp {
     pub(crate) fn owner(&self) -> &Arc<str> {
         self.nat_slot_guard.user_id()
+    }
+
+    pub(crate) fn with_device_entry(mut self, device_entry: Option<Arc<DeviceEntry>>) -> Self {
+        self.device_entry = device_entry;
+        self
     }
 
     pub(crate) fn spawn_parked(
@@ -131,6 +138,7 @@ impl ParkedOwfUdp {
             sockets,
             nat_slot_guard,
             default_resolved,
+            device_entry: None,
             stop_tx,
             harvest_rx,
             _collector_task: AbortOnDrop::new(handle),
@@ -142,6 +150,7 @@ impl ParkedOwfUdp {
             sockets,
             nat_slot_guard,
             default_resolved,
+            device_entry,
             stop_tx,
             harvest_rx,
             _collector_task,
@@ -157,6 +166,7 @@ impl ParkedOwfUdp {
             sockets,
             nat_slot_guard,
             default_resolved,
+            device_entry,
         }
     }
 }

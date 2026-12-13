@@ -7,8 +7,8 @@ use metrics::Counter;
 use outline_net::task::AbortOnDrop;
 use outline_wire::TargetAddr;
 use outline_wire::owf::{
-    H2_DATA_PAYLOAD_MAX, MAX_FRAME_LEN, OwfFrame, OwfFrameEncoder, OwfOpenOk, OwfOpenStatus,
-    OwfResetCode, OwfResumeHit, OwfStreamDecoder, decode_owf_h3_datagram_body,
+    H2_DATA_PAYLOAD_MAX, MAX_FRAME_LEN, OwfDeviceId, OwfFrame, OwfFrameEncoder, OwfOpenOk,
+    OwfOpenStatus, OwfResetCode, OwfResumeHit, OwfStreamDecoder, decode_owf_h3_datagram_body,
     encode_owf_h3_datagram_bytes, udp_frame_body_len,
 };
 use tokio::{
@@ -32,7 +32,7 @@ use super::relay_tcp::{
 use super::{OWF_CONNECT_BUDGET, OwfUser};
 use crate::{
     fwmark::apply_fwmark_if_needed,
-    metrics::{AppProtocol, Protocol, Transport},
+    metrics::{AppProtocol, DeviceEntry, Protocol, Transport},
     outbound::OutboundIpv6,
     server::{
         cluster::{
@@ -277,10 +277,12 @@ pub(super) enum OwfUdpMode {
         resume_capable: bool,
         dgram_capable: bool,
         home_affinity: Option<SessionId>,
+        device_id: Option<OwfDeviceId>,
     },
     Resume {
         session_id: SessionId,
         dgram_capable: bool,
+        device_id: Option<OwfDeviceId>,
     },
 }
 
@@ -293,6 +295,7 @@ pub(in crate::server) async fn send_downlink_udp_packet(
     payload: Bytes,
     udp_ctx: &UdpServerCtx,
     udp_out_counter: &Counter,
+    device_entry: Option<&DeviceEntry>,
     dgram_pad_range: (usize, usize),
 ) -> Result<(), ()> {
     let target_opt = (from != default_resolved).then(|| TargetAddr::from(from));
@@ -303,6 +306,7 @@ pub(in crate::server) async fn send_downlink_udp_packet(
         payload,
         udp_ctx,
         udp_out_counter,
+        device_entry,
         dgram_pad_range,
     )
     .await
@@ -316,6 +320,7 @@ pub(in crate::server) async fn send_downlink_udp_target(
     payload: Bytes,
     udp_ctx: &UdpServerCtx,
     udp_out_counter: &Counter,
+    device_entry: Option<&DeviceEntry>,
     dgram_pad_range: (usize, usize),
 ) -> Result<(), ()> {
     let payload_len = payload.len() as u64;
@@ -365,12 +370,18 @@ pub(in crate::server) async fn send_downlink_udp_target(
         };
         if sent_via_dgram {
             udp_out_counter.increment(payload_len);
+            if let Some(d) = device_entry {
+                d.record_down(payload_len);
+            }
             return Ok(());
         }
     }
 
     send_stream_udp_frame(sink, target_opt, payload).await?;
     udp_out_counter.increment(payload_len);
+    if let Some(d) = device_entry {
+        d.record_down(payload_len);
+    }
     Ok(())
 }
 
@@ -385,6 +396,7 @@ pub(in crate::server) async fn park_owf_udp_with_reservation(
     default_resolved: SocketAddr,
     initial_packets: VecDeque<(SocketAddr, Bytes)>,
     metrics: Arc<crate::metrics::Metrics>,
+    device_entry: Option<Arc<DeviceEntry>>,
 ) {
     let mut sink = Some(sink);
     if is_shutdown && let Some(s) = sink.take() {
@@ -401,7 +413,8 @@ pub(in crate::server) async fn park_owf_udp_with_reservation(
             metrics,
             initial_packets,
         )
-    };
+    }
+    .with_device_entry(device_entry);
     reservation.commit(Parked::OwfUdp(parked));
     if let Some(s) = sink {
         s.finish().await;
@@ -419,6 +432,7 @@ pub(in crate::server) async fn park_owf_udp(
     nat_slot_guard: NatSessionSlotGuard,
     default_resolved: SocketAddr,
     initial_packets: VecDeque<(SocketAddr, Bytes)>,
+    device_entry: Option<Arc<DeviceEntry>>,
 ) {
     let reservation = services.orphan_registry.reserve_park(id);
     park_owf_udp_with_reservation(
@@ -431,6 +445,7 @@ pub(in crate::server) async fn park_owf_udp(
         default_resolved,
         initial_packets,
         Arc::clone(&services.udp_server.metrics),
+        device_entry,
     )
     .await;
 }
@@ -457,6 +472,9 @@ pub(super) async fn run_owf_udp_session(
     initial_udps: Vec<(Option<TargetAddr>, Bytes)>,
     client_fin: bool,
 ) {
+    let device_id = match &mode {
+        OwfUdpMode::Fresh { device_id, .. } | OwfUdpMode::Resume { device_id, .. } => *device_id,
+    };
     let dgram_capable = match &mode {
         OwfUdpMode::Fresh { dgram_capable, .. } | OwfUdpMode::Resume { dgram_capable, .. } => {
             *dgram_capable
@@ -528,6 +546,7 @@ pub(super) async fn run_owf_udp_session(
                         user,
                         protocol,
                         mode: edge_mode,
+                        device_id,
                         datagram_route,
                         decoder,
                         uplink_buf,
@@ -563,6 +582,7 @@ pub(super) async fn run_owf_udp_session(
         mut h3_route,
         active_session_id,
         mut queued_packets,
+        parked_device_entry,
     ) = match mode {
         OwfUdpMode::Fresh {
             target: default_target,
@@ -678,9 +698,10 @@ pub(super) async fn run_owf_udp_session(
                 h3_route,
                 active_session_id,
                 VecDeque::new(),
+                None,
             )
         },
-        OwfUdpMode::Resume { session_id, dgram_capable } => {
+        OwfUdpMode::Resume { session_id, dgram_capable, device_id: _ } => {
             let outcome = services
                 .orphan_registry
                 .take_for_resume_matching(session_id, &user.id, ParkQuery::Exact(ParkShape::OwfUdp))
@@ -699,6 +720,7 @@ pub(super) async fn run_owf_udp_session(
                 sockets,
                 nat_slot_guard,
                 default_resolved,
+                device_entry: parked_device_entry,
             } = parked.into_active().await;
 
             let h3_route = if dgram_capable { datagram_route } else { None };
@@ -741,6 +763,7 @@ pub(super) async fn run_owf_udp_session(
                     nat_slot_guard,
                     default_resolved,
                     queued_packets,
+                    parked_device_entry,
                 )
                 .await;
                 return;
@@ -754,6 +777,7 @@ pub(super) async fn run_owf_udp_session(
                 h3_route,
                 active_session_id,
                 queued_packets,
+                parked_device_entry,
             )
         },
     };
@@ -767,6 +791,10 @@ pub(super) async fn run_owf_udp_session(
         AppProtocol::Owf,
     );
     let user_counters = udp_ctx.metrics.user_counters(&user.id);
+    let device_entry = match device_id {
+        Some(id) => Some(udp_ctx.metrics.record_device(&user.id, id, protocol)),
+        None => parked_device_entry,
+    };
     let udp_in_counter = user_counters.udp_in(AppProtocol::Owf, protocol);
     let udp_out_counter = user_counters.udp_out(AppProtocol::Owf, protocol);
     let dgram_pad_range = owf_dgram_pad_range();
@@ -786,6 +814,7 @@ pub(super) async fn run_owf_udp_session(
             payload.clone(),
             udp_ctx,
             udp_out_counter,
+            device_entry.as_deref(),
             dgram_pad_range,
         )
         .await
@@ -811,6 +840,7 @@ pub(super) async fn run_owf_udp_session(
                     default_resolved,
                     queued_packets,
                     Arc::clone(&udp_ctx.metrics),
+                    device_entry,
                 )
                 .await;
                 return;
@@ -827,6 +857,9 @@ pub(super) async fn run_owf_udp_session(
             .await
         {
             udp_in_counter.increment(len as u64);
+            if let Some(d) = device_entry.as_deref() {
+                d.record_up(len as u64);
+            }
             if dgram_ok {
                 udp_ctx.metrics.record_udp_h3_datagram_fallback(
                     "up",
@@ -857,6 +890,9 @@ pub(super) async fn run_owf_udp_session(
                 let len = payload.len();
                 if send_udp_to_resolved_upstream(&mut sockets, dst, &payload).await {
                     udp_in_counter.increment(len as u64);
+                    if let Some(d) = device_entry.as_deref() {
+                        d.record_up(len as u64);
+                    }
                 }
             }
             pkt_opt = rx_upstream.recv() => {
@@ -872,6 +908,7 @@ pub(super) async fn run_owf_udp_session(
                     payload.clone(),
                     udp_ctx,
                     udp_out_counter,
+                    device_entry.as_deref(),
                     dgram_pad_range,
                 )
                 .await
@@ -904,6 +941,9 @@ pub(super) async fn run_owf_udp_session(
                             .await
                         {
                             udp_in_counter.increment(len as u64);
+                            if let Some(d) = device_entry.as_deref() {
+                                d.record_up(len as u64);
+                            }
                             udp_ctx.metrics.record_udp_h3_datagram(
                                 "up",
                                 XHTTP_H3_CARRIER,
@@ -937,6 +977,9 @@ pub(super) async fn run_owf_udp_session(
                                         .await
                                     {
                                         udp_in_counter.increment(len as u64);
+                                        if let Some(d) = device_entry.as_deref() {
+                                            d.record_up(len as u64);
+                                        }
                                         if h3_route.is_some() {
                                             udp_ctx.metrics.record_udp_h3_datagram_fallback(
                                                 "up",
@@ -1054,6 +1097,7 @@ pub(super) async fn run_owf_udp_session(
                     default_resolved,
                     pending_packet.into_iter().collect(),
                     Arc::clone(&udp_ctx.metrics),
+                    device_entry,
                 )
                 .await;
             } else {

@@ -16,27 +16,40 @@ impl ConfigGenerator {
         socks_port: u16,
         tun_enabled: bool,
     ) -> String {
+        let device_id = crate::device_id::get_or_create();
+        Self::generate_with_device_id(profile, tcp_only, socks_port, tun_enabled, &device_id)
+    }
+
+    pub fn generate_with_device_id(
+        profile: &ServerProfile,
+        tcp_only: bool,
+        socks_port: u16,
+        tun_enabled: bool,
+        device_id: &str,
+    ) -> String {
         let effective_tcp_only = tcp_only || profile.tcp_only;
 
         // Subscriptions return their cached TOML directly if available
         if profile.is_subscription() && !profile.cached_toml.trim().is_empty() {
             let config = apply_mode_configuration(&profile.cached_toml, tun_enabled, socks_port);
-            return if effective_tcp_only {
+            let result = if effective_tcp_only {
                 TcpOnlyConfig::apply(&config)
             } else {
                 config
             };
+            return crate::device_id::inject_into_toml(&result, device_id);
         }
 
         // Raw override escape hatch
         if !profile.raw_toml_override.trim().is_empty() {
             let config =
                 apply_mode_configuration(&profile.raw_toml_override, tun_enabled, socks_port);
-            return if effective_tcp_only {
+            let result = if effective_tcp_only {
                 TcpOnlyConfig::apply(&config)
             } else {
                 config
             };
+            return crate::device_id::inject_into_toml(&result, device_id);
         }
 
         let link_str = if effective_tcp_only {
@@ -97,11 +110,12 @@ impl ConfigGenerator {
         toml.push_str("[padding]\n");
         toml.push_str(&format!("enabled = {effective_padding}\n"));
 
-        if effective_tcp_only {
+        let result = if effective_tcp_only {
             TcpOnlyConfig::apply(&toml)
         } else {
             toml
-        }
+        };
+        crate::device_id::inject_into_toml(&result, device_id)
     }
 }
 

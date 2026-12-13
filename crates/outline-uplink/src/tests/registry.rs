@@ -158,6 +158,7 @@ fn make_group(name: &str, uplink_names: &[&str]) -> UplinkGroupConfig {
             reselect_interval: None,
             reselect_sync: false,
         },
+        owf_device_id: None,
     }
 }
 

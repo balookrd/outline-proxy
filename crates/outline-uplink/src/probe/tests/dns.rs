@@ -458,6 +458,7 @@ async fn owf_dns_probe_failure_on_warm_slot_retries_or_preserves_carrier_ok_vs_r
                 uplink_binding: None,
                 resume_store: outline_transport::UdpResumeStore::default(),
                 resume_key: None,
+                device_id: None,
             })
             .await
             .expect("setup warm transport");
@@ -611,6 +612,7 @@ async fn owf_probe_h1_flow_cap_with_dns_probe_preserves_transport_ok() {
                     home_affinity: None,
                     resume: None,
                     on_session_id: None,
+                    device_id: None,
                 })
                 .await;
         }));
@@ -745,6 +747,7 @@ async fn owf_dns_probe_warm_timeout_closes_stale_and_preserves_downgraded_from()
             uplink_binding: None,
             resume_store: outline_transport::UdpResumeStore::default(),
             resume_key: None,
+            device_id: None,
         })
         .await
         .unwrap();
