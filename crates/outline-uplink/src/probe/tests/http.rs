@@ -160,6 +160,7 @@ async fn owf_http_probe_reuses_and_retains_warm_tcp_slot_for_h2() {
             &url,
             Arc::new(Semaphore::new(2)),
             TransportMode::XhttpH2,
+            std::time::Duration::from_secs(10),
             Some(&slot),
             Some(Arc::clone(&flag)),
         ),
@@ -319,6 +320,7 @@ async fn owf_http_probe_stale_warm_slot_retries_fresh_dial_and_does_not_retain_h
             &url,
             Arc::new(Semaphore::new(2)),
             TransportMode::XhttpH1,
+            std::time::Duration::from_secs(10),
             Some(&slot),
             Some(Arc::clone(&flag)),
         ),
@@ -364,6 +366,7 @@ async fn owf_warm_tcp_probe_non_2xx_response_still_confirms_carrier() {
             &url,
             Arc::new(Semaphore::new(2)),
             TransportMode::XhttpH2,
+            std::time::Duration::from_secs(10),
             Some(&slot),
             Some(Arc::clone(&flag)),
         ),
@@ -381,4 +384,12 @@ async fn owf_warm_tcp_probe_non_2xx_response_still_confirms_carrier() {
 
     warm_tcp::clear(&slot);
     let _ = server.await;
+}
+
+#[test]
+fn warm_http_probe_budget_is_capped_and_leaves_headroom_for_fresh_redial() {
+    use std::time::Duration;
+
+    assert_eq!(warm_http_probe_budget(Duration::from_secs(10)), Duration::from_secs(2));
+    assert_eq!(warm_http_probe_budget(Duration::from_secs(3)), Duration::from_secs(1));
 }

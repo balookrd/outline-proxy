@@ -11,6 +11,7 @@
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use tokio::sync::Semaphore;
@@ -25,6 +26,10 @@ use crate::manager::probe::warm_tcp::{self, WarmTcpProbe, WarmTcpProbeSlot};
 use super::metrics::BytesRecorder;
 use super::transport::{close_probe_tcp_writer, connect_probe_tcp};
 
+pub(super) fn warm_http_probe_budget(budget: Duration) -> Duration {
+    (budget / 3).min(Duration::from_secs(2))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn run_http_probe(
     cache: &DnsCache,
@@ -33,6 +38,7 @@ pub(super) async fn run_http_probe(
     url: &Url,
     dial_limit: Arc<Semaphore>,
     effective_tcp_mode: TransportMode,
+    budget: Duration,
     warm_slot: Option<&WarmTcpProbeSlot>,
     owf_carrier_confirmed: Option<Arc<AtomicBool>>,
 ) -> Result<(bool, Option<TransportMode>)> {
@@ -112,7 +118,7 @@ pub(super) async fn run_http_probe(
     // Skip the SOCKS5 target prefix on a reused pipe — the server
     // already locked the tunnel onto the probe target at dial time. Sending
     // it again would corrupt the upstream HTTP byte stream.
-    let mut result = exchange_http_probe(
+    let warm_fut = exchange_http_probe(
         &mut writer,
         &mut reader,
         host,
@@ -121,8 +127,14 @@ pub(super) async fn run_http_probe(
         &target_wire,
         needs_socks5_target && dialed_fresh,
         &bytes,
-    )
-    .await;
+    );
+    let mut result = if dialed_fresh {
+        warm_fut.await
+    } else {
+        tokio::time::timeout(warm_http_probe_budget(budget), warm_fut)
+            .await
+            .unwrap_or_else(|_| Err(anyhow!("warm HTTP probe timed out")))
+    };
 
     if result.is_ok()
         && !dialed_fresh

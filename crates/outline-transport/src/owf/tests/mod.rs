@@ -5932,4 +5932,12 @@ fn dual_stack_dial_budget_scales_for_multiple_addresses() {
     assert_eq!(super::dual_stack_dial_budget(per_addr, 2), per_addr * 2);
     assert_eq!(super::dual_stack_dial_budget(per_addr, 4), per_addr * 4);
     assert_eq!(super::dual_stack_dial_budget(per_addr, 8), per_addr * 4);
+    assert_eq!(
+        super::dual_stack_outer_budget(per_addr, 1),
+        per_addr + super::OWF_DIAL_OPEN_HEADROOM
+    );
+    assert_eq!(
+        super::dual_stack_outer_budget(per_addr, 2),
+        per_addr * 2 + super::OWF_DIAL_OPEN_HEADROOM
+    );
 }

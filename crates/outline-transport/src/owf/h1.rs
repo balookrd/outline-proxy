@@ -246,36 +246,51 @@ pub(super) async fn connect_owf_h1_with_kind(
     let browser_case = h1_browser_case(profile);
     let _ = options.cookie_cache;
 
-    let dial_fut = async {
-        let addrs = resolve_host_with_preference(
+    let addrs = timeout(
+        fresh_connect_timeout(),
+        resolve_host_with_preference(
             options.cache,
             &parsed.host,
             parsed.port,
             "failed to resolve OWF h1 host",
             options.network.ipv6_first,
             options.network.ipv4_only,
-        )
-        .await?;
-        if addrs.is_empty() {
-            return Err(anyhow::Error::new(TransportOperation::DnsResolveNoAddresses {
-                host: parsed.host.clone(),
-            }));
-        }
+        ),
+    )
+    .await
+    .with_context(|| format!("OWF h1 DNS resolve for {} timed out", options.url))??;
+    if addrs.is_empty() {
+        return Err(anyhow::Error::new(TransportOperation::DnsResolveNoAddresses {
+            host: parsed.host.clone(),
+        }));
+    }
+    let addr_count = addrs.len();
 
+    let dial_fut = async {
         let mark = options.network.socket_mark();
         let mut last_err = None;
         let mut handshakes = None;
         for &server_addr in addrs.iter() {
-            match tokio::try_join!(
-                h1_handshake(server_addr, &parsed.host, parsed.use_tls, mark, browser_case),
-                h1_handshake(server_addr, &parsed.host, parsed.use_tls, mark, browser_case),
-            ) {
-                Ok(pair) => {
+            let per_addr_res = timeout(fresh_connect_timeout(), async {
+                tokio::try_join!(
+                    h1_handshake(server_addr, &parsed.host, parsed.use_tls, mark, browser_case),
+                    h1_handshake(server_addr, &parsed.host, parsed.use_tls, mark, browser_case),
+                )
+            })
+            .await;
+            match per_addr_res {
+                Ok(Ok(pair)) => {
                     handshakes = Some(pair);
                     break;
                 },
-                Err(err) => {
+                Ok(Err(err)) => {
                     last_err = Some(err);
+                },
+                Err(_) => {
+                    last_err = Some(
+                        anyhow!("OWF h1 handshake to {server_addr} timed out")
+                            .context(crate::L4ConnectError),
+                    );
                 },
             }
         }
@@ -427,9 +442,15 @@ pub(super) async fn connect_owf_h1_with_kind(
 
     let mut connect_guard =
         crate::TransportConnectGuard::new(options.source.as_metric_source(), "http1");
-    let connected = timeout(fresh_connect_timeout(), dial_fut)
-        .await
-        .with_context(|| format!("OWF h1 dial to {} timed out", options.url))??;
+    let connected =
+        timeout(super::dual_stack_outer_budget(fresh_connect_timeout(), addr_count), dial_fut)
+            .await
+            .unwrap_or_else(|_| {
+                Err(tag_endpoint_unreachable_if_l4(
+                    anyhow!("OWF h1 dial to {} timed out", options.url)
+                        .context(crate::L4ConnectError),
+                ))
+            })?;
     connect_guard.finish("success");
     Ok(connected)
 }

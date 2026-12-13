@@ -19,6 +19,11 @@ pub(super) fn validate_owf_dial_url(url: &Url, context: &str) -> Result<()> {
         bail!("{context}: `owf_url` must have a non-empty normalized path (e.g. /api/v1/sync)");
     }
     for (k, v) in url.query_pairs() {
+        if k.eq_ignore_ascii_case("pad") || k.eq_ignore_ascii_case("padding") {
+            bail!(
+                "{context}: OWF `owf_url` does not allow ?{k}= query parameter; OWF padding is always enabled"
+            );
+        }
         if k.eq_ignore_ascii_case("fp") && !v.is_empty() {
             let lower = v.to_ascii_lowercase();
             if !matches!(lower.as_str(), "chrome" | "firefox" | "safari") {
