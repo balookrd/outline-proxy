@@ -539,8 +539,8 @@ self.fallback.send_datagram(data).await
 ## Порядок выкатки
 
 1. Серверы — по одному узлу, с проверкой `outline_ss_udp_h3_datagram_sessions_total`.
-2. Клиенты .102, .104, cloud1/2 — по одному. После каждого:
-   - `cap102b.sh` на .102;
+2. Клиенты home-a, home-b, relay-a/2 — по одному. После каждого:
+   - `cap102b.sh` на home-a;
    - метрики `datagrams` / `fallback`.
 3. Откат — `udp_datagrams = false` на той стороне, где проблема, без пересборки.
 4. Проверить, не закреплён ли на серверах `[server.h3] initial_mtu` 1200: замер показал около 10 % пакетов по 1200.

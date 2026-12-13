@@ -37,7 +37,7 @@ failover между узлами, цепочку fallback-носителей в�
 `xray_json.py`. Запись файла и строки отчёта — в `generate_keys.py`.
 
 Вход тот же, что у xray-генератора: `config_model.load(config.toml)` плюс
-флаг `--node` (по умолчанию `cloud1.fleet.example`, `cloud2.fleet.example`).
+флаг `--node` (по умолчанию `relay-a.fleet.example`, `relay-b.fleet.example`).
 Наследуется и допущение xray-генератора: у перечисленных узлов одинаковые
 пути и креды юзера. Узел, на котором генератор запущен, диктует
 серверные фичи (h3, padding, resumption, cluster) для всех узлов списка.
@@ -67,7 +67,7 @@ ws_url:       https://…/<user>.toml
 
 ```toml
 [[outline.uplinks]]
-name = "cloud1"
+name = "relay-a"
 group = "main"
 weight = 1.0
 link = "vless://…"          # primary wire

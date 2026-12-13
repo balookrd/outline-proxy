@@ -25,11 +25,11 @@
 - Все клиенты парка ходят на пути `/p*` (`padded = true`), `[padding] max_bytes = 256`.
 - Сервер вызывает `carrier_padding::frame_downlink_message` до проверки размера, клиент вызывает `carrier_padding::frame_payload_into` до `send_datagram`.
 - Сегмент googlevideo весит 1350 байт: запись VLESS 1352 байта + 4 байта заголовка + U(0..256) паддинга. В остаток ~1396 байт она влезает только при паддинге меньше ~40 байт.
-- Результат на nuxt2: downlink VLESS — 133 270 пакетов потоком против 23 374 датаграммами (85 % потоком).
-- PMTU тут ни при чём: на nuxt2 QUIC встал на внешние 1426 байт.
-- Отдельно, около 09:01, мягкое переключение `.102` с nuxt2 на nuxt:
+- Результат на exit-b: downlink VLESS — 133 270 пакетов потоком против 23 374 датаграммами (85 % потоком).
+- PMTU тут ни при чём: на exit-b QUIC встал на внешние 1426 байт.
+- Отдельно, около 09:01, мягкое переключение `home-a` с exit-b на exit-a:
   - TCP-сессии возобновились (`orphan_resume_hit_total{kind="tcp"}` = 48), UDP — ни одной.
-  - nuxt2 ещё ~2 минуты отправлял downlink в старый носитель (2873 датаграммы и 15 957 пакетов потоком за 09:02), а клиент получил 249 и 1018.
+  - exit-b ещё ~2 минуты отправлял downlink в старый носитель (2873 датаграммы и 15 957 пакетов потоком за 09:02), а клиент получил 249 и 1018.
   - У клиента набралось `dropped_total{reason="unknown_stream"}` 60. Видео остановилось.
 
 ## Файлы
@@ -542,10 +542,10 @@ async fn link_empties_the_target_when_its_route_stops_delivering() -> Result<()>
 - [ ] **Шаг 2:** linux docker: workspace на default-фичах + `outline-transport --all-features` + `e2e_tls_carriers`. Всё зелёное.
 - [ ] **Шаг 3:** коммит — по команде владельца; пуш — по отдельной команде; после пуша `gh run list --commit <полный sha>` → все задания зелёные; `cargo clean` в корне и `android/rust`.
 - [ ] **Шаг 4: раскатка (по одному узлу, `ops/deploy/deploy-binary.sh`).**
-  1. Сервер nuxt2 (там замерены откаты). Увод трафика: `activate main→nuxt` на всех четырёх клиентах. Признак успеха после возврата трафика: доля `outline_ss_udp_h3_datagram_fallback_total{direction="down",proto="vless"}` падает с ~85 % до долей процента.
-  2. Затем nuxt, .102, .104, cloud1, cloud2.
-  3. Клиенты: cloud1, cloud2, .104, .102.
-- [ ] **Шаг 5:** контрольное мягкое переключение одного клиента (сначала `.104`), когда владелец смотрит видео. Ожидания:
+  1. Сервер exit-b (там замерены откаты). Увод трафика: `activate main→exit-a` на всех четырёх клиентах. Признак успеха после возврата трафика: доля `outline_ss_udp_h3_datagram_fallback_total{direction="down",proto="vless"}` падает с ~85 % до долей процента.
+  2. Затем exit-a, home-a, home-b, relay-a, relay-b.
+  3. Клиенты: relay-a, relay-b, home-b, home-a.
+- [ ] **Шаг 5:** контрольное мягкое переключение одного клиента (сначала `home-b`), когда владелец смотрит видео. Ожидания:
   - `orphan_resume_hit_total{kind="vless_udp_single"}` растёт;
   - `outline_ws_udp_h3_datagram_dropped_total{reason="unknown_stream"}` не растёт;
   - видео не встаёт.

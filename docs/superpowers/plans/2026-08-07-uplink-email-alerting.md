@@ -4,7 +4,7 @@
 
 **Goal:** Send email when a fleet uplink degrades, a client stops reporting, or the monitoring host itself dies.
 
-**Architecture:** Grafana 13 unified alerting on `.102` evaluates six rules against VictoriaMetrics and mails through Gmail SMTP; everything is provisioned from files in this repository. A seventh always-firing rule pushes a heartbeat to nginx receivers on `cloud1` and `cloud2`, each of which mails independently if the heartbeat stops — that is the only path that survives the death of `.102`.
+**Architecture:** Grafana 13 unified alerting on `home-a` evaluates six rules against VictoriaMetrics and mails through Gmail SMTP; everything is provisioned from files in this repository. A seventh always-firing rule pushes a heartbeat to nginx receivers on `relay-a` and `relay-b`, each of which mails independently if the heartbeat stops — that is the only path that survives the death of `home-a`.
 
 **Tech Stack:** Grafana OSS 13.0.2 (docker), VictoriaMetrics (docker), nginx, python3 stdlib (`smtplib`), systemd timers, bash.
 
@@ -14,12 +14,12 @@ Design document: [`docs/superpowers/specs/2026-08-07-uplink-email-alerting-desig
 
 - **Never commit or push without the owner asking.** Every task below ends with a "propose the commit" step: show the diff, state the commit message, wait. This overrides the usual TDD habit of committing automatically.
 - **Never restart, reload or reconfigure anything on a production node without explicit per-action approval.** Approval to deploy is not approval to restart. Steps needing it are marked **[NEEDS APPROVAL]**.
-- **One node at a time.** `cloud1` is fully deployed and verified before `cloud2` is touched.
+- **One node at a time.** `relay-a` is fully deployed and verified before `relay-b` is touched.
 - **No secrets in the repository.** Files carry the literal placeholder `__HEARTBEAT_TOKEN__`; the deploy script substitutes it from a host-local file. The Gmail app password is written by the owner, never by an agent, and never echoed into a transcript.
 - Fixed values, copied verbatim from the spec and verified on the fleet on 2026-08-07:
-  - Grafana datasource UID: `adnsc1wi03doga` (name `prometheus`, type `prometheus`, url `http://198.51.100.102:8428`, is_default).
+  - Grafana datasource UID: `adnsc1wi03doga` (name `prometheus`, type `prometheus`, url `http://198.51.100.12:8428`, is_default).
   - Grafana container: `-p 4000:3000`, `--user 1000:1000`, provisioning bind-mounted from `/opt/grafana/provisioning`, launcher `/opt/grafana/grafana.sh`.
-  - Heartbeat receivers: `cloud1.fleet.example`, `cloud2.fleet.example`. On both, port 443 belongs to `outline-ss-rust`, which forwards unrecognised HTTPS to nginx on `127.0.0.1:8080` with `proxy_protocol`; the matching server block is in `/etc/nginx/sites-enabled/fleet.example` with `server_name *.fleet.example`.
+  - Heartbeat receivers: `relay-a.fleet.example`, `relay-b.fleet.example`. On both, port 443 belongs to `outline-ss-rust`, which forwards unrecognised HTTPS to nginx on `127.0.0.1:8080` with `proxy_protocol`; the matching server block is in `/etc/nginx/sites-enabled/fleet.example` with `server_name *.fleet.example`.
   - Heartbeat staleness threshold: 15 minutes. Watcher interval: 5 minutes. Re-notify interval while down: 6 hours.
 - Repository conventions: `ops/**` READMEs are Russian prose, code and code comments are English, shell is `bash` with `set -euo pipefail` and tab indentation, installers are idempotent (see [`ops/watchdog/install.sh`](../../../ops/watchdog/install.sh) as the reference implementation).
 
@@ -34,7 +34,7 @@ can write and approvals only the owner can give.
   Task 7 (six rules, all expressions replayed against live data),
   Task 8 (dead man's switch rule), and the documentation part of Task 5
   (`ops/grafana/README.md`).
-- **Not started:** Task 3 and Task 4 (deploy to `cloud1`/`cloud2`), the
+- **Not started:** Task 3 and Task 4 (deploy to `relay-a`/`relay-b`), the
   deployment part of Task 5 (SMTP secret and container re-create), the actual
   `deploy.sh` run, and Task 9 (end-to-end validation).
 - **Nothing is committed** — per the global constraint above.
@@ -88,7 +88,7 @@ hb_line() {
 	local ts
 	ts="$(TZ=Europe/Moscow date -r "$epoch" '+%d/%b/%Y:%H:%M:%S %z' 2>/dev/null ||
 		TZ=Europe/Moscow date -d "@$epoch" '+%d/%b/%Y:%H:%M:%S %z')"
-	printf '198.51.100.102 - - [%s] "POST /hb/token HTTP/1.1" 204 0 "-" "Grafana"\n' "$ts"
+	printf '198.51.100.12 - - [%s] "POST /hb/token HTTP/1.1" 204 0 "-" "Grafana"\n' "$ts"
 }
 
 check() {
@@ -152,7 +152,7 @@ Create `ops/heartbeat/heartbeat-watch`:
 #!/usr/bin/env python3
 #
 # heartbeat-watch — mail the owner when the Grafana dead man's switch stops
-# reporting. Runs on cloud1/cloud2 from a systemd timer; deliberately uses
+# reporting. Runs on relay-a/relay-b from a systemd timer; deliberately uses
 # nothing but the standard library, because the whole point of this watcher is
 # to keep working when the monitoring host it watches is gone.
 
@@ -227,17 +227,17 @@ def send_mail(kind, age, now):
     msg["From"] = user
     msg["To"] = to
     if kind == "DOWN":
-        msg["Subject"] = f"[{observer}] outline: no heartbeat from .102"
+        msg["Subject"] = f"[{observer}] outline: no heartbeat from home-a"
         body = (
-            f"No heartbeat from the Grafana dead man's switch on .102.\n\n"
+            f"No heartbeat from the Grafana dead man's switch on home-a.\n\n"
             f"Observer:      {observer}\n"
             f"Last heartbeat: {'never' if age is None else str(int(age)) + ' seconds ago'}\n"
             f"Checked at:    {stamp}\n\n"
             f"Mail from only one observer usually means the path to that observer\n"
-            f"is broken. Mail from both cloud1 and cloud2 means .102 itself is down.\n"
+            f"is broken. Mail from both relay-a and relay-b means home-a itself is down.\n"
         )
     else:
-        msg["Subject"] = f"[{observer}] outline: heartbeat from .102 resumed"
+        msg["Subject"] = f"[{observer}] outline: heartbeat from home-a resumed"
         body = f"Heartbeat resumed.\n\nObserver: {observer}\nAt:       {stamp}\n"
     msg.set_content(body)
 
@@ -334,7 +334,7 @@ Everything a cloud node needs, still without touching one.
 Create `ops/heartbeat/nginx-heartbeat.conf`:
 
 ```nginx
-# Heartbeat receiver for the Grafana dead man's switch on .102.
+# Heartbeat receiver for the Grafana dead man's switch on home-a.
 #
 # Included from the *.fleet.example server block on 127.0.0.1:8080 — the one
 # outline-ss-rust forwards unrecognised HTTPS traffic to. That is why this needs
@@ -355,7 +355,7 @@ Create `ops/heartbeat/heartbeat-watch.service`:
 
 ```ini
 [Unit]
-Description=Alert by mail when the Grafana heartbeat from .102 stops
+Description=Alert by mail when the Grafana heartbeat from home-a stops
 Documentation=file:/usr/local/share/heartbeat-watch/README.md
 
 [Service]
@@ -375,7 +375,7 @@ Create `ops/heartbeat/heartbeat-watch.timer`:
 
 ```ini
 [Unit]
-Description=Check the .102 heartbeat every five minutes
+Description=Check the home-a heartbeat every five minutes
 
 [Timer]
 OnBootSec=5min
@@ -491,7 +491,7 @@ Expected: `syntax ok`. Then confirm the guard order by reading the script: the `
 
 - [ ] **Step 5: Write the README**
 
-Create `ops/heartbeat/README.md` (Russian prose, per repository convention), covering: зачем нужен (Grafana не может сообщить о собственной смерти), как устроена цепочка `.102 → nginx → лог → watcher → письмо`, почему наблюдателей два и как читать письмо от одного против письма от обоих, где лежат секреты, и как проверить вручную (`curl -sS -o /dev/null -w '%{http_code}\n' https://cloud1.fleet.example/hb/<token>` → `204`).
+Create `ops/heartbeat/README.md` (Russian prose, per repository convention), covering: зачем нужен (Grafana не может сообщить о собственной смерти), как устроена цепочка `home-a → nginx → лог → watcher → письмо`, почему наблюдателей два и как читать письмо от одного против письма от обоих, где лежат секреты, и как проверить вручную (`curl -sS -o /dev/null -w '%{http_code}\n' https://relay-a.fleet.example/hb/<token>` → `204`).
 
 - [ ] **Step 6: Propose the commit**
 
@@ -501,23 +501,23 @@ git add ops/heartbeat && git commit -m "feat(ops): package the heartbeat receive
 
 ---
 
-### Task 3: Deploy the heartbeat receiver to cloud1
+### Task 3: Deploy the heartbeat receiver to relay-a
 
 First production node. Nothing here is reversible by itself, so each step is verified before the next.
 
 **Files:**
 - Modify (on the node): `/etc/nginx/sites-enabled/fleet.example`, `/etc/nginx/snippets/heartbeat.conf`
 
-- [ ] **Step 1: Owner writes the secrets on cloud1**
+- [ ] **Step 1: Owner writes the secrets on relay-a**
 
 Ask the owner to run these two commands themselves (the agent must not see the password):
 
 ```bash
-ssh ops@cloud1.fleet.example 'sudo install -d -m 0700 /etc/heartbeat-watch && printf "%s" "PASTE_TOKEN_HERE" | sudo tee /etc/heartbeat-watch/token >/dev/null && sudo chmod 0600 /etc/heartbeat-watch/token'
+ssh ops@relay-a.fleet.example 'sudo install -d -m 0700 /etc/heartbeat-watch && printf "%s" "PASTE_TOKEN_HERE" | sudo tee /etc/heartbeat-watch/token >/dev/null && sudo chmod 0600 /etc/heartbeat-watch/token'
 ```
 
 ```bash
-ssh ops@cloud1.fleet.example 'sudo tee /etc/heartbeat-watch/smtp.env >/dev/null <<EOF
+ssh ops@relay-a.fleet.example 'sudo tee /etc/heartbeat-watch/smtp.env >/dev/null <<EOF
 SMTP_HOST=smtp.gmail.com:587
 SMTP_USER=maxim.malykhin@gmail.com
 SMTP_PASSWORD=PASTE_APP_PASSWORD_HERE
@@ -526,28 +526,28 @@ EOF
 sudo chmod 0600 /etc/heartbeat-watch/smtp.env'
 ```
 
-The token is a shared secret invented once for this deployment — 32 URL-safe characters, generated by the owner with `openssl rand -base64 24 | tr -d "=+/"`. The same value goes on `cloud2` and into the Grafana webhook URLs in Task 8.
+The token is a shared secret invented once for this deployment — 32 URL-safe characters, generated by the owner with `openssl rand -base64 24 | tr -d "=+/"`. The same value goes on `relay-b` and into the Grafana webhook URLs in Task 8.
 
 - [ ] **Step 2: Copy the directory and run the installer**
 
 ```bash
-rsync -a --delete ops/heartbeat/ ops@cloud1.fleet.example:/tmp/heartbeat/ && ssh ops@cloud1.fleet.example 'cd /tmp/heartbeat && sudo ./install.sh'
+rsync -a --delete ops/heartbeat/ ops@relay-a.fleet.example:/tmp/heartbeat/ && ssh ops@relay-a.fleet.example 'cd /tmp/heartbeat && sudo ./install.sh'
 ```
 
 Expected: `==> installing watcher + units`, `==> adding the include to /etc/nginx/sites-enabled/fleet.example`, `nginx: configuration file /etc/nginx/nginx.conf test is successful`, then the two-item reminder. The timer is enabled but the receiver is not live yet — nginx has not reloaded.
 
-- [ ] **Step 3: [NEEDS APPROVAL] Reload nginx on cloud1**
+- [ ] **Step 3: [NEEDS APPROVAL] Reload nginx on relay-a**
 
 Ask the owner explicitly: this reloads nginx on a node terminating production traffic. `reload` is graceful (workers finish in flight requests), and `nginx -t` already passed, but it is still a production action.
 
 ```bash
-ssh ops@cloud1.fleet.example 'sudo systemctl reload nginx'
+ssh ops@relay-a.fleet.example 'sudo systemctl reload nginx'
 ```
 
 - [ ] **Step 4: Verify the receiver answers and logs**
 
 ```bash
-ssh ops@cloud1.fleet.example 'curl -sS -o /dev/null -w "%{http_code}\n" https://cloud1.fleet.example/hb/$(sudo cat /etc/heartbeat-watch/token) && sudo tail -1 /var/log/nginx/heartbeat.log'
+ssh ops@relay-a.fleet.example 'curl -sS -o /dev/null -w "%{http_code}\n" https://relay-a.fleet.example/hb/$(sudo cat /etc/heartbeat-watch/token) && sudo tail -1 /var/log/nginx/heartbeat.log'
 ```
 
 Expected: `204`, then one combined-format log line ending in `204 0 "-" "curl/..."`. A `404` means the include did not land in the right server block; a `200` with HTML means the request reached the default site instead.
@@ -555,7 +555,7 @@ Expected: `204`, then one combined-format log line ending in `204 0 "-" "curl/..
 - [ ] **Step 5: Verify the watcher reads it as healthy**
 
 ```bash
-ssh ops@cloud1.fleet.example 'sudo /usr/local/sbin/heartbeat-watch --dry-run'
+ssh ops@relay-a.fleet.example 'sudo /usr/local/sbin/heartbeat-watch --dry-run'
 ```
 
 Expected: `state=up`. This proves the log path, the timestamp parsing and the state file all agree on a real nginx log — the tests in Task 1 used a synthetic one.
@@ -563,7 +563,7 @@ Expected: `state=up`. This proves the log path, the timestamp parsing and the st
 - [ ] **Step 6: Verify the timer is scheduled**
 
 ```bash
-ssh ops@cloud1.fleet.example 'systemctl list-timers heartbeat-watch.timer --no-pager'
+ssh ops@relay-a.fleet.example 'systemctl list-timers heartbeat-watch.timer --no-pager'
 ```
 
 Expected: one row with a NEXT time within five minutes.
@@ -572,18 +572,18 @@ Note: from now until Task 8 lands, the heartbeat is only fed by hand. The watche
 
 ---
 
-### Task 4: Deploy the heartbeat receiver to cloud2
+### Task 4: Deploy the heartbeat receiver to relay-b
 
-Identical to Task 3, on the second node, only after `cloud1` is verified. Repeated in full rather than referenced, because the deploy may be executed out of order or by someone reading only this task.
+Identical to Task 3, on the second node, only after `relay-a` is verified. Repeated in full rather than referenced, because the deploy may be executed out of order or by someone reading only this task.
 
-- [ ] **Step 1: Owner writes the secrets on cloud2**
+- [ ] **Step 1: Owner writes the secrets on relay-b**
 
 ```bash
-ssh ops@cloud2.fleet.example 'sudo install -d -m 0700 /etc/heartbeat-watch && printf "%s" "PASTE_SAME_TOKEN_HERE" | sudo tee /etc/heartbeat-watch/token >/dev/null && sudo chmod 0600 /etc/heartbeat-watch/token'
+ssh ops@relay-b.fleet.example 'sudo install -d -m 0700 /etc/heartbeat-watch && printf "%s" "PASTE_SAME_TOKEN_HERE" | sudo tee /etc/heartbeat-watch/token >/dev/null && sudo chmod 0600 /etc/heartbeat-watch/token'
 ```
 
 ```bash
-ssh ops@cloud2.fleet.example 'sudo tee /etc/heartbeat-watch/smtp.env >/dev/null <<EOF
+ssh ops@relay-b.fleet.example 'sudo tee /etc/heartbeat-watch/smtp.env >/dev/null <<EOF
 SMTP_HOST=smtp.gmail.com:587
 SMTP_USER=maxim.malykhin@gmail.com
 SMTP_PASSWORD=PASTE_APP_PASSWORD_HERE
@@ -592,26 +592,26 @@ EOF
 sudo chmod 0600 /etc/heartbeat-watch/smtp.env'
 ```
 
-The token must be byte-identical to the one on `cloud1` — one webhook URL path serves both.
+The token must be byte-identical to the one on `relay-a` — one webhook URL path serves both.
 
 - [ ] **Step 2: Copy the directory and run the installer**
 
 ```bash
-rsync -a --delete ops/heartbeat/ ops@cloud2.fleet.example:/tmp/heartbeat/ && ssh ops@cloud2.fleet.example 'cd /tmp/heartbeat && sudo ./install.sh'
+rsync -a --delete ops/heartbeat/ ops@relay-b.fleet.example:/tmp/heartbeat/ && ssh ops@relay-b.fleet.example 'cd /tmp/heartbeat && sudo ./install.sh'
 ```
 
-Expected: same output as on `cloud1`, ending with `nginx: configuration file ... test is successful`.
+Expected: same output as on `relay-a`, ending with `nginx: configuration file ... test is successful`.
 
-- [ ] **Step 3: [NEEDS APPROVAL] Reload nginx on cloud2**
+- [ ] **Step 3: [NEEDS APPROVAL] Reload nginx on relay-b**
 
 ```bash
-ssh ops@cloud2.fleet.example 'sudo systemctl reload nginx'
+ssh ops@relay-b.fleet.example 'sudo systemctl reload nginx'
 ```
 
 - [ ] **Step 4: Verify the receiver and the watcher**
 
 ```bash
-ssh ops@cloud2.fleet.example 'curl -sS -o /dev/null -w "%{http_code}\n" https://cloud2.fleet.example/hb/$(sudo cat /etc/heartbeat-watch/token) && sudo /usr/local/sbin/heartbeat-watch --dry-run'
+ssh ops@relay-b.fleet.example 'curl -sS -o /dev/null -w "%{http_code}\n" https://relay-b.fleet.example/hb/$(sudo cat /etc/heartbeat-watch/token) && sudo /usr/local/sbin/heartbeat-watch --dry-run'
 ```
 
 Expected: `204` then `state=up`.
@@ -623,16 +623,16 @@ Expected: `204` then `state=up`.
 The only task that restarts a container. It comes before any alert rule so that the very first rule to fire already has a working mail path.
 
 **Files:**
-- Modify (on `.102`): `/opt/grafana/grafana.sh`
-- Create (on `.102`): `/opt/grafana/secrets/smtp`
+- Modify (on `home-a`): `/opt/grafana/grafana.sh`
+- Create (on `home-a`): `/opt/grafana/secrets/smtp`
 - Modify: `ops/grafana/README.md`
 
-- [ ] **Step 1: Owner writes the app password on .102**
+- [ ] **Step 1: Owner writes the app password on home-a**
 
 Ask the owner to run this themselves, with their own 16-character Gmail app password:
 
 ```bash
-ssh ops@198.51.100.102 'sudo install -d -m 0700 -o 1000 -g 1000 /opt/grafana/secrets && printf "%s" "PASTE_APP_PASSWORD_HERE" | sudo tee /opt/grafana/secrets/smtp >/dev/null && sudo chmod 0600 /opt/grafana/secrets/smtp && sudo chown 1000:1000 /opt/grafana/secrets/smtp'
+ssh ops@198.51.100.12 'sudo install -d -m 0700 -o 1000 -g 1000 /opt/grafana/secrets && printf "%s" "PASTE_APP_PASSWORD_HERE" | sudo tee /opt/grafana/secrets/smtp >/dev/null && sudo chmod 0600 /opt/grafana/secrets/smtp && sudo chown 1000:1000 /opt/grafana/secrets/smtp'
 ```
 
 `printf` without `\n` is deliberate: a trailing newline would become part of the password. Owner `1000:1000` matches the container user.
@@ -640,14 +640,14 @@ ssh ops@198.51.100.102 'sudo install -d -m 0700 -o 1000 -g 1000 /opt/grafana/sec
 - [ ] **Step 2: Verify the file before restarting anything**
 
 ```bash
-ssh ops@198.51.100.102 'sudo stat -c "%n %a %U:%G %s bytes" /opt/grafana/secrets/smtp'
+ssh ops@198.51.100.12 'sudo stat -c "%n %a %U:%G %s bytes" /opt/grafana/secrets/smtp'
 ```
 
 Expected: `... 600 ...:... 16 bytes`. Exactly 16 bytes — 17 means a newline slipped in and SMTP auth will fail with a misleading "username and password not accepted".
 
 - [ ] **Step 3: Edit the launcher**
 
-On `.102`, add to `/opt/grafana/grafana.sh`, inside the `docker run` invocation, after the existing `-v /opt/grafana/provisioning:...` line:
+On `home-a`, add to `/opt/grafana/grafana.sh`, inside the `docker run` invocation, after the existing `-v /opt/grafana/provisioning:...` line:
 
 ```bash
    -v /opt/grafana/secrets:/etc/grafana/secrets:ro \
@@ -662,7 +662,7 @@ On `.102`, add to `/opt/grafana/grafana.sh`, inside the `docker run` invocation,
 Keep a copy of the previous launcher first — the directory already holds `grafana.sh.bak.20260805105505`, so follow that convention:
 
 ```bash
-ssh ops@198.51.100.102 'sudo cp -p /opt/grafana/grafana.sh /opt/grafana/grafana.sh.bak.$(date +%Y%m%d%H%M%S)'
+ssh ops@198.51.100.12 'sudo cp -p /opt/grafana/grafana.sh /opt/grafana/grafana.sh.bak.$(date +%Y%m%d%H%M%S)'
 ```
 
 - [ ] **Step 4: [NEEDS APPROVAL] Re-create the Grafana container**
@@ -670,20 +670,20 @@ ssh ops@198.51.100.102 'sudo cp -p /opt/grafana/grafana.sh /opt/grafana/grafana.
 `grafana.sh` pulls, stops, removes and re-runs the container, so this is a full restart of Grafana — dashboards are unavailable for a few seconds. It also pulls `grafana/grafana-oss:latest`, which may bring a **new Grafana version**; say so when asking, and check the version afterwards.
 
 ```bash
-ssh ops@198.51.100.102 'sudo sh /opt/grafana/grafana.sh'
+ssh ops@198.51.100.12 'sudo sh /opt/grafana/grafana.sh'
 ```
 
 - [ ] **Step 5: Verify Grafana came back with SMTP enabled**
 
 ```bash
-ssh ops@198.51.100.102 'sudo docker exec grafana grafana server -v; sudo docker logs grafana 2>&1 | tail -20; curl -s -o /dev/null -w "grafana http=%{http_code}\n" http://127.0.0.1:4000/login'
+ssh ops@198.51.100.12 'sudo docker exec grafana grafana server -v; sudo docker logs grafana 2>&1 | tail -20; curl -s -o /dev/null -w "grafana http=%{http_code}\n" http://127.0.0.1:4000/login'
 ```
 
 Expected: a version line (note it — compare against 13.0.2), no `smtp` errors in the log, `grafana http=200`.
 
 - [ ] **Step 6: Owner sends a test mail**
 
-In the Grafana UI (`http://198.51.100.102:4000` → Alerting → Contact points), the owner opens the default contact point and clicks **Test**. Expected: a mail arrives. A failure here is an SMTP problem — wrong app password, or a trailing newline in the secret file — and must be fixed before Task 6.
+In the Grafana UI (`http://198.51.100.12:4000` → Alerting → Contact points), the owner opens the default contact point and clicks **Test**. Expected: a mail arrives. A failure here is an SMTP problem — wrong app password, or a trailing newline in the secret file — and must be fixed before Task 6.
 
 - [ ] **Step 7: Document and propose the commit**
 
@@ -704,7 +704,7 @@ git add ops/grafana/README.md && git commit -m "docs(ops): document the Grafana 
 
 **Interfaces:**
 - Produces: contact points named `email-owner` and `heartbeat-observers`; the notification policy tree routing everything to `email-owner` except `alertname = DeadMansSwitch`. Tasks 7 and 8 reference those names.
-- Produces: `deploy.sh`, run from the development machine, which substitutes `__HEARTBEAT_TOKEN__` from a local file and copies the alerting YAML to `.102`.
+- Produces: `deploy.sh`, run from the development machine, which substitutes `__HEARTBEAT_TOKEN__` from a local file and copies the alerting YAML to `home-a`.
 
 - [ ] **Step 1: Write the contact points**
 
@@ -735,17 +735,17 @@ contactPoints:
     name: heartbeat-observers
     receivers:
       # Two independent observers. One of them mailing means that observer's
-      # path is probably broken; both mailing means .102 is genuinely down.
-      - uid: heartbeat-cloud1
+      # path is probably broken; both mailing means home-a is genuinely down.
+      - uid: heartbeat-relay-a
         type: webhook
         settings:
-          url: https://cloud1.fleet.example/hb/__HEARTBEAT_TOKEN__
+          url: https://relay-a.fleet.example/hb/__HEARTBEAT_TOKEN__
           httpMethod: POST
         disableResolveMessage: true
-      - uid: heartbeat-cloud2
+      - uid: heartbeat-relay-b
         type: webhook
         settings:
-          url: https://cloud2.fleet.example/hb/__HEARTBEAT_TOKEN__
+          url: https://relay-b.fleet.example/hb/__HEARTBEAT_TOKEN__
           httpMethod: POST
         disableResolveMessage: true
 ```
@@ -809,7 +809,7 @@ Create `ops/grafana/alerting/deploy.sh`:
 set -euo pipefail
 cd "$(dirname "$0")"
 
-host=${GRAFANA_HOST:-ops@198.51.100.102}
+host=${GRAFANA_HOST:-ops@198.51.100.12}
 token_file=${HEARTBEAT_TOKEN_FILE:-$HOME/.config/outline/heartbeat-token}
 dest=/opt/grafana/provisioning/alerting
 
@@ -892,7 +892,7 @@ Every rule uses the same two-node shape: refId `A` is an instant PromQL query re
 Before writing YAML, confirm each expression returns what the rule assumes. Run against the live database:
 
 ```bash
-ssh ops@198.51.100.102 'for q in "up{job=~\"rust-ws-exporter|rust-ss-exporter\"} < bool 1" "sum by (instance) (outline_ws_uplink_health_effective) < bool 1" "outline_ws_uplink_carrier_loss_ratio > bool 0.05" "sum by (instance) (increase(outline_ws_uplink_failovers_total{job=\"rust-ws-exporter\"}[15m])) > bool 30" "(outline_ws_uplink_cert_expiry_timestamp_seconds - time()) / 86400 < bool 14" "resets(sum by (instance) (outline_ws_uplink_selected_total)[1h:1m]) > bool 0"; do echo "-- $q"; curl -sG http://127.0.0.1:8428/api/v1/query --data-urlencode "query=$q" | jq -r "[.data.result[].value[1]] | \"values: \" + (unique | join(\",\"))"; done'
+ssh ops@198.51.100.12 'for q in "up{job=~\"rust-ws-exporter|rust-ss-exporter\"} < bool 1" "sum by (instance) (outline_ws_uplink_health_effective) < bool 1" "outline_ws_uplink_carrier_loss_ratio > bool 0.05" "sum by (instance) (increase(outline_ws_uplink_failovers_total{job=\"rust-ws-exporter\"}[15m])) > bool 30" "(outline_ws_uplink_cert_expiry_timestamp_seconds - time()) / 86400 < bool 14" "resets(sum by (instance) (outline_ws_uplink_selected_total)[1h:1m]) > bool 0"; do echo "-- $q"; curl -sG http://127.0.0.1:8428/api/v1/query --data-urlencode "query=$q" | jq -r "[.data.result[].value[1]] | \"values: \" + (unique | join(\",\"))"; done'
 ```
 
 Expected: every line reads `values: 0` (nothing is wrong right now), possibly with a `1` on `resets` if a client restarted within the hour. A line reading `values: ` (empty) means the expression returned no series at all — that rule would be permanently NoData and must be fixed before going further.
@@ -965,7 +965,7 @@ groups:
           summary: '{{ $labels.instance }} has no healthy uplink at all'
           description: >-
             Every leg on this client is unhealthy — no tunnel. Baseline is 12
-            healthy legs on cloud1/cloud2 and 4 on debian/ubuntu, so zero is
+            healthy legs on relay-a/relay-b and 4 on debian/ubuntu, so zero is
             unambiguous.
         noDataState: OK
         execErrState: OK
@@ -997,7 +997,7 @@ groups:
           summary: '{{ $labels.uplink }}/{{ $labels.transport }} on {{ $labels.instance }} is losing packets'
           description: >-
             Carrier loss above 5% for ten minutes. The threshold matches the
-            loss-failover threshold already calibrated on .102 and .104; the
+            loss-failover threshold already calibrated on home-a and home-b; the
             ten-minute sustain is what separates this from the spikes that reach
             42% for a single sample.
         noDataState: OK
@@ -1030,7 +1030,7 @@ groups:
           summary: '{{ $labels.instance }} is churning through uplinks'
           description: >-
             More than 30 failovers in 15 minutes. Peaks over the last week were
-            63 (debian), 50 (cloud1), 28 (ubuntu) and 24 (cloud2); at a threshold
+            63 (debian), 50 (relay-a), 28 (ubuntu) and 24 (relay-b); at a threshold
             of 10 this rule would have been true for over half the week on two
             nodes. No `for` is needed — the 15-minute window is the sustain.
         noDataState: OK
@@ -1140,7 +1140,7 @@ Expected: `yaml ok`, `==> copying to ...`, `==> done.`
 - [ ] **Step 5: Verify Grafana accepted them**
 
 ```bash
-ssh ops@198.51.100.102 'sudo docker logs --since 3m grafana 2>&1 | grep -iE "provision|alert" | tail -20'
+ssh ops@198.51.100.12 'sudo docker logs --since 3m grafana 2>&1 | grep -iE "provision|alert" | tail -20'
 ```
 
 Expected: provisioning lines, no `error`. A `failed to provision alerting` line names the offending rule — fix the file and re-run `deploy.sh`; no restart needed.
@@ -1148,7 +1148,7 @@ Expected: provisioning lines, no `error`. A `failed to provision alerting` line 
 Then confirm in the database that six rules exist:
 
 ```bash
-ssh ops@198.51.100.102 'sudo python3 -c "
+ssh ops@198.51.100.12 'sudo python3 -c "
 import sqlite3
 c=sqlite3.connect(\"file:/opt/grafana/data/grafana.db?mode=ro\",uri=True)
 for r in c.execute(\"select uid,title from alert_rule order by uid\"):
@@ -1189,8 +1189,8 @@ Append to `ops/grafana/alerting/rules.yaml`, as a second entry under `groups:`:
     folder: Alerts
     interval: 1m
     rules:
-      # Always firing, by design. Its notifications are the pulse that cloud1
-      # and cloud2 listen for; silence is the signal.
+      # Always firing, by design. Its notifications are the pulse that relay-a
+      # and relay-b listen for; silence is the signal.
       #
       # The condition runs through the datasource rather than being a constant:
       # `count(up)` needs VictoriaMetrics to answer. If VM dies, this query
@@ -1204,7 +1204,7 @@ Append to `ops/grafana/alerting/rules.yaml`, as a second entry under `groups:`:
         labels:
           severity: none
         annotations:
-          summary: 'pulse from .102 — this alert is always firing on purpose'
+          summary: 'pulse from home-a — this alert is always firing on purpose'
         noDataState: OK
         execErrState: OK
         data:
@@ -1239,7 +1239,7 @@ Expected: `groups: ['uplink', 'heartbeat'] rules: 7`, then a clean deploy.
 Wait two minutes, then:
 
 ```bash
-for h in cloud1 cloud2; do echo "== $h"; ssh ops@$h.fleet.example 'sudo tail -2 /var/log/nginx/heartbeat.log; sudo /usr/local/sbin/heartbeat-watch --dry-run'; done
+for h in relay-a relay-b; do echo "== $h"; ssh ops@$h.fleet.example 'sudo tail -2 /var/log/nginx/heartbeat.log; sudo /usr/local/sbin/heartbeat-watch --dry-run'; done
 ```
 
 Expected on each: recent log lines with `"POST /hb/... HTTP/1.1" 204` and a `Grafana` user agent, then `state=up`. A missing line on one node only means that node's URL or token is wrong; missing on both means the route or the contact point name does not match.
@@ -1304,14 +1304,14 @@ This is the only test that covers the case the whole design exists for, and it c
 
 Pause the rule in the UI (Alerting → Alert rules → DeadMansSwitch → Pause), note the time, and wait 15 minutes.
 
-Expected: two mails, subjects `[cloud1] outline: no heartbeat from .102` and `[cloud2] ...`, arriving within five minutes of each other.
+Expected: two mails, subjects `[relay-a] outline: no heartbeat from home-a` and `[relay-b] ...`, arriving within five minutes of each other.
 
 - [ ] **Step 3: Prove recovery**
 
-Un-pause the rule. Within five minutes, expect two more mails: `heartbeat from .102 resumed` from each observer. Then confirm both watchers are quiet again:
+Un-pause the rule. Within five minutes, expect two more mails: `heartbeat from home-a resumed` from each observer. Then confirm both watchers are quiet again:
 
 ```bash
-for h in cloud1 cloud2; do ssh ops@$h.fleet.example 'sudo /usr/local/sbin/heartbeat-watch --dry-run'; done
+for h in relay-a relay-b; do ssh ops@$h.fleet.example 'sudo /usr/local/sbin/heartbeat-watch --dry-run'; done
 ```
 
 Expected: `state=up` twice, with no `send=`.

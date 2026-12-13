@@ -80,8 +80,8 @@ tokio-rustls 0.26 (aws-lc-rs), serde/toml, clap 4.5, tracing.
 | `.github/workflows/ci.yml:63-67` | добавить `-p outline-ui` в список fmt |
 | `bins/outline-ws-rust/*` | удалить `src/http/dashboard/`, убрать feature `dashboard`, убрать `[dashboard]` из конфига |
 | `bins/outline-ss-rust/*` | удалить `src/server/dashboard/` и его подключение |
-| `ops/nanopi-r5c-k3s/apps/monitoring/` | новые Deployment/Service |
-| `ops/nanopi-r5c-k3s/apps/ingress/ingress-routes.yaml` | запись Ingress (в этом репозитории они лежат централизованно) |
+| `ops/k3s-cluster/apps/monitoring/` | новые Deployment/Service |
+| `ops/k3s-cluster/apps/ingress/ingress-routes.yaml` | запись Ingress (в этом репозитории они лежат централизованно) |
 
 ---
 
@@ -132,12 +132,12 @@ token_file = "__UI_TOKEN_FILE__"
 
 [[ws.instances]]
 name = "beelink102"
-control_url = "http://198.51.100.102:9191"
+control_url = "http://198.51.100.12:9191"
 token_file = "__INST_TOKEN_FILE__"
 
 [[ss.instances]]
-name = "cloud1"
-control_url = "https://cloud1.fleet.example/rust-ss-exporter"
+name = "relay-a"
+control_url = "https://relay-a.fleet.example/rust-ss-exporter"
 token_file = "__INST_TOKEN_FILE__"
 "#,
     );
@@ -149,7 +149,7 @@ token_file = "__INST_TOKEN_FILE__"
     assert_eq!(config.ws[0].name, "beelink102");
     assert_eq!(config.ws[0].token, "inst-tok");
     assert_eq!(config.ss.len(), 1);
-    assert_eq!(config.ss[0].control_url, "https://cloud1.fleet.example/rust-ss-exporter");
+    assert_eq!(config.ss[0].control_url, "https://relay-a.fleet.example/rust-ss-exporter");
 }
 
 /// The listener is on 0.0.0.0 inside the pod, and reaching it grants every
@@ -164,7 +164,7 @@ listen = "0.0.0.0:9000"
 
 [[ws.instances]]
 name = "beelink102"
-control_url = "http://198.51.100.102:9191"
+control_url = "http://198.51.100.12:9191"
 token_file = "__INST_TOKEN_FILE__"
 "#,
     );
@@ -1807,11 +1807,11 @@ git commit -m "refactor(ss): remove the built-in dashboard, it now lives in outl
 ### Задача 11: образ и манифесты k3s
 
 **Файлы:**
-- Создать: `ops/nanopi-r5c-k3s/apps/monitoring/outline-ui.yaml`, `bins/outline-ui/Dockerfile`
-- Изменить: `ops/nanopi-r5c-k3s/apps/ingress/ingress-routes.yaml` (в этом
+- Создать: `ops/k3s-cluster/apps/monitoring/outline-ui.yaml`, `bins/outline-ui/Dockerfile`
+- Изменить: `ops/k3s-cluster/apps/ingress/ingress-routes.yaml` (в этом
   репозитории Ingress'ы лежат централизованно, а не рядом с приложением)
 
-**Про архитектуру образа:** ноды кластера — aarch64 (NanoPi R5C), поэтому бинарь
+**Про архитектуру образа:** ноды кластера — aarch64 (ARM64 SBC), поэтому бинарь
 собирается под `aarch64-unknown-linux-musl` и образ строится под ту же
 архитектуру. Кросс-сборка в репозитории уже есть (`cargo ws-release-musl-aarch64`).
 
@@ -1838,7 +1838,7 @@ ENTRYPOINT ["/outline-ui"]
 ```
 
 Собрать и запушить в кластерный реестр (он уже есть, см.
-`ops/nanopi-r5c-k3s/apps/README.md`):
+`ops/k3s-cluster/apps/README.md`):
 
 ```bash
 docker build --platform linux/arm64 -f bins/outline-ui/Dockerfile -t registry.k3s.fleet.example/outline-ui:0.1.0 .
@@ -1847,7 +1847,7 @@ docker push registry.k3s.fleet.example/outline-ui:0.1.0
 
 - [ ] **Шаг 3: написать манифесты**
 
-Создать `ops/nanopi-r5c-k3s/apps/monitoring/outline-ui.yaml`:
+Создать `ops/k3s-cluster/apps/monitoring/outline-ui.yaml`:
 
 ```yaml
 apiVersion: v1
@@ -1867,43 +1867,43 @@ data:
 
     [[ws.instances]]
     name = "beelink102"
-    control_url = "http://198.51.100.102:9191"
+    control_url = "http://198.51.100.12:9191"
     token_file = "/etc/outline-ui/secrets/ws-beelink102"
 
     [[ws.instances]]
     name = "nanopi104"
-    control_url = "http://198.51.100.104:9191"
+    control_url = "http://198.51.100.11:9191"
     token_file = "/etc/outline-ui/secrets/ws-nanopi104"
 
     [[ws.instances]]
-    name = "cloud1"
-    control_url = "https://cloud1.fleet.example/rust-ws-exporter"
-    token_file = "/etc/outline-ui/secrets/ws-cloud1"
+    name = "relay-a"
+    control_url = "https://relay-a.fleet.example/rust-ws-exporter"
+    token_file = "/etc/outline-ui/secrets/ws-relay-a"
 
     [[ws.instances]]
-    name = "cloud2"
-    control_url = "https://cloud2.fleet.example/rust-ws-exporter"
-    token_file = "/etc/outline-ui/secrets/ws-cloud2"
+    name = "relay-b"
+    control_url = "https://relay-b.fleet.example/rust-ws-exporter"
+    token_file = "/etc/outline-ui/secrets/ws-relay-b"
 
     [[ss.instances]]
-    name = "beerloga-1"
-    control_url = "http://198.51.100.104:9190"
-    token_file = "/etc/outline-ui/secrets/ss-beerloga-1"
+    name = "fleet-1"
+    control_url = "http://198.51.100.11:9190"
+    token_file = "/etc/outline-ui/secrets/ss-fleet-1"
 
     [[ss.instances]]
-    name = "beerloga-2"
-    control_url = "http://198.51.100.102:9190"
-    token_file = "/etc/outline-ui/secrets/ss-beerloga-2"
+    name = "fleet-2"
+    control_url = "http://198.51.100.12:9190"
+    token_file = "/etc/outline-ui/secrets/ss-fleet-2"
 
     [[ss.instances]]
-    name = "cloud1"
-    control_url = "https://cloud1.fleet.example/rust-ss-exporter"
-    token_file = "/etc/outline-ui/secrets/ss-cloud1"
+    name = "relay-a"
+    control_url = "https://relay-a.fleet.example/rust-ss-exporter"
+    token_file = "/etc/outline-ui/secrets/ss-relay-a"
 
     [[ss.instances]]
-    name = "cloud2"
-    control_url = "https://cloud2.fleet.example/rust-ss-exporter"
-    token_file = "/etc/outline-ui/secrets/ss-cloud2"
+    name = "relay-b"
+    control_url = "https://relay-b.fleet.example/rust-ss-exporter"
+    token_file = "/etc/outline-ui/secrets/ss-relay-b"
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -1965,7 +1965,7 @@ Liveness-пробы намеренно нет: все маршруты стоя�
 без авторизации.
 
 Затем добавить Ingress в центральный файл
-`ops/nanopi-r5c-k3s/apps/ingress/ingress-routes.yaml` — в том же виде, что
+`ops/k3s-cluster/apps/ingress/ingress-routes.yaml` — в том же виде, что
 соседние записи:
 
 ```yaml
@@ -2001,12 +2001,12 @@ kubectl -n monitoring create secret generic outline-ui-tokens \
   --from-literal=ui-token='<generated>' \
   --from-literal=ws-beelink102='<token>' \
   --from-literal=ws-nanopi104='<token>' \
-  --from-literal=ws-cloud1='<token>' \
-  --from-literal=ws-cloud2='<token>' \
-  --from-literal=ss-beerloga-1='<token>' \
-  --from-literal=ss-beerloga-2='<token>' \
-  --from-literal=ss-cloud1='<token>' \
-  --from-literal=ss-cloud2='<token>'
+  --from-literal=ws-relay-a='<token>' \
+  --from-literal=ws-relay-b='<token>' \
+  --from-literal=ss-fleet-1='<token>' \
+  --from-literal=ss-fleet-2='<token>' \
+  --from-literal=ss-relay-a='<token>' \
+  --from-literal=ss-relay-b='<token>'
 ```
 
 Текущие per-node токены лежат в `config.toml` каждого узла в секции `[control]` —
@@ -2016,8 +2016,8 @@ kubectl -n monitoring create secret generic outline-ui-tokens \
 
 ```bash
 export KUBECONFIG=~/.kube/config
-kubectl apply -f ops/nanopi-r5c-k3s/apps/monitoring/outline-ui.yaml
-kubectl apply -f ops/nanopi-r5c-k3s/apps/ingress/ingress-routes.yaml
+kubectl apply -f ops/k3s-cluster/apps/monitoring/outline-ui.yaml
+kubectl apply -f ops/k3s-cluster/apps/ingress/ingress-routes.yaml
 kubectl -n monitoring rollout status deploy/outline-ui --timeout=120s
 kubectl -n monitoring logs deploy/outline-ui --tail=20
 ```
@@ -2036,8 +2036,8 @@ kubectl -n monitoring run uicheck --rm -i --restart=Never --image=curlimages/cur
 - [ ] **Шаг 5: коммит**
 
 ```bash
-git add ops/nanopi-r5c-k3s/apps/monitoring/outline-ui.yaml \
-        ops/nanopi-r5c-k3s/apps/ingress/ingress-routes.yaml \
+git add ops/k3s-cluster/apps/monitoring/outline-ui.yaml \
+        ops/k3s-cluster/apps/ingress/ingress-routes.yaml \
         bins/outline-ui/Dockerfile
 git commit -m "ops(ui): deploy outline-ui to the monitoring namespace"
 ```
@@ -2049,7 +2049,7 @@ git commit -m "ops(ui): deploy outline-ui to the monitoring namespace"
 **Файлы:**
 - Создать: `bins/outline-ui/README.md`, `bins/outline-ui/README.ru.md`
 - Изменить: `AGENTS.md`, `bins/outline-ws-rust/README.md` + `.ru.md`,
-  `bins/outline-ss-rust/README.md` + `.ru.md`, `ops/nanopi-r5c-k3s/apps/README.md`
+  `bins/outline-ss-rust/README.md` + `.ru.md`, `ops/k3s-cluster/apps/README.md`
 
 - [ ] **Шаг 1: написать README нового бинаря (EN + RU)**
 
@@ -2076,7 +2076,7 @@ grep -rn "dashboard" bins/outline-ws-rust/README.md bins/outline-ws-rust/README.
 
 - [ ] **Шаг 4: обновить индекс приложений k3s**
 
-Добавить `outline-ui` в `ops/nanopi-r5c-k3s/apps/README.md` рядом с другими
+Добавить `outline-ui` в `ops/k3s-cluster/apps/README.md` рядом с другими
 приложениями мониторинга — с его ingress-хостом и пометкой, что его Secret
 держит control-токены всего парка.
 
@@ -2112,4 +2112,4 @@ git commit -m "docs(ui): document outline-ui and drop the dashboard from the bin
    раз — каждая раскатка рестартует юнит и роняет трафик этого узла).
 
 Пересборка и раскатка бинарей — боевое действие: спрашивать владельца перед
-каждым узлом и помнить, что `.104` — aarch64, а остальные x86_64.
+каждым узлом и помнить, что `home-b` — aarch64, а остальные x86_64.

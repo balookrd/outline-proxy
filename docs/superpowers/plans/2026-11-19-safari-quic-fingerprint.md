@@ -14,7 +14,7 @@
    - Ровно **8 байт** (в точности как у Chromium).
    - Source CID Length: **0 байт** (empty SCID в Initial).
 2. **Spin Bit (RFC 9000 section 17.4)**:
-   - При реальном H3-обмене с сервером `nuxt2.fleet.example` зафиксирован переворот Spin Bit (бит 0x20 в первом байте short header) на каждом RTT: `False -> True -> True -> ...`.
+   - При реальном H3-обмене с сервером `exit-b.fleet.example` зафиксирован переворот Spin Bit (бит 0x20 в первом байте short header) на каждом RTT: `False -> True -> True -> ...`.
    - Поведение полностью соответствует **`SpinBit::Spinning`**.
 3. **Hello Layout**:
    - ClientHello передаётся строго последовательно: один CRYPTO frame на Initial packet (Frame #1: 0..999 + PADDING до 1200 байт; Frame #2: 999..1490 + PADDING до 1200 байт).

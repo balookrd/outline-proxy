@@ -271,5 +271,5 @@ pub(crate) const FIREFOX: HelloProfile = HelloProfile {
 ## После выполнения
 
 - Финальное ревью всей серии (самая сильная модель): патч rustls нейтрален по умолчанию, сервер не затронут, QUIC JA4 не изменился.
-- Владелец решает о коммите (предложение: два коммита — `feat(rustls-patch): …` и `feat(transport): shape the TCP TLS ClientHello like Chrome, Safari and Firefox`) и о выкатке: клиенты `.102`, `.104`, `cloud1`, `cloud2` по одному через `ops/deploy/deploy-binary.sh`; после каждого — journalctl на ошибки `tls handshake`/`cert-check`, метрики дозвонов. Android/macOS получают изменение со следующей сборкой.
+- Владелец решает о коммите (предложение: два коммита — `feat(rustls-patch): …` и `feat(transport): shape the TCP TLS ClientHello like Chrome, Safari and Firefox`) и о выкатке: клиенты `home-a`, `home-b`, `relay-a`, `relay-b` по одному через `ops/deploy/deploy-binary.sh`; после каждого — journalctl на ошибки `tls handshake`/`cert-check`, метрики дозвонов. Android/macOS получают изменение со следующей сборкой.
 - Память: `tcp-tls-clienthello-vs-browsers` — отметить «СДЕЛАНО, коммит …, НЕ раскатан».

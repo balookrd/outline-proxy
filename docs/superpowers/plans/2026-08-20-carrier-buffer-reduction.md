@@ -315,7 +315,7 @@ cd "$WORK/verify" && git apply -p1 "$REPO/sockudo-ws-1.7.5.patch" && \
    `from_h3_client` и `from_h3_server` (`Http3StreamInner::{Client,Server}` — те
    же два конструктора, что правит `fix-h3-poll-write`). Буфер аллоцируется
    эагерно на КАЖДЫЙ стрим, а каждый туннельный флоу несёт свой носитель, так
-   что резерв платился по разу на флоу; на `.104` под cgroup-лимитом 700 MiB это
+   что резерв платился по разу на флоу; на `home-b` под cgroup-лимитом 700 MiB это
    часть той памяти, из-за которой процесс убивал OOM. `BytesMut::with_capacity`
    задаёт начальную ёмкость, а не потолок, поэтому крупное сообщение по-прежнему
    растит буфер сам — меняется только объём эагерного резерва. `from_h2` и
@@ -336,7 +336,7 @@ cd "$WORK/verify" && git apply -p1 "$REPO/sockudo-ws-1.7.5.patch" && \
    (`Http3StreamInner::{Client,Server}` — the same two constructors
    `fix-h3-poll-write` patches). The buffer is allocated eagerly per stream and
    every tunnelled flow carries its own carrier, so the reserve was paid once
-   per flow; on `.104`, under a 700 MiB cgroup cap, it is part of what got the
+   per flow; on `home-b`, under a 700 MiB cgroup cap, it is part of what got the
    process OOM-killed. `BytesMut::with_capacity` sets a starting capacity rather
    than a ceiling, so a large message still grows the buffer on demand — only
    the eager reserve changes. `from_h2` and `from_quic` are deliberately left

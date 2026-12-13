@@ -42,7 +42,7 @@ fallback-блоках**. Без `link` во fallback на ссылки пере�
 (`bins/outline-ws-rust/src/http/control/uplinks_crud/payload.rs`) — без `link`,
 с обязательным `transport: String`.
 
-Форма боевых конфигов (`.102`, `.104`, `cloud1`, `cloud2` — идентичны):
+Форма боевых конфигов (`home-a`, `home-b`, `relay-a`, `relay-b` — идентичны):
 
 | wire | поля сейчас |
 |---|---|
@@ -65,7 +65,7 @@ fallback-блоках**. Без `link` во fallback на ссылки пере�
 
 ```toml
 [[outline.uplinks]]
-name = "cloud1"
+name = "relay-a"
 group = "main"
 weight = 1.0
 link = "vless://UUID@host:443?type=xhttp&security=tls&path=%2F…&alpn=h3&mode=stream-one"

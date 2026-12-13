@@ -985,7 +985,7 @@ pub const HOME_AFFINITY_HEADER: &str = "x-outline-home-affinity";
 
 ```bash
 # 1. Проверка на отсутствие реальных доменов и IP в репозитории (вывод должен быть пустым)
-git diff | grep -E 'beerloga|185\.78|77\.91|87\.242|176\.123|198\.18\.|198\.19\.' || true
+git diff | grep -E '<fleet-domain>|<fleet-ip-prefix>|198\.18\.|198\.19\.' || true
 
 # 2. Форматирование
 cargo fmt --check -p outline-server -p outline-client -p outline-ui \

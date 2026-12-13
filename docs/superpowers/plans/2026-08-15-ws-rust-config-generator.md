@@ -239,7 +239,7 @@ sys.path.insert(0, str(HERE))
 import ws_toml as gen  # noqa: E402
 from config_model import User  # noqa: E402
 
-NODE = "cloud1.fleet.example"
+NODE = "relay-a.fleet.example"
 UUID = "11111111-1111-4111-8111-111111111111"
 
 
@@ -311,9 +311,9 @@ class BuildWiresTest(unittest.TestCase):
         self.assertEqual([w.path for w in wires], ["/SECRET/vless", "/SECRET/ss"])
 
     def test_links_address_the_requested_node(self):
-        wires = gen.build_wires(make_user(), "cloud2.fleet.example", "wss", has_h3=True)
+        wires = gen.build_wires(make_user(), "relay-b.fleet.example", "wss", has_h3=True)
         for wire in wires:
-            self.assertIn("@cloud2.fleet.example:443?", wire.link)
+            self.assertIn("@relay-b.fleet.example:443?", wire.link)
 
     def test_has_wires_needs_a_credential_and_a_path(self):
         self.assertTrue(gen.has_wires(make_user()))
@@ -533,7 +533,7 @@ import tomllib  # add to the imports at the top of the file
 
 from config_model import AccessKeys, Padding, ServerConfig, SessionResumption  # noqa: E402
 
-NODES = ("cloud1.fleet.example", "cloud2.fleet.example")
+NODES = ("relay-a.fleet.example", "relay-b.fleet.example")
 
 ACCESS_KEYS = AccessKeys(
     public_host="keys.example.com",
@@ -577,7 +577,7 @@ class BuildConfigTest(unittest.TestCase):
     def test_one_uplink_per_node_named_after_it(self):
         doc = self.parsed()
         uplinks = doc["outline"]["uplinks"]
-        self.assertEqual([u["name"] for u in uplinks], ["cloud1", "cloud2"])
+        self.assertEqual([u["name"] for u in uplinks], ["relay-a", "relay-b"])
         self.assertEqual([u["group"] for u in uplinks], ["main", "main"])
         self.assertEqual([u["weight"] for u in uplinks], [1.0, 1.0])
 
@@ -685,7 +685,7 @@ def quote(value: str) -> str:
 
 
 def node_name(node: str) -> str:
-    """cloud1.fleet.example -> cloud1. Also the uplink's name."""
+    """relay-a.fleet.example -> relay-a. Also the uplink's name."""
     return node.split(".", 1)[0]
 
 
@@ -1158,7 +1158,7 @@ sys.path.insert(0, str(here.resolve()))
 import config_model, ws_toml
 
 server = config_model.load(here / "golden" / "config.toml")
-nodes = ("cloud1.fleet.example", "cloud2.fleet.example")
+nodes = ("relay-a.fleet.example", "relay-b.fleet.example")
 for name in ("both", "ss-only"):
     user = next(u for u in server.users if u.name == name)
     out = here / "golden" / "expected-ws" / f"{name}.toml"
@@ -1369,7 +1369,7 @@ git commit -m "docs: describe the ws-rust Android config artifact"
 Генератор разворачивается тем же rsync-рецептом, что описан в
 `ops/access-keys/README.md`, по одному узлу за раз; рестарт сервисов не нужен —
 пишутся файлы, которые nginx уже раздаёт с диска. Флаг `--node` на cloud-узлах
-остаётся дефолтным (cloud1+cloud2), на `nuxt` / `nuxt2` — собственный хост.
+остаётся дефолтным (relay-a+relay-b), на `exit-a` / `exit-b` — собственный хост.
 
 Первый прогон стоит делать с `--dry-run` и читать `warning:`-строки: на узле
 без `[session_resumption]` и без `[cluster]` конфиг сгенерируется, но обещанных

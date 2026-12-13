@@ -103,7 +103,7 @@ pub(crate) latency_elevated_since: Option<Instant>,
 - В `UplinkTransportSnapshot`: `latency_elevated_secs: Option<f64>`.
 - В `LoadBalancingSnapshot`: `latency_failover_delta_ms: Option<u64>`, `latency_failover_ratio: f64`, `latency_failover_secs: Option<u64>`.
 
-### Панель Grafana (в инфраструктурном репозитории `k3s-local`)
+### Панель Grafana (в инфраструктурном репозитории `<infra-repo>`)
 - В `ops/grafana/dashboards/outline-client-dashboard.json` рядом с панелью `Loss failover` добавить аналогичную панель **Latency failover**:
   - линия: `outline_ws_uplink_latency_elevated_seconds{job=~"$job",instance=~"$instance",group=~"$group"}`
   - столбцы: `sum by (instance, from_uplink, to_uplink) (increase(outline_ws_uplink_latency_failovers_total{job=~"$job",instance=~"$instance",group=~"$group"}[$__rate_interval]))`
@@ -130,4 +130,4 @@ pub(crate) latency_elevated_since: Option<Instant>,
    - экспорт `outline_ws_uplink_latency_elevated_seconds` из снапшота.
 4. **Документация:** синхронное обновление EN и RU версий документации (`docs/*.md` / `docs/*.ru.md`).
 5. **CI-гейт `outline-proxy`:** `cargo fmt --check`, `cargo clippy --workspace --exclude sockudo-ws --exclude outline-windows --all-targets --no-deps -- -D warnings`, `cargo test --workspace --exclude sockudo-ws --exclude outline-windows`, плюс проверка `android/rust`.
-6. **Тест `k3s-local`:** `./fleet.sh test` после добавления панели в `outline-client-dashboard.json`.
+6. **Тест `<infra-repo>`:** `./fleet.sh test` после добавления панели в `outline-client-dashboard.json`.

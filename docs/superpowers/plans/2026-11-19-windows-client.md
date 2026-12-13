@@ -286,7 +286,7 @@ anyhow = { workspace = true }
 - [x] **Шаг 3: Конфигурация Tauri `bins/outline-windows/tauri.conf.json`**
 
 Настроить:
-* `identifier`: `su.beerloga.outline.windows`
+* `identifier`: `example.fleet.outline.windows`
 * `windows`: главное окно `main` (ширина 400, высота 600, скрыто при старте `visible: false`, декорации включены, `title`: "Outline Proxy").
 * `trayIcon`: иконка щита, всплывающая подсказка "Outline Proxy".
 
@@ -507,7 +507,7 @@ git commit -m "feat(windows): implement Svelte frontend for servers, settings, a
 
 - [x] **Шаг 2: Добавление документации `windows/README.ru.md` и `windows/README.md`**
 
-Описание процесса сборки, развертывания на виртуальной машине `.105` через SMB-диск и регламента тестирования.
+Описание процесса сборки, развертывания на виртуальной машине `lab-nas` через SMB-диск и регламента тестирования.
 
 - [x] **Шаг 3: Добавление шага Windows check в `.github/workflows/ci.yml`**
 

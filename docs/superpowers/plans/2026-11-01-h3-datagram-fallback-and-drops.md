@@ -1459,7 +1459,7 @@ git commit -m "feat(h3-datagram): bound the demux queue in bytes and tell a stal
 
 ### Task 7: Сервер xhttp — снимать маршрут датаграмм по концу uplink и выселять «немую» сессию
 
-На xhttp сервер узнаёт о конце UDP-сессии поздно: packet-up — только когда закончится GET, stream-one — после park. Брошенный без FIN packet-up GET не замечается вовсе: все пакеты идут датаграммами, в GET ничего не пишется, а janitor держит сессию живой по keepalive релея. Так nuxt2 ~2 минуты слал в старый носитель. Снимаем якорь датаграмм сразу по FIN-POST и по концу тела stream-one, а janitor выселяет сессию, которая пользовалась датаграммами и не прислала ни одного uplink-пакета за окно `SESSION_IDLE_EVICTION` (180 с), даже при свежем keepalive.
+На xhttp сервер узнаёт о конце UDP-сессии поздно: packet-up — только когда закончится GET, stream-one — после park. Брошенный без FIN packet-up GET не замечается вовсе: все пакеты идут датаграммами, в GET ничего не пишется, а janitor держит сессию живой по keepalive релея. Так exit-b ~2 минуты слал в старый носитель. Снимаем якорь датаграмм сразу по FIN-POST и по концу тела stream-one, а janitor выселяет сессию, которая пользовалась датаграммами и не прислала ни одного uplink-пакета за окно `SESSION_IDLE_EVICTION` (180 с), даже при свежем keepalive.
 
 Патч `vendor/h3` (`poll_stopped` для STOP_SENDING без записи) сюда не входит: `vendor/` не трогаем, а janitor закрывает тот же случай за ≤ 180 с.
 
@@ -1604,7 +1604,7 @@ git commit -m "fix(xhttp): stop downlink datagrams at the uplink's end and evict
 ### Раскатка задач 1–7
 
 1. Финальный гейт (Global Constraints, полный набор) → показать diff владельцу → коммиты уже есть, **пуш только по команде** → `gh run` до зелёного → `cargo clean` (корень и `android/rust`).
-2. Изменения совместимы в обе стороны: провод не менялся. Порядок — серверы, затем клиенты, по одному узлу (`ops/deploy/deploy-binary.sh <host> <unit> <bin>`), с проверкой `journalctl` и `/metrics` после каждого. Рестарт прода — только с согласия владельца. Взаимная топология: рестарт `.102`/`.104` рвёт ногу cloud-пары и наоборот.
+2. Изменения совместимы в обе стороны: провод не менялся. Порядок — серверы, затем клиенты, по одному узлу (`ops/deploy/deploy-binary.sh <host> <unit> <bin>`), с проверкой `journalctl` и `/metrics` после каждого. Рестарт прода — только с согласия владельца. Взаимная топология: рестарт `home-a`/`home-b` рвёт ногу cloud-пары и наоборот.
 3. Grafana: `./ops/grafana/dashboards/deploy.sh --k3s` + `kubectl -n monitoring rollout restart deploy/grafana` (рестарт обязателен).
 4. Через сутки снять с VictoriaMetrics:
    - доля откатов по `transport`/`reason` (сервер) и по `transport` (клиент) — должны сойтись;
@@ -1676,4 +1676,4 @@ git commit -m "fix(h3): recover the path MTU to initial_mtu after a black hole"
 - **Закрывать брошенный UDP-транспорт сразу при мягком переключении** и **не брать `flows.read()` в TUN reader на каждый пакет** — делать, только если после Task 6 `queue_stalled` окажется заметным и совпадёт по времени с переключениями (метрика `uplink_selected`). Сейчас это гипотезы из чтения кода.
 - **Сокращение окна `AfterUplink`** (взводить цель по первому потоковому uplink после заголовка) — решение владельца; Task 3 даёт его цену в `reason="unarmed"`.
 - **`poll_stopped` в `vendor/h3`** — `vendor/` не трогаем; Task 7 закрывает брошенный GET janitor'ом за ≤ 180 с.
-- **Меньшие лимиты очереди на Android/NanoPi** — пока не нужны: 4 МиБ — худший случай при стоящих потребителях.
+- **Меньшие лимиты очереди на Android/ARM64 SBC** — пока не нужны: 4 МиБ — худший случай при стоящих потребителях.

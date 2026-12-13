@@ -108,7 +108,7 @@ Two deliberate shifts, both documented:
   already a full cluster member — but the invariant changes from "the home
   verifies the client itself" to "the home trusts the edge's attestation".
 - A **shared user namespace** becomes required: `take_for_resume` is keyed by
-  (resume id, user), so a user name (`cloud`, `beerloga`) must denote the same
+  (resume id, user), so a user name (`cloud`, `fleet`) must denote the same
   person on every node. Credentials and paths stay per-node. This is the only
   remaining cluster-wide invariant, and it is checkable by a config validator.
 

@@ -23,7 +23,7 @@ Shadowsocks AEAD, WebSocket, HTTP/3, padding, failover): приложение з
   - `process_controller.rs` — запуск, мониторинг состояния и штатное завершение
     сетевого ядра `outline-client.exe`.
   - `profile_store.rs` — безопасное хранение профилей серверов, настроек и
-    подписок в локальном каталоге `%APPDATA%\su.beerloga.outline.windows`
+    подписок в локальном каталоге `%APPDATA%\example.fleet.outline.windows`
     (JSON-манифест). Поддерживает импорт share-ссылок `owf://`, `vless://` и
     `ss://` (в том числе обёрнутых в `outline://`), а также подписок `https://`
     в форматах `.toml` и `.txt`; для профилей `owf://` автоматически

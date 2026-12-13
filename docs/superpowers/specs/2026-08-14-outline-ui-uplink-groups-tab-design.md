@@ -316,7 +316,7 @@ auto-apply): пустая только что созданная группа н
 
 ## Развёртывание
 
-- Bump тега образа в `ops/nanopi-r5c-k3s/apps/monitoring/outline-ui.yaml`
+- Bump тега образа в `ops/k3s-cluster/apps/monitoring/outline-ui.yaml`
   (`1.0.3` → `1.0.4`; тег образа живёт отдельно от `Cargo.toml` version 0.2.0).
 - **Сам деплой в кластер не входит в объём** — только код; раскатка (pnpm build →
   zigbuild → docker → push → kubectl) по отдельной команде владельца.

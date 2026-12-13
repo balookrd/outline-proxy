@@ -178,7 +178,7 @@ refresh_interval_secs = 5   # optional, default 5
 
 [[ws.instances]]
 name = "gateway-a"
-control_url = "http://198.51.100.102:9191"
+control_url = "http://198.51.100.12:9191"
 token_file = "/etc/outline-ui/secrets/ws-gateway-a"
 
 [[ss.instances]]

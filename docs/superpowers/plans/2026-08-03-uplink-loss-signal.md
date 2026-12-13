@@ -2216,4 +2216,4 @@ the knob is read per selection.
 
 Rollout, when instructed: `ops/deploy/deploy-binary.sh`, one node at a time,
 all four clients moved off unconditionally via `POST :9191/control/activate`,
-`.102` last.
+`home-a` last.

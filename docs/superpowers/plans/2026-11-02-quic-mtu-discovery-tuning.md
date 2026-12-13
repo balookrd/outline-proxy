@@ -2,9 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Цель:** чтобы DPLPMTUD quinn на клиенте и сервере доходил до реального MTU пути с точностью до 4 байт, а не останавливался на 20+ байт раньше. Тогда SS2022-запись 1350-байтного UDP-пакета (~1408 байт) влезает в H3-датаграмму на пути nuxt2 (UDP-payload ≤ 1448) в обе стороны.
+**Цель:** чтобы DPLPMTUD quinn на клиенте и сервере доходил до реального MTU пути с точностью до 4 байт, а не останавливался на 20+ байт раньше. Тогда SS2022-запись 1350-байтного UDP-пакета (~1408 байт) влезает в H3-датаграмму на пути exit-b (UDP-payload ≤ 1448) в обе стороны.
 
-**Архитектура:** quinn ищет MTU двоичным поиском и прекращает, когда следующий шаг меньше `MtuDiscoveryConfig::minimum_change` (по умолчанию 20). Меняем только этот параметр: сервер (`build_h3_transport_config` в `outline-ss-rust`) и клиент (`build_h3_transport` в `outline-transport`, общий для ws_h3 и xhttp_h3) получают `minimum_change = 4`. Верхняя граница (1452), стартовый MTU (сервер 1400, клиент 1200) и объявляемый `max_udp_payload_size` не меняются. Проверка — UDP-реле в тестах, которое отбрасывает датаграммы больше 1448 байт в одну сторону, как туннель провайдера nuxt2.
+**Архитектура:** quinn ищет MTU двоичным поиском и прекращает, когда следующий шаг меньше `MtuDiscoveryConfig::minimum_change` (по умолчанию 20). Меняем только этот параметр: сервер (`build_h3_transport_config` в `outline-ss-rust`) и клиент (`build_h3_transport` в `outline-transport`, общий для ws_h3 и xhttp_h3) получают `minimum_change = 4`. Верхняя граница (1452), стартовый MTU (сервер 1400, клиент 1200) и объявляемый `max_udp_payload_size` не меняются. Проверка — UDP-реле в тестах, которое отбрасывает датаграммы больше 1448 байт в одну сторону, как туннель провайдера exit-b.
 
 **Tech Stack:** Rust, quinn / vendored quinn-proto 0.11, tokio.
 
@@ -30,7 +30,7 @@
 | сервер | 1400 | 1426, 1452✗ → стоп **1426** | 1426, 1439, 1445, 1452✗, 1448 → **1448** |
 | клиент | 1200 | 1326, 1389, 1420, 1452✗ → стоп **1420** | 1326, 1389, 1420, 1436, 1444, 1448, 1452✗ → **1448** |
 
-Замер на проде (2026-11-02): SS через nuxt2 `too_large` 6010 vs 8312 датаграмм (ws_h3), MTU nuxt2 p50 ≈ 1429; внутренние сегменты к .102 — 1350 байт.
+Замер на проде (2026-11-02): SS через exit-b `too_large` 6010 vs 8312 датаграмм (ws_h3), MTU exit-b p50 ≈ 1429; внутренние сегменты к home-a — 1350 байт.
 
 ## Файлы
 
@@ -61,7 +61,7 @@
 В конец `bins/outline-ss-rust/src/server/tests/h3.rs` добавить (импорты `Ipv4Addr`, `SocketAddr`, `Arc`, `quinn::Endpoint`, `tokio::net::UdpSocket`, `anyhow::{Context, Result}` в файле уже есть):
 
 ```rust
-/// UDP relay standing in for a path narrower than both hosts (nuxt2 sits behind a
+/// UDP relay standing in for a path narrower than both hosts (exit-b sits behind a
 /// provider tunnel that carries at most 1448-byte UDP payloads): it forwards
 /// datagrams both ways and drops every server→client datagram larger than `limit`.
 async fn spawn_narrow_downlink(
@@ -193,13 +193,13 @@ Expected: PASS, в т.ч. `mtu_discovery_gets_within_a_few_bytes_of_a_narrow_pat
 `bins/outline-ss-rust/CHANGELOG.md`, `## Unreleased` → первый `### Changed`, первой строкой списка:
 
 ```markdown
-- **QUIC path MTU discovery searches in 4-byte steps instead of 20.** quinn's binary search stopped as soon as the next step was under 20 bytes, so on a path narrower than the 1452 ceiling it settled up to ~20 bytes short: behind nuxt2's provider tunnel (1448-byte UDP payloads) at about 1426. An SS2022 record of a 1350-byte packet is ~1408 bytes and needs ~1444, so those packets rode the stream as `outline_ss_udp_h3_datagram_fallback_total{reason="too_large"}` (on nuxt2, 6,010 of 14,322 SS packets over `ws_h3` in two hours). The search now goes to within 4 bytes (1448 there) at the cost of one or two extra probes per connection. Upper bound (1452), starting MTU (1400) and the advertised `max_udp_payload_size` are unchanged.
+- **QUIC path MTU discovery searches in 4-byte steps instead of 20.** quinn's binary search stopped as soon as the next step was under 20 bytes, so on a path narrower than the 1452 ceiling it settled up to ~20 bytes short: behind exit-b's provider tunnel (1448-byte UDP payloads) at about 1426. An SS2022 record of a 1350-byte packet is ~1408 bytes and needs ~1444, so those packets rode the stream as `outline_ss_udp_h3_datagram_fallback_total{reason="too_large"}` (on exit-b, 6,010 of 14,322 SS packets over `ws_h3` in two hours). The search now goes to within 4 bytes (1448 there) at the cost of one or two extra probes per connection. Upper bound (1452), starting MTU (1400) and the advertised `max_udp_payload_size` are unchanged.
 ```
 
 `bins/outline-ss-rust/CHANGELOG.ru.md`, `## Unreleased` → первый `### Изменено`, первой строкой:
 
 ```markdown
-- **Поиск MTU пути QUIC идёт с шагом 4 байта вместо 20.** Двоичный поиск quinn останавливался, как только следующий шаг становился меньше 20 байт, поэтому на пути уже потолка 1452 он замирал с недобором до ~20 байт: за туннелем провайдера nuxt2 (UDP-payload до 1448) — примерно на 1426. SS2022-запись 1350-байтного пакета занимает ~1408 байт и требует ~1444, поэтому такие пакеты шли по потоку как `outline_ss_udp_h3_datagram_fallback_total{reason="too_large"}` (на nuxt2 — 6010 из 14 322 SS-пакетов по `ws_h3` за два часа). Теперь поиск доходит до предела с точностью 4 байта (там — 1448) ценой одной-двух лишних проб на соединение. Верхняя граница (1452), стартовый MTU (1400) и объявляемый `max_udp_payload_size` не изменились.
+- **Поиск MTU пути QUIC идёт с шагом 4 байта вместо 20.** Двоичный поиск quinn останавливался, как только следующий шаг становился меньше 20 байт, поэтому на пути уже потолка 1452 он замирал с недобором до ~20 байт: за туннелем провайдера exit-b (UDP-payload до 1448) — примерно на 1426. SS2022-запись 1350-байтного пакета занимает ~1408 байт и требует ~1444, поэтому такие пакеты шли по потоку как `outline_ss_udp_h3_datagram_fallback_total{reason="too_large"}` (на exit-b — 6010 из 14 322 SS-пакетов по `ws_h3` за два часа). Теперь поиск доходит до предела с точностью 4 байта (там — 1448) ценой одной-двух лишних проб на соединение. Верхняя граница (1452), стартовый MTU (1400) и объявляемый `max_udp_payload_size` не изменились.
 ```
 
 - [ ] **Step 7: fmt + clippy пакета**
@@ -440,9 +440,9 @@ Expected: 0 failed. На Linux quinn шлёт GSO-пачками — реле в
 ### Task 4: Раскатка и проверка эффекта (только с согласия владельца)
 
 - [ ] **Step 1:** Сборка из закоммиченного `main`: `cargo zigbuild --release -p outline-ss-rust -p outline-ws-rust --target {x86_64,aarch64}-unknown-linux-musl`, бинари сразу копировать в staging.
-- [ ] **Step 2:** Серверы по одному через `ops/deploy/deploy-binary.sh`, с уводом клиентов (`POST /control/activate … soft`) перед каждым exit-узлом и группы `russia` перед .104/.102; затем клиенты cloud1, cloud2, .104, .102. Проверка после каждого: юнит active, ERROR/panic = 0, uplink health = 1. Выбор uplink вернуть к состоянию до раскатки.
-- [ ] **Step 3:** Через 1–2 ч сравнить в VictoriaMetrics с замером до (2026-11-02, окно 2 ч: nuxt2 SS `too_large` ws_h3 6010 / xhttp_h3 3704; MTU nuxt2 p50 ≈ 1429):
-  - `histogram_quantile(0.5, sum by (instance,le)(increase(outline_ss_quic_path_mtu_bytes_bucket{instance="nuxt2"}[1h])))` — ожидается сдвиг в бакет 1440–1452;
-  - `sum by (transport)(increase(outline_ss_udp_h3_datagram_fallback_total{instance="nuxt2",proto="ss",reason="too_large"}[2h]))` против `…datagrams_total{direction="down",proto="ss"}` — доля должна упасть в разы;
+- [ ] **Step 2:** Серверы по одному через `ops/deploy/deploy-binary.sh`, с уводом клиентов (`POST /control/activate … soft`) перед каждым exit-узлом и группы `russia` перед home-b/home-a; затем клиенты relay-a, relay-b, home-b, home-a. Проверка после каждого: юнит active, ERROR/panic = 0, uplink health = 1. Выбор uplink вернуть к состоянию до раскатки.
+- [ ] **Step 3:** Через 1–2 ч сравнить в VictoriaMetrics с замером до (2026-11-02, окно 2 ч: exit-b SS `too_large` ws_h3 6010 / xhttp_h3 3704; MTU exit-b p50 ≈ 1429):
+  - `histogram_quantile(0.5, sum by (instance,le)(increase(outline_ss_quic_path_mtu_bytes_bucket{instance="exit-b"}[1h])))` — ожидается сдвиг в бакет 1440–1452;
+  - `sum by (transport)(increase(outline_ss_udp_h3_datagram_fallback_total{instance="exit-b",proto="ss",reason="too_large"}[2h]))` против `…datagrams_total{direction="down",proto="ss"}` — доля должна упасть в разы;
   - `sum by (instance)(increase(outline_ss_quic_mtu_probes_lost_total[1h]))` — рост ожидаем (больше проб у предела), но не на порядки.
 - [ ] **Step 4:** Записать результат в память проекта (`h3-datagram-padding-fallback.md`).

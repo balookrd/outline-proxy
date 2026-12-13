@@ -16,7 +16,7 @@
 1. **Дерево монорепозитория:** директории `bins/`, корневой `Cargo.toml`, алиасы `.cargo/config.toml`, манифесты и внутренний код крейтов, интеграционные и e2e-тесты, клиентские платформы (`android/`, `macos/`, `bins/outline-windows/` + `windows/`), веб-дашборд `bins/outline-ui/`.
 2. **CI/CD и релизы:** гейт `.github/workflows/ci.yml`, единые релизные воркфлоу (`release.yml`, `tag-release.yml`), переименованные rolling nightly- и reusable-воркфлоу (`server-nightly-release.yml`, `client-nightly-release.yml`, `_server-release-build.yml`, `_client-release-build.yml`), скрипты `.github/scripts/`.
 3. **Эксплуатационные скрипты:** `install-server.sh`, `install-client.sh`, `ops/deploy/deploy-binary.sh`, `ops/watchdog/`, `ops/access-keys/`, `ops/provision-node/`, `ops/memory-tuning/`, `ops/nanopi104-backup/`, `ops/heartbeat/`, `scripts/package-windows.sh`, `scripts/quic-initial-sink.py`.
-4. **Боевой парк серверов:** автоматизированный скрипт чистой миграции `ops/deploy/migrate-node-rename.sh` и поузловой регламент выкатки на все узлы (`exit-a`, `exit-b`, `relay-a`, `relay-b`, `198.51.100.104`, `198.51.100.102`; маппинг реальных имён см. в локальном `<fleet-inventory>`).
+4. **Боевой парк серверов:** автоматизированный скрипт чистой миграции `ops/deploy/migrate-node-rename.sh` и поузловой регламент выкатки на все узлы (`exit-a`, `exit-b`, `relay-a`, `relay-b`, `198.51.100.11`, `198.51.100.12`; маппинг реальных имён см. в локальном `<fleet-inventory>`).
 5. **Смежная инфраструктура и документация:** синхронизация репозитория `<infra-repo>` (деплой дашбордов Grafana, тексты алертов и k3s-скелеты) и двуязычное обновление документации (`AGENTS.md`, `CLAUDE.md`, `README*`, `PATCHES*`, `CHANGELOG*`, `docs/*`).
 
 ---
@@ -46,7 +46,7 @@
 - **Переписывание сопутствующих артефактов на хостах:** чистый перенос без симлинков требует, чтобы при миграции узла также обновлялись:
   1. Абсолютные пути внутри `/etc/outline-client/config.toml` (например, `domains-main.list`, `domains-russia.list` с `/etc/outline-ws-rust/` на `/etc/outline-client/`) и в `STATE_PATH`/drop-in-файлах `*.service.d/*.conf`.
   2. Ссылка `Before=outline-ws-rust.service` / `Before=outline-ss-rust.service` внутри `/etc/systemd/system/post-up.service`.
-  3. Скрипты генерации ключей на узлах (`/opt/outline/outline-ss-rust/save-keys.sh` и установленный рядом `generate_keys.py` или переход на пути `/etc/outline-server/config.toml` и группу `outline-server`), скрипты прав на сертификаты (`/opt/ddns/*/permission-certs.sh`, если ссылаются на старого юзера) и `/etc/default/nanopi104-backup` на `.104`.
+  3. Скрипты генерации ключей на узлах (`/opt/outline/outline-ss-rust/save-keys.sh` и установленный рядом `generate_keys.py` или переход на пути `/etc/outline-server/config.toml` и группу `outline-server`), скрипты прав на сертификаты (`/opt/ddns/*/permission-certs.sh`, если ссылаются на старого юзера) и `/etc/default/nanopi104-backup` на `home-b`.
   4. Старые юниты, старые watchdog-таймеры и старые бинари в `/usr/local/bin/` удаляются только после успешного запуска новых служб и прохождения проверки `/metrics` HTTP 200.
 
 ### 2.4. Схема релизов CalVer `vYY.M.PATCH` и алиасы Cargo
@@ -92,7 +92,7 @@
 - **`ops/deploy/deploy-binary.sh`:** допустимые `<unit>` — `outline-server` (`PORT=9090`) и `outline-client` (`PORT=9091`).
 - **`ops/watchdog/outline-watchdog` и `install.sh`:** маршрутизация `outline-client*` → `:9091/metrics`, `outline-server*` → `:9090/metrics`; цикл установки по `outline-client outline-server`.
 - **`ops/access-keys/`:** `DEFAULT_CONFIG = "/etc/outline-server/config.toml"` в `generate_keys.py`, заголовки `# outline-client client config for the Android app.` в `ws_toml.py`, обновление `golden/` и комментариев в `config_model.py`, `xray_json.py`, `nginx-subscription-headers.conf`, `README.md`.
-- **`ops/provision-node/`:** обновление `collect-from-reference.sh`, `install.sh` (пользователи `outline-server`, `outline-client`, каталоги `/etc/outline-{server,client}`, `/var/lib/outline-{server,client}`, `/var/log/outline-client`, drop-in `20-memory.conf`, `Before=`), `register-uplink-user.sh`, профилей `profiles/cloud1.conf` и `profiles/nuxt.conf`.
+- **`ops/provision-node/`:** обновление `collect-from-reference.sh`, `install.sh` (пользователи `outline-server`, `outline-client`, каталоги `/etc/outline-{server,client}`, `/var/lib/outline-{server,client}`, `/var/log/outline-client`, drop-in `20-memory.conf`, `Before=`), `register-uplink-user.sh`, профилей `profiles/relay-a.conf` и `profiles/exit-a.conf`.
 - **Прочие скрипты:** `ops/memory-tuning/apply.sh` (строки `apply_unit` на `outline-client` и `outline-server`), `ops/nanopi104-backup/{backup-p9.sh,nanopi104-backup.default}`, `ops/heartbeat/{heartbeat-watch,install.sh,nginx-heartbeat.conf}`, `scripts/quic-initial-sink.py`.
 
 ### 3.4. CI/CD (GitHub Actions)
@@ -110,7 +110,7 @@
 ### 3.5. Синхронизация соседнего репозитория `<infra-repo>`
 - `<infra-repo>/ops/grafana/dashboards/deploy.sh`: заменить `$bins_dir/outline-ss-rust/grafana/*.json` и `outline-ws-rust/grafana/*.json` на `outline-server/grafana/*.json` и `outline-client/grafana/*.json`.
 - `<infra-repo>/ops/alerting/vmalert/rules.yaml`, `tests/uplink.yaml`, `ops/grafana/dashboards/outline-alerting.json`: обновить тексты `summary`/`description` (`outline-client restarted...`), оставив PromQL-выражения и `job`-лейблы (`outline_ws_*`, `rust-ws-exporter`, `rust-ss-exporter`) без изменений.
-- `<infra-repo>/ops/nanopi-r5c-k3s/apps/outline/`: переименовать скелеты манифестов и их `README.md` на `outline-server.daemonset.yaml` и `outline-client.deployment.yaml`.
+- `<infra-repo>/ops/k3s-cluster/apps/outline/`: переименовать скелеты манифестов и их `README.md` на `outline-server.daemonset.yaml` и `outline-client.deployment.yaml`.
 
 ### 3.6. Двуязычная документация
 - Обновляются пары `*.md` / `*.ru.md` в одном изменении: корневые `README*`, `CHANGELOG*`, `PATCHES*`, `AGENTS.md`, `CLAUDE.md`, документация обоих бинарей (`bins/outline-server/`, `bins/outline-client/`), `docs/{CLUSTER,CLUSTER-DEPLOY,CODE-INDEX,OUTBOUND-IPV6,PADDING}*.md`, `android/README*.md`, `macos/README*.md`, `windows/README*.md`, `bins/outline-{ui,windows}/{README,CHANGELOG}*.md`, `scripts/fingerprint-drift/README*.md`, `ops/**/README*.md`.
@@ -174,9 +174,9 @@
          └── Проверка парного кластера и скриптов save-keys.sh / heartbeat-watch
 
 [Фаза 5: Домашние входные узлы (Ingress, оба сервиса)]
-  ├── 5. 198.51.100.104 (aarch64) -> migrate-node-rename.sh <host> all --audit -> apply
+  ├── 5. 198.51.100.11 (aarch64) -> migrate-node-rename.sh <host> all --audit -> apply
   │      └── Проверка TUN/VRF, 4 KiB jemalloc page и nanopi104-backup
-  └── 6. 198.51.100.102 (x86_64)  -> migrate-node-rename.sh <host> all --audit -> apply
+  └── 6. 198.51.100.12 (x86_64)  -> migrate-node-rename.sh <host> all --audit -> apply
          └── Проверка SOCKS5/TUN и VRF
 
 [Фаза 6: Пост-миграционные действия]

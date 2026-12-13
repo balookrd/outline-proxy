@@ -1,9 +1,9 @@
-# Happ Xray-JSON subscription with a cloud1+cloud2 balancer — Implementation Plan
+# Happ Xray-JSON subscription with a relay-a+relay-b balancer — Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Generate a per-user Xray-JSON subscription that balances six VLESS
-outbounds across `cloud1` and `cloud2`, so Happ clients fail over automatically
+outbounds across `relay-a` and `relay-b`, so Happ clients fail over automatically
 instead of being pinned to whichever node round-robin DNS handed them.
 
 **Architecture:** A standalone Python 3 script reads the authoritative
@@ -23,13 +23,13 @@ static path nginx already serves.
 
 - **Spec:** `docs/superpowers/specs/2026-08-11-happ-xray-json-subscription-design.md`. Every decision below traces to it.
 - **Python floor:** 3.11 (`tomllib` is stdlib from 3.11). Nodes run 3.12.3; the dev Mac runs 3.14.5.
-- **Stdlib only.** No `pip install` on cloud1/cloud2 — they are production entry nodes.
+- **Stdlib only.** No `pip install` on relay-a/relay-b — they are production entry nodes.
 - **Outbound order is an invariant:** the six proxy legs come first, `direct` and `block` last. A `leastPing` balancer routes to the *first* outbound until the first observatory probe lands; `direct` in that slot leaks traffic outside the tunnel, silently.
 - **ALPN values are exact:** `["h3"]` for the QUIC legs, `["h2"]` for the TCP-XHTTP legs, `["http/1.1"]` for the WS legs. `alpn` in xray is a selector, not a preference list — `["h3","h2"]` yields h2. xray's `wsSettings` cannot do RFC 8441, so a WS leg with `["h2"]` negotiates h2 and then attempts an h1 Upgrade, and the dial bounces.
 - **Paths come from the node's own `config.toml`** (`[websocket] xhttp_path_vless`, `ws_path_vless`) — never hardcoded, they are secrets-by-obscurity and may rotate.
 - **Never print `vless_id`, `password` or the control token to stdout/logs.** Per `AGENTS.md`: no secrets in logs.
 - **Commits:** the repository rule is that `git commit` / `git push` run only on the owner's explicit instruction. Commit steps below are written out, but must not be executed until the owner says so.
-- **Production:** cloud1 and cloud2 are live entry nodes. Deploy one node at a time. No service restarts are required by this change — do not restart anything.
+- **Production:** relay-a and relay-b are live entry nodes. Deploy one node at a time. No service restarts are required by this change — do not restart anything.
 - **Language:** code comments and commit messages in English; `ops/*/README.md` in Russian, matching `ops/watchdog/README.md` and `ops/heartbeat/README.md`.
 
 ---
@@ -236,7 +236,7 @@ Append to `ops/xray-json-sub/test_generate_xray_json.py`, before the
 `if __name__` block:
 
 ```python
-NODES = ("cloud1.fleet.example", "cloud2.fleet.example")
+NODES = ("relay-a.fleet.example", "relay-b.fleet.example")
 UUID = "11111111-1111-4111-8111-111111111111"
 
 
@@ -250,12 +250,12 @@ class BuildOutboundsTest(unittest.TestCase):
         self.assertEqual(
             tags,
             [
-                "cloud1-xhttp-h3",
-                "cloud2-xhttp-h3",
-                "cloud1-xhttp-h2",
-                "cloud2-xhttp-h2",
-                "cloud1-ws",
-                "cloud2-ws",
+                "relay-a-xhttp-h3",
+                "relay-b-xhttp-h3",
+                "relay-a-xhttp-h2",
+                "relay-b-xhttp-h2",
+                "relay-a-ws",
+                "relay-b-ws",
                 "direct",
                 "block",
             ],
@@ -306,7 +306,7 @@ class BuildOutboundsTest(unittest.TestCase):
         # Not cloud.fleet.example: round-robin DNS would make the probe measure
         # a different node than the tag claims.
         for outbound in build()[:6]:
-            expected = "cloud1.fleet.example" if outbound["tag"].startswith("cloud1") else "cloud2.fleet.example"
+            expected = "relay-a.fleet.example" if outbound["tag"].startswith("relay-a") else "relay-b.fleet.example"
             vnext = outbound["settings"]["vnext"][0]
             self.assertEqual(vnext["address"], expected)
             self.assertEqual(vnext["port"], 443)
@@ -326,12 +326,12 @@ Add to `ops/xray-json-sub/generate_xray_json.py` — extend the imports at the t
 to `from collections.abc import Sequence`, then append below `load_server_config`:
 
 ```python
-DEFAULT_NODES: tuple[str, ...] = ("cloud1.fleet.example", "cloud2.fleet.example")
+DEFAULT_NODES: tuple[str, ...] = ("relay-a.fleet.example", "relay-b.fleet.example")
 PORT = 443
 
 
 def node_tag(node: str) -> str:
-    """cloud1.fleet.example -> cloud1. Also the balancer's selector prefix."""
+    """relay-a.fleet.example -> relay-a. Also the balancer's selector prefix."""
     return node.split(".", 1)[0]
 
 
@@ -667,7 +667,7 @@ class WriteAndMainTest(unittest.TestCase):
             )
             payload = json.loads((out / "bob.json").read_text(encoding="utf-8"))
         tags = [o["tag"] for o in payload[0]["outbounds"]]
-        self.assertEqual(tags[0], "cloud1-xhttp-h3")
+        self.assertEqual(tags[0], "relay-a-xhttp-h3")
         self.assertEqual(tags[-2:], ["direct", "block"])
 
     def test_main_honours_custom_nodes(self):
@@ -793,7 +793,7 @@ PY
 ```
 
 Expected: `wrote …/smoke.json`, then
-`outbound tags: ['cloud1-xhttp-h3', 'cloud2-xhttp-h3', 'cloud1-xhttp-h2', 'cloud2-xhttp-h2', 'cloud1-ws', 'cloud2-ws', 'direct', 'block']`
+`outbound tags: ['relay-a-xhttp-h3', 'relay-b-xhttp-h3', 'relay-a-xhttp-h2', 'relay-b-xhttp-h2', 'relay-a-ws', 'relay-b-ws', 'direct', 'block']`
 
 - [ ] **Step 6: Commit** *(only after the owner explicitly asks)*
 
@@ -830,7 +830,7 @@ do not claim the config was validated when it was not.
 Pull the live config to a scratch file (read-only; do not print it):
 
 ```bash
-ssh ops@cloud2.fleet.example 'sudo -n cat /opt/outline/outline-ss-rust/config.toml' \
+ssh ops@relay-b.fleet.example 'sudo -n cat /opt/outline/outline-ss-rust/config.toml' \
   > /tmp/cloud-config.toml
 python3 ops/xray-json-sub/generate_xray_json.py \
   --config /tmp/cloud-config.toml --out-dir /tmp/xray-sub
@@ -845,7 +845,7 @@ for the local run:
 
 ```bash
 python3 -c "import json,sys;json.dump(json.load(open(sys.argv[1]))[0],open(sys.argv[2],'w'),indent=2)" \
-  /tmp/xray-sub/beerloga.json /tmp/xray-run.json
+  /tmp/xray-sub/fleet.json /tmp/xray-run.json
 xray run -c /tmp/xray-run.json
 ```
 
@@ -869,13 +869,13 @@ Expected: an exit-node address, not the home address. Compare against
 Blackhole one node for the local core only, then repeat the curl:
 
 ```bash
-sudo route -n add -host 203.0.113.21 127.0.0.1   # cloud1 unreachable
+sudo route -n add -host 203.0.113.21 127.0.0.1   # relay-a unreachable
 curl --max-time 30 --socks5-hostname 127.0.0.1:10808 https://ifconfig.me
 sudo route -n delete -host 203.0.113.21          # ALWAYS undo
 ```
 
 Expected: the request still succeeds — within one observatory interval the
-balancer moves to the cloud2 legs. Restore the route immediately afterwards and
+balancer moves to the relay-b legs. Restore the route immediately afterwards and
 confirm with `route -n get 203.0.113.21` that it no longer points at
 `127.0.0.1`.
 
@@ -939,7 +939,7 @@ git commit -m "ops(xray-json-sub): document the generator and its invariants"
 
 ---
 
-### Task 7: Roll out to cloud2, then cloud1
+### Task 7: Roll out to relay-b, then relay-a
 
 **Files:**
 - Modify on the nodes: `/opt/outline/outline-ss-rust/save-keys.sh`
@@ -949,15 +949,15 @@ git commit -m "ops(xray-json-sub): document the generator and its invariants"
 - Consumes: the verified generator from Tasks 4–5.
 - Produces: `<user>.json` served from both entry nodes.
 
-cloud2 goes first: most clients land on cloud1 through round-robin DNS, so a
-mistake on cloud2 touches fewer people. Nothing here restarts a service.
+relay-b goes first: most clients land on relay-a through round-robin DNS, so a
+mistake on relay-b touches fewer people. Nothing here restarts a service.
 
-- [ ] **Step 1: Copy the generator to cloud2**
+- [ ] **Step 1: Copy the generator to relay-b**
 
 ```bash
 rsync -a ops/xray-json-sub/generate_xray_json.py \
-  ops@cloud2.fleet.example:/tmp/generate_xray_json.py
-ssh ops@cloud2.fleet.example \
+  ops@relay-b.fleet.example:/tmp/generate_xray_json.py
+ssh ops@relay-b.fleet.example \
   'sudo -n install -o root -g root -m 0755 /tmp/generate_xray_json.py \
      /opt/outline/outline-ss-rust/generate_xray_json.py && rm /tmp/generate_xray_json.py'
 ```
@@ -965,7 +965,7 @@ ssh ops@cloud2.fleet.example \
 - [ ] **Step 2: Dry-run into a scratch directory first**
 
 ```bash
-ssh ops@cloud2.fleet.example \
+ssh ops@relay-b.fleet.example \
   'sudo -n /opt/outline/outline-ss-rust/generate_xray_json.py --out-dir /tmp/xray-sub-check | tail -2'
 ```
 
@@ -973,8 +973,8 @@ Expected: `N subscription(s) across 2 node(s)`, with N matching the user count
 (12 today). Then confirm the shape without printing credentials:
 
 ```bash
-ssh ops@cloud2.fleet.example \
-  'sudo -n jq -r ".[0].outbounds[].tag" /tmp/xray-sub-check/beerloga.json'
+ssh ops@relay-b.fleet.example \
+  'sudo -n jq -r ".[0].outbounds[].tag" /tmp/xray-sub-check/fleet.json'
 ```
 
 Expected: the eight tags in order, `direct` and `block` last.
@@ -982,16 +982,16 @@ Expected: the eight tags in order, `direct` and `block` last.
 - [ ] **Step 3: Write for real and clean up the scratch copy**
 
 ```bash
-ssh ops@cloud2.fleet.example \
+ssh ops@relay-b.fleet.example \
   'sudo -n /opt/outline/outline-ss-rust/generate_xray_json.py | tail -1 && sudo -n rm -rf /tmp/xray-sub-check'
 ```
 
-- [ ] **Step 4: Confirm delivery over HTTPS from cloud2 specifically**
+- [ ] **Step 4: Confirm delivery over HTTPS from relay-b specifically**
 
 ```bash
 curl -sS --resolve cloud.fleet.example:443:203.0.113.22 \
   -o /dev/null -w '%{http_code} %{content_type}\n' \
-  https://cloud.fleet.example/<keys-prefix>/beerloga.json
+  https://cloud.fleet.example/<keys-prefix>/fleet.json
 ```
 
 Expected: `200 application/json`
@@ -999,23 +999,23 @@ Expected: `200 application/json`
 - [ ] **Step 5: Import into Happ and confirm it connects**
 
 Add the URL above as a subscription in Happ. Expected: a profile named
-`beerloga cloud-balancer` appears and connects. If Happ rejects the file, stop
-and report — do not proceed to cloud1.
+`fleet cloud-balancer` appears and connects. If Happ rejects the file, stop
+and report — do not proceed to relay-a.
 
-- [ ] **Step 6: Hook the generator into `save-keys.sh` on cloud2**
+- [ ] **Step 6: Hook the generator into `save-keys.sh` on relay-b**
 
 Append one line, keeping the existing `outline-ss-rust --write-access-keys-dir`
 invocation as the first match for `collect-from-reference.sh`, which greps that
 flag out of this file:
 
 ```bash
-ssh ops@cloud2.fleet.example \
+ssh ops@relay-b.fleet.example \
   'sudo -n tee -a /opt/outline/outline-ss-rust/save-keys.sh >/dev/null <<EOF
 
-# Xray-JSON subscriptions with the cloud1+cloud2 balancer (ops/xray-json-sub).
+# Xray-JSON subscriptions with the relay-a+relay-b balancer (ops/xray-json-sub).
 /opt/outline/outline-ss-rust/generate_xray_json.py
 EOF'
-ssh ops@cloud2.fleet.example 'sudo -n sh -n /opt/outline/outline-ss-rust/save-keys.sh && echo "syntax ok"'
+ssh ops@relay-b.fleet.example 'sudo -n sh -n /opt/outline/outline-ss-rust/save-keys.sh && echo "syntax ok"'
 ```
 
 Expected: `syntax ok`
@@ -1026,16 +1026,16 @@ That script does `sed -n 's#.*--write-access-keys-dir *##p' … | head -1`, so t
 appended line must not shadow it:
 
 ```bash
-ssh ops@cloud2.fleet.example \
+ssh ops@relay-b.fleet.example \
   "sed -n 's#.*--write-access-keys-dir *##p' /opt/outline/outline-ss-rust/save-keys.sh | tr -d ' \\\\' | head -1"
 ```
 
 Expected: `/var/www/html/<keys-dir>/`
 
-- [ ] **Step 8: Repeat Steps 1–7 for cloud1**
+- [ ] **Step 8: Repeat Steps 1–7 for relay-a**
 
-Same commands with `cloud1.fleet.example`, and `--resolve
-cloud.fleet.example:443:203.0.113.21` in Step 4. Only start once cloud2 is fully
+Same commands with `relay-a.fleet.example`, and `--resolve
+cloud.fleet.example:443:203.0.113.21` in Step 4. Only start once relay-b is fully
 green.
 
 - [ ] **Step 9: Confirm both nodes serve an identical document**
@@ -1043,7 +1043,7 @@ green.
 ```bash
 for ip in 203.0.113.21 203.0.113.22; do
   curl -sS --resolve cloud.fleet.example:443:$ip \
-    https://cloud.fleet.example/<keys-prefix>/beerloga.json | shasum -a 256
+    https://cloud.fleet.example/<keys-prefix>/fleet.json | shasum -a 256
 done
 ```
 

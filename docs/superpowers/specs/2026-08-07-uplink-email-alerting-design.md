@@ -7,7 +7,7 @@ Status: design agreed in chat; awaiting owner review of this document
 
 The fleet has no alerting at all. Degradation is noticed by a human opening
 Grafana, which means an uplink can sit lossy for hours before anyone looks —
-exactly what happened on 2026-08-02, when `.102` stayed on a lossy `senko` from
+exactly what happened on 2026-08-02, when `home-a` stayed on a lossy `exit-c` from
 03:30 to 10:00 (see `2026-08-03-uplink-loss-signal-design.md`). The loss signal
 built after that incident now drives failover, but nothing tells the owner that
 it fired, that a client stopped reporting, or that every uplink is down.
@@ -16,7 +16,7 @@ The goal is email on real degradation, quiet otherwise.
 
 ## Environment (verified 2026-08-07)
 
-On the `.102` gateway (`instance="ubuntu"` in VictoriaMetrics):
+On the `home-a` gateway (`instance="ubuntu"` in VictoriaMetrics):
 
 - VictoriaMetrics in docker, host network, `:8428`, `-retentionPeriod=90d`,
   scraping from `/victoria-metrics-data/scrape.yaml`.
@@ -24,15 +24,15 @@ On the `.102` gateway (`instance="ubuntu"` in VictoriaMetrics):
   `/opt/grafana/provisioning` bind-mounted to `/etc/grafana/provisioning`.
   `/opt/grafana/provisioning/alerting/` already exists and is empty.
 - No vmalert, no Alertmanager, no MTA — `curl` is the only relevant tool.
-- Outbound `smtp.gmail.com:587` and `:465` reachable from `.102`, `cloud1` and
-  `cloud2`.
+- Outbound `smtp.gmail.com:587` and `:465` reachable from `home-a`, `relay-a` and
+  `relay-b`.
 - 21 scrape targets, all `up == 1`. Jobs: `node-exporter`, `oc-exporter`,
   `rust-ss-exporter`, `rust-ws-exporter`, `victoriametrics`. The client
-  exporter `rust-ws-exporter` runs on four instances: `cloud1`, `cloud2`,
-  `debian`, `ubuntu`. `cloud3`, `cloud4`, `aeza` and `senko` still appear in
+  exporter `rust-ws-exporter` runs on four instances: `relay-a`, `relay-b`,
+  `debian`, `ubuntu`. `relay-c`, `relay-d`, `exit-d` and `exit-c` still appear in
   7-day history but are no longer scraped, so they will not produce alerts.
-- `cloud1` and `cloud2` both run Ubuntu 24.04 with nginx on 80/443 and python3.
-  `.102` reaches both over HTTPS with a valid certificate (`http_code=200`,
+- `relay-a` and `relay-b` both run Ubuntu 24.04 with nginx on 80/443 and python3.
+  `home-a` reaches both over HTTPS with a valid certificate (`http_code=200`,
   `ssl_verify_result=0`).
 
 Uplink series carry the labels `instance`, `hostname`, `job`, `group`,
@@ -71,17 +71,17 @@ days of fleet data, not chosen a priori.
 
 **`AllUplinksDown`** — `sum by (instance) (outline_ws_uplink_health_effective)
 == 0` for **3m**. Every leg on that client is unhealthy — no tunnel at all.
-Current baseline is 12 on `cloud1`/`cloud2` and 4 on `debian`/`ubuntu`, so zero
+Current baseline is 12 on `relay-a`/`relay-b` and 4 on `debian`/`ubuntu`, so zero
 is unambiguous and needs no per-instance tuning.
 
 ### Quality degradation (warning)
 
 **`UplinkCarrierLossHigh`** — `outline_ws_uplink_carrier_loss_ratio > 0.05` for
 **10m**, kept split by `(instance, uplink, transport)`. Over seven days the
-maxima were 0.42 (`ubuntu`/`nuxt2`), 0.24 (`ubuntu`/`senko`), 0.14
-(`cloud1`/`senko`) and 0.077 (`cloud3`/`nuxt`) — all spikes. The 10-minute `for`
+maxima were 0.42 (`ubuntu`/`exit-b`), 0.24 (`ubuntu`/`exit-c`), 0.14
+(`relay-a`/`exit-c`) and 0.077 (`relay-c`/`exit-a`) — all spikes. The 10-minute `for`
 is what separates a spike from sustained loss; the 5% threshold matches the
-loss-failover threshold already calibrated on `.102` and `.104`.
+loss-failover threshold already calibrated on `home-a` and `home-b`.
 
 **`UplinkFailoverStorm`** — `sum by (instance) (increase(
 outline_ws_uplink_failovers_total{job="rust-ws-exporter"}[15m])) > 30`.
@@ -89,11 +89,11 @@ outline_ws_uplink_failovers_total{job="rust-ws-exporter"}[15m])) > 30`.
 The threshold had to be set from peaks, not averages. Seven-day totals suggest a
 background near 1.5 failovers per 15 minutes, which would make 10 look generous;
 in fact the 15-minute peak over the same week reached 63 on `debian`, 50 on
-`cloud1`, 28 on `ubuntu` and 24 on `cloud2`. Counting how often each candidate
+`relay-a`, 28 on `ubuntu` and 24 on `relay-b`. Counting how often each candidate
 threshold would have been true (7 days, sampled every 5 minutes, 2016 samples
 per instance):
 
-| threshold | ubuntu | debian | cloud1 | cloud2 |
+| threshold | ubuntu | debian | relay-a | relay-b |
 |-----------|--------|--------|--------|--------|
 | > 10      | 1051   | 1016   | 330    | 54     |
 | > 20      | 80     | 31     | 37     | 26     |
@@ -104,7 +104,7 @@ alarm that is permanently on. At 30 it is roughly one episode per node per week
 (overlapping 15-minute windows make three consecutive samples one episode).
 
 The `job` matcher is required — without it the query also picks up series from
-`cloud3` and `cloud4`, which ran the client earlier in the same window and are no
+`relay-c` and `relay-d`, which ran the client earlier in the same window and are no
 longer scraped.
 
 ### Hygiene (info)
@@ -143,21 +143,21 @@ produce mail every five minutes.
 
 ## Dead man's switch
 
-Grafana alerting cannot report its own death, nor the death of `.102` or the
+Grafana alerting cannot report its own death, nor the death of `home-a` or the
 home uplink. Two independent observers cover that.
 
-**On `.102`:** an always-firing rule `DeadMansSwitch` with the expression
+**On `home-a`:** an always-firing rule `DeadMansSwitch` with the expression
 `count(up) >= 1`. The condition deliberately runs *through* the datasource
 rather than using `vector(1)`: if VictoriaMetrics dies, the query stops
 returning data, the rule stops firing, and the heartbeat goes silent. That
 extends coverage from "Grafana is alive" to "VictoriaMetrics, Grafana, the host
 and the home link are all alive". It routes through its own notification policy
 (matcher `alertname = DeadMansSwitch`) to a contact point holding **two** webhook
-integrations, `https://cloud1.fleet.example/hb/<token>` and
-`https://cloud2.fleet.example/hb/<token>`, with `repeat_interval 5m` and resolved
+integrations, `https://relay-a.fleet.example/hb/<token>` and
+`https://relay-b.fleet.example/hb/<token>`, with `repeat_interval 5m` and resolved
 notifications off.
 
-**On `cloud1` and `cloud2`, independently:** an nginx `location = /hb/<token>`
+**On `relay-a` and `relay-b`, independently:** an nginx `location = /hb/<token>`
 that logs to a dedicated `heartbeat.log` and returns 204, plus a systemd timer
 running every 5 minutes. If the log's mtime is older than **15 minutes**, the
 watcher sends mail through the same Gmail SMTP account using python3 `smtplib` —
@@ -165,10 +165,10 @@ no package to install — and records state so the message goes out once rather
 than every five minutes. Recovery sends a matching "resolved" message.
 
 Two observers exist because a single one cannot distinguish its own isolation
-from the gateway's death: aeza and senko are, as of today, fully blocked from
+from the gateway's death: exit-d and exit-c are, as of today, fully blocked from
 Russian networks, and any single observer could end up on the wrong side of such
 a block. Mail from one node means that node's path is probably broken; mail from
-both means `.102` is genuinely down. The observer's hostname therefore goes in
+both means `home-a` is genuinely down. The observer's hostname therefore goes in
 the subject line. The cost is duplicate mail during a real outage — an
 acceptable trade against silence.
 
@@ -177,7 +177,7 @@ acceptable trade against silence.
 Nothing secret enters the repository.
 
 - **SMTP password** — a Gmail app password (16 characters, requires 2FA on the
-  account). Stored on `.102` at `/opt/grafana/secrets/smtp`, mode `0600`, owner
+  account). Stored on `home-a` at `/opt/grafana/secrets/smtp`, mode `0600`, owner
   `1000:1000` to match the container user, written without a trailing newline.
   `grafana.sh` gains `-v /opt/grafana/secrets:/etc/grafana/secrets:ro` and
   `GF_SMTP_PASSWORD__FILE=/etc/grafana/secrets/smtp`, alongside
@@ -189,7 +189,7 @@ Nothing secret enters the repository.
   interpolation is supported in alerting provisioning, which datasource
   provisioning supports but alerting provisioning is not documented to.
 
-The same app password is also needed on `cloud1` and `cloud2`: their watchers
+The same app password is also needed on `relay-a` and `relay-b`: their watchers
 send mail themselves, without going through Grafana — that independence is the
 whole point of the dead man's switch. Each stores it in
 `/etc/heartbeat-watch/smtp.env`, mode `0600`, owner `root`, alongside the
@@ -213,7 +213,7 @@ New in the repository:
 - `ops/heartbeat/heartbeat-watch.service` / `.timer` — systemd units.
 - `ops/heartbeat/install.sh` — installer, modelled on `ops/watchdog/install.sh`.
 
-Deployment order: heartbeat receivers on `cloud1` and `cloud2` first (so the
+Deployment order: heartbeat receivers on `relay-a` and `relay-b` first (so the
 switch has somewhere to report), then the Grafana alerting files, then the
 `grafana.sh` change for SMTP.
 
@@ -239,8 +239,8 @@ explicitly rather than performed as part of the rollout.
      the whole fleet.
    - `UplinkFailoverStorm` at 30, as tabulated above.
    - `TargetDown` with `for 5m` would have discarded the short scrape gaps
-     (1–7 minutes on `ubuntu`, `debian`, `nuxt`, `nuxt2`) and kept the real ones:
-     `cloud3` 21 min, `debian` 19 min, and `cloud4` 1271 min — the last being the
+     (1–7 minutes on `ubuntu`, `debian`, `exit-a`, `exit-b`) and kept the real ones:
+     `relay-c` 21 min, `debian` 19 min, and `relay-d` 1271 min — the last being the
      decommissioned node, since removed from `scrape.yaml`.
 
    `ClientRestarted` would have fired twice in the last 24 hours — one counter
@@ -251,7 +251,7 @@ explicitly rather than performed as part of the rollout.
 
 ## What actually happened on rollout (2026-08-07)
 
-Deployed to `cloud1`, `cloud2` and `.102` the same day. Confirmed working:
+Deployed to `relay-a`, `relay-b` and `home-a` the same day. Confirmed working:
 receivers answer 204 on the right token and 404 on a wrong one; both watchers run
 on their timers reporting `state=up`; all seven rules are in Grafana's database;
 and the pulse reaches both nodes every minute
@@ -266,8 +266,8 @@ faced a real delivery failure rather than a simulated one.
 ```
 21:15:40  last pulse before the break
 21:17     self-test rule live, webhook broken     → self-test mail delivered
-21:31     cloud1 → down                           → mail delivered
-21:36     cloud2 → down                           → mail delivered
+21:31     relay-a → down                           → mail delivered
+21:36     relay-b → down                           → mail delivered
 21:38:14  configuration restored, pulse resumes
 21:41     both observers → up                     → resolved mail delivered
 ```
@@ -319,8 +319,8 @@ revoked bot token. Validated the same way as mail, with a temporary self-test
 rule: both channels delivered, no integration errors.
 
 **The dead man's switch stays mail-only, and that is forced.**
-`api.telegram.org` answers from `.102` — including from inside the Grafana
-container — but times out from both `cloud1` and `cloud2`, which is exactly where
+`api.telegram.org` answers from `home-a` — including from inside the Grafana
+container — but times out from both `relay-a` and `relay-b`, which is exactly where
 the observers live. Routing them through a node's own tunnel would make the most
 important alert depend on the thing it is watching, so the observers keep mail.
 
@@ -337,7 +337,7 @@ bots from writing first.
 - **App passwords may be unavailable.** Accounts under Google Advanced
   Protection cannot create them; that would force a different mailbox.
 - **Decommissioned nodes ring forever.** `TargetDown` fires until the target is
-  removed from `scrape.yaml` — as would have happened with `cloud4`, retired on
+  removed from `scrape.yaml` — as would have happened with `relay-d`, retired on
   2026-08-06. Removing a node from the fleet now includes removing its scrape
   entry.
 - **A single observer can cry wolf.** Mail from one cloud node may mean only

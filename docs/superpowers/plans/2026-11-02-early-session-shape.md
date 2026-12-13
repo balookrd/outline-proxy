@@ -617,7 +617,7 @@ Expected: PASS, включая новый padded-тест и `vless_mux_resume_h
 ### Task 5: Xray-подписка не берёт padded-эндпоинты (ops/access-keys)
 
 Найдено при планировании: `ops/access-keys/xray_json.py::_vless_path` берёт **первый** VLESS-эндпоинт типа, не
-глядя на `padded`, а Xray паддинг не умеет. На .104 padded-эндпоинты стоят первыми — подписка для Happ с такого
+глядя на `padded`, а Xray паддинг не умеет. На home-b padded-эндпоинты стоят первыми — подписка для Happ с такого
 конфига указала бы на путь, где Xray не работает. Outline-артефакт padded-пути уже пропускает (`artifacts.py::_outline_legs`).
 
 **Files:**
@@ -698,7 +698,7 @@ def has_subscription(user: User, server: ServerConfig) -> bool:
     )
 ```
 
-- [ ] **Step 3: Эталонный конфиг как на .104** — в `ops/access-keys/golden/config.toml` сразу после блока
+- [ ] **Step 3: Эталонный конфиг как на home-b** — в `ops/access-keys/golden/config.toml` сразу после блока
   `/GLOBAL/xhttp` (padded) добавить:
 
 ```toml
@@ -729,7 +729,7 @@ T=$(mktemp -d) && python3 ops/access-keys/generate_keys.py --config ops/access-k
   VLESS-эндпоинты padded, `.json` не создаётся.»
 
 - [ ] **Step 7: Раскатка генератора** — отдельно, с согласия владельца: по процедуре `ops/access-keys/README.md`
-  (rsync на узлы) и перегенерация ключей на .104; проверить, что `.json` пользователей .104 теперь указывает на
+  (rsync на узлы) и перегенерация ключей на home-b; проверить, что `.json` пользователей home-b теперь указывает на
   обычный путь (`curl` кода ответа ссылки — см. память про 0640/403).
 
 ---

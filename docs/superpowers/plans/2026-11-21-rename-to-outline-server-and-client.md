@@ -17,7 +17,7 @@
 - **Единый CalVer-релиз `vYY.M.PATCH`:** Стабильные релизы используют теги `vYY.M.PATCH` (уже действует `v26.11.0`); per-component rolling nightly используют `server-nightly` и `client-nightly`. Старые алиасы `.cargo/config.toml` (`ss-*`, `ws-*`) удаляются полностью.
 - **Чистая замена на хостах без симлинков:** Никаких симлинков на `/etc/outline-*`, `/usr/local/bin/outline-*` и без `Alias=` в systemd.
 - **Монорепо-инварианты:** `rustls` только на `aws-lc-rs`; vendored API только через гейт-модули; аллокатор только `jemalloc` (на aarch64 4 КиБ + `calloc_madvise_threshold:0`); `--exclude sockudo-ws --exclude outline-windows` в корневом CI-гейте.
-- **Секретный путь ключей и отсутствие `*.pyc`:** Запускать Python только с `PYTHONDONTWRITEBYTECODE=1 python3 -B`; путь `[access_keys] write_dir` не попадает в репозиторий; в публичных текстах и планах узлы именуются условно (`exit-a`, `exit-b`, `relay-a`, `relay-b`, `198.51.100.104`, `198.51.100.102`, `fleet.example`), кроме точных имён существующих файлов профилей в git.
+- **Секретный путь ключей и отсутствие `*.pyc`:** Запускать Python только с `PYTHONDONTWRITEBYTECODE=1 python3 -B`; путь `[access_keys] write_dir` не попадает в репозиторий; в публичных текстах и планах узлы именуются условно (`exit-a`, `exit-b`, `relay-a`, `relay-b`, `198.51.100.11`, `198.51.100.12`, `fleet.example`), кроме точных имён существующих файлов профилей в git.
 - **Правила работы с git и артефактами:** Коммитить строго свои пути через `git commit -- <paths>`; после проверок очищать `target/debug` (`rm -rf target/debug`); после финального push (только по команде владельца) выполнить `cargo clean`.
 - **Правило деплоя:** Ничего не менять, не перезапускать и не деплоить на удалённые хосты парка без явной команды владельца на каждый узел; раскатка строго по одному узлу за раз.
 
@@ -740,7 +740,7 @@ Expected: `.github/scripts/check-install-scripts.sh` выводит `install scr
 - Modify: `ops/provision-node/collect-from-reference.sh:314-340`
 - Modify: `ops/provision-node/install.sh:385-406,568-595,772-855,1011-1015,1231,1270,1444-1470,1537,1723`
 - Modify: `ops/provision-node/register-uplink-user.sh:146-161,350`
-- Modify: `ops/provision-node/profiles/cloud1.conf`, `ops/provision-node/profiles/nuxt.conf`
+- Modify: `ops/provision-node/profiles/relay-a.conf`, `ops/provision-node/profiles/exit-a.conf`
 - Modify: `ops/provision-node/{README.md,README.ru.md}`
 
 **Interfaces:**
@@ -759,7 +759,7 @@ Expected: `.github/scripts/check-install-scripts.sh` выводит `install scr
 3. В `ops/access-keys/golden/expected/*.toml` и `ops/access-keys/golden/expected-ws/*.toml` обновить первую строку комментария на `# outline-client client config for the Android app.`.
 4. Обновить комментарии и доки в `config_model.py`, `xray_json.py`, `nginx-subscription-headers.conf`, `ops/access-keys/README.md`, `ops/access-keys/golden/README.md` (особо следить, чтобы не затронуть плейсхолдер `<keys-dir>` и логику `write_dir`).
 
-- [ ] **Step 2: Обновить `ops/provision-node/` и профили `cloud1.conf` / `nuxt.conf`**
+- [ ] **Step 2: Обновить `ops/provision-node/` и профили `relay-a.conf` / `exit-a.conf`**
 
 1. В `ops/provision-node/collect-from-reference.sh`:
    - `/usr/local/bin/outline-server --version` и `/usr/local/bin/outline-client --version`
@@ -773,7 +773,7 @@ Expected: `.github/scripts/check-install-scripts.sh` выводит `install scr
 3. В `ops/provision-node/register-uplink-user.sh`:
    - проверки `/usr/local/bin/outline-server` и `/etc/outline-server/config.toml`;
    - подсказка перезапуска `systemctl restart outline-client`.
-4. В `ops/provision-node/profiles/cloud1.conf` и `ops/provision-node/profiles/nuxt.conf`:
+4. В `ops/provision-node/profiles/relay-a.conf` и `ops/provision-node/profiles/exit-a.conf`:
    - `BIN_PATHS`, `UNIT_PATHS`, `SECRETS`, `REHOST_CONFIG_FILES`, `REHOST_ACCESS_KEYS_FILES`, `NET_BRINGUP_BEFORE`, `ENABLE_UNITS`, `VERIFY_UNITS`, `VERIFY_TIMERS` перевести на `outline-server` и `outline-client` (порт/метрики 9090/9091 без изменений).
 5. Синхронно обновить `ops/provision-node/README.md` и `ops/provision-node/README.ru.md`.
 
@@ -782,8 +782,8 @@ Expected: `.github/scripts/check-install-scripts.sh` выводит `install scr
 ```bash
 PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s ops/access-keys
 .github/scripts/check-served-key-path.sh
-bash -n ops/provision-node/collect-from-reference.sh ops/provision-node/install.sh ops/provision-node/register-uplink-user.sh ops/provision-node/profiles/cloud1.conf ops/provision-node/profiles/nuxt.conf
-shellcheck ops/provision-node/collect-from-reference.sh ops/provision-node/install.sh ops/provision-node/register-uplink-user.sh ops/provision-node/profiles/cloud1.conf ops/provision-node/profiles/nuxt.conf
+bash -n ops/provision-node/collect-from-reference.sh ops/provision-node/install.sh ops/provision-node/register-uplink-user.sh ops/provision-node/profiles/relay-a.conf ops/provision-node/profiles/exit-a.conf
+shellcheck ops/provision-node/collect-from-reference.sh ops/provision-node/install.sh ops/provision-node/register-uplink-user.sh ops/provision-node/profiles/relay-a.conf ops/provision-node/profiles/exit-a.conf
 git add ops/access-keys/ ops/provision-node/
 git commit -- ops/access-keys/ ops/provision-node/ -m "refactor(ops): switch access-keys and provision-node to outline-server/outline-client"
 ```
@@ -1475,9 +1475,9 @@ Expected: все Linux-only тесты (`jemalloc_page_matches_the_kernel_page`,
 - Modify: `<infra-repo>/ops/grafana/dashboards/outline-alerting.json:757`
 - Modify: `<infra-repo>/ops/grafana/README.md:49,99-100`
 - Modify: `<infra-repo>/ops/nas-monitoring/README.md:113`
-- Rename & Modify: `<infra-repo>/ops/nanopi-r5c-k3s/apps/outline/outline-ss-rust.daemonset.yaml` $\to$ `outline-server.daemonset.yaml`
-- Rename & Modify: `<infra-repo>/ops/nanopi-r5c-k3s/apps/outline/outline-ws-rust.deployment.yaml` $\to$ `outline-client.deployment.yaml`
-- Modify: `<infra-repo>/ops/nanopi-r5c-k3s/apps/outline/README.md`, `<infra-repo>/ops/nanopi-r5c-k3s/apps/README.md`
+- Rename & Modify: `<infra-repo>/ops/k3s-cluster/apps/outline/outline-ss-rust.daemonset.yaml` $\to$ `outline-server.daemonset.yaml`
+- Rename & Modify: `<infra-repo>/ops/k3s-cluster/apps/outline/outline-ws-rust.deployment.yaml` $\to$ `outline-client.deployment.yaml`
+- Modify: `<infra-repo>/ops/k3s-cluster/apps/outline/README.md`, `<infra-repo>/ops/k3s-cluster/apps/README.md`
 
 **Interfaces:**
 - Consumes: Пути дашбордов `bins/outline-server/grafana/*.json` и `bins/outline-client/grafana/*.json` (Task 6).
@@ -1526,7 +1526,7 @@ gh release delete ws-nightly --yes --cleanup-tag || true
 
 **Interfaces:**
 - Consumes: Скрипт `ops/deploy/migrate-node-rename.sh` (Task 11) и обновлённый `ambar` (Task 13).
-- Produces: Все 6 узлов боевого парка (`exit-a`, `exit-b`, `relay-a`, `relay-b`, `198.51.100.104`, `198.51.100.102`), работающие под `outline-server` и `outline-client`, актуальные дашборды Grafana и чистый `target/`.
+- Produces: Все 6 узлов боевого парка (`exit-a`, `exit-b`, `relay-a`, `relay-b`, `198.51.100.11`, `198.51.100.12`), работающие под `outline-server` и `outline-client`, актуальные дашборды Grafana и чистый `target/`.
 
 - [ ] **Step 1: Собрать release musl-бинари под x86_64 и aarch64**
 
@@ -1546,8 +1546,8 @@ Expected: 4 статических ELF-бинарника в `target/{x86_64,aar
 2. `exit-b` (x86_64, роль `server`): `--audit` $\to$ `--dry-run` $\to$ боевой запуск `migrate-node-rename.sh <exit-b-ssh> server`. Проверить cluster mesh и `:9090/metrics`.
 3. `relay-a` (x86_64, роль `all`): `--audit` $\to$ `--dry-run` $\to$ боевой запуск `migrate-node-rename.sh <relay-a-ssh> all`. Проверить mesh cluster `9443/udp`, `reselect_sync`, `save-keys.sh` и `heartbeat-watch`.
 4. `relay-b` (x86_64, роль `all`): `--audit` $\to$ `--dry-run` $\to$ боевой запуск `migrate-node-rename.sh <relay-b-ssh> all`. Проверить парный кластер `relay-a` $\leftrightarrow$ `relay-b` и `/metrics` 9090/9091.
-5. `198.51.100.104` (aarch64, роль `all`): `--audit` $\to$ `--dry-run` $\to$ боевой запуск `migrate-node-rename.sh <104-ssh> all`. Проверить TUN, VRF, 4 KiB страницу `jemalloc` через `GET /control/alloc` и `/etc/default/nanopi104-backup`.
-6. `198.51.100.102` (x86_64, роль `all`): `--audit` $\to$ `--dry-run` $\to$ боевой запуск `migrate-node-rename.sh <102-ssh> all`. Проверить SOCKS5/TUN, VRF и `/metrics` 9090/9091.
+5. `198.51.100.11` (aarch64, роль `all`): `--audit` $\to$ `--dry-run` $\to$ боевой запуск `migrate-node-rename.sh <104-ssh> all`. Проверить TUN, VRF, 4 KiB страницу `jemalloc` через `GET /control/alloc` и `/etc/default/nanopi104-backup`.
+6. `198.51.100.12` (x86_64, роль `all`): `--audit` $\to$ `--dry-run` $\to$ боевой запуск `migrate-node-rename.sh <102-ssh> all`. Проверить SOCKS5/TUN, VRF и `/metrics` 9090/9091.
 
 - [ ] **Step 3: Выкладка дашбордов и проверка мониторинга**
 

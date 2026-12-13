@@ -379,18 +379,18 @@ use super::super::sync_order::sync_seed;
 #[test]
 fn sync_seed_is_stable_for_the_same_inputs() {
     let key = SlotKey { day_key: 100, slot: 0 };
-    let a = sync_seed("main", &["nuxt", "nuxt2", "senko"], key);
-    let b = sync_seed("main", &["nuxt", "nuxt2", "senko"], key);
+    let a = sync_seed("main", &["exit-a", "exit-b", "exit-c"], key);
+    let b = sync_seed("main", &["exit-a", "exit-b", "exit-c"], key);
     assert_eq!(a, b, "same inputs must produce the same seed on every node");
 }
 
 #[test]
 fn sync_seed_separates_days_slots_groups_and_uplink_sets() {
-    let base = sync_seed("main", &["nuxt", "nuxt2"], SlotKey { day_key: 100, slot: 0 });
-    assert_ne!(base, sync_seed("main", &["nuxt", "nuxt2"], SlotKey { day_key: 101, slot: 0 }));
-    assert_ne!(base, sync_seed("main", &["nuxt", "nuxt2"], SlotKey { day_key: 100, slot: 1 }));
-    assert_ne!(base, sync_seed("russia", &["nuxt", "nuxt2"], SlotKey { day_key: 100, slot: 0 }));
-    assert_ne!(base, sync_seed("main", &["nuxt", "nuxt2", "senko"], SlotKey { day_key: 100, slot: 0 }));
+    let base = sync_seed("main", &["exit-a", "exit-b"], SlotKey { day_key: 100, slot: 0 });
+    assert_ne!(base, sync_seed("main", &["exit-a", "exit-b"], SlotKey { day_key: 101, slot: 0 }));
+    assert_ne!(base, sync_seed("main", &["exit-a", "exit-b"], SlotKey { day_key: 100, slot: 1 }));
+    assert_ne!(base, sync_seed("russia", &["exit-a", "exit-b"], SlotKey { day_key: 100, slot: 0 }));
+    assert_ne!(base, sync_seed("main", &["exit-a", "exit-b", "exit-c"], SlotKey { day_key: 100, slot: 0 }));
 }
 
 #[test]
@@ -1120,7 +1120,7 @@ Expected: every file listed with a non-zero count.
 
 **Files:**
 - Modify (on the nodes, not in the repo): `/etc/outline-ws-rust/config.toml` on
-  `cloud1` and `cloud2`
+  `relay-a` and `relay-b`
 
 **Interfaces:**
 - Consumes: a built `outline-ws-rust` binary carrying Tasks 1–6.
@@ -1131,10 +1131,10 @@ Expected: every file listed with a non-zero count.
 
 - [ ] **Step 1: Build** — `cargo ws-release-musl-x86_64` (both nodes are
   x86_64 Ubuntu 24.04). Confirm the target triple against
-  `ssh ops@cloud1.fleet.example uname -m` before deploying.
-- [ ] **Step 2: Deploy to `cloud1`** via `ops/deploy/deploy-binary.sh` (it
+  `ssh ops@relay-a.fleet.example uname -m` before deploying.
+- [ ] **Step 2: Deploy to `relay-a`** via `ops/deploy/deploy-binary.sh` (it
   backs up, rotates and auto-reverts on a failed health check).
-- [ ] **Step 3: Add the flag on `cloud1`** — in the `[[uplink_group]]` block
+- [ ] **Step 3: Add the flag on `relay-a`** — in the `[[uplink_group]]` block
   named `main`, next to `reselect_at`:
 
 ```toml
@@ -1146,14 +1146,14 @@ the file is `640 outline-ws-rust:outline-ws-rust` and the redirect form reads
 it without sudo. `reselect_sync` is read at group build time, so it needs a
 restart or `/control/apply` — same as `reselect_at`.
 
-- [ ] **Step 4: Verify `cloud1` alone** — the node logs
+- [ ] **Step 4: Verify `relay-a` alone** — the node logs
   `weighted re-selection ... sync=true` on the manual trigger:
 
 ```bash
 curl -s -XPOST localhost:9191/control/reselect -d '{"group":"main"}' -H 'content-type: application/json'
 ```
 
-- [ ] **Step 5: Repeat Steps 2–4 for `cloud2`** — only after `cloud1` is
+- [ ] **Step 5: Repeat Steps 2–4 for `relay-b`** — only after `relay-a` is
   confirmed healthy, and only with fresh owner approval.
 - [ ] **Step 6: Confirm convergence** — on both nodes:
 
@@ -1185,4 +1185,4 @@ Spec coverage check performed against
 | Rollout | 8 |
 
 Deliberately **not** implemented, per the spec: `reselect_sync_key` (YAGNI),
-intra-day convergence, and any change to the `russia` group or to `.102`/`.104`.
+intra-day convergence, and any change to the `russia` group or to `home-a`/`home-b`.

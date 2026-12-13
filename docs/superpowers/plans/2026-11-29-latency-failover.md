@@ -4,9 +4,9 @@
 
 **Цель:** Добавить в режим `active_passive` автоматический мягкий failover (`SwitchIntent::Failover`) при длительном проигрыше активного аплинка по задержке относительно лучшего здорового и стабильного соседа, с метриками Prometheus, конфигурацией TOML/Control API, документацией EN/RU и панелью Grafana.
 
-**Архитектура:** По образцу `loss_failover` и `carrier_degraded_failover`: три новых параметра в `LoadBalancingConfig` (выключены по умолчанию), поле `latency_elevated_since: Option<Instant>` в `PerTransportStatus`, оценка эпизода в конце цикла `probe_all` перед `reselect_strict_active_after_probe()`, проверка и переключение в `strict_transport_candidates` через `latency_failover_switch_target`, метрики `outline_ws_uplink_latency_elevated_seconds` и `outline_ws_uplink_latency_failovers_total`, а также панель Grafana в `k3s-local`.
+**Архитектура:** По образцу `loss_failover` и `carrier_degraded_failover`: три новых параметра в `LoadBalancingConfig` (выключены по умолчанию), поле `latency_elevated_since: Option<Instant>` в `PerTransportStatus`, оценка эпизода в конце цикла `probe_all` перед `reselect_strict_active_after_probe()`, проверка и переключение в `strict_transport_candidates` через `latency_failover_switch_target`, метрики `outline_ws_uplink_latency_elevated_seconds` и `outline_ws_uplink_latency_failovers_total`, а также панель Grafana в `<infra-repo>`.
 
-**Стек:** Rust (Edition 2024), `outline-metrics`, `outline-uplink`, `outline-client`, Grafana JSON (`k3s-local`).
+**Стек:** Rust (Edition 2024), `outline-metrics`, `outline-uplink`, `outline-client`, Grafana JSON (`<infra-repo>`).
 
 ## Глобальные ограничения
 - Выкатка на боевые хосты и кластер k3s — **СТРОГО** только после явного разрешения владельца.
@@ -160,13 +160,13 @@
 
 **Файлы:**
 - `outline-proxy`: `bins/outline-client/docs/UPLINK-CONFIGURATIONS.md` и `UPLINK-CONFIGURATIONS.ru.md`
-- `k3s-local`: `ops/grafana/dashboards/outline-client-dashboard.json`
+- `<infra-repo>`: `ops/grafana/dashboards/outline-client-dashboard.json`
 
 - [ ] **Шаг 1: Обновить `UPLINK-CONFIGURATIONS.md` и `UPLINK-CONFIGURATIONS.ru.md`**
   - Описать `latency_failover_delta_ms`, `latency_failover_ratio`, `latency_failover_secs`, `outline_ws_uplink_latency_elevated_seconds`, `outline_ws_uplink_latency_failovers_total`.
 - [ ] **Шаг 2: Добавить панель `Latency Failover: episode age and switches` в `ops/grafana/dashboards/outline-client-dashboard.json`**
   - Разместить рядом с `Loss Failover: episode age and switches` (id свободный, аккуратно по `gridPos`).
-- [ ] **Шаг 3: Прогнать полный CI-гейт `outline-proxy` и `./fleet.sh test` в `k3s-local`**
+- [ ] **Шаг 3: Прогнать полный CI-гейт `outline-proxy` и `./fleet.sh test` в `<infra-repo>`**
   - В `outline-proxy`: `cargo fmt --check ...`, `cargo clippy ...`, `cargo test ...`, `android/rust` check.
-  - В `k3s-local`: `./fleet.sh test`.
+  - В `<infra-repo>`: `./fleet.sh test`.
   - Почистить `target/debug/` / тестовые бинарники после проверок.

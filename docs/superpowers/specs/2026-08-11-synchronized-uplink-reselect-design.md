@@ -5,7 +5,7 @@ Status: approved by owner (chat)
 
 ## Goal
 
-Two client nodes that serve the same external users (`cloud1`, `cloud2` — clones
+Two client nodes that serve the same external users (`relay-a`, `relay-b` — clones
 with an identical `main` group) must keep the **same active uplink**, so a
 third-party client (happ / Outline) leaves for the internet from one public
 address no matter which node it happened to reach.
@@ -20,13 +20,13 @@ nodes, no coordinator, no shared state — a dead neighbour changes nothing.
   routes to a home shard only for a presented resume id (`cluster::decide`
   returns `Local` for `resume_id: None`), and external happ/Outline clients
   never present one. It solves session continuity, not ingress pinning.
-- No tunnel / anycast between `cloud1` and `cloud2`, no external coordinator
+- No tunnel / anycast between `relay-a` and `relay-b`, no external coordinator
   driving `/control/activate`.
 - No intra-day convergence: nodes that diverge mid-day re-converge at the next
   `reselect_at` slot, not before. Accepted by the owner as the price of fewer
   switches.
 - No change to failover, health, loss or cooldown logic.
-- No behaviour change where the flag is off — `.102` / `.104` keep their
+- No behaviour change where the flag is off — `home-a` / `home-b` keep their
   staggered, independent rotation.
 - No change to the `russia` group (no rotation there; both nodes already agree).
 
@@ -42,7 +42,7 @@ Three independent sources of locality make the nightly rotation disagree:
   different once the nodes have diverged, so divergence is self-sustaining.
 - Candidate weights use `penalty_weight(...)` — accumulated local health state.
 
-Observed on 2026-08-11: `cloud1` on `nuxt`, `cloud2` on `nuxt2`, i.e. two
+Observed on 2026-08-11: `relay-a` on `exit-a`, `relay-b` on `exit-b`, i.e. two
 different egress addresses for the same user population.
 
 ## Config (per-group `load_balancing`)
@@ -57,7 +57,7 @@ different egress addresses for the same user population.
   whose group carries the same name and the same uplink list agree; a node with
   a different uplink set is automatically in a different domain.
 - Nodes in one sync domain must share a timezone (slots and the day key are
-  local time). `cloud1` / `cloud2` are both `Europe/Moscow`.
+  local time). `relay-a` / `relay-b` are both `Europe/Moscow`.
 
 ## Deterministic daily order
 
@@ -168,9 +168,9 @@ feature list, `config.toml` example, `CHANGELOG.md(.ru)`.
 ## Rollout
 
 1. Build `outline-ws-rust` (musl) and deploy via `ops/deploy/deploy-binary.sh`
-   to `cloud1` and `cloud2` only.
-2. Add `reselect_sync = true` to the `main` group on both nodes; leave `.102` /
-   `.104` untouched.
+   to `relay-a` and `relay-b` only.
+2. Add `reselect_sync = true` to the `main` group on both nodes; leave `home-a` /
+   `home-b` untouched.
 3. Optional immediate convergence: `POST /control/reselect` on both — under the
    flag the manual trigger uses the same daily order, so both land on the same
    leg without waiting for 03:20.

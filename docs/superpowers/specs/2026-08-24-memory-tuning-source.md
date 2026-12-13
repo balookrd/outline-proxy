@@ -12,11 +12,11 @@ Memory-drop-in'ы (`/etc/systemd/system/outline-*.service.d/`) на всех с�
 2026-08-09). В репозитории их нет — ни в `ops/provision-node`, ни в бандлах.
 Следствия:
 
-1. **Теряются при переустановке ОС** (как было на sebek Debian→Ubuntu) и при
+1. **Теряются при переустановке ОС** (как было на exit-e Debian→Ubuntu) и при
    провижининге нового узла — `install.sh` их не раскатывает.
-2. **Разнородны.** На `.104` лимиты в `20-memory.conf`, а env в
-   `30-mem-tuning.conf`; на cloud всё в одном файле. У `.104 ss` env нет вовсе,
-   у `cloud1 ss` есть `MIMALLOC_PURGE_DELAY`. Никакого единого шаблона.
+2. **Разнородны.** На `home-b` лимиты в `20-memory.conf`, а env в
+   `30-mem-tuning.conf`; на cloud всё в одном файле. У `home-b ss` env нет вовсе,
+   у `relay-a ss` есть `MIMALLOC_PURGE_DELAY`. Никакого единого шаблона.
 3. **Несут мёртвый груз.** `MIMALLOC_PURGE_DELAY=0` и
    `MIMALLOC_ARENA_RESERVE=16384` бессмысленны после перехода на jemalloc, а
    второй не действовал и под mimalloc — арена снизу ограничена 32 MiB, и
@@ -50,13 +50,13 @@ drop-in не ставить».
 
 ```
 # short   ssh_target                   ws_high  ws_max  ss_high  ss_max
-.104      ops@198.51.100.104             600M     700M    130M     150M
-.102      ops@198.51.100.102             900M     1000M   300M     400M
-cloud1    ops@cloud1.fleet.example    1600M    1800M   500M     700M
-cloud2    ops@cloud2.fleet.example    1600M    1800M   500M     700M
-nuxt      ops@nuxt.fleet.example      -        -       700M     800M
-nuxt2     ops@nuxt2.fleet.example     -        -       700M     800M
-sebek     ops@203.0.113.31       -        -       380M     450M
+home-b      ops@198.51.100.11             600M     700M    130M     150M
+home-a      ops@198.51.100.12             900M     1000M   300M     400M
+relay-a    ops@relay-a.fleet.example    1600M    1800M   500M     700M
+relay-b    ops@relay-b.fleet.example    1600M    1800M   500M     700M
+exit-a      ops@exit-a.fleet.example      -        -       700M     800M
+exit-b     ops@exit-b.fleet.example     -        -       700M     800M
+exit-e     ops@203.0.113.31       -        -       380M     450M
 ```
 
 Значения — снимок фактического состояния парка на 2026-08-24 после введения
@@ -69,16 +69,16 @@ sebek     ops@203.0.113.31       -        -       380M     450M
 
 | узел | RAM | MemAvailable | ss/ws Max |
 |---|---|---|---|
-| nuxt | 1967 | 1396 | ss 800 — большой запас |
-| nuxt2 | 1966 | 1442 | ss 800 — большой запас |
-| sebek | 961 | 512 | ss 450 — ниже available с буфером ~60 |
-| .104 | 964 | 626 | ws 700 — **близко к available**, кандидат на пересмотр |
+| exit-a | 1967 | 1396 | ss 800 — большой запас |
+| exit-b | 1966 | 1442 | ss 800 — большой запас |
+| exit-e | 961 | 512 | ss 450 — ниже available с буфером ~60 |
+| home-b | 964 | 626 | ws 700 — **близко к available**, кандидат на пересмотр |
 
 На exit-узлах ss — единственный крупный потребитель, делить память не с кем,
-поэтому лимиты подняты (nuxt/nuxt2 550→800). sebek **как .104 по общей RAM, но
+поэтому лимиты подняты (exit-a/exit-b 550→800). exit-e **как home-b по общей RAM, но
 не по свободной**: там docker+unbound съедают ~448 MiB, available всего 512, так
 что ss Max 450 (не 550 и не 700) — выше историч. mimalloc-пика 184 в 2.4×, но с
-живым системным буфером. `.102` ws Max выровнен 1024→1000. `Max` для ws не
+живым системным буфером. `home-a` ws Max выровнен 1024→1000. `Max` для ws не
 раздуваем — ждём недельные пики от `fleetwatch`.
 
 ### drop-in, который ставит `apply.sh`

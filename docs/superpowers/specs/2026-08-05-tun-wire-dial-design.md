@@ -10,7 +10,7 @@ fallback wires:
 
 ```toml
 [[outline.uplinks]]
-name = "nuxt"
+name = "exit-a"
 transport = "vless"
 vless_mode = "xhttp_h3"
 shuffle_wires = true
@@ -43,14 +43,14 @@ Ingress split over 24 h, `increase(outline_ws_transport_connects_total[24h])`:
 
 | instance | `socks_tcp` | `tun_tcp` |
 |---|---|---|
-| ubuntu (`.102`) | 0 | 2955 |
-| debian (`.104`) | 0 | 2017 |
-| cloud3 | 0 | 328 |
-| cloud4, cloud1 | 0 | 0 |
+| ubuntu (`home-a`) | 0 | 2955 |
+| debian (`home-b`) | 0 | 2017 |
+| relay-c | 0 | 328 |
+| relay-d, relay-a | 0 | 0 |
 
-Corroboration from the client's own debug log on `.102` over 8 h: 6193 carrier
+Corroboration from the client's own debug log on `home-a` over 8 h: 6193 carrier
 loss-probe registrations, **every one of them with `wire = 0`** — 5812 on
-`nuxt`/Tcp, the rest UDP and standby nodes. A dial on a fallback wire registers
+`exit-a`/Tcp, the rest UDP and standby nodes. A dial on a fallback wire registers
 its probe with that wire's index (`proxy/tcp/failover.rs:808`), so a single
 non-zero registration would have disproved this.
 
@@ -66,7 +66,7 @@ mechanism and does work.
 verdict is written to the slot of the wire the probe was registered under
 (always 0, correctly — that is where traffic flows), while the metric and the
 loss-failover freshness gate read the slot of `active_wire`, which the shuffle
-timer re-rolls every 10 minutes. Over 8 h on `.102`: 236 sample points carried a
+timer re-rolls every 10 minutes. Over 8 h on `home-a`: 236 sample points carried a
 `carrier_loss_ratio` and **all 236** had `active_wire_index == 0`; zero points
 carried a ratio while `active_wire_index != 0`. The uplink *score* is unaffected
 — `base_latency_and_wire_loss` falls back to the primary pair when the active
@@ -171,7 +171,7 @@ one. The cost of a rotation is closing `warm_standby_tcp` prewarmed connections
 (2 on the fleet) per `shuffle_timer` interval.
 
 Refill dials through `WireSpec` too, which matters for measurement coverage:
-refill produces 12799 dials/day on `.102` against 2937 from TUN itself, so most
+refill produces 12799 dials/day on `home-a` against 2937 from TUN itself, so most
 loss-probe registrations come from there.
 
 One trap to avoid: for a combined-SS wire the leg discriminator

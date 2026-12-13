@@ -98,7 +98,7 @@ cargo test --workspace --exclude sockudo-ws
 **Слой D — доки + ops:**
 - Modify: `bins/outline-ui/README.md` + `README.ru.md`;
   `bins/outline-ws-rust/docs/UPLINK-CONFIGURATIONS.md` + `.ru.md`.
-- Modify: `ops/nanopi-r5c-k3s/apps/monitoring/outline-ui.yaml` — bump тега образа.
+- Modify: `ops/k3s-cluster/apps/monitoring/outline-ui.yaml` — bump тега образа.
 
 ---
 
@@ -611,7 +611,7 @@ name = \"main\"
 mode = \"active_active\"
 
 [[outline.uplinks]]
-name = \"cloud1\"
+name = \"relay-a\"
 group = \"main\"
 transport = \"ss\"
 ";
@@ -672,7 +672,7 @@ fn update_unknown_group_is_not_found() {
 #[test]
 fn delete_nonempty_group_is_refused() {
     let mut d = doc();
-    // "main" still owns uplink "cloud1".
+    // "main" still owns uplink "relay-a".
     assert_eq!(count_uplinks_for_group(&d, "main"), 1);
     let err = apply_delete(&mut d, "main").expect_err("has uplinks");
     assert!(err.contains("uplink"), "got: {err}");
@@ -1256,7 +1256,7 @@ name = \"backup\"
 mode = \"active_passive\"
 
 [[outline.uplinks]]
-name = \"cloud1\"
+name = \"relay-a\"
 group = \"main\"
 transport = \"ss\"
 ";
@@ -2581,18 +2581,18 @@ bump до `1.0.5`. **Сам деплой не выполняем** (правил
 команде владельца); задача только правит манифест.
 
 **Files:**
-- Modify: `ops/nanopi-r5c-k3s/apps/monitoring/outline-ui.yaml`
+- Modify: `ops/k3s-cluster/apps/monitoring/outline-ui.yaml`
 
 - [ ] **Step 1: Bump тега**
 
-In `ops/nanopi-r5c-k3s/apps/monitoring/outline-ui.yaml`, change the image tag
+In `ops/k3s-cluster/apps/monitoring/outline-ui.yaml`, change the image tag
 `registry.k3s.fleet.example/outline-ui:1.0.4` → `:1.0.5`. (Verify the current tag
 first — if `main` moved it again, bump from whatever is there.)
 
 - [ ] **Step 2: Commit**
 
 ```bash
-git add ops/nanopi-r5c-k3s/apps/monitoring/outline-ui.yaml
+git add ops/k3s-cluster/apps/monitoring/outline-ui.yaml
 git commit -m "ops(ui): bump outline-ui image to 1.0.5 (uplink groups tab)"
 ```
 

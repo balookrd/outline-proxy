@@ -8,16 +8,16 @@ they matter.
 
 ## Problem
 
-On 2026-08-02 the `.102` gateway sat on the `senko` uplink from 03:30 to 10:00
+On 2026-08-02 the `home-a` gateway sat on the `exit-c` uplink from 03:30 to 10:00
 after a scheduled soft reselect. Throughput-sensitive traffic (Instagram,
-Telegram video) degraded; a manual switch to `aeza` fixed it. Selection never
+Telegram video) degraded; a manual switch to `exit-d` fixed it. Selection never
 reacted, because every input it has looked healthy:
 
-- `outline_ws_uplink_rtt_ewma_seconds{uplink="senko"}` — 0.21–0.32 s (normal),
-- `outline_ws_uplink_score_seconds{uplink="senko"}` — 0.207–0.276, best or
-  second best, while `aeza` scored 1.125 (worse) in the same hours,
-- `outline_ws_uplink_health{uplink="senko"}` — 1 every hour,
-- `outline_ws_uplink_runtime_failures_total{uplink="senko"}` — never incremented.
+- `outline_ws_uplink_rtt_ewma_seconds{uplink="exit-c"}` — 0.21–0.32 s (normal),
+- `outline_ws_uplink_score_seconds{uplink="exit-c"}` — 0.207–0.276, best or
+  second best, while `exit-d` scored 1.125 (worse) in the same hours,
+- `outline_ws_uplink_health{uplink="exit-c"}` — 1 every hour,
+- `outline_ws_uplink_runtime_failures_total{uplink="exit-c"}` — never incremented.
 
 The path was lossy, and loss is invisible to selection. A path can drop packets
 while its RTT stays low, so a latency-only score ranks it best exactly when it
@@ -80,7 +80,7 @@ pinned active uplink" below.
 - No change to how `health`, cooldown or `runtime_failures` work. A lossy but
   working uplink must keep carrying traffic when it is the only live one.
 - No new probe traffic. The signal comes from sessions that already exist.
-- No explanation of why `.102` shows far more TUN retransmits than `.104` on the
+- No explanation of why `home-a` shows far more TUN retransmits than `home-b` on the
   same uplink. Both hosts dial over identical routes (verified with `ip route
   get` for all three uplinks; `direct_fwmark` marks direct traffic only), so the
   asymmetry is unexplained and out of scope.
@@ -315,7 +315,7 @@ moving between two lossy paths is churn, not recovery.
 | `loss_failover_duration` | unset | How long `loss_failover_ratio` must be exceeded **continuously** before the active yields to a clean, equal-or-higher-weight sibling. Unset disables the check independently of `loss_failover_ratio`. |
 
 The default ships the measurement without the behaviour change: the fleet runs a
-week, the real spread between `nuxt` / `senko` / `aeza` becomes visible in
+week, the real spread between `exit-a` / `exit-c` / `exit-d` becomes visible in
 VictoriaMetrics, and `k` (and, separately, the failover pair) is then set by a
 config edit — no new binary.
 
@@ -391,7 +391,7 @@ through `tcp_candidates`):
 
 Not deployed without a separate instruction from the owner. When it is:
 `ops/deploy/deploy-binary.sh`, one node at a time, all four clients moved off
-unconditionally via `POST :9191/control/activate`, `.102` last.
+unconditionally via `POST :9191/control/activate`, `home-a` last.
 
 ## Documentation
 

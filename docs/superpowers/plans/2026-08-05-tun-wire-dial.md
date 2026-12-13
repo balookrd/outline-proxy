@@ -154,7 +154,7 @@ Add the shared fixture to `crates/outline-uplink/src/tests/mod.rs` if it is not 
 /// fallbacks. Callers push their own fallbacks.
 pub(crate) fn sample_uplink_config() -> crate::config::UplinkConfig {
     let mut uplink = crate::config::UplinkConfig::default();
-    uplink.name = "nuxt".to_string();
+    uplink.name = "exit-a".to_string();
     uplink.transport = crate::config::UplinkTransport::Vless;
     uplink.vless_mode = crate::config::TransportMode::XhttpH3;
     uplink.vless_xhttp_url = Some(url::Url::parse("https://example.test/x").unwrap());
@@ -397,7 +397,7 @@ fn tun_wire_dial_defaults_to_off() {
     let config = load_test_config(
         r#"
         [[outline.uplinks]]
-        name = "nuxt"
+        name = "exit-a"
         group = "main"
         transport = "vless"
         vless_ws_url = "wss://example.test/v"
@@ -420,7 +420,7 @@ fn tun_wire_dial_can_be_enabled_per_group() {
     let config = load_test_config(
         r#"
         [[outline.uplinks]]
-        name = "nuxt"
+        name = "exit-a"
         group = "main"
         transport = "vless"
         vless_ws_url = "wss://example.test/v"
@@ -1211,7 +1211,7 @@ async fn tun_tcp_falls_back_to_a_sibling_wire_before_leaving_the_uplink() {
     let connected = harness.connect_flow("example.test:443").await.expect("flow connects");
 
     assert_eq!(
-        connected.uplink_name, "nuxt",
+        connected.uplink_name, "exit-a",
         "a dead primary carrier must not cost the whole uplink"
     );
     assert_ne!(connected.wire_index, 0, "the flow landed on a fallback wire");
@@ -1907,19 +1907,19 @@ fallback stops being a documented gap.
 #[tokio::test]
 async fn a_dead_primary_carrier_stays_within_the_uplink() {
     let fleet = E2eFleet::builder()
-        .uplink_with_wires("nuxt", &["vless/xhttp_h3", "vless/ws_h3", "ss/ws_h3"])
-        .uplink_with_wires("senko", &["vless/xhttp_h3"])
+        .uplink_with_wires("exit-a", &["vless/xhttp_h3", "vless/ws_h3", "ss/ws_h3"])
+        .uplink_with_wires("exit-c", &["vless/xhttp_h3"])
         .tun_wire_dial(true)
         .build()
         .await;
-    fleet.kill_wire("nuxt", 0);
+    fleet.kill_wire("exit-a", 0);
 
     let flow = fleet.open_tun_tcp_flow("example.test:443").await.expect("flow connects");
 
-    assert_eq!(flow.uplink, "nuxt", "a broken carrier costs one wire, not the server");
+    assert_eq!(flow.uplink, "exit-a", "a broken carrier costs one wire, not the server");
     assert_ne!(flow.wire, 0);
     assert_eq!(
-        fleet.runtime_failures("nuxt"),
+        fleet.runtime_failures("exit-a"),
         0,
         "one broken wire must not flap the uplink out of the candidate set"
     );
@@ -1982,7 +1982,7 @@ read as configured redundancy while dialing wire 0 every time.
 Not part of the implementation tasks; recorded so it is not improvised later.
 
 1. Deploy the binary with `tun_wire_dial` unset. It must be indistinguishable from the current one — confirm via `carrier_loss_ratio` still tracking `active_wire == 0` and no change in `transport_connects_total` by source.
-2. Enable on `.102` only, one node, with all four clients moved off it first. Deploy via `ops/deploy/deploy-binary.sh`. No restart without explicit approval.
+2. Enable on `home-a` only, one node, with all four clients moved off it first. Deploy via `ops/deploy/deploy-binary.sh`. No restart without explicit approval.
 3. Confirm the three signs from the design doc: loss-probe registrations with `wire != 0`; `active_wire_rtt_ewma` published for non-zero wires; `carrier_loss_ratio` no longer disappearing when `active_wire_index` leaves 0.
 4. Watch `outline_ss_orphan_resume_*` on the servers: with rotation live, cross-protocol resume stops being rare.
 5. Only then consider the remaining nodes, one at a time.

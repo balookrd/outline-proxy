@@ -1,4 +1,4 @@
-# JSON-подписка с балансером cloud1+cloud2 для Happ (дизайн)
+# JSON-подписка с балансером relay-a+relay-b для Happ (дизайн)
 
 Дата: 2026-08-11
 Статус: согласован в чате; ждёт ревью владельца
@@ -7,7 +7,7 @@
 
 У happ-клиентов сейчас нет ни балансировки, ни failover между входными
 узлами. Ссылки раздаются на `cloud.fleet.example`, у которого две A-записи
-(`203.0.113.21` = cloud1, `203.0.113.22` = cloud2), поэтому клиент попадает
+(`203.0.113.21` = relay-a, `203.0.113.22` = relay-b), поэтому клиент попадает
 на случайный узел — и остаётся на нём. Если узел деградировал или лёг,
 переключение ручное: открыть Happ, выбрать другой профиль.
 
@@ -23,13 +23,13 @@ lowestdelay` выбирает сервер **в момент запуска пр
 
 ## Что есть сейчас (проверено 2026-08-11)
 
-На `cloud1` и `cloud2` (Ubuntu 24.04, x86_64, python3 3.12.3, jq 1.7):
+На `relay-a` и `relay-b` (Ubuntu 24.04, x86_64, python3 3.12.3, jq 1.7):
 
 - `outline-ss-rust` слушает `[::]:443` (TCP) и `[::]:443` (QUIC, `[server.h3]`).
 - Сертификаты на каждом узле покрывают и `cloudN.fleet.example`, и общий
   `cloud.fleet.example` — значит к узлу можно адресоваться поимённо, SNI
   совпадёт.
-- `[sni_fallback] match_sni = ["*.fleet.example"]` → `cloud1.fleet.example`
+- `[sni_fallback] match_sni = ["*.fleet.example"]` → `relay-a.fleet.example`
   остаётся на локальной терминации, в backend не уходит.
 - Пути **идентичны на обоих узлах**:
   - `xhttp_path_vless = /hzT7B1leoKxzo9VXp1nOxJ/xhttp`
@@ -37,8 +37,8 @@ lowestdelay` выбирает сервер **в момент запуска пр
 - `[padding]` включён, но только на отдельных путях (`/pvless`, `/pxhttp`) —
   xray-клиенты ходят по непаддингованным путям выше и падинга не касаются.
 - Учётные данные 12 юзеров **идентичны на обоих узлах** (сверено sha256 по
-  `id`/`password`/`vless_id`): один `vless_id` валиден и на cloud1, и на
-  cloud2. Это и делает балансер возможным без per-node кредов.
+  `id`/`password`/`vless_id`): один `vless_id` валиден и на relay-a, и на
+  relay-b. Это и делает балансер возможным без per-node кредов.
 - Артефакты доступа генерируются `save-keys.sh`:
   `outline-ss-rust --write-access-keys-dir /var/www/html/<keys-dir>/
   --access-key-file-extension .conf` и раздаются статикой nginx (`:80`) через
@@ -85,19 +85,19 @@ subscription: массив, каждый элемент импортируетс
 
 | tag | адрес | транспорт | ALPN | путь |
 |---|---|---|---|---|
-| `cloud1-xhttp-h3` | cloud1.fleet.example:443 | xhttp, `mode: stream-one` | `["h3"]` | QUIC/UDP |
-| `cloud2-xhttp-h3` | cloud2.fleet.example:443 | xhttp, `mode: stream-one` | `["h3"]` | QUIC/UDP |
-| `cloud1-xhttp-h2` | cloud1.fleet.example:443 | xhttp, `mode: stream-one` | `["h2"]` | TCP |
-| `cloud2-xhttp-h2` | cloud2.fleet.example:443 | xhttp, `mode: stream-one` | `["h2"]` | TCP |
-| `cloud1-ws` | cloud1.fleet.example:443 | ws | `["http/1.1"]` | TCP |
-| `cloud2-ws` | cloud2.fleet.example:443 | ws | `["http/1.1"]` | TCP |
+| `relay-a-xhttp-h3` | relay-a.fleet.example:443 | xhttp, `mode: stream-one` | `["h3"]` | QUIC/UDP |
+| `relay-b-xhttp-h3` | relay-b.fleet.example:443 | xhttp, `mode: stream-one` | `["h3"]` | QUIC/UDP |
+| `relay-a-xhttp-h2` | relay-a.fleet.example:443 | xhttp, `mode: stream-one` | `["h2"]` | TCP |
+| `relay-b-xhttp-h2` | relay-b.fleet.example:443 | xhttp, `mode: stream-one` | `["h2"]` | TCP |
+| `relay-a-ws` | relay-a.fleet.example:443 | ws | `["http/1.1"]` | TCP |
+| `relay-b-ws` | relay-b.fleet.example:443 | ws | `["http/1.1"]` | TCP |
 
 Отказ раскладывается по двум независимым осям — узел и транспорт. Режут UDP —
 остаются четыре TCP-ноги. Ломается XHTTP-совместимость — остаются WS.
 Умирает узел — остаются три ноги соседа.
 
 Адресация **поимённая**, а не через `cloud.fleet.example`: иначе round-robin DNS
-сам решит, куда пойдёт «cloud1-outbound», и observatory будет мерить не тот
+сам решит, куда пойдёт «relay-a-outbound», и observatory будет мерить не тот
 узел, за который отчитывается.
 
 `stream-one` поверх h1 в набор не входит осознанно: hyper-овский HTTP/1.1
@@ -121,14 +121,14 @@ h1-Upgrade — дил отобьётся. Ровно поэтому в наши�
 
 ```json
 "burstObservatory": {
-  "subjectSelector": ["cloud1-", "cloud2-"],
+  "subjectSelector": ["relay-a-", "relay-b-"],
   "pingConfig": {
     "destination": "https://www.gstatic.com/generate_204",
     "interval": "30s", "timeout": "5s", "sampling": 3
   }
 },
 "routing": { "balancers": [
-  { "tag": "cloud-balancer", "selector": ["cloud1-", "cloud2-"],
+  { "tag": "cloud-balancer", "selector": ["relay-a-", "relay-b-"],
     "strategy": { "type": "leastPing" } } ] }
 ```
 
@@ -171,12 +171,12 @@ JSON-режиме Happ сам решает, какие фрагменты geo-б
   (`xhttp_path_vless`, `ws_path_vless`) как глобальный дефолт. Пути
   разрешаются **на юзера**, как в `UserEntry::effective_ws_path_vless`: своё
   бьёт глобальное. На проде это не теория — служебные учётки межузловых
-  аплинков (`nuxt`, `senko`, `aeza`) несут свои пути, и первая версия
+  аплинков (`exit-a`, `exit-c`, `exit-d`) несут свои пути, и первая версия
   генератора, читавшая только глобальную секцию, выдала им нерабочие подписки
   (исправлено 2026-08-11 в тот же день);
 - на каждого юзера пишет `<id>.json` в `/var/www/html/<keys-dir>/`,
   рядом с существующими `.conf` и теми же правами (`0644 root:root`);
-- узлы балансера (`cloud1.fleet.example`, `cloud2.fleet.example`) и каталог вывода
+- узлы балансера (`relay-a.fleet.example`, `relay-b.fleet.example`) и каталог вывода
   задаются флагами со значениями по умолчанию — скрипт не зашивает топологию;
 - пишет атомарно (временный файл + `os.replace`), чтобы клиент не поймал
   полуфайл на обновлении подписки;
@@ -198,7 +198,7 @@ JSON-режиме Happ сам решает, какие фрагменты geo-б
 ### Заголовки подписки
 
 На `.json` в каталоге подписок nginx добавляет `profile-title:
-base64:RmxlZXQgQ2xvdWQ=` («Beerloga Cloud») и `profile-update-interval: 12`
+base64:RmxlZXQgQ2xvdWQ=` («fleet Cloud») и `profile-update-interval: 12`
 (часы). Первый именует подписку в клиенте, второй задаёт период автообновления.
 `profile-title` кодируется base64 от UTF-8 с префиксом `base64:` по конвенции
 заголовков подписки.
@@ -223,7 +223,7 @@ Location регексповый и ограничен `.json` внутри ка�
 - **Правка `outline-ss-rust`** (флаг вроде `--write-xray-json`). Отклонено: код
   на Rust, CI-гейт и раскатка бинаря на парк ради артефакта, который
   генерируется скриптом за секунду.
-- **Раскатка на другие узлы парка.** Только cloud1 и cloud2.
+- **Раскатка на другие узлы парка.** Только relay-a и relay-b.
 
 ## Риски
 
@@ -236,8 +236,8 @@ Location регексповый и ограничен `.json` внутри ка�
   `direct` первым, окно до первой пробы потечёт мимо туннеля, и тихо. Инвариант
   фиксируется комментарием в генераторе и проверкой в тестах.
 - **Первое соединение теряется, если мертва именно нога №1.** Проверено на
-  живом ядре 2026-08-11: с недостижимым cloud1 первый запрос отбился
-  `Connection reset` через 5 с, второй уже ушёл на cloud2. Порядок outbounds
+  живом ядре 2026-08-11: с недостижимым relay-a первый запрос отбился
+  `Connection reset` через 5 с, второй уже ушёл на relay-b. Порядок outbounds
   спасает от утечки мимо туннеля, но не от одной неудачной попытки — до первой
   пробы балансеру просто не на что опереться. Клиент переподключается сам,
   поэтому лечить это не стали.
@@ -262,8 +262,8 @@ Location регексповый и ограничен `.json` внутри ка�
    адрес exit-узла, а не домашний.
 3. В логе ядра (`loglevel: debug`) видно, какая нога выбрана и что пробы
    observatory проходят по всем шести.
-4. Failover: убрать cloud1 из DNS/hosts или подставить недостижимый адрес —
-   в течение интервала трафик уезжает на ноги cloud2.
+4. Failover: убрать relay-a из DNS/hosts или подставить недостижимый адрес —
+   в течение интервала трафик уезжает на ноги relay-b.
 5. На узлах: файл отдаётся по HTTPS с обоих узлов
    (`curl --resolve cloud.fleet.example:443:<IP>`), `Content-Type:
    application/json`.
@@ -272,8 +272,8 @@ Location регексповый и ограничен `.json` внутри ка�
 ## Порядок раскатки
 
 1. Скрипт в репозиторий, прогон локально на копии `config.toml`.
-2. `cloud2` первым (он не первый в round-robin у большинства клиентов):
+2. `relay-b` первым (он не первый в round-robin у большинства клиентов):
    выложить скрипт, запустить, проверить отдачу файла.
 3. Проверить конфиг на маке через `xray run`, затем в Happ.
-4. `cloud1` тем же порядком.
+4. `relay-a` тем же порядком.
 5. Правка `save-keys.sh` на обоих узлах.

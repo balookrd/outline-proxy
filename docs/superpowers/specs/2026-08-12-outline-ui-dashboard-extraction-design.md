@@ -167,13 +167,13 @@ token_file = "/etc/outline-ui/secrets/ui-token"
 
 [[ws.instances]]
 name = "beelink102"
-control_url = "http://198.51.100.102:9191"
+control_url = "http://198.51.100.12:9191"
 token_file = "/etc/outline-ui/secrets/ws-beelink102"
 
 [[ss.instances]]
-name = "cloud1"
-control_url = "https://cloud1.fleet.example/rust-ss-exporter"
-token_file = "/etc/outline-ui/secrets/ss-cloud1"
+name = "relay-a"
+control_url = "https://relay-a.fleet.example/rust-ss-exporter"
+token_file = "/etc/outline-ui/secrets/ss-relay-a"
 ```
 
 Токены инстансов после ротации 2026-08-12 разные на каждый узел, поэтому конфиг
@@ -203,8 +203,8 @@ Deployment + Service + Ingress в namespace `monitoring`, рядом с Grafana.
 смонтированном в `/etc/outline-ui/secrets/`.
 
 Достижимость уже доказана: из пода в кластере отвечают все control API
-(проверено 2026-08-12 — `401` от `198.51.100.102:9191`, `198.51.100.104:9191` и
-`https://cloud1.fleet.example/rust-ws-exporter/…`, то есть сеть проходит и не
+(проверено 2026-08-12 — `401` от `198.51.100.12:9191`, `198.51.100.11:9191` и
+`https://relay-a.fleet.example/rust-ws-exporter/…`, то есть сеть проходит и не
 хватает только токена). Ноды k3s — `198.51.100.51-53`, парк — `198.51.100.x`,
 маршрут между ними работает.
 
@@ -237,7 +237,7 @@ handlers. Новые тесты покрывают только то, что д�
 и есть смысл (одно место охранять), но цена этого пода растёт — отсюда
 обязательный токен и опциональная авторизация на ingress.
 
-**Control API открыты на `0.0.0.0` по обычному HTTP.** `.102` и `.104` слушают
+**Control API открыты на `0.0.0.0` по обычному HTTP.** `home-a` и `home-b` слушают
 `0.0.0.0:9191` / `0.0.0.0:9190` без firewall, поэтому bearer-токены UI пойдут по
 LAN открытым текстом. Это было до изменения и отслеживается отдельно; вынос
 дашбордов ничего здесь не улучшает и не ухудшает.
