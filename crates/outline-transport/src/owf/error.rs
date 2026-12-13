@@ -27,12 +27,19 @@ pub(in crate::owf) fn tag_endpoint_unreachable_if_l4(err: anyhow::Error) -> anyh
 #[cfg(feature = "h3")]
 pub(in crate::owf) fn is_h3_goaway_or_closing(err: &anyhow::Error) -> bool {
     let msg = format!("{err:#}").to_ascii_lowercase();
-    msg.contains("goaway") || msg.contains("closing") || msg.contains("h3_no_error")
+    msg.contains("goaway")
+        || msg.contains("closing")
+        || msg.contains("h3_no_error")
+        || msg.contains("request rejected")
 }
 
 pub(in crate::owf) fn is_h2_goaway(err: &anyhow::Error) -> bool {
     let msg = format!("{err:#}").to_ascii_lowercase();
-    msg.contains("goaway") || msg.contains("go_away")
+    msg.contains("goaway")
+        || msg.contains("go_away")
+        || msg.contains("refused stream")
+        || msg.contains("not a result of an error")
+        || msg.contains("connection closed before message completed")
 }
 
 pub(in crate::owf) enum OwfUdpReadError {

@@ -251,6 +251,7 @@ impl OwfUdpTransport {
             down_tx,
         )
         .await?;
+        *self.down_tx.lock() = None;
 
         if let Some(downgraded_from) = opened.downgraded_from
             && let Some(hook) = cfg.on_downgrade.as_ref()
@@ -295,7 +296,17 @@ impl OwfUdpTransport {
             }
         };
         if raced_close {
-            active.writer.lock().await.abort_without_open().await;
+            if active.default_target.get().is_some() {
+                let _ = tokio::time::timeout(Duration::from_secs(2), async {
+                    active.writer.lock().await.finish().await
+                })
+                .await;
+            } else {
+                active.writer.lock().await.abort_without_open().await;
+            }
+            if let Some(task) = active.reader_task.lock().take() {
+                task.into_inner().abort();
+            }
             bail!(WsClosed);
         }
         Ok(active)
@@ -328,6 +339,9 @@ impl OwfUdpTransport {
         // `OPEN_OK`, and wakes the background reader task to enforce `OPEN_OK_TIMEOUT`.
         if active.default_target.get().is_none() {
             let mut writer = active.writer.lock().await;
+            if self.closed.load(Ordering::Acquire) {
+                bail!(WsClosed);
+            }
             if active.default_target.get().is_none() {
                 if outline_wire::owf::udp_frame_body_len(None, payload.len())
                     > outline_wire::owf::MAX_FRAME_LEN
@@ -356,6 +370,9 @@ impl OwfUdpTransport {
 
         let default_target = active.default_target.get().expect("default_target initialized above");
         let wire_target = (pkt_target != *default_target).then_some(pkt_target);
+        if self.closed.load(Ordering::Acquire) {
+            bail!(WsClosed);
+        }
 
         #[cfg(feature = "h3")]
         if let Some((conn, qsid, dgram_armed)) = active
@@ -425,6 +442,9 @@ impl OwfUdpTransport {
         }
 
         let mut writer = active.writer.lock().await;
+        if self.closed.load(Ordering::Acquire) {
+            bail!(WsClosed);
+        }
         let res = writer
             .send_udp_frame(wire_target, Bytes::copy_from_slice(payload))
             .await;
@@ -518,11 +538,16 @@ impl OwfUdpTransport {
         drop(self.down_tx.lock().take());
         let active = self.session.lock().take();
         if let Some(active) = active {
-            let mut writer = active.writer.lock().await;
             if active.default_target.get().is_some() {
-                let _ = writer.finish().await;
+                let _ = tokio::time::timeout(Duration::from_secs(2), async {
+                    active.writer.lock().await.finish().await
+                })
+                .await;
             } else {
-                writer.abort_without_open().await;
+                active.writer.lock().await.abort_without_open().await;
+            }
+            if let Some(task) = active.reader_task.lock().take() {
+                task.into_inner().abort();
             }
         }
         Ok(())
@@ -640,15 +665,25 @@ async fn open_active_owf_udp(
         .and_then(|k| options.resume_store.owf().take_owf_udp(k));
 
     let dial_state = if let Some(entry) = cached {
-        let mut connected = match connect_owf_udp_resume_stream(&options, &entry).await {
-            Ok(c) => c,
-            Err(err) => {
-                if let Some(k) = options.resume_key.as_deref() {
-                    options.resume_store.owf().restore_owf_udp_if_absent(k, entry);
+        struct ResumeRestoreGuard {
+            store: UdpResumeStore,
+            key: Option<String>,
+            entry: Option<OwfUdpResumeEntry>,
+        }
+        impl Drop for ResumeRestoreGuard {
+            fn drop(&mut self) {
+                if let (Some(k), Some(e)) = (self.key.as_deref(), self.entry.take()) {
+                    self.store.owf().restore_owf_udp_if_absent(k, e);
                 }
-                return Err(err);
-            },
+            }
+        }
+        let mut restore_guard = ResumeRestoreGuard {
+            store: options.resume_store.clone(),
+            key: options.resume_key.clone(),
+            entry: Some(entry.clone()),
         };
+
+        let mut connected = connect_owf_udp_resume_stream(&options, &entry).await?;
         let resume_res = tokio::time::timeout(Duration::from_secs(4), async {
             connected.writer.flush_pending_open().await?;
             connected.reader.await_udp_open_ok().await
@@ -664,6 +699,7 @@ async fn open_active_owf_udp(
                 {
                     bail!("OWF UDP resume returned unexpected OPEN_OK state: {:?}", open_ok);
                 }
+                restore_guard.entry = None;
                 if let Some(k) = options.resume_key.as_deref() {
                     let session_id = open_ok.issued_session.unwrap_or(entry.session_id);
                     options.resume_store.owf().store_owf_udp(
@@ -687,13 +723,11 @@ async fn open_active_owf_udp(
                 if find_typed::<TargetConnectRejected>(&err)
                     .is_some_and(|r| r.0 == OwfOpenStatus::ResumeMiss) =>
             {
+                restore_guard.entry = None;
                 drop(connected);
                 DialState::Fresh(connect_owf_udp_fresh_stream(&options).await?)
             },
             Err(err) => {
-                if let Some(k) = options.resume_key.as_deref() {
-                    options.resume_store.owf().restore_owf_udp_if_absent(k, entry);
-                }
                 return Err(err);
             },
         }
@@ -729,8 +763,13 @@ async fn open_active_owf_udp(
             None
         },
         Some((_, true)) => {
-            if reader_h3_datagram.is_some() {
+            if let Some(dgram) = reader_h3_datagram.as_ref() {
                 dgram_gate.store(true, Ordering::Release);
+                outline_metrics::record_udp_h3_datagram_session(
+                    outline_metrics::H3_ENDPOINT_KIND_OWF,
+                    "negotiated",
+                );
+                let _ = dgram;
             }
             reader_h3_datagram
                 .as_ref()
@@ -868,13 +907,20 @@ fn spawn_owf_udp_reader(
 
             #[cfg(feature = "h3")]
             {
-                dgram_negotiated = if open_ok.dgram_ok && h3_dgram.is_some() {
+                let h3_offered = h3_dgram.is_some();
+                dgram_negotiated = if open_ok.dgram_ok && h3_offered {
                     dgram_gate.store(true, Ordering::Release);
                     true
                 } else {
                     h3_dgram = None;
                     false
                 };
+                if h3_offered {
+                    outline_metrics::record_udp_h3_datagram_session(
+                        outline_metrics::H3_ENDPOINT_KIND_OWF,
+                        if dgram_negotiated { "negotiated" } else { "declined" },
+                    );
+                }
             }
 
             default_target

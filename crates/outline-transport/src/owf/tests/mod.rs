@@ -1471,15 +1471,19 @@ async fn connect_owf_tcp_uses_xhttp_h1_from_cache_and_probe_bypasses_it() {
         }));
 
         let url = Url::parse(&format!("http://127.0.0.1:{}/owf", addr.port())).unwrap();
-        crate::xhttp_mode_cache::record_failure(&url, TransportMode::XhttpH3).await;
-        crate::xhttp_mode_cache::record_failure(&url, TransportMode::XhttpH2).await;
+        crate::xhttp_mode_cache::record_failure_for(
+            crate::xhttp_mode_cache::ModeNamespace::Owf,
+            &url,
+            TransportMode::XhttpH2,
+        )
+        .await;
 
         let dns = DnsCache::default();
         let cache = OwfCookieCache::new();
         let traffic = connect_owf_tcp(OwfDialOptions {
             cache: &dns,
             url: &url,
-            mode: TransportMode::XhttpH3,
+            mode: TransportMode::XhttpH2,
             source: DialSource::Traffic,
             network: DialNetworkOptions::default(),
             target: TargetAddr::Domain("example.com".into(), 443),
@@ -1493,15 +1497,15 @@ async fn connect_owf_tcp_uses_xhttp_h1_from_cache_and_probe_bypasses_it() {
             device_id: None,
         })
         .await
-        .expect("Traffic dial must reach XhttpH1 when mode cache failed H3 and H2");
+        .expect("Traffic dial must reach XhttpH1 when mode cache failed H2");
 
-        assert_eq!(traffic.downgraded_from, Some(TransportMode::XhttpH3));
+        assert_eq!(traffic.downgraded_from, Some(TransportMode::XhttpH2));
         assert!(h1_hits.load(Ordering::SeqCst) >= 1);
 
         let probe = connect_owf_tcp(OwfDialOptions {
             cache: &dns,
             url: &url,
-            mode: TransportMode::XhttpH3,
+            mode: TransportMode::XhttpH2,
             source: DialSource::Probe,
             network: DialNetworkOptions::default(),
             target: TargetAddr::Domain("example.com".into(), 443),
@@ -1516,7 +1520,7 @@ async fn connect_owf_tcp_uses_xhttp_h1_from_cache_and_probe_bypasses_it() {
         })
         .await
         .expect("Probe dial must bypass mode cache");
-        assert_eq!(probe.downgraded_from, Some(TransportMode::XhttpH3));
+        assert_eq!(probe.downgraded_from, None);
         assert_eq!(h2_hits.load(Ordering::SeqCst), 1);
     }
 }
@@ -5940,4 +5944,196 @@ fn dual_stack_dial_budget_scales_for_multiple_addresses() {
         super::dual_stack_outer_budget(per_addr, 2),
         per_addr * 2 + super::OWF_DIAL_OPEN_HEADROOM
     );
+}
+
+#[tokio::test]
+async fn owf_h2_stalled_post_falls_back_to_h1_instead_of_l4_error() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::AsyncWriteExt;
+
+    struct ResetDialTimeout;
+    impl Drop for ResetDialTimeout {
+        fn drop(&mut self) {
+            crate::dial_timeouts::set_dial_timeout(None);
+        }
+    }
+
+    crate::dial_timeouts::set_dial_timeout(Some(Duration::from_millis(200)));
+    let _reset = ResetDialTimeout;
+
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let h1_hits = Arc::new(AtomicUsize::new(0));
+    let h1_hits_srv = Arc::clone(&h1_hits);
+
+    let _srv = AbortOnDrop::new(tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let h1_hits_conn = Arc::clone(&h1_hits_srv);
+            tokio::spawn(async move {
+                let mut prefix = [0u8; 4];
+                if stream.peek(&mut prefix).await.unwrap_or(0) == 4 && &prefix == b"PRI " {
+                    let svc = hyper::service::service_fn(|_req| async {
+                        tokio::time::sleep(Duration::from_secs(30)).await;
+                        Ok::<_, std::convert::Infallible>(hyper::Response::new(
+                            http_body_util::Full::new(Bytes::new()),
+                        ))
+                    });
+                    let _ = H2ServerBuilder::new(TokioExecutor::new())
+                        .serve_connection(TokioIo::new(stream), svc)
+                        .await;
+                } else {
+                    h1_hits_conn.fetch_add(1, Ordering::SeqCst);
+                    let _ = stream
+                        .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+                        .await;
+                }
+            });
+        }
+    }));
+
+    let auth_key = OwfAuthKey::derive(&OwfSecret::from_bytes([0x42; 32]));
+    let url = Url::parse(&format!("http://127.0.0.1:{}/owf", addr.port())).unwrap();
+    let dns = DnsCache::default();
+    let cache = OwfCookieCache::new();
+    let res = connect_owf_tcp(OwfDialOptions {
+        cache: &dns,
+        url: &url,
+        mode: TransportMode::XhttpH2,
+        source: DialSource::Traffic,
+        network: DialNetworkOptions::default(),
+        target: TargetAddr::Domain("example.com".into(), 443),
+        auth_key: &auth_key,
+        cookie_name: "sid",
+        cookie_cache: Some(&cache),
+        resume_capable: false,
+        home_affinity: None,
+        resume: None,
+        on_session_id: None,
+        device_id: None,
+    })
+    .await;
+
+    let err = match res {
+        Ok(_) => panic!("expected 403 from H1 fallback"),
+        Err(err) => err,
+    };
+    assert!(
+        find_typed::<crate::OwfConfigRejected>(&err).is_some(),
+        "expected H2 stalled POST to fall back to H1 (yielding OwfConfigRejected from 403), got: {err:#}"
+    );
+    assert!(
+        h1_hits.load(Ordering::SeqCst) >= 1,
+        "expected H1 fallback to be attempted after H2 outer timeout"
+    );
+}
+
+#[tokio::test]
+async fn owf_reader_illegal_frame_after_fin_is_not_clean_eof() {
+    use tokio::sync::mpsc;
+
+    let auth_key = OwfAuthKey::derive(&OwfSecret::from_bytes([0x33; 32]));
+    let base_path = "/owf";
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let key_srv = auth_key.clone();
+
+    let _srv = AbortOnDrop::new(tokio::spawn(async move {
+        if let Ok((stream, _)) = listener.accept().await {
+            let svc = service_fn(move |req: Request<Incoming>| {
+                let key_req = key_srv.clone();
+                async move {
+                    let now_sec = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap()
+                        .as_secs();
+                    let (_user, nonce) = verify_cookie_headers(
+                        req.headers(),
+                        "sid",
+                        &format!("127.0.0.1:{}", addr.port()),
+                        base_path,
+                        now_sec,
+                        std::iter::once(&key_req),
+                    )
+                    .expect("valid cookie");
+                    let marker = build_accept_marker_frame(&key_req, &nonce, &[]);
+                    let (tx, rx) =
+                        mpsc::channel::<Result<Frame<Bytes>, std::convert::Infallible>>(8);
+                    tokio::spawn(async move {
+                        let _ = tx.send(Ok(Frame::data(marker))).await;
+                        let mut body = req.into_body();
+                        while let Some(Ok(_)) = body.frame().await {}
+                        let mut out = BytesMut::new();
+                        encode_frame_into(
+                            &OwfFrame::OpenOk(OwfOpenOk {
+                                status: OwfOpenStatus::Ok,
+                                issued_session: None,
+                                resume_hit: None,
+                                dgram_ok: false,
+                            }),
+                            &mut out,
+                        );
+                        encode_frame_into(&OwfFrame::Data(Bytes::from_static(b"hi")), &mut out);
+                        encode_frame_into(&OwfFrame::Fin, &mut out);
+                        // Illegal DATA frame after FIN:
+                        encode_frame_into(&OwfFrame::Data(Bytes::from_static(b"bad")), &mut out);
+                        let _ = tx.send(Ok(Frame::data(out.freeze()))).await;
+                    });
+                    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+                        rx.recv().await.map(|item| (item, rx))
+                    });
+                    Ok::<_, std::convert::Infallible>(Response::new(StreamBody::new(stream)))
+                }
+            });
+            let _ = H2ServerBuilder::new(TokioExecutor::new())
+                .serve_connection(TokioIo::new(stream), svc)
+                .await;
+        }
+    }));
+
+    let url = Url::parse(&format!("http://127.0.0.1:{}{}", addr.port(), base_path)).unwrap();
+    let dns = DnsCache::default();
+    let cache = OwfCookieCache::new();
+    let ConnectedOwfTcp { mut writer, mut reader, .. } = connect_owf_tcp(OwfDialOptions {
+        cache: &dns,
+        url: &url,
+        mode: TransportMode::XhttpH2,
+        source: DialSource::Traffic,
+        network: DialNetworkOptions::default(),
+        target: TargetAddr::Domain("example.com".into(), 443),
+        auth_key: &auth_key,
+        cookie_name: "sid",
+        cookie_cache: Some(&cache),
+        resume_capable: false,
+        home_affinity: None,
+        resume: None,
+        on_session_id: None,
+        device_id: None,
+    })
+    .await
+    .expect("connect_owf_tcp");
+
+    writer.send_chunk(b"hello").await.expect("send_chunk");
+    writer.finish().await.expect("finish");
+    assert_eq!(reader.read_chunk().await.expect("data").as_deref(), Some(b"hi".as_slice()));
+    let err = reader
+        .read_chunk()
+        .await
+        .expect_err("illegal frame after FIN must fail");
+    assert!(
+        !reader.closed_cleanly(),
+        "closed_cleanly must remain false when drain_post_fin fails: {err:#}"
+    );
+}
+
+#[test]
+fn owf_goaway_and_refused_stream_error_matchers() {
+    assert!(super::error::is_h2_goaway(&anyhow::anyhow!("stream refused stream by peer")));
+    assert!(super::error::is_h2_goaway(&anyhow::anyhow!(
+        "connection closed before message completed"
+    )));
+    assert!(super::error::is_h2_goaway(&anyhow::anyhow!("not a result of an error")));
+    #[cfg(feature = "h3")]
+    assert!(super::error::is_h3_goaway_or_closing(&anyhow::anyhow!(
+        "H3_REQUEST_REJECTED: request rejected"
+    )));
 }

@@ -258,6 +258,15 @@ impl TunTcpEngine {
                             continue;
                         }
 
+                        let is_target_or_upstream_reset = !upstream_reader.closed_cleanly()
+                            && (outline_transport::is_owf_upstream_reset(&error)
+                                || outline_transport::is_target_connect_rejected(&error));
+                        if is_target_or_upstream_reset {
+                            debug!(error = %format!("{error:#}"), "upstream TCP target/upstream reset; aborting TUN flow with RST");
+                            engine.abort_flow_with_rst(&key, "upstream_reset").await;
+                            return;
+                        }
+
                         debug!(error = %format!("{error:#}"), "upstream TCP flow reader ended");
                         let flush = {
                             let mut state = flow.lock().await;

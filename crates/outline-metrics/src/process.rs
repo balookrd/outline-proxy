@@ -100,7 +100,7 @@ pub fn init() {
                 let labels = [direction, transport, *proto];
                 let _ = METRICS.udp_h3_datagrams_total.with_label_values(&labels);
                 let reasons: &[&str] = if direction == "up" {
-                    &["unarmed", "too_large", "send_failed"]
+                    &["unarmed", "domain", "too_large", "send_failed"]
                 } else {
                     &["stream"]
                 };
