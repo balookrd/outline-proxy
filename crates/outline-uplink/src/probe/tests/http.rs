@@ -91,3 +91,248 @@ async fn ss_style_http_probe_prefixes_socks5_target() {
         "SS-style probe must prefix target_wire to the app stream"
     );
 }
+
+fn make_test_owf_uplink(port: u16, mode: TransportMode) -> UplinkConfig {
+    let secret = outline_wire::owf::OwfSecret::from_bytes([0x44; 32]);
+    let owf_url = Url::parse(&format!("http://127.0.0.1:{port}/owf")).unwrap();
+    UplinkConfig {
+        name: "owf-http-test".to_string(),
+        transport: UplinkTransport::Owf,
+        tcp_ws_url: None,
+        tcp_xhttp_url: None,
+        tcp_mode: TransportMode::WsH1,
+        udp_ws_url: None,
+        udp_xhttp_url: None,
+        udp_mode: TransportMode::WsH1,
+        vless_ws_url: None,
+        vless_xhttp_url: None,
+        vless_mode: TransportMode::WsH1,
+        ss_ws_url: None,
+        ss_xhttp_url: None,
+        ss_mode: None,
+        owf_secret: Some(secret),
+        owf_url: Some(owf_url),
+        owf_mode: mode,
+        owf_cookie_name: "sid".to_string(),
+        cipher: crate::config::CipherKind::Chacha20IetfPoly1305,
+        password: String::new(),
+        weight: 1.0,
+        fwmark: None,
+        dscp: None,
+        disable_udp_gso: false,
+        ipv6_first: false,
+        ipv4_only: false,
+        vless_id: None,
+        fingerprint_profile: None,
+        fallbacks: Vec::new(),
+        shuffle_wires: false,
+        carrier_downgrade: true,
+        padding: None,
+        shuffle_timer: None,
+    }
+}
+
+#[tokio::test]
+async fn owf_http_probe_reuses_and_retains_warm_tcp_slot_for_h2() {
+    let (writer, reader, server) = spawn_vless_loopback(
+        b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n",
+    );
+    let slot = warm_tcp::new_slot();
+    warm_tcp::put_back(
+        &slot,
+        WarmTcpProbe::Owf {
+            writer,
+            reader,
+            mode: TransportMode::XhttpH2,
+        },
+    );
+
+    let uplink = make_test_owf_uplink(1, TransportMode::XhttpH2);
+    let url = Url::parse("http://example.com/").unwrap();
+    let cache = DnsCache::default();
+    let flag = Arc::new(AtomicBool::new(false));
+    let (ok, downgraded) = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        run_http_probe(
+            &cache,
+            "g",
+            &uplink,
+            &url,
+            Arc::new(Semaphore::new(2)),
+            TransportMode::XhttpH2,
+            Some(&slot),
+            Some(Arc::clone(&flag)),
+        ),
+    )
+    .await
+    .expect("run_http_probe timed out")
+    .expect("run_http_probe on warm Owf slot");
+
+    assert!(ok);
+    assert!(downgraded.is_none());
+    assert!(
+        warm_tcp::peek_matches(&slot, TransportMode::XhttpH2),
+        "warm Owf H2 slot must be retained after keep-alive 200 OK"
+    );
+    warm_tcp::clear(&slot);
+    let _ = server.await;
+
+    // Keepalive tick must also work on WarmTcpProbe::Owf and retain the slot.
+    let (ka_writer, ka_reader, ka_server) = spawn_vless_loopback(
+        b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n",
+    );
+    warm_tcp::put_back(
+        &slot,
+        WarmTcpProbe::Owf {
+            writer: ka_writer,
+            reader: ka_reader,
+            mode: TransportMode::XhttpH2,
+        },
+    );
+    let raw_req = b"HEAD / HTTP/1.1\r\nHost: example.com\r\nConnection: keep-alive\r\n\r\n";
+    let ka_rtt = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        warm_tcp::keepalive_tick(&slot, raw_req),
+    )
+    .await
+    .expect("keepalive_tick timed out");
+    assert!(ka_rtt.is_some(), "warm_tcp::keepalive_tick must succeed on Owf slot");
+    assert!(warm_tcp::peek_matches(&slot, TransportMode::XhttpH2));
+
+    warm_tcp::clear(&slot);
+    let _ = ka_server.await;
+}
+
+#[tokio::test]
+async fn owf_http_probe_stale_warm_slot_retries_fresh_dial_and_does_not_retain_h1() {
+    use std::net::Ipv4Addr;
+
+    use bytes::BytesMut;
+    use outline_wire::owf::{
+        OwfAuthKey, OwfFrame, OwfOpenOk, OwfOpenStatus, OwfSecret,
+        build_accept_marker_frame as try_build_accept_marker_frame, try_encode_frame_into,
+    };
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let secret = OwfSecret::from_bytes([0x44; 32]);
+    let auth_key = OwfAuthKey::derive(&secret);
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.expect("bind");
+    let port = listener.local_addr().unwrap().port();
+
+    let server_task = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let auth_req = auth_key.clone();
+            tokio::spawn(async move {
+                let mut req_buf = vec![0u8; 8192];
+                let n = match stream.read(&mut req_buf).await {
+                    Ok(n) if n > 0 => n,
+                    _ => return,
+                };
+                let req_text = String::from_utf8_lossy(&req_buf[..n]);
+                let Some(first_line) = req_text.lines().next() else {
+                    return;
+                };
+                let is_get = first_line.starts_with("GET ");
+                let mut nonce = [0u8; 8];
+                if let Some(cookie_line) = req_text
+                    .lines()
+                    .find(|l| l.to_ascii_lowercase().starts_with("cookie:"))
+                {
+                    let val = cookie_line.split_once(':').map(|x| x.1).unwrap_or("");
+                    for crumb in val.split(';') {
+                        if let Some((k, v)) = crumb.trim().split_once('=')
+                            && k.trim() == "sid"
+                            && let Ok(decoded) = base64::Engine::decode(
+                                &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+                                v.trim(),
+                            )
+                            && decoded.len() >= 8
+                        {
+                            nonce.copy_from_slice(&decoded[..8]);
+                        }
+                    }
+                }
+                if is_get {
+                    let marker = try_build_accept_marker_frame(&auth_req, &nonce, &[]).unwrap();
+                    let mut body = BytesMut::new();
+                    body.extend_from_slice(&marker);
+                    try_encode_frame_into(
+                        &OwfFrame::OpenOk(OwfOpenOk {
+                            status: OwfOpenStatus::Ok,
+                            issued_session: None,
+                            resume_hit: None,
+                            dgram_ok: false,
+                        }),
+                        &mut body,
+                    )
+                    .unwrap();
+                    try_encode_frame_into(
+                        &OwfFrame::Data(bytes::Bytes::from_static(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n",
+                        )),
+                        &mut body,
+                    )
+                    .unwrap();
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(hdr.as_bytes()).await;
+                    let _ = stream.write_all(&body).await;
+                    let _ = stream.write_all(b"\r\n0\r\n\r\n").await;
+                } else {
+                    let resp = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                }
+            });
+        }
+    });
+
+    // Put a dead transport (aborted server -> immediate EOF) into the warm slot.
+    let (dead_writer, dead_reader, dead_server) = spawn_vless_loopback(b"");
+    dead_server.abort();
+    let _ = dead_server.await;
+    let slot = warm_tcp::new_slot();
+    warm_tcp::put_back(
+        &slot,
+        WarmTcpProbe::Owf {
+            writer: dead_writer,
+            reader: dead_reader,
+            mode: TransportMode::XhttpH1,
+        },
+    );
+
+    let uplink = make_test_owf_uplink(port, TransportMode::XhttpH1);
+    let url = Url::parse("http://example.com/").unwrap();
+    let cache = DnsCache::default();
+    let flag = Arc::new(AtomicBool::new(false));
+    let (ok, _downgraded) = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        run_http_probe(
+            &cache,
+            "g",
+            &uplink,
+            &url,
+            Arc::new(Semaphore::new(2)),
+            TransportMode::XhttpH1,
+            Some(&slot),
+            Some(Arc::clone(&flag)),
+        ),
+    )
+    .await
+    .expect("run_http_probe timed out")
+    .expect("stale warm slot must retry fresh dial and succeed");
+
+    assert!(ok);
+    assert!(flag.load(Ordering::Acquire), "fresh dial retry must confirm OWF carrier");
+    assert!(
+        !warm_tcp::peek_matches(&slot, TransportMode::XhttpH1),
+        "OWF XhttpH1 must never retain a warm TCP slot"
+    );
+
+    server_task.abort();
+}

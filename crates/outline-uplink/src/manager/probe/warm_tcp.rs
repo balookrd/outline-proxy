@@ -32,6 +32,10 @@ use crate::config::TransportMode;
 /// keep-alive on the upstream HEAD request and on the SOCKS5 target
 /// prefix being sent only on the first request of the cached pipe's
 /// lifetime (already gated by the `dialed_fresh` flag in the probe path).
+///
+/// `Owf` covers OWF `stream-one` carriers (`XhttpH2` and `XhttpH3`). `XhttpH1`
+/// (`packet-up`) is never cached because each session holds 2 TLS sockets and
+/// a slot in `OWF_H1_MAX_CONCURRENT_FLOWS`.
 pub(crate) enum WarmTcpProbe {
     Vless {
         writer: TcpWriter,
@@ -43,12 +47,17 @@ pub(crate) enum WarmTcpProbe {
         reader: TcpReader,
         mode: TransportMode,
     },
+    Owf {
+        writer: TcpWriter,
+        reader: TcpReader,
+        mode: TransportMode,
+    },
 }
 
 impl WarmTcpProbe {
     fn mode(&self) -> TransportMode {
         match self {
-            Self::Vless { mode, .. } | Self::Ws { mode, .. } => *mode,
+            Self::Vless { mode, .. } | Self::Ws { mode, .. } | Self::Owf { mode, .. } => *mode,
         }
     }
 }
@@ -118,9 +127,16 @@ pub(crate) async fn keepalive_tick(
 ) -> Option<std::time::Duration> {
     let warm = slot.lock().take()?;
     let started = std::time::Instant::now();
-    let (mut writer, mut reader, mode, is_vless) = match warm {
-        WarmTcpProbe::Vless { writer, reader, mode } => (writer, reader, mode, true),
-        WarmTcpProbe::Ws { writer, reader, mode } => (writer, reader, mode, false),
+    #[derive(Clone, Copy)]
+    enum WarmTcpKind {
+        Vless,
+        Ws,
+        Owf,
+    }
+    let (mut writer, mut reader, mode, kind) = match warm {
+        WarmTcpProbe::Vless { writer, reader, mode } => (writer, reader, mode, WarmTcpKind::Vless),
+        WarmTcpProbe::Ws { writer, reader, mode } => (writer, reader, mode, WarmTcpKind::Ws),
+        WarmTcpProbe::Owf { writer, reader, mode } => (writer, reader, mode, WarmTcpKind::Owf),
     };
     let outcome = async {
         writer.send_chunk(request).await.ok()?;
@@ -176,10 +192,10 @@ pub(crate) async fn keepalive_tick(
     .await;
     if outcome.is_some() {
         let rtt = started.elapsed();
-        let warm = if is_vless {
-            WarmTcpProbe::Vless { writer, reader, mode }
-        } else {
-            WarmTcpProbe::Ws { writer, reader, mode }
+        let warm = match kind {
+            WarmTcpKind::Vless => WarmTcpProbe::Vless { writer, reader, mode },
+            WarmTcpKind::Ws => WarmTcpProbe::Ws { writer, reader, mode },
+            WarmTcpKind::Owf => WarmTcpProbe::Owf { writer, reader, mode },
         };
         put_back(slot, warm);
         Some(rtt)

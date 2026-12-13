@@ -163,7 +163,10 @@ async fn run_tcp_probe(
     // exists to avoid. Skip it; the HTTP sub-probe below still validates
     // the data path through the warm pipe.
     let ws_warm_elided = probe.ws.enabled
-        && matches!(uplink.transport, UplinkTransport::Vless | UplinkTransport::Ss)
+        && matches!(
+            uplink.transport,
+            UplinkTransport::Vless | UplinkTransport::Ss | UplinkTransport::Owf
+        )
         && warm_tcp_slot.as_ref().is_some_and(|slot| {
             use crate::manager::probe::warm_tcp::peek_matches;
             peek_matches(slot, effective_tcp_mode)
