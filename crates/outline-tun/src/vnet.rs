@@ -38,7 +38,7 @@ pub(crate) const VIRTIO_NET_HDR_GSO_UDP_L4: u8 = 5;
 /// must be masked off before matching the base type — otherwise an ECN-marked
 /// super-packet (`GSO_TCPV4 | ECN` = `0x81`, etc.) fails every arm and is
 /// silently dropped.
-#[cfg(any(unix, test))]
+#[cfg(unix)]
 pub(crate) const VIRTIO_NET_HDR_GSO_ECN: u8 = 0x80;
 
 /// Parsed / buildable `virtio_net_hdr`.

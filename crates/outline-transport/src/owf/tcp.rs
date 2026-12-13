@@ -109,7 +109,8 @@ pub(in crate::owf) fn resolve_owf_url_fp_pin(
     }
     let wanted = trimmed.to_ascii_lowercase();
     if !matches!(wanted.as_str(), "chrome" | "firefox" | "safari") {
-        bail!("unsupported OWF fp={raw:?}; expected chrome, firefox, or safari");
+        return Err(anyhow!(OwfConfigRejected)
+            .context(format!("unsupported OWF fp={raw:?}; expected chrome, firefox, or safari")));
     }
     match crate::fingerprint_profile::resolve_pin(&wanted) {
         Ok(profile) => Ok(Some(profile)),
@@ -166,13 +167,15 @@ async fn connect_owf_with_kind(
                 TransportMode::XhttpH1 => {
                     let c =
                         super::h1::connect_owf_h1_with_kind(&options, cookie_name, is_udp).await?;
-                    xhttp_mode_cache::record_success_for_mark(
-                        ModeNamespace::Owf,
-                        options.url,
-                        options.network.socket_mark(),
-                        TransportMode::XhttpH1,
-                    )
-                    .await;
+                    if options.source == DialSource::Traffic {
+                        xhttp_mode_cache::record_success_for_mark(
+                            ModeNamespace::Owf,
+                            options.url,
+                            options.network.socket_mark(),
+                            TransportMode::XhttpH1,
+                        )
+                        .await;
+                    }
                     (c, TransportMode::XhttpH1)
                 },
                 other => bail!("unsupported transport mode for OWF: {other}"),
@@ -201,14 +204,16 @@ pub(super) struct ParsedUrl {
 pub(in crate::owf) fn parse_owf_url(url: &Url) -> Result<ParsedUrl> {
     let host = url
         .host_str()
-        .ok_or_else(|| anyhow!("owf url missing host: {url}"))?
+        .ok_or_else(|| anyhow!(OwfConfigRejected).context(format!("owf url missing host: {url}")))?
         .to_owned();
-    let port = url
-        .port_or_known_default()
-        .ok_or_else(|| anyhow!("owf url missing port and no scheme default: {url}"))?;
+    let port = url.port_or_known_default().ok_or_else(|| {
+        anyhow!(OwfConfigRejected)
+            .context(format!("owf url missing port and no scheme default: {url}"))
+    })?;
     let base_path = url.path().trim_end_matches('/').to_owned();
     if base_path.is_empty() {
-        bail!("owf url path must be a non-empty base (e.g. /xh): {url}");
+        return Err(anyhow!(OwfConfigRejected)
+            .context(format!("owf url path must be a non-empty base (e.g. /xh): {url}")));
     }
     let use_tls = matches!(url.scheme(), "https" | "wss");
     let scheme = if use_tls { "https" } else { "http" };

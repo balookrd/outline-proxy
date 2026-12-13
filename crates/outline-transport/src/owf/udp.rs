@@ -22,8 +22,8 @@ use crate::guards::AbortOnDrop;
 use crate::resumption::{OwfUdpResumeEntry, SessionId};
 use crate::vless::{VlessUdpCarrierNotifier, VlessUdpDowngradeNotifier};
 use crate::{
-    DnsCache, OwfCarrierBroken, TargetConnectRejected, UdpResumeStore, UplinkConnectionBinding,
-    UpstreamTransportGuard, WsClosed, find_typed,
+    DnsCache, OwfCarrierBroken, OwfConfigRejected, TargetConnectRejected, UdpResumeStore,
+    UplinkConnectionBinding, UpstreamTransportGuard, WsClosed, find_typed,
 };
 
 use super::cookie_cache::OwfCookieCache;
@@ -683,7 +683,15 @@ async fn open_active_owf_udp(
             entry: Some(entry.clone()),
         };
 
-        let mut connected = connect_owf_udp_resume_stream(&options, &entry).await?;
+        let mut connected = match connect_owf_udp_resume_stream(&options, &entry).await {
+            Ok(c) => c,
+            Err(err) => {
+                if find_typed::<OwfConfigRejected>(&err).is_some() {
+                    restore_guard.entry = None;
+                }
+                return Err(err);
+            },
+        };
         let resume_res = tokio::time::timeout(Duration::from_secs(4), async {
             connected.writer.flush_pending_open().await?;
             connected.reader.await_udp_open_ok().await
@@ -693,12 +701,10 @@ async fn open_active_owf_udp(
             Err(anyhow!("OWF UDP resume OPEN_OK timed out").context(OwfCarrierBroken))
         });
         match resume_res {
-            Ok(open_ok) => {
-                if open_ok.status != OwfOpenStatus::Ok
-                    || open_ok.resume_hit != Some(OwfResumeHit::Udp)
-                {
-                    bail!("OWF UDP resume returned unexpected OPEN_OK state: {:?}", open_ok);
-                }
+            Ok(open_ok)
+                if open_ok.status == OwfOpenStatus::Ok
+                    && open_ok.resume_hit == Some(OwfResumeHit::Udp) =>
+            {
                 restore_guard.entry = None;
                 if let Some(k) = options.resume_key.as_deref() {
                     let session_id = open_ok.issued_session.unwrap_or(entry.session_id);
@@ -719,6 +725,15 @@ async fn open_active_owf_udp(
                     dgram_ok: open_ok.dgram_ok,
                 }
             },
+            Ok(open_ok) if open_ok.status == OwfOpenStatus::Ok && open_ok.resume_hit.is_none() => {
+                restore_guard.entry = None;
+                drop(connected);
+                DialState::Fresh(connect_owf_udp_fresh_stream(&options).await?)
+            },
+            Ok(open_ok) => {
+                restore_guard.entry = None;
+                bail!("OWF UDP resume returned unexpected OPEN_OK state: {:?}", open_ok);
+            },
             Err(err)
                 if find_typed::<TargetConnectRejected>(&err)
                     .is_some_and(|r| r.0 == OwfOpenStatus::ResumeMiss) =>
@@ -728,6 +743,11 @@ async fn open_active_owf_udp(
                 DialState::Fresh(connect_owf_udp_fresh_stream(&options).await?)
             },
             Err(err) => {
+                let is_transient = find_typed::<OwfCarrierBroken>(&err).is_some()
+                    || find_typed::<crate::L4ConnectError>(&err).is_some();
+                if !is_transient {
+                    restore_guard.entry = None;
+                }
                 return Err(err);
             },
         }
@@ -759,6 +779,12 @@ async fn open_active_owf_udp(
     #[cfg(feature = "h3")]
     let h3_dgram = match resumed_state {
         Some((_, false)) => {
+            if reader_h3_datagram.is_some() {
+                outline_metrics::record_udp_h3_datagram_session(
+                    outline_metrics::H3_ENDPOINT_KIND_OWF,
+                    "declined",
+                );
+            }
             reader_h3_datagram = None;
             None
         },

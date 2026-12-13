@@ -2304,3 +2304,278 @@ async fn owf_udp_lazy_dial_drops_down_tx_so_reader_exit_unblocks_read_packet() {
         .expect("read_packet must not hang when reader_task exits");
     assert!(read_res.is_err(), "expected EOF error");
 }
+
+#[tokio::test]
+async fn owf_udp_resume_protocol_rejection_does_not_restore_resume_entry() {
+    use outline_wire::owf::{OwfFrame, OwfOpenOk, OwfOpenStatus};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let auth_key = crate::owf::tests::test_auth_key();
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let auth_srv = auth_key.clone();
+    let req_idx = Arc::new(AtomicUsize::new(0));
+    let req_idx_srv = Arc::clone(&req_idx);
+
+    let _srv = AbortOnDrop::new(tokio::spawn(async move {
+        while let Ok((tcp, _)) = listener.accept().await {
+            let auth_srv = auth_srv.clone();
+            let req_idx_srv = Arc::clone(&req_idx_srv);
+            tokio::spawn(async move {
+                let svc = service_fn(move |req: Request<Incoming>| {
+                    let auth = auth_srv.clone();
+                    let req_idx = Arc::clone(&req_idx_srv);
+                    async move {
+                        let idx = req_idx.fetch_add(1, Ordering::SeqCst);
+                        let now_sec = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap()
+                            .as_secs();
+                        let (_user, nonce) = verify_cookie_headers(
+                            req.headers(),
+                            "sid",
+                            &format!("127.0.0.1:{port}"),
+                            "/owf-rej",
+                            now_sec,
+                            std::iter::once(&auth),
+                        )
+                        .expect("valid cookie");
+                        let (tx, rx) = mpsc::channel::<Bytes>(4);
+                        let mut frame = BytesMut::from(
+                            super::build_accept_marker_frame(&auth, &nonce, &[0u8; 4]).as_ref(),
+                        );
+                        let open_ok = match idx {
+                            // Request 0: protocol rejection (TargetDeniedOrUnreachable)
+                            0 => OwfOpenOk {
+                                status: OwfOpenStatus::TargetDeniedOrUnreachable,
+                                issued_session: None,
+                                resume_hit: None,
+                                dgram_ok: false,
+                            },
+                            // Request 1 (Resume attempt) & 2 (Fresh fallback): Ok without resume_hit
+                            _ => OwfOpenOk {
+                                status: OwfOpenStatus::Ok,
+                                issued_session: Some(crate::SessionId::from_bytes([0x55; 16])),
+                                resume_hit: None,
+                                dgram_ok: false,
+                            },
+                        };
+                        super::encode_frame_into(&OwfFrame::OpenOk(open_ok), &mut frame);
+                        tx.send(frame.freeze()).await.unwrap();
+                        let _body = req.into_body();
+                        tokio::spawn(async move {
+                            let _keep = _body;
+                            tokio::time::sleep(Duration::from_secs(5)).await;
+                        });
+                        let body_stream = futures_util::stream::unfold(rx, |mut rx| async move {
+                            rx.recv()
+                                .await
+                                .map(|b| (Ok::<_, std::convert::Infallible>(Frame::data(b)), rx))
+                        });
+                        Ok::<_, std::convert::Infallible>(
+                            Response::builder()
+                                .status(StatusCode::OK)
+                                .body(BodyExt::boxed(StreamBody::new(body_stream)))
+                                .unwrap(),
+                        )
+                    }
+                });
+                let _ = H2ServerBuilder::new(TokioExecutor::new())
+                    .serve_connection(TokioIo::new(tcp), svc)
+                    .await;
+            });
+        }
+    }));
+
+    let url = Url::parse(&format!("http://127.0.0.1:{port}/owf-rej")).unwrap();
+    let store = crate::UdpResumeStore::private();
+    let key = "uplink:proto-rej#owf-udp";
+    let old_entry = crate::OwfUdpResumeEntry {
+        session_id: crate::SessionId::from_bytes([0x44; 16]),
+        default_target: TargetAddr::IpV4(Ipv4Addr::new(1, 1, 1, 1), 53),
+    };
+    store.owf().store_owf_udp(key, old_entry.clone());
+
+    let dns = DnsCache::default();
+    let res = connect_owf_udp(OwfUdpDialOptions {
+        cache: &dns,
+        url: &url,
+        mode: TransportMode::XhttpH2,
+        source: DialSource::Traffic,
+        network: DialNetworkOptions::default(),
+        auth_key: &auth_key,
+        cookie_name: "sid",
+        cookie_cache: None,
+        resume_capable: true,
+        home_affinity: None,
+        on_session_id_fn: None,
+        uplink_binding: None,
+        resume_store: store.clone(),
+        resume_key: Some(key.to_owned()),
+        device_id: None,
+    })
+    .await;
+    assert!(res.is_err(), "AccessDenied must fail");
+    assert_eq!(
+        store.owf().load_owf_udp(key),
+        None,
+        "protocol rejection (AccessDenied) must not restore OwfUdpResumeEntry"
+    );
+
+    // Case 2: OPEN_OK(Ok, resume_hit: None) must drop stale entry and fall back to Fresh.
+    store.owf().store_owf_udp(key, old_entry);
+    let fresh_res = connect_owf_udp(OwfUdpDialOptions {
+        cache: &dns,
+        url: &url,
+        mode: TransportMode::XhttpH2,
+        source: DialSource::Traffic,
+        network: DialNetworkOptions::default(),
+        auth_key: &auth_key,
+        cookie_name: "sid",
+        cookie_cache: None,
+        resume_capable: true,
+        home_affinity: None,
+        on_session_id_fn: None,
+        uplink_binding: None,
+        resume_store: store.clone(),
+        resume_key: Some(key.to_owned()),
+        device_id: None,
+    })
+    .await;
+    assert!(
+        fresh_res.is_ok(),
+        "OPEN_OK(Ok, resume_hit: None) must fall back to Fresh instead of failing: {:?}",
+        fresh_res.err()
+    );
+    assert_eq!(store.owf().load_owf_udp(key), None);
+}
+
+#[cfg(all(feature = "h3", feature = "metrics"))]
+#[tokio::test]
+async fn owf_udp_resumed_h3_dgram_declined_records_metric() {
+    use outline_wire::owf::{OwfFrame, OwfOpenOk, OwfOpenStatus, OwfResumeHit};
+
+    fn declined_count() -> u64 {
+        let text = outline_metrics::render_prometheus(&[]).unwrap_or_default();
+        text.lines()
+            .find(|l| {
+                l.starts_with("outline_ws_udp_h3_datagram_sessions_total{")
+                    && l.contains("transport=\"owf_h3\"")
+                    && l.contains("state=\"declined\"")
+            })
+            .and_then(|l| l.split_whitespace().last())
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(0)
+    }
+
+    let before = declined_count();
+    let auth_key = super::test_auth_key();
+    let (cert_der, key_bytes) = crate::tls::shared_test_localhost_identity();
+    let key_der = rustls::pki_types::PrivateKeyDer::Pkcs8(key_bytes.clone().into());
+    let mut tls_cfg = rustls::ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(vec![cert_der.clone()], key_der)
+        .expect("server tls config");
+    tls_cfg.alpn_protocols = vec![b"h3".to_vec()];
+    let quic_tls =
+        quinn::crypto::rustls::QuicServerConfig::try_from(tls_cfg).expect("quinn server tls");
+    let mut srv_cfg = quinn::ServerConfig::with_crypto(Arc::new(quic_tls));
+    let mut tp = quinn::TransportConfig::default();
+    tp.datagram_receive_buffer_size(Some(256 * 1024))
+        .datagram_send_buffer_size(256 * 1024);
+    srv_cfg.transport_config(Arc::new(tp));
+    crate::tls::install_test_tls_root(cert_der.clone());
+
+    let udp = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("udp bind");
+    let port = udp.local_addr().unwrap().port();
+    let endpoint = quinn::Endpoint::new(
+        quinn::EndpointConfig::default(),
+        Some(srv_cfg),
+        udp,
+        Arc::new(quinn::TokioRuntime),
+    )
+    .expect("endpoint");
+
+    let auth_srv = auth_key.clone();
+    let _srv = AbortOnDrop::new(tokio::spawn(async move {
+        let Some(incoming) = endpoint.accept().await else { return };
+        let conn = incoming.await.expect("quic accept");
+        let mut h3_builder = h3::server::builder();
+        h3_builder.enable_datagram(true);
+        let mut h3_conn = h3_builder
+            .build(h3_quinn::Connection::new(conn.clone()))
+            .await
+            .expect("h3 accept");
+        if let Ok(Some(resolver)) = h3_conn.accept().await
+            && let Ok((req, mut stream)) = resolver.resolve_request().await
+        {
+            let now_sec = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs();
+            let (_user, nonce) = verify_cookie_headers(
+                req.headers(),
+                "sid",
+                &format!("localhost:{port}"),
+                "/owf-res-declined",
+                now_sec,
+                std::iter::once(&auth_srv),
+            )
+            .expect("valid cookie");
+            let resp = Response::builder().status(StatusCode::OK).body(()).unwrap();
+            stream.send_response(resp).await.unwrap();
+            let mut buf = BytesMut::from(
+                super::build_accept_marker_frame(&auth_srv, &nonce, &[0u8; 4]).as_ref(),
+            );
+            super::encode_frame_into(
+                &OwfFrame::OpenOk(OwfOpenOk {
+                    status: OwfOpenStatus::Ok,
+                    issued_session: Some(crate::SessionId::from_bytes([0x66; 16])),
+                    resume_hit: Some(OwfResumeHit::Udp),
+                    dgram_ok: false,
+                }),
+                &mut buf,
+            );
+            stream.send_data(buf.freeze()).await.unwrap();
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
+    }));
+
+    let url = Url::parse(&format!("https://localhost:{port}/owf-res-declined")).unwrap();
+    let store = crate::UdpResumeStore::private();
+    let key = "uplink:res-declined#owf-udp";
+    store.owf().store_owf_udp(
+        key,
+        crate::OwfUdpResumeEntry {
+            session_id: crate::SessionId::from_bytes([0x77; 16]),
+            default_target: TargetAddr::IpV4(Ipv4Addr::new(1, 1, 1, 1), 53),
+        },
+    );
+
+    let dns = DnsCache::default();
+    let _transport = connect_owf_udp(OwfUdpDialOptions {
+        cache: &dns,
+        url: &url,
+        mode: TransportMode::XhttpH3,
+        source: DialSource::Traffic,
+        network: DialNetworkOptions::default(),
+        auth_key: &auth_key,
+        cookie_name: "sid",
+        cookie_cache: None,
+        resume_capable: true,
+        home_affinity: None,
+        on_session_id_fn: None,
+        uplink_binding: None,
+        resume_store: store,
+        resume_key: Some(key.to_owned()),
+        device_id: None,
+    })
+    .await
+    .expect("resumed H3 dial with dgram_ok=false must succeed");
+
+    assert_eq!(
+        declined_count(),
+        before + 1,
+        "resumed H3 session with dgram_ok=false must record declined metric"
+    );
+}

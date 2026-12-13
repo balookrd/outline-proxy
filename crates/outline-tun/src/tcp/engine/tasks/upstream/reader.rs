@@ -258,9 +258,8 @@ impl TunTcpEngine {
                             continue;
                         }
 
-                        let is_target_or_upstream_reset = !upstream_reader.closed_cleanly()
-                            && (outline_transport::is_owf_upstream_reset(&error)
-                                || outline_transport::is_target_connect_rejected(&error));
+                        let is_target_or_upstream_reset =
+                            should_abort_with_rst(upstream_reader.closed_cleanly(), &error);
                         if is_target_or_upstream_reset {
                             debug!(error = %format!("{error:#}"), "upstream TCP target/upstream reset; aborting TUN flow with RST");
                             engine.abort_flow_with_rst(&key, "upstream_reset").await;
@@ -324,3 +323,15 @@ async fn sync_reader_session_id(flow: &Arc<Mutex<TcpFlowState>>, reader: &TcpRea
         }
     }
 }
+
+fn should_abort_with_rst(closed_cleanly: bool, error: &anyhow::Error) -> bool {
+    !closed_cleanly
+        && (outline_transport::is_owf_upstream_reset(error)
+            || outline_transport::is_owf_server_reset(error)
+            || outline_transport::is_owf_config_rejected(error)
+            || outline_transport::is_target_connect_rejected(error))
+}
+
+#[cfg(test)]
+#[path = "tests/reader.rs"]
+mod tests;

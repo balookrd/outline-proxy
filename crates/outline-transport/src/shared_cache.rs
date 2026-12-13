@@ -219,6 +219,10 @@ pub(crate) struct ConnectionKey {
     /// ones, so a carrier dialed one way must not serve a dial asking for the
     /// other. TCP-based keys always pass `false`.
     pub(crate) disable_udp_gso: bool,
+    /// Optional IP address family discriminator (`Some(true)` for IPv6,
+    /// `Some(false)` for IPv4), separating dual-stack endpoints in pooled
+    /// carriers that share `(host, port)`.
+    pub(crate) ip_family: Option<bool>,
 }
 
 impl ConnectionKey {
@@ -234,7 +238,13 @@ impl ConnectionKey {
             fwmark: mark.fwmark,
             dscp: mark.dscp,
             disable_udp_gso,
+            ip_family: None,
         }
+    }
+
+    pub(crate) fn with_ipv6(mut self, is_ipv6: bool) -> Self {
+        self.ip_family = Some(is_ipv6);
+        self
     }
 }
 

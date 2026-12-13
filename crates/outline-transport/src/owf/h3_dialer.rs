@@ -43,6 +43,8 @@ use super::error::{
 };
 use super::h2_dialer::connect_owf_h2_or_fallback;
 #[cfg(feature = "h3")]
+use super::tcp::DialSource;
+#[cfg(feature = "h3")]
 use super::tcp::OwfH3ClientDatagram;
 use super::tcp::{ConnectedOwfTcp, OwfDialOptions};
 #[cfg(feature = "h3")]
@@ -97,13 +99,15 @@ pub(in crate::owf) async fn connect_owf_h3_or_fallback(
     match Box::pin(connect_owf_h3(&options, cookie_name, is_udp)).await {
         Ok(connected) => {
             connect_guard.finish("success");
-            xhttp_mode_cache::record_success_for_mark(
-                ModeNamespace::Owf,
-                options.url,
-                options.network.socket_mark(),
-                TransportMode::XhttpH3,
-            )
-            .await;
+            if options.source == DialSource::Traffic {
+                xhttp_mode_cache::record_success_for_mark(
+                    ModeNamespace::Owf,
+                    options.url,
+                    options.network.socket_mark(),
+                    TransportMode::XhttpH3,
+                )
+                .await;
+            }
             Ok((connected, TransportMode::XhttpH3))
         },
         Err(err) => {
@@ -117,13 +121,15 @@ pub(in crate::owf) async fn connect_owf_h3_or_fallback(
                 fallback = "xhttp_h2",
                 "OWF h3 dial failed, falling back to h2"
             );
-            xhttp_mode_cache::record_failure_for_mark(
-                ModeNamespace::Owf,
-                options.url,
-                options.network.socket_mark(),
-                TransportMode::XhttpH3,
-            )
-            .await;
+            if options.source == DialSource::Traffic {
+                xhttp_mode_cache::record_failure_for_mark(
+                    ModeNamespace::Owf,
+                    options.url,
+                    options.network.socket_mark(),
+                    TransportMode::XhttpH3,
+                )
+                .await;
+            }
             Box::pin(connect_owf_h2_or_fallback(options, cookie_name, true, is_udp)).await
         },
     }

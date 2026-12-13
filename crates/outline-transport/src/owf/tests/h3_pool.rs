@@ -23,19 +23,23 @@ fn owf_h3_pool_spreads_to_min_then_packs_until_cap() {
 #[test]
 fn owf_h3_keys_isolate_browser_family_and_dscp() {
     let none = crate::SocketMark::default();
-    let k1 = OwfH3Key::new("example.com", 443, none, false, 0, TlsFingerprint::Chromium);
-    let k2 = OwfH3Key::new("example.com", 443, none, false, 0, TlsFingerprint::Firefox);
+    let k1 = OwfH3Key::new("example.com", 443, false, none, false, 0, TlsFingerprint::Chromium);
+    let k2 = OwfH3Key::new("example.com", 443, false, none, false, 0, TlsFingerprint::Firefox);
     let k3 = OwfH3Key::new(
         "example.com",
         443,
+        false,
         crate::SocketMark::with_dscp(Some(46)),
         false,
         0,
         TlsFingerprint::Chromium,
     );
+    let k4_v6 = OwfH3Key::new("example.com", 443, true, none, false, 0, TlsFingerprint::Chromium);
     assert_ne!(k1, k2);
     assert_ne!(k1, k3);
     assert_ne!(k1.pool(), k3.pool());
+    assert_ne!(k1, k4_v6);
+    assert_ne!(k1.pool(), k4_v6.pool());
 }
 
 #[cfg(feature = "h3")]

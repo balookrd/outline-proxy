@@ -176,6 +176,36 @@ impl Drop for OwfTcpWriter {
     }
 }
 
+/// Ensures `mark_open_sent()` runs even if an `OPEN`-carrying send future is
+/// cancelled mid-flight, preventing `wait_open_sent()` from hanging forever.
+struct OpenCancelGuard {
+    terminal: Arc<OwfTerminalState>,
+    armed: bool,
+}
+
+impl Drop for OpenCancelGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            self.terminal.mark_open_sent();
+        }
+    }
+}
+
+/// Marks the writer finished if a multi-record send is cancelled after at least
+/// one record was enqueued, preventing subsequent writes over a truncated chunk.
+struct PartialWriteGuard<'a> {
+    finished: &'a mut bool,
+    armed: bool,
+}
+
+impl Drop for PartialWriteGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            *self.finished = true;
+        }
+    }
+}
+
 impl OwfTcpWriter {
     fn from_parts(
         sink: WriterSink,
@@ -329,9 +359,15 @@ impl OwfTcpWriter {
         }
         let had_open = open_frame.is_some();
 
-        if had_open {
+        let mut open_guard = if had_open {
             self.finished = true;
-        }
+            Some(OpenCancelGuard {
+                terminal: Arc::clone(&self.terminal),
+                armed: true,
+            })
+        } else {
+            None
+        };
 
         let res = match self.kind {
             WriterKind::H1 => self.send_h1_chunk(open_frame.as_ref(), payload).await,
@@ -339,7 +375,8 @@ impl OwfTcpWriter {
             #[cfg(feature = "h3")]
             WriterKind::H3 => self.send_h3_chunk(open_frame.as_ref(), payload).await,
         };
-        if had_open {
+        if let Some(guard) = open_guard.as_mut() {
+            guard.armed = false;
             self.terminal.mark_open_sent();
             if res.is_ok() {
                 self.finished = false;
@@ -423,12 +460,18 @@ impl OwfTcpWriter {
             return Err(self.terminal.writer_error("OWF H1 writer sink missing", None));
         };
         let h1_guard = Arc::clone(h1_guard);
-        for post_bytes in posts {
+        let prev_finished = self.finished;
+        for (idx, post_bytes) in posts.into_iter().enumerate() {
+            if idx > 0 {
+                // Any cancellation after sending the first post leaves a partial chunk on the wire.
+                self.finished = true;
+            }
             h1_guard
                 .send_post(post_bytes, false)
                 .await
                 .map_err(|err| self.terminal.writer_error("OWF H1 send_post failed", Some(err)))?;
         }
+        self.finished = prev_finished;
         Ok(())
     }
 
@@ -464,8 +507,14 @@ impl OwfTcpWriter {
             out
         };
 
+        let prev_finished = self.finished;
+        let terminal = Arc::clone(&self.terminal);
+        let mut partial_guard = PartialWriteGuard {
+            finished: &mut self.finished,
+            armed: false,
+        };
         let Some(WriterSink::H2 { frame_tx, .. }) = self.sink.as_mut() else {
-            return Err(self.terminal.writer_error("OWF H2 writer sink missing", None));
+            return Err(terminal.writer_error("OWF H2 writer sink missing", None));
         };
         for rec in records {
             let bytes = rec.freeze();
@@ -473,8 +522,11 @@ impl OwfTcpWriter {
             frame_tx
                 .send(Ok(Frame::data(bytes)), len)
                 .await
-                .map_err(|_| self.terminal.writer_error("OWF H2 request body closed", None))?;
+                .map_err(|_| terminal.writer_error("OWF H2 request body closed", None))?;
+            partial_guard.armed = true;
         }
+        partial_guard.armed = false;
+        *partial_guard.finished = prev_finished;
         Ok(())
     }
 
@@ -551,6 +603,10 @@ impl OwfTcpWriter {
         if had_open {
             self.finished = true;
         }
+        let mut open_guard = had_open.then(|| OpenCancelGuard {
+            terminal: Arc::clone(&self.terminal),
+            armed: true,
+        });
 
         let res = match self.kind {
             WriterKind::H1 => {
@@ -580,16 +636,26 @@ impl OwfTcpWriter {
                 frames.push(udp_frame);
                 let records =
                     OwfFrameEncoder::pack_h2_frames(&frames, H2_DATA_PAYLOAD_MAX, pad_len)?;
+                let prev_finished = self.finished;
+                let terminal = Arc::clone(&self.terminal);
+                let mut partial_guard = PartialWriteGuard {
+                    finished: &mut self.finished,
+                    armed: false,
+                };
                 let Some(WriterSink::H2 { frame_tx, .. }) = self.sink.as_mut() else {
-                    return Err(self.terminal.writer_error("OWF H2 writer sink missing", None));
+                    return Err(terminal.writer_error("OWF H2 writer sink missing", None));
                 };
                 for rec in records {
                     let bytes = rec.freeze();
                     let len = bytes.len();
-                    frame_tx.send(Ok(Frame::data(bytes)), len).await.map_err(|_| {
-                        self.terminal.writer_error("OWF H2 request body closed", None)
-                    })?;
+                    frame_tx
+                        .send(Ok(Frame::data(bytes)), len)
+                        .await
+                        .map_err(|_| terminal.writer_error("OWF H2 request body closed", None))?;
+                    partial_guard.armed = true;
                 }
+                partial_guard.armed = false;
+                *partial_guard.finished = prev_finished;
                 Ok(())
             },
             #[cfg(feature = "h3")]
@@ -625,7 +691,8 @@ impl OwfTcpWriter {
                 }
             },
         };
-        if had_open {
+        if let Some(guard) = open_guard.as_mut() {
+            guard.armed = false;
             self.terminal.mark_open_sent();
             if res.is_ok() {
                 self.finished = false;
@@ -1033,9 +1100,14 @@ impl OwfTcpReader {
                             if self.expect_resume_hit {
                                 if self.is_udp {
                                     let Some(OwfResumeHit::Udp) = open_ok.resume_hit else {
-                                        self.pending_terminal_err = Some(anyhow!(
-                                            "OWF server returned OPEN_OK without UDP RESUME_HIT on a resume dial"
-                                        ));
+                                        self.pending_terminal_err = Some(
+                                            anyhow!(
+                                                "OWF server returned OPEN_OK without UDP RESUME_HIT on a resume dial"
+                                            )
+                                            .context(TargetConnectRejected(
+                                                OwfOpenStatus::ResumeMiss,
+                                            )),
+                                        );
                                         self.abort_stream_no_reset().await;
                                         return Err(self
                                             .pending_terminal_err
@@ -1328,7 +1400,7 @@ impl OwfTcpReader {
                     Ok(Ok(Some(chunk))) => {
                         self.read_buf.extend_from_slice(&chunk);
                     },
-                    Ok(Ok(None)) | Err(_) => {
+                    Ok(Ok(None)) => {
                         if !self.read_buf.is_empty() && !wait_for_stream_end {
                             return Err(OwfUdpReadError::Plain(anyhow!(
                                 "OWF {stream_label} stream ended with truncated bytes after FIN"
@@ -1337,13 +1409,12 @@ impl OwfTcpReader {
                         self.eof = true;
                         return Ok(());
                     },
-                    Ok(Err(_)) if wait_for_stream_end => {
-                        // Logical OWF Fin was already decoded cleanly; ignore transport-tail
-                        // errors/resets while draining trailing stream bytes.
+                    Err(_) | Ok(Err(_)) => {
+                        // Logical OWF Fin was already decoded cleanly; ignore post-FIN tail
+                        // timeout or transport-tail errors while draining trailing padding.
                         self.eof = true;
                         return Ok(());
                     },
-                    Ok(Err(err)) => return Err(OwfUdpReadError::Plain(err)),
                 },
                 Err(err) => {
                     return Err(OwfUdpReadError::ResetAndFail(
