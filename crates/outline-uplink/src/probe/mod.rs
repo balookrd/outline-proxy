@@ -245,6 +245,7 @@ async fn run_tcp_probe(
     let owf_carrier_flag =
         (probe.ws.enabled && uplink.transport == UplinkTransport::Owf && has_app_probe)
             .then(|| Arc::new(AtomicBool::new(false)));
+    let stage_downgraded = Arc::new(std::sync::Mutex::new(None));
     let mut app_err: Option<anyhow::Error> = None;
     let app_ok: Option<bool> = if !carrier_ok {
         Some(false)
@@ -264,6 +265,7 @@ async fn run_tcp_probe(
                 Arc::clone(&dial_limit),
                 effective_tcp_mode,
                 owf_carrier_flag.clone(),
+                Some(Arc::clone(&stage_downgraded)),
             ),
         );
         match attempt.await {
@@ -272,6 +274,7 @@ async fn run_tcp_probe(
                 Some(ok)
             },
             Err(err) => {
+                downgraded_from = downgraded_from.or_else(|| *stage_downgraded.lock().unwrap());
                 app_err = Some(err);
                 Some(false)
             },
@@ -294,6 +297,7 @@ async fn run_tcp_probe(
                 probe.timeout,
                 warm_tcp_slot.as_ref(),
                 owf_carrier_flag.clone(),
+                Some(Arc::clone(&stage_downgraded)),
             ),
         );
         match attempt.await {
@@ -302,6 +306,7 @@ async fn run_tcp_probe(
                 Some(ok)
             },
             Err(err) => {
+                downgraded_from = downgraded_from.or_else(|| *stage_downgraded.lock().unwrap());
                 app_err = Some(err);
                 Some(false)
             },
@@ -321,6 +326,7 @@ async fn run_tcp_probe(
                 Arc::clone(&dial_limit),
                 effective_tcp_mode,
                 owf_carrier_flag.clone(),
+                Some(Arc::clone(&stage_downgraded)),
             ),
         );
         match attempt.await {
@@ -329,6 +335,7 @@ async fn run_tcp_probe(
                 Some(ok)
             },
             Err(err) => {
+                downgraded_from = downgraded_from.or_else(|| *stage_downgraded.lock().unwrap());
                 app_err = Some(err);
                 Some(false)
             },

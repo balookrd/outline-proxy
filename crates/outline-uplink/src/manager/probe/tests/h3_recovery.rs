@@ -111,3 +111,59 @@ async fn recovery_probe_does_not_credit_downgraded_xhttp_h3_success() {
         "un-downgraded UDP recovery probe must restore XhttpH3"
     );
 }
+
+#[tokio::test]
+async fn recovery_probe_credits_carrier_ok_even_when_app_probe_failed() {
+    let manager = strict_manager(vless_xhttp_primary());
+    let uplink = manager.uplinks()[0].clone();
+    let trigger_err = anyhow!("h3 transport failed");
+
+    manager.extend_mode_downgrade(
+        0,
+        TransportKind::Tcp,
+        ModeDowngradeTrigger::RuntimeFailure(&trigger_err),
+    );
+    manager.extend_mode_downgrade(
+        0,
+        TransportKind::Udp,
+        ModeDowngradeTrigger::RuntimeFailure(&trigger_err),
+    );
+
+    let carrier_only_ok = || ProbeOutcome {
+        tcp_ok: false,
+        tcp_carrier_ok: true,
+        udp_ok: false,
+        udp_carrier_ok: true,
+        udp_applicable: true,
+        tcp_latency: None,
+        udp_latency: None,
+        tcp_downgraded_from: None,
+        udp_downgraded_from: None,
+    };
+
+    for _ in 0..2 {
+        manager.apply_h3_recovery_probe_outcome(
+            0,
+            &uplink,
+            TransportKind::Tcp,
+            Ok(carrier_only_ok()),
+        );
+        manager.apply_h3_recovery_probe_outcome(
+            0,
+            &uplink,
+            TransportKind::Udp,
+            Ok(carrier_only_ok()),
+        );
+    }
+
+    assert_eq!(
+        manager.effective_tcp_mode(0).await,
+        TransportMode::XhttpH3,
+        "TCP carrier recovery probe must restore XhttpH3 when tcp_carrier_ok=true even if target probe failed"
+    );
+    assert_eq!(
+        manager.effective_udp_mode(0).await,
+        TransportMode::XhttpH3,
+        "UDP carrier recovery probe must restore XhttpH3 when udp_carrier_ok=true even if target probe failed"
+    );
+}

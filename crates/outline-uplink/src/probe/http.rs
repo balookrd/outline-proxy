@@ -41,6 +41,7 @@ pub(super) async fn run_http_probe(
     budget: Duration,
     warm_slot: Option<&WarmTcpProbeSlot>,
     owf_carrier_confirmed: Option<Arc<AtomicBool>>,
+    owf_downgraded: Option<Arc<std::sync::Mutex<Option<TransportMode>>>>,
 ) -> Result<(bool, Option<TransportMode>)> {
     if url.scheme() != "http" {
         bail!("only http:// probe URLs are supported (use [outline.probe.tls] for TLS)");
@@ -111,6 +112,11 @@ pub(super) async fn run_http_probe(
             if let Some(flag) = owf_carrier_confirmed.as_ref() {
                 flag.store(true, Ordering::Release);
             }
+            if let Some(slot) = owf_downgraded.as_ref()
+                && let Some(mode) = downgraded
+            {
+                *slot.lock().unwrap() = Some(mode);
+            }
             (w, r, downgraded, true)
         },
     };
@@ -147,7 +153,11 @@ pub(super) async fn run_http_probe(
     // close it and retry once on a fresh dial so stale warm slots neither
     // fail the probe nor leave `owf_carrier_confirmed` unset.
     if result.is_err() && !dialed_fresh {
-        close_probe_tcp_writer(&uplink.name, "http", &mut writer).await;
+        let _ = tokio::time::timeout(
+            Duration::from_millis(250),
+            close_probe_tcp_writer(&uplink.name, "http", &mut writer),
+        )
+        .await;
         let (w, r, downgraded) = connect_probe_tcp(
             cache,
             uplink,
@@ -160,6 +170,11 @@ pub(super) async fn run_http_probe(
         .await?;
         if let Some(flag) = owf_carrier_confirmed.as_ref() {
             flag.store(true, Ordering::Release);
+        }
+        if let Some(slot) = owf_downgraded.as_ref()
+            && let Some(mode) = downgraded
+        {
+            *slot.lock().unwrap() = Some(mode);
         }
         writer = w;
         reader = r;

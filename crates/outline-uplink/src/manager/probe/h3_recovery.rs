@@ -104,12 +104,12 @@ impl UplinkManager {
     ) {
         let recovered = match which {
             TransportKind::Tcp => {
-                matches!(&outcome, Ok(r) if r.tcp_ok && r.tcp_downgraded_from.is_none())
+                matches!(&outcome, Ok(r) if r.tcp_carrier_ok && r.tcp_downgraded_from.is_none())
             },
             TransportKind::Udp => {
                 matches!(
                     &outcome,
-                    Ok(r) if r.udp_applicable && r.udp_ok && r.udp_downgraded_from.is_none()
+                    Ok(r) if r.udp_applicable && r.udp_carrier_ok && r.udp_downgraded_from.is_none()
                 )
             },
         };

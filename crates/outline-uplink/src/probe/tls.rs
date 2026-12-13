@@ -40,6 +40,7 @@ pub(super) async fn run_tls_probe(
     dial_limit: Arc<Semaphore>,
     effective_tcp_mode: TransportMode,
     owf_carrier_confirmed: Option<Arc<AtomicBool>>,
+    owf_downgraded: Option<Arc<std::sync::Mutex<Option<TransportMode>>>>,
 ) -> Result<(bool, Option<TransportMode>)> {
     // Build the SOCKS5/VLESS target descriptor from the configured target.
     // Domain hosts go through the proxy's DNS path on the uplink server side;
@@ -77,6 +78,11 @@ pub(super) async fn run_tls_probe(
     .await?;
     if let Some(flag) = owf_carrier_confirmed.as_ref() {
         flag.store(true, Ordering::Release);
+    }
+    if let Some(slot) = owf_downgraded.as_ref()
+        && let Some(mode) = downgraded_from
+    {
+        *slot.lock().unwrap() = Some(mode);
     }
 
     let bytes = BytesRecorder {

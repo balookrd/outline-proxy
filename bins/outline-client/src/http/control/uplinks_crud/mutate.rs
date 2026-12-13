@@ -71,9 +71,7 @@ pub(super) async fn handle_create(
 
     let _guard = state.config_write_lock.lock().await;
     let result = mutate_config_file(&path, |doc| {
-        if find_group_mut(doc, &body.group).is_none() {
-            return Err(format!("uplink_group \"{}\" not found", body.group));
-        }
+        ensure_group_exists(doc, &body.group)?;
         let arr = get_or_init_outline_uplinks(doc)?;
         if find_outline_uplink_index(arr, &body.group, &name).is_some() {
             return Err(format!(
@@ -143,11 +141,8 @@ pub(super) async fn handle_update(
         },
     };
 
-    if find_group_mut(&mut doc, &body.group).is_none() {
-        return json_error_owned(
-            StatusCode::NOT_FOUND,
-            format!("uplink_group \"{}\" not found", body.group),
-        );
+    if let Err(msg) = ensure_group_exists(&mut doc, &body.group) {
+        return json_error_owned(StatusCode::NOT_FOUND, msg);
     }
     let arr = match get_or_init_outline_uplinks(&mut doc) {
         Ok(a) => a,
@@ -163,7 +158,12 @@ pub(super) async fn handle_update(
         },
     };
 
-    merge_patch_into_table(arr.get_mut(idx).expect("index in bounds"), &body.patch);
+    let target_tbl = arr.get_mut(idx).expect("index in bounds");
+    if target_tbl.get("name").is_none() {
+        let inferred = effective_table_uplink_name(target_tbl, idx);
+        target_tbl.insert("name", toml_edit::value(inferred));
+    }
+    merge_patch_into_table(target_tbl, &body.patch);
 
     // Round-trip validation: parse the target table back as UplinkSection.
     let validated_section = match table_to_section(arr.get(idx).expect("in bounds")) {
@@ -210,9 +210,7 @@ pub(super) async fn handle_delete(
     let group_name = body.group.clone();
     let uplink_name = body.name.clone();
     let result = mutate_config_file(&path, |doc| {
-        if find_group_mut(doc, &group_name).is_none() {
-            return Err(format!("uplink_group \"{group_name}\" not found"));
-        }
+        ensure_group_exists(doc, &group_name)?;
         let arr = get_or_init_outline_uplinks(doc)?;
         let idx = find_outline_uplink_index(arr, &group_name, &uplink_name).ok_or_else(|| {
             format!("uplink \"{uplink_name}\" not found in group \"{group_name}\"")
@@ -264,9 +262,7 @@ pub(super) async fn handle_reorder(
     let uplink_name = body.name.clone();
     let to = body.to;
     let result = mutate_config_file(&path, |doc| {
-        if find_group_mut(doc, &group_name).is_none() {
-            return Err(format!("uplink_group \"{group_name}\" not found"));
-        }
+        ensure_group_exists(doc, &group_name)?;
         let arr = get_or_init_outline_uplinks(doc)?;
         apply_reorder(arr, &group_name, &uplink_name, to)
     })
@@ -308,6 +304,14 @@ where
     write_document_atomic(path, &doc)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
+    Ok(())
+}
+
+/// Verify that `group` is either the implicit `"default"` group or an explicit `[[uplink_group]]`.
+fn ensure_group_exists(doc: &mut DocumentMut, group: &str) -> Result<(), String> {
+    if group != "default" && find_group_mut(doc, group).is_none() {
+        return Err(format!("uplink_group \"{group}\" not found"));
+    }
     Ok(())
 }
 
@@ -393,7 +397,7 @@ pub(super) fn find_outline_uplink_index(
 
 pub(super) fn count_uplinks_in_group(arr: &ArrayOfTables, group: &str) -> usize {
     arr.iter()
-        .filter(|t| t.get("group").and_then(|v| v.as_str()) == Some(group))
+        .filter(|t| t.get("group").and_then(|v| v.as_str()).unwrap_or("default") == group)
         .count()
 }
 
@@ -419,7 +423,7 @@ pub(super) fn apply_reorder(
     let group_idx: Vec<usize> = arr
         .iter()
         .enumerate()
-        .filter(|(_, t)| t.get("group").and_then(|v| v.as_str()) == Some(group))
+        .filter(|(_, t)| t.get("group").and_then(|v| v.as_str()).unwrap_or("default") == group)
         .map(|(i, _)| i)
         .collect();
     let n = group_idx.len();
@@ -458,9 +462,7 @@ pub(super) fn apply_reorder(
     let moved = group_tables.remove(from);
     group_tables.insert(to, moved);
     for (k, t) in group_tables.iter_mut().enumerate() {
-        if let Some(&pos) = slots.get(k) {
-            t.set_position(Some(pos));
-        }
+        set_nested_positions(t, slots.get(k).copied());
     }
 
     // Rebuild the flat array: non-group entries keep their table (and position)
@@ -476,4 +478,19 @@ pub(super) fn apply_reorder(
     }
     *arr = rebuilt;
     Ok(())
+}
+
+fn set_nested_positions(tbl: &mut Table, pos: Option<isize>) {
+    tbl.set_position(pos);
+    for (_, item) in tbl.iter_mut() {
+        match item {
+            Item::Table(sub) => set_nested_positions(sub, pos),
+            Item::ArrayOfTables(sub_arr) => {
+                for sub in sub_arr.iter_mut() {
+                    set_nested_positions(sub, pos);
+                }
+            },
+            _ => {},
+        }
+    }
 }

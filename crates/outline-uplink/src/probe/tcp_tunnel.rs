@@ -18,6 +18,7 @@ use crate::config::{TargetAddr, TcpProbeConfig, TransportMode, UplinkConfig, Upl
 use super::metrics::BytesRecorder;
 use super::transport::{close_probe_tcp_writer, connect_probe_tcp};
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn run_tcp_tunnel_probe(
     cache: &DnsCache,
     group: &str,
@@ -26,6 +27,7 @@ pub(super) async fn run_tcp_tunnel_probe(
     dial_limit: Arc<Semaphore>,
     effective_tcp_mode: TransportMode,
     owf_carrier_confirmed: Option<Arc<AtomicBool>>,
+    owf_downgraded: Option<Arc<std::sync::Mutex<Option<TransportMode>>>>,
 ) -> Result<(bool, Option<TransportMode>)> {
     let target = if let Ok(ip) = probe.host.parse::<IpAddr>() {
         match ip {
@@ -53,6 +55,11 @@ pub(super) async fn run_tcp_tunnel_probe(
     .await?;
     if let Some(flag) = owf_carrier_confirmed.as_ref() {
         flag.store(true, Ordering::Release);
+    }
+    if let Some(slot) = owf_downgraded.as_ref()
+        && let Some(mode) = downgraded_from
+    {
+        *slot.lock().unwrap() = Some(mode);
     }
 
     let bytes = BytesRecorder {

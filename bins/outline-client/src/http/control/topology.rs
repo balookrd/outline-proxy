@@ -476,10 +476,12 @@ fn build_uplink_topology(
         fingerprint_profile_strategy: uplink.fingerprint_profile_strategy.clone(),
         fingerprint_profile_name: uplink.fingerprint_profile_name.clone(),
         // Effective padding = per-uplink override, else the global default —
-        // the same fallback the dial path takes in `effective_carrier_padding`.
-        padding_enabled: uplink
-            .padding_override
-            .unwrap_or_else(outline_transport::carrier_padding_default_on),
+        // the same fallback the dial path takes in `effective_carrier_padding`
+        // (OWF always has padding enabled).
+        padding_enabled: uplink.transport == "owf"
+            || uplink
+                .padding_override
+                .unwrap_or_else(outline_transport::carrier_padding_default_on),
         admin_disabled: uplink.admin_disabled,
     }
 }
