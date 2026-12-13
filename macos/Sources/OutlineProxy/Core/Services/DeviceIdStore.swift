@@ -99,7 +99,12 @@ public enum DeviceIdStore {
         }
 
         var bytes = [UInt8](repeating: 0, count: 8)
-        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        if SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) != errSecSuccess {
+            var rng = SystemRandomNumberGenerator()
+            for i in bytes.indices {
+                bytes[i] = UInt8.random(in: 0...255, using: &rng)
+            }
+        }
         let generated = bytes.map { String(format: "%02x", $0) }.joined()
 
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true)

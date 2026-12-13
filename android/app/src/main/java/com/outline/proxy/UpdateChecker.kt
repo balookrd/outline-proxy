@@ -259,20 +259,18 @@ object UpdateChecker {
         update: Result.Available,
         onProgress: (Int) -> Unit,
     ): Download {
-        val expectedHash = update.checksumsUrl?.takeIf { it.isNotBlank() }?.let { checksumsUrl ->
-            val sumsText = getWithRetry(checksumsUrl, acceptJson = false)
-            expectedDigest(sumsText, update.assetName)
-                ?: throw IllegalStateException("checksum not found in $CHECKSUMS_ASSET for ${update.assetName}")
-        }
+        val checksumsUrl = update.checksumsUrl?.takeIf { it.isNotBlank() }
+            ?: throw IllegalStateException("release is missing $CHECKSUMS_ASSET")
+        val sumsText = getWithRetry(checksumsUrl, acceptJson = false)
+        val expectedHash = expectedDigest(sumsText, update.assetName)
+            ?: throw IllegalStateException("checksum not found in $CHECKSUMS_ASSET for ${update.assetName}")
 
         val tmpFile = File(context.cacheDir, "outline-update-${System.nanoTime()}.apk.part")
         try {
             downloadResumableToFile(update.url, tmpFile, onProgress)
-            if (expectedHash != null) {
-                val actualHash = sha256Hex(tmpFile)
-                if (!actualHash.equals(expectedHash, ignoreCase = true)) {
-                    throw IllegalStateException("APK checksum mismatch")
-                }
+            val actualHash = sha256Hex(tmpFile)
+            if (!actualHash.equals(expectedHash, ignoreCase = true)) {
+                throw IllegalStateException("APK checksum mismatch")
             }
             return publishToDownloads(context, update.assetName, tmpFile)
         } finally {
@@ -292,6 +290,7 @@ object UpdateChecker {
     ): Long {
         var downloaded = 0L
         var expectedTotal = -1L
+        var pinnedETag: String? = null
         var consecutiveStalls = 0
         var totalAttempts = 0
         var lastPercent = -1
@@ -311,6 +310,7 @@ object UpdateChecker {
         fun resetPartial() {
             downloaded = 0L
             expectedTotal = -1L
+            pinnedETag = null
             lastPercent = -1
             if (targetFile.exists()) {
                 FileOutputStream(targetFile, false).use { it.channel.truncate(0) }
@@ -339,10 +339,14 @@ object UpdateChecker {
                     setRequestProperty("Accept-Encoding", "identity")
                     if (downloaded > 0) {
                         setRequestProperty("Range", "bytes=$downloaded-")
+                        pinnedETag?.let { setRequestProperty("If-Range", it) }
                     }
                 }
 
                 val code = connection.responseCode
+                val strongETag = connection.getHeaderField("ETag")
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() && !it.startsWith("W/") }
                 when {
                     code == HttpURLConnection.HTTP_PARTIAL -> {
                         val cr = parseContentRange(connection.getHeaderField("Content-Range"))
@@ -350,6 +354,7 @@ object UpdateChecker {
                             resetPartial()
                             attemptError = IllegalStateException("server returned mismatched Content-Range")
                         } else {
+                            if (pinnedETag == null) pinnedETag = strongETag
                             expectedTotal = cr.total
                             connection.inputStream.use { body ->
                                 FileOutputStream(targetFile, true).use { out ->
@@ -376,6 +381,7 @@ object UpdateChecker {
                         if (downloaded > 0) {
                             resetPartial()
                         }
+                        pinnedETag = strongETag
                         val len = connection.contentLengthLong
                         expectedTotal = if (len > 0) len else -1L
                         connection.inputStream.use { body ->
@@ -573,6 +579,8 @@ object UpdateChecker {
         return null
     }
 
+    private class FatalHttpException(code: Int) : IllegalStateException("HTTP $code")
+
     private fun getWithRetry(
         url: String,
         maxAttempts: Int = 3,
@@ -582,6 +590,8 @@ object UpdateChecker {
         for (attempt in 1..maxAttempts) {
             try {
                 return get(url, acceptJson = acceptJson)
+            } catch (fatal: FatalHttpException) {
+                throw fatal
             } catch (t: Throwable) {
                 lastError = t
                 if (attempt < maxAttempts) {
@@ -604,6 +614,9 @@ object UpdateChecker {
                 }
             }
             val code = connection.responseCode
+            if (code in 400..499 && code != 408 && code != 429) {
+                throw FatalHttpException(code)
+            }
             if (code != HttpURLConnection.HTTP_OK) throw IllegalStateException("HTTP $code")
             return connection.inputStream.bufferedReader().use { it.readText() }
         } finally {
