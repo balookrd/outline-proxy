@@ -159,9 +159,9 @@ The repository includes an automated build and packaging script: `scripts/packag
 
 ---
 
-## Testing & Debugging on Test VM (NAS `.105` over RDP)
+## Testing & Debugging on Test VM (over RDP)
 
-A test Windows Virtual Machine is hosted on the NAS `.105` server (`198.51.100.105`).
+A test Windows Virtual Machine is hosted on a lab server (`198.51.100.15`).
 
 ### 1. Connection & Bundle Transfer
 1. Connect to the test VM via your preferred Remote Desktop (RDP) client.

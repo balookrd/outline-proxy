@@ -18,8 +18,8 @@
 
 ```bash
 ./scripts/docker-stand/stand.sh test \
-  --old-server registry.k3s.beerloga.su/outline-server:26.11.3-c52ac2b5 \
-  --old-client registry.k3s.beerloga.su/outline-client:26.11.3-c52ac2b5
+  --old-server registry.fleet.example/outline-server:26.11.3-c52ac2b5 \
+  --old-client registry.fleet.example/outline-client:26.11.3-c52ac2b5
 ```
 
 ## Ручной режим

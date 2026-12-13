@@ -22,7 +22,7 @@ The application is structured as a modular system:
   - `process_controller.rs` — lifecycle management, child process monitoring, and
     graceful shutdown of `outline-client.exe`.
   - `profile_store.rs` — persistent storage for server profiles, settings, and
-    subscriptions in `%APPDATA%\su.beerloga.outline.windows` (JSON manifest).
+    subscriptions in `%APPDATA%\example.fleet.outline.windows` (JSON manifest).
     Supports `owf://`, `vless://`, and `ss://` share links (including
     `outline://` wrappers), as well as `https://` `.toml` and `.txt`
     subscriptions; `owf://` profiles automatically keep
