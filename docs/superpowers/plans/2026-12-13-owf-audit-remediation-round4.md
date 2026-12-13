@@ -23,11 +23,11 @@
 
 ## Волна 3: `outline-wire`, `outline-uplink`, `outline-client`
 
-- [ ] **R4-14:** Ранняя проверка типа/длины не-`PAD` TLV-кадров по заголовку в `OwfStreamDecoder::decode_inner`.
-- [ ] **R4-15:** Привязка `(host, port)` в `WarmTcpProbe` и очистка `warm_tcp`/`warm_udp` слотов в `clear_mode_downgrade` и `UplinkManager::shutdown`.
-- [ ] **R4-16:** Отклонение dot-segments (`/.`, `/..`, `%2e`) в `OwfShareLink::parse` (включая `?path=`).
-- [ ] **R4-17:** `uplinks_crud`: сопоставление explicit `[REDACTED]` фолбэков, `carrier_downgrade` в `UplinkPayload`, `PATCH` пары `transport + link` и сброс `padding = false`, `percent_decode_str` для `#fragment` и кросс-групповая проверка дубликата `name`.
-- [ ] **R4-18:** Запрет `padding = false` для OWF в `fallbacks`, жёсткая проверка `%09`/`%0a`/`%0d`/`%00` и `?fp=` в `validate_owf_dial_url`, и `xhttp_h1` submode в `/control/topology`.
+- [x] **R4-14:** Ранняя проверка типа/длины не-`PAD` TLV-кадров по заголовку в `OwfStreamDecoder::decode_inner`.
+- [x] **R4-15:** Привязка `(host, port)` в `WarmTcpProbe` и очистка `warm_tcp`/`warm_udp` слотов в `clear_mode_downgrade` и `UplinkManager::shutdown`.
+- [x] **R4-16:** Отклонение dot-segments (`/.`, `/..`, `%2e`) в `OwfShareLink::parse` (включая `?path=`).
+- [x] **R4-17:** `uplinks_crud`: сопоставление explicit `[REDACTED]` фолбэков, `carrier_downgrade` в `UplinkPayload`, `PATCH` пары `transport + link` и сброс `padding = false`, `percent_decode_str` для `#fragment` и кросс-групповая проверка дубликата `name`.
+- [x] **R4-18:** Запрет `padding = false` для OWF в `fallbacks`, жёсткая проверка `%09`/`%0a`/`%0d`/`%00` и `?fp=` в `validate_owf_dial_url`, и `xhttp_h1` submode в `/control/topology`.
 
 ## Волна 4: Клиентские приложения (`macOS`, `Windows`, `Android`)
 

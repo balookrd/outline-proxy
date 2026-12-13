@@ -42,16 +42,19 @@ pub(crate) enum WarmTcpProbe {
         writer: TcpWriter,
         reader: TcpReader,
         mode: TransportMode,
+        target: (String, u16),
     },
     Ws {
         writer: TcpWriter,
         reader: TcpReader,
         mode: TransportMode,
+        target: (String, u16),
     },
     Owf {
         writer: TcpWriter,
         reader: TcpReader,
         mode: TransportMode,
+        target: (String, u16),
     },
 }
 
@@ -59,6 +62,14 @@ impl WarmTcpProbe {
     fn mode(&self) -> TransportMode {
         match self {
             Self::Vless { mode, .. } | Self::Ws { mode, .. } | Self::Owf { mode, .. } => *mode,
+        }
+    }
+
+    fn target(&self) -> (&str, u16) {
+        match self {
+            Self::Vless { target, .. } | Self::Ws { target, .. } | Self::Owf { target, .. } => {
+                (&target.0, target.1)
+            },
         }
     }
 }
@@ -69,17 +80,23 @@ pub(crate) fn new_slot() -> WarmTcpProbeSlot {
     Arc::new(Mutex::new(None))
 }
 
-/// Take the cached pipe iff its carrier mode matches `expected_mode`. A
-/// mismatch drops the stored pipe (the carrier moved while we were idle —
-/// the next dial will pick the new effective mode and the cached pipe is
-/// stale).
+/// Take the cached pipe iff its carrier mode and HTTP probe target `(host, port)`
+/// match. A mismatch drops the stored pipe (the carrier or probe target moved
+/// while we were idle — the next dial will pick the new target/mode and the
+/// cached pipe is stale).
 pub(crate) fn take_if_matches(
     slot: &WarmTcpProbeSlot,
     expected_mode: TransportMode,
+    expected_host: &str,
+    expected_port: u16,
 ) -> Option<WarmTcpProbe> {
     let mut guard = slot.lock();
-    match guard.as_ref().map(WarmTcpProbe::mode) {
-        Some(mode) if mode == expected_mode => guard.take(),
+    match guard.as_ref().map(|w| (w.mode(), w.target())) {
+        Some((mode, (host, port)))
+            if mode == expected_mode && host == expected_host && port == expected_port =>
+        {
+            guard.take()
+        },
         Some(_) => {
             *guard = None;
             None
@@ -97,12 +114,18 @@ pub(crate) fn put_back(slot: &WarmTcpProbeSlot, warm: WarmTcpProbe) {
     }
 }
 
-/// True when the slot holds a transport whose carrier mode matches
-/// `expected_mode`. Used by the WS sub-probe to skip a redundant
-/// fresh WS handshake when a cached pipe (which is itself proof the
-/// WS layer is working) is already on hand.
-pub(crate) fn peek_matches(slot: &WarmTcpProbeSlot, expected_mode: TransportMode) -> bool {
-    matches!(slot.lock().as_ref(), Some(w) if w.mode() == expected_mode)
+/// True when the slot holds a transport whose carrier mode and probe target
+/// match `expected_mode` and `(expected_host, expected_port)`.
+pub(crate) fn peek_matches(
+    slot: &WarmTcpProbeSlot,
+    expected_mode: TransportMode,
+    expected_host: &str,
+    expected_port: u16,
+) -> bool {
+    matches!(
+        slot.lock().as_ref(),
+        Some(w) if w.mode() == expected_mode && w.target() == (expected_host, expected_port)
+    )
 }
 
 /// Drop the cached pipe (UDP `mode_downgrade` analog for TCP).
@@ -134,10 +157,16 @@ pub(crate) async fn keepalive_tick(
         Ws,
         Owf,
     }
-    let (mut writer, mut reader, mode, kind) = match warm {
-        WarmTcpProbe::Vless { writer, reader, mode } => (writer, reader, mode, WarmTcpKind::Vless),
-        WarmTcpProbe::Ws { writer, reader, mode } => (writer, reader, mode, WarmTcpKind::Ws),
-        WarmTcpProbe::Owf { writer, reader, mode } => (writer, reader, mode, WarmTcpKind::Owf),
+    let (mut writer, mut reader, mode, target, kind) = match warm {
+        WarmTcpProbe::Vless { writer, reader, mode, target } => {
+            (writer, reader, mode, target, WarmTcpKind::Vless)
+        },
+        WarmTcpProbe::Ws { writer, reader, mode, target } => {
+            (writer, reader, mode, target, WarmTcpKind::Ws)
+        },
+        WarmTcpProbe::Owf { writer, reader, mode, target } => {
+            (writer, reader, mode, target, WarmTcpKind::Owf)
+        },
     };
     let outcome = async {
         writer.send_chunk(request).await.ok()?;
@@ -194,9 +223,9 @@ pub(crate) async fn keepalive_tick(
     if outcome.is_some() {
         let rtt = started.elapsed();
         let warm = match kind {
-            WarmTcpKind::Vless => WarmTcpProbe::Vless { writer, reader, mode },
-            WarmTcpKind::Ws => WarmTcpProbe::Ws { writer, reader, mode },
-            WarmTcpKind::Owf => WarmTcpProbe::Owf { writer, reader, mode },
+            WarmTcpKind::Vless => WarmTcpProbe::Vless { writer, reader, mode, target },
+            WarmTcpKind::Ws => WarmTcpProbe::Ws { writer, reader, mode, target },
+            WarmTcpKind::Owf => WarmTcpProbe::Owf { writer, reader, mode, target },
         };
         put_back(slot, warm);
         Some(rtt)

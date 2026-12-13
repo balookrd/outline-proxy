@@ -794,6 +794,14 @@ impl UplinkManager {
             TransportKind::Tcp => status.tcp.descent.clear_and_open_grace(now),
             TransportKind::Udp => status.udp.descent.clear_and_open_grace(now),
         });
+        match transport {
+            TransportKind::Tcp => {
+                super::probe::warm_tcp::clear(self.inner.warm_tcp_probe_slot(index));
+            },
+            TransportKind::Udp => {
+                super::probe::warm_udp::clear(self.inner.warm_udp_probe_slot(index));
+            },
+        }
     }
 
     /// Threshold (consecutive successful recovery probes) required

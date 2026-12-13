@@ -63,6 +63,7 @@ pub(crate) struct UplinkPayload {
     pub(crate) fingerprint_profile: Option<String>,
     pub(crate) shuffle_wires: Option<bool>,
     pub(crate) shuffle_timer: Option<String>,
+    pub(crate) carrier_downgrade: Option<bool>,
     pub(crate) padding: Option<bool>,
     /// Per-uplink fallback transports — the wire-shape list rendered as
     /// `[[outline.uplinks.fallbacks]]` in the TOML config. When set in a
@@ -248,6 +249,9 @@ pub(super) fn payload_to_table(payload: &UplinkPayload) -> Table {
     {
         tbl.insert("shuffle_timer", Item::Value(Value::from(v.trim())));
     }
+    if let Some(v) = payload.carrier_downgrade {
+        tbl.insert("carrier_downgrade", Item::Value(Value::from(v)));
+    }
     if let Some(v) = payload.padding {
         tbl.insert("padding", Item::Value(Value::from(v)));
     }
@@ -320,6 +324,29 @@ fn find_matching_existing_fallback<'a>(
                 .is_some_and(|((a, _), (b, _))| a.eq_ignore_ascii_case(b))
         {
             return Some(same_pos);
+        }
+    } else if fb.link.is_none() {
+        let candidate_urls: [(&str, Option<&str>); 9] = [
+            ("owf_url", fb.owf_url.as_deref()),
+            ("vless_xhttp_url", fb.vless_xhttp_url.as_deref()),
+            ("vless_ws_url", fb.vless_ws_url.as_deref()),
+            ("ss_xhttp_url", fb.ss_xhttp_url.as_deref()),
+            ("ss_ws_url", fb.ss_ws_url.as_deref()),
+            ("tcp_xhttp_url", fb.tcp_xhttp_url.as_deref()),
+            ("tcp_ws_url", fb.tcp_ws_url.as_deref()),
+            ("udp_xhttp_url", fb.udp_xhttp_url.as_deref()),
+            ("udp_ws_url", fb.udp_ws_url.as_deref()),
+        ];
+        for (field, maybe_url) in candidate_urls {
+            if let Some(in_url) = maybe_url
+                && let Some(matched) = arr.iter().find(|t| {
+                    t.get(field).and_then(Item::as_str).is_some_and(|old_url| {
+                        unredact_link_or_url(in_url, Some(old_url)) == old_url
+                    })
+                })
+            {
+                return Some(matched);
+            }
         }
     }
     arr.get(idx)
@@ -428,9 +455,7 @@ pub(super) fn merge_patch_into_table(tbl: &mut Table, patch: &UplinkPayload) {
 
     // Clear mutually exclusive wire keys when switching between `link` mode and
     // explicit `transport` mode (or changing explicit transport families).
-    if let Some(raw_link) = patch.link.as_deref()
-        && patch.transport.is_none()
-    {
+    if let Some(raw_link) = patch.link.as_deref() {
         for key in [
             "transport",
             "tcp_ws_url",
@@ -461,9 +486,15 @@ pub(super) fn merge_patch_into_table(tbl: &mut Table, patch: &UplinkPayload) {
             tbl.remove("method");
             tbl.remove("password");
         }
-    } else if let Some(tr) = patch.transport.as_deref()
-        && patch.link.is_none()
-    {
+        if raw_link
+            .trim()
+            .get(..6)
+            .is_some_and(|head| head.eq_ignore_ascii_case("owf://"))
+            && patch.padding.is_none()
+        {
+            tbl.remove("padding");
+        }
+    } else if let Some(tr) = patch.transport.as_deref() {
         tbl.remove("link");
         let stale_keys: &[&str] = match tr {
             "owf" => &[
@@ -511,12 +542,17 @@ pub(super) fn merge_patch_into_table(tbl: &mut Table, patch: &UplinkPayload) {
         for &key in stale_keys {
             tbl.remove(key);
         }
+        if tr == "owf" && patch.padding.is_none() {
+            tbl.remove("padding");
+        }
     }
 
     // `name` is deliberately *not* merged: the identity key lives in the URL
     // body, so a patch cannot rename an uplink. This keeps the write-locked
     // find → mutate path stable.
-    if let Some(v) = patch.transport.as_deref() {
+    if patch.link.is_none()
+        && let Some(v) = patch.transport.as_deref()
+    {
         set_str(tbl, "transport", Some(v));
     }
     if let Some(v) = patch.tcp_ws_url.as_deref() {
@@ -624,6 +660,9 @@ pub(super) fn merge_patch_into_table(tbl: &mut Table, patch: &UplinkPayload) {
         } else {
             tbl.insert("shuffle_timer", Item::Value(Value::from(v.trim())));
         }
+    }
+    if let Some(v) = patch.carrier_downgrade {
+        tbl.insert("carrier_downgrade", Item::Value(Value::from(v)));
     }
     if let Some(v) = patch.padding {
         tbl.insert("padding", Item::Value(Value::from(v)));

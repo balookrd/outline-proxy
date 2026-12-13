@@ -14,7 +14,7 @@ mod transport;
 mod ws;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -167,10 +167,18 @@ async fn run_tcp_probe(
             uplink.transport,
             UplinkTransport::Vless | UplinkTransport::Ss | UplinkTransport::Owf
         )
-        && warm_tcp_slot.as_ref().is_some_and(|slot| {
-            use crate::manager::probe::warm_tcp::peek_matches;
-            peek_matches(slot, effective_tcp_mode)
-        });
+        && warm_tcp_slot
+            .as_ref()
+            .zip(probe.http.as_ref())
+            .is_some_and(|(slot, http_cfg)| {
+                use crate::manager::probe::warm_tcp::peek_matches;
+                http_cfg.urls.iter().any(|u| {
+                    u.host_str().is_some_and(|http_host| {
+                        let http_port = u.port_or_known_default().unwrap_or(80);
+                        peek_matches(slot, effective_tcp_mode, http_host, http_port)
+                    })
+                })
+            });
     // ── Carrier-liveness stage ──────────────────────────────────────────
     // Establish whether the outer carrier to *our* uplink server is up. This
     // is the only signal allowed to drive the H3→H2→H1 mode-downgrade: the

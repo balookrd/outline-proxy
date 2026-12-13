@@ -170,6 +170,16 @@ impl TryFrom<ResolvedUplinkInput> for UplinkConfig {
         };
 
         let fallbacks = resolve_fallbacks(&parent, &input_fallbacks)?;
+        if padding == Some(false)
+            && fallbacks
+                .iter()
+                .any(|fb| fb.transport == outline_uplink::UplinkTransport::Owf)
+        {
+            anyhow::bail!(
+                "uplink `{}`: `padding = false` is not supported when a fallback uses OWF; OWF padding is always enabled",
+                parent.name
+            );
+        }
         // The shuffle itself is no longer applied here. `load_uplinks`
         // runs a per-group pass after every uplink has been resolved,
         // so a wire chain `[primary, fallbacks…]` can be reshuffled

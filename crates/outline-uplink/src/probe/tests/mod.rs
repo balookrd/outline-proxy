@@ -63,7 +63,7 @@ impl FrameSource for ChanSource {
 }
 
 /// Captured server-side view of one fake-VLESS conversation.
-pub(super) struct VlessServerCapture {
+pub(crate) struct VlessServerCapture {
     /// Target carried in the VLESS request header. Currently unused by the
     /// regression tests but exposed for future cases that want to assert
     /// the probe dialed the right host:port.
@@ -140,7 +140,7 @@ fn parse_request_header(frame: &[u8]) -> Result<(TargetAddr, Vec<u8>)> {
 /// frames from the client, captures the application stream, and replies
 /// with a single frame `[VERSION, 0x00] || server_payload`. The capture
 /// handle resolves once the client closes the writer.
-pub(super) fn spawn_vless_loopback(
+pub(crate) fn spawn_vless_loopback(
     server_payload: &'static [u8],
 ) -> (TcpWriter, TcpReader, tokio::task::JoinHandle<Result<VlessServerCapture>>) {
     let (c2s_tx, c2s_rx_init) = mpsc::unbounded_channel::<Bytes>();

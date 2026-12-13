@@ -1417,3 +1417,281 @@ owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
         "@ in URL path must not be treated as userinfo"
     );
 }
+
+async fn setup_r4_17_crud(
+    toml: &str,
+) -> (
+    tempfile::TempDir,
+    std::path::PathBuf,
+    std::sync::Arc<crate::http::control::server::ControlState>,
+) {
+    use crate::http::control::server::ControlState;
+    use clap::Parser as _;
+    use std::sync::Arc;
+
+    let dir = tempfile::tempdir().unwrap();
+    let cfg_path = dir.path().join("client.toml");
+    tokio::fs::write(&cfg_path, toml).await.unwrap();
+    let args = crate::config::Args::parse_from(["test"]);
+    let loaded = crate::config::load_config(&cfg_path, &args).await.unwrap();
+    let registry = outline_uplink::UplinkRegistry::new_for_test(loaded.groups).unwrap();
+    let state = Arc::new(ControlState {
+        token: "token".to_string(),
+        uplinks: registry,
+        config_path: Some(cfg_path.clone()),
+        config_write_lock: tokio::sync::Mutex::new(()),
+        apply: None,
+    });
+    (dir, cfg_path, state)
+}
+
+async fn send_crud_req(
+    state: std::sync::Arc<crate::http::control::server::ControlState>,
+    method: &str,
+    path: &str,
+    body: &str,
+) -> String {
+    use crate::http::control::server::handle_connection;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        handle_connection(stream, state).await.unwrap();
+    });
+    let raw = format!(
+        "{method} {path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer token\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        body.len(),
+        body
+    );
+    let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+    client.write_all(raw.as_bytes()).await.unwrap();
+    let mut out = String::new();
+    client.read_to_string(&mut out).await.unwrap();
+    let _ = srv.await;
+    out
+}
+
+#[tokio::test]
+async fn uplinks_crud_explicit_redacted_fallbacks_match_by_url_not_only_index() {
+    let (_dir, cfg_path, state) = setup_r4_17_crud(
+        r#"
+[socks5]
+listen = "127.0.0.1:1080"
+
+[[outline.uplinks]]
+name = "owf-main"
+group = "default"
+transport = "owf"
+owf_url = "https://primary.example.com:443/api/v1/sync"
+owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
+  [[outline.uplinks.fallbacks]]
+  transport = "owf"
+  owf_url = "https://fb1.example.com:443/api/v1/sync"
+  owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
+  [[outline.uplinks.fallbacks]]
+  transport = "owf"
+  owf_url = "https://fb2.example.com:443/api/v1/sync"
+  owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQ"
+"#,
+    )
+    .await;
+
+    // Swap fb2 and fb1 in PATCH with [REDACTED] secrets.
+    let resp = send_crud_req(
+        state,
+        "PATCH",
+        "/control/uplinks",
+        r#"{"group":"default","name":"owf-main","patch":{"fallbacks":[{"transport":"owf","owf_url":"https://fb2.example.com:443/api/v1/sync","owf_secret":"[REDACTED]"},{"transport":"owf","owf_url":"https://fb1.example.com:443/api/v1/sync","owf_secret":"[REDACTED]"}]}}"#,
+    )
+    .await;
+    assert!(resp.contains("202 Accepted"), "{resp}");
+    let after = tokio::fs::read_to_string(&cfg_path).await.unwrap();
+    assert!(
+        after.contains(
+            "owf_url = \"https://fb2.example.com:443/api/v1/sync\"\nowf_secret = \"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQ\""
+        ),
+        "fb2 must retain its own secret (...Q) after swap:\n{after}"
+    );
+}
+
+#[tokio::test]
+async fn uplinks_crud_roundtrips_carrier_downgrade_in_create_and_patch() {
+    let (_dir, cfg_path, state) = setup_r4_17_crud(
+        r#"
+[socks5]
+listen = "127.0.0.1:1080"
+
+[[outline.uplinks]]
+name = "seed"
+group = "default"
+transport = "owf"
+owf_url = "https://seed.example.com:443/api/v1/sync"
+owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+"#,
+    )
+    .await;
+
+    let create_resp = send_crud_req(
+        std::sync::Arc::clone(&state),
+        "POST",
+        "/control/uplinks",
+        r#"{"group":"default","uplink":{"name":"no-dg","transport":"owf","owf_url":"https://edge.example.com:443/api/v1/sync","owf_secret":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","carrier_downgrade":false}}"#,
+    )
+    .await;
+    assert!(
+        create_resp.contains("202 Accepted"),
+        "create must accept carrier_downgrade: {create_resp}"
+    );
+
+    let patch_resp = send_crud_req(
+        state,
+        "PATCH",
+        "/control/uplinks",
+        r#"{"group":"default","name":"no-dg","patch":{"carrier_downgrade":true}}"#,
+    )
+    .await;
+    assert!(
+        patch_resp.contains("202 Accepted"),
+        "patch must accept carrier_downgrade: {patch_resp}"
+    );
+    let after = tokio::fs::read_to_string(&cfg_path).await.unwrap();
+    assert!(after.contains("carrier_downgrade = true"), "{after}");
+}
+
+#[tokio::test]
+async fn uplinks_crud_patch_transport_and_link_clears_stale_fields_and_rejects_owf_padding_false() {
+    let (_dir, cfg_path, state) = setup_r4_17_crud(
+        r#"
+[socks5]
+listen = "127.0.0.1:1080"
+
+[[outline.uplinks]]
+name = "ss-u"
+group = "default"
+transport = "ss"
+tcp_ws_url = "wss://ss.example.com:443/ws"
+udp_ws_url = "wss://ss.example.com:443/ws"
+method = "chacha20-ietf-poly1305"
+password = "secret"
+padding = false
+"#,
+    )
+    .await;
+
+    // 1. Explicit padding=false on OWF must be rejected.
+    let bad_resp = send_crud_req(
+        std::sync::Arc::clone(&state),
+        "PATCH",
+        "/control/uplinks",
+        r#"{"group":"default","name":"ss-u","patch":{"transport":"owf","link":"owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@owf.example.com:443/api/v1/sync","padding":false}}"#,
+    )
+    .await;
+    assert!(
+        bad_resp.contains("400 Bad Request"),
+        "explicit padding=false for OWF must fail: {bad_resp}"
+    );
+
+    // 2. Switching SS (padding=false) -> OWF via BOTH transport+link without padding must clear stale SS keys & padding=false.
+    let ok_resp = send_crud_req(
+        state,
+        "PATCH",
+        "/control/uplinks",
+        r#"{"group":"default","name":"ss-u","patch":{"transport":"owf","link":"owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@owf.example.com:443/api/v1/sync"}}"#,
+    )
+    .await;
+    assert!(
+        ok_resp.contains("202 Accepted"),
+        "switching SS->OWF with transport+link must clear stale fields and padding=false: {ok_resp}"
+    );
+    let after = tokio::fs::read_to_string(&cfg_path).await.unwrap();
+    assert!(!after.contains("tcp_ws_url"), "{after}");
+    assert!(!after.contains("padding = false"), "{after}");
+}
+
+#[tokio::test]
+async fn uplinks_crud_create_rejects_cross_group_duplicate_name_on_disk() {
+    let (_dir, _cfg_path, state) = setup_r4_17_crud(
+        r#"
+[socks5]
+listen = "127.0.0.1:1080"
+
+[[uplink_group]]
+name = "group_a"
+
+[[uplink_group]]
+name = "group_b"
+
+[[outline.uplinks]]
+name = "seed-a"
+group = "group_a"
+transport = "owf"
+owf_url = "https://a.example.com:443/api/v1/sync"
+owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
+[[outline.uplinks]]
+name = "seed-b"
+group = "group_b"
+transport = "owf"
+owf_url = "https://b.example.com:443/api/v1/sync"
+owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+"#,
+    )
+    .await;
+
+    // Create staged uplink "dup" in group_a (not yet in runtime snapshots).
+    let r1 = send_crud_req(
+        std::sync::Arc::clone(&state),
+        "POST",
+        "/control/uplinks",
+        r#"{"group":"group_a","uplink":{"name":"dup","transport":"owf","owf_url":"https://dup1.example.com:443/api/v1/sync","owf_secret":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}}"#,
+    )
+    .await;
+    assert!(r1.contains("202 Accepted"), "{r1}");
+
+    // Creating "dup" in group_b while it is already staged on disk in group_a must conflict.
+    let r2 = send_crud_req(
+        state,
+        "POST",
+        "/control/uplinks",
+        r#"{"group":"group_b","uplink":{"name":"dup","transport":"owf","owf_url":"https://dup2.example.com:443/api/v1/sync","owf_secret":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}}"#,
+    )
+    .await;
+    assert!(
+        r2.contains("409 Conflict") || r2.contains("already exists"),
+        "cross-group duplicate staged on disk must be rejected: {r2}"
+    );
+}
+
+#[test]
+fn uplinks_crud_percent_decode_fragment_handles_utf8_and_literal_percent() {
+    use toml_edit::{Item, Table, Value};
+
+    let mut tbl = Table::new();
+    tbl.insert(
+        "link",
+        Item::Value(Value::from(
+            "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@example.com:443/api#node%ZZ1",
+        )),
+    );
+    let name = crate::http::control::uplinks_crud::mutate::effective_table_uplink_name(&tbl, 0);
+    assert_eq!(
+        name, "node%ZZ1",
+        "non-hex %ZZ must be preserved literally instead of falling back to uplink-1"
+    );
+
+    let mut tbl_utf8 = Table::new();
+    tbl_utf8.insert(
+        "link",
+        Item::Value(Value::from(
+            "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@example.com:443/api#%D0%A2%D0%B5%D1%81%D1%82",
+        )),
+    );
+    let name_utf8 =
+        crate::http::control::uplinks_crud::mutate::effective_table_uplink_name(&tbl_utf8, 0);
+    assert_eq!(name_utf8, "Тест");
+}

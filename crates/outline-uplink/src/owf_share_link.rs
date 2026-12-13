@@ -49,6 +49,12 @@ impl OwfShareLink {
         {
             bail!("owf share link must start with `owf://`");
         }
+        // Validate the raw path before `Url::parse` normalizes away `/../` or `/./`.
+        let after_scheme = &trimmed[prefix.len()..];
+        let before_qf = after_scheme.split(['?', '#']).next().unwrap_or("");
+        if let Some(slash_idx) = before_qf.find('/') {
+            validate_raw_path(&before_qf[slash_idx..])?;
+        }
 
         let url = Url::parse(trimmed).context("invalid owf share link URL")?;
         if url.scheme() != OWF_SCHEME {
@@ -348,6 +354,15 @@ fn validate_raw_path(raw: &str) -> Result<()> {
             continue;
         }
         i += 1;
+    }
+    for segment in raw.split('/') {
+        let decoded = percent_decode(segment)?;
+        if decoded == "." || decoded == ".." {
+            bail!("owf share link base path must not contain dot segments ('.' or '..')");
+        }
+        if decoded.contains('/') || decoded.contains('\\') {
+            bail!("owf share link base path must not contain encoded path separators");
+        }
     }
     Ok(())
 }

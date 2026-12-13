@@ -392,6 +392,12 @@ impl UplinkManager {
     /// Called by the owner (registry or application) on config reload or shutdown.
     pub fn shutdown(&self) {
         let _ = self.inner.shutdown_tx.send(true);
+        for slot in &self.inner.probe_warm_tcp {
+            probe::warm_tcp::clear(slot);
+        }
+        for slot in &self.inner.probe_warm_udp {
+            probe::warm_udp::clear(slot);
+        }
     }
 
     pub(crate) fn shutdown_rx(&self) -> watch::Receiver<bool> {

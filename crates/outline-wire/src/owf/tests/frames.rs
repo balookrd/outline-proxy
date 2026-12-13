@@ -1048,3 +1048,61 @@ fn open_fresh_and_resume_device_id_round_trip_and_truncated_error() {
         ));
     }
 }
+
+#[test]
+fn owf_decoder_rejects_invalid_non_pad_headers_before_body_arrives() {
+    // Helper: open a request decoder into AfterOpen state.
+    let open_request_decoder = || {
+        let mut dec = OwfStreamDecoder::new_for_request();
+        let mut wire = BytesMut::new();
+        try_encode_frame_into(
+            &OwfFrame::Open(OwfOpenMode::Fresh {
+                target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, 443),
+                resume_capable: false,
+                home_affinity: None,
+                device_id: None,
+                is_udp: false,
+                dgram_capable: false,
+            }),
+            &mut wire,
+        )
+        .unwrap();
+        assert!(matches!(dec.decode(&mut wire), Ok(Some(OwfFrame::Open(_)))));
+        dec
+    };
+
+    // 1. FRAME_FIN (0x04) with non-zero length (100) — only header bytes, no body.
+    let mut dec = open_request_decoder();
+    let mut fin_hdr = BytesMut::from(&[0x04, 0x40, 0x64][..]);
+    assert!(
+        matches!(dec.decode(&mut fin_hdr), Err(OwfDecodeError::ProtocolViolation(_))),
+        "non-empty FIN header must be rejected before waiting for body"
+    );
+
+    // 2. FRAME_RESET (0x05) with length != 1 (50) — only header bytes, no body.
+    let mut dec = open_request_decoder();
+    let mut reset_hdr = BytesMut::from(&[0x05, 0x32][..]);
+    assert!(
+        matches!(dec.decode(&mut reset_hdr), Err(OwfDecodeError::ProtocolViolation(_))),
+        "invalid RESET header length must be rejected before waiting for body"
+    );
+
+    // 3. Duplicate FRAME_OPEN (0x02) in AfterOpen with body_len = 100 — header only.
+    let mut dec = open_request_decoder();
+    let mut dup_open_hdr = BytesMut::from(&[0x02, 0x40, 0x64][..]);
+    assert!(
+        matches!(dec.decode(&mut dup_open_hdr), Err(OwfDecodeError::ProtocolViolation(_))),
+        "duplicate OPEN header must be rejected before waiting for body"
+    );
+
+    // 4. FRAME_DATA (0x00) in AfterFin with body_len = 100 — header only.
+    let mut dec = open_request_decoder();
+    let mut fin = BytesMut::new();
+    try_encode_frame_into(&OwfFrame::Fin, &mut fin).unwrap();
+    assert!(matches!(dec.decode(&mut fin), Ok(Some(OwfFrame::Fin))));
+    let mut data_hdr = BytesMut::from(&[0x00, 0x40, 0x64][..]);
+    assert!(
+        matches!(dec.decode(&mut data_hdr), Err(OwfDecodeError::ProtocolViolation(_))),
+        "DATA header after FIN must be rejected before waiting for body"
+    );
+}

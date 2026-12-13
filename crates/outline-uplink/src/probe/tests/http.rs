@@ -144,6 +144,7 @@ async fn owf_http_probe_reuses_and_retains_warm_tcp_slot_for_h2() {
             writer,
             reader,
             mode: TransportMode::XhttpH2,
+            target: ("example.com".to_string(), 80),
         },
     );
 
@@ -173,7 +174,7 @@ async fn owf_http_probe_reuses_and_retains_warm_tcp_slot_for_h2() {
     assert!(ok);
     assert!(downgraded.is_none());
     assert!(
-        warm_tcp::peek_matches(&slot, TransportMode::XhttpH2),
+        warm_tcp::peek_matches(&slot, TransportMode::XhttpH2, "example.com", 80),
         "warm Owf H2 slot must be retained after keep-alive 200 OK"
     );
     warm_tcp::clear(&slot);
@@ -189,6 +190,7 @@ async fn owf_http_probe_reuses_and_retains_warm_tcp_slot_for_h2() {
             writer: ka_writer,
             reader: ka_reader,
             mode: TransportMode::XhttpH2,
+            target: ("example.com".to_string(), 80),
         },
     );
     let raw_req = b"HEAD / HTTP/1.1\r\nHost: example.com\r\nConnection: keep-alive\r\n\r\n";
@@ -199,7 +201,7 @@ async fn owf_http_probe_reuses_and_retains_warm_tcp_slot_for_h2() {
     .await
     .expect("keepalive_tick timed out");
     assert!(ka_rtt.is_some(), "warm_tcp::keepalive_tick must succeed on Owf slot");
-    assert!(warm_tcp::peek_matches(&slot, TransportMode::XhttpH2));
+    assert!(warm_tcp::peek_matches(&slot, TransportMode::XhttpH2, "example.com", 80));
 
     warm_tcp::clear(&slot);
     let _ = ka_server.await;
@@ -305,6 +307,7 @@ async fn owf_http_probe_stale_warm_slot_retries_fresh_dial_and_does_not_retain_h
             writer: dead_writer,
             reader: dead_reader,
             mode: TransportMode::XhttpH1,
+            target: ("example.com".to_string(), 80),
         },
     );
 
@@ -334,7 +337,7 @@ async fn owf_http_probe_stale_warm_slot_retries_fresh_dial_and_does_not_retain_h
     assert!(ok);
     assert!(flag.load(Ordering::Acquire), "fresh dial retry must confirm OWF carrier");
     assert!(
-        !warm_tcp::peek_matches(&slot, TransportMode::XhttpH1),
+        !warm_tcp::peek_matches(&slot, TransportMode::XhttpH1, "example.com", 80),
         "OWF XhttpH1 must never retain a warm TCP slot"
     );
 
@@ -352,6 +355,7 @@ async fn owf_warm_tcp_probe_non_2xx_response_still_confirms_carrier() {
             writer,
             reader,
             mode: TransportMode::XhttpH2,
+            target: ("example.com".to_string(), 80),
         },
     );
 
@@ -395,4 +399,51 @@ fn warm_http_probe_budget_is_capped_and_leaves_headroom_for_fresh_redial() {
 
     assert_eq!(warm_http_probe_budget(Duration::from_secs(10)), Duration::from_secs(2));
     assert_eq!(warm_http_probe_budget(Duration::from_secs(3)), Duration::from_secs(1));
+}
+
+#[tokio::test]
+async fn warm_tcp_probe_rejects_mismatched_target_host_or_port() {
+    let (writer, reader, server) = spawn_vless_loopback(
+        b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n",
+    );
+    let slot = warm_tcp::new_slot();
+    warm_tcp::put_back(
+        &slot,
+        WarmTcpProbe::Owf {
+            writer,
+            reader,
+            mode: TransportMode::XhttpH2,
+            target: ("example.com".to_string(), 80),
+        },
+    );
+
+    let uplink = make_test_owf_uplink(1, TransportMode::XhttpH2);
+    // Different target host/port than what the warm pipe was dialed for:
+    // must reject and drop the cached pipe instead of reusing it.
+    let mismatched_url = Url::parse("http://other.example:8443/").unwrap();
+    let cache = DnsCache::default();
+    let res = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        run_http_probe(
+            &cache,
+            "g",
+            &uplink,
+            &mismatched_url,
+            Arc::new(Semaphore::new(2)),
+            TransportMode::XhttpH2,
+            std::time::Duration::from_secs(2),
+            Some(&slot),
+            None,
+            None,
+        ),
+    )
+    .await
+    .expect("run_http_probe timed out");
+
+    assert!(
+        res.is_err(),
+        "mismatched probe target must not reuse cached warm pipe (expected fresh dial to closed port -> Err), got {res:?}"
+    );
+    assert!(slot.lock().is_none(), "mismatched warm slot must be cleared");
+    drop(server);
 }
