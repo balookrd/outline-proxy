@@ -265,13 +265,12 @@ async fn record_failure_legacy(ns: ModeNamespace, url: &Url, failed: TransportMo
 }
 
 /// Legacy `record_success`: drop the per-host XHTTP cap once a dial succeeded at
-/// a mode that meets-or-exceeds the cached cap.
+/// a mode strictly higher than the cached cap.
 async fn record_success_legacy(ns: ModeNamespace, url: &Url, succeeded: TransportMode) {
     let Some(key) = host_key(ns, url) else { return };
     let mut map = cache().write().await;
     if let Some(entry) = map.get(&key)
-        && rank(succeeded) >= rank(entry.max_mode)
-        && !(succeeded == TransportMode::XhttpH1 && entry.max_mode == TransportMode::XhttpH1)
+        && rank(succeeded) > rank(entry.max_mode)
     {
         map.remove(&key);
     }

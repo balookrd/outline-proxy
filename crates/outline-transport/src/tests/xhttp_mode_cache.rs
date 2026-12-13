@@ -159,3 +159,40 @@ async fn xhttp_mode_cache_legacy_h1_success_does_not_clear_h1_cap() {
         "legacy H1 success must not clear an H1 cap"
     );
 }
+
+#[tokio::test]
+async fn legacy_record_success_at_h2_preserves_h2_downgrade_cap_until_ttl() {
+    use crate::xhttp_mode_cache::{
+        ModeNamespace, effective_mode_for, record_failure_for, record_success_for,
+    };
+
+    assert!(
+        !crate::mode_health::weighting().enabled,
+        "test expects legacy mode (weighting.enabled == false)"
+    );
+    let url: Url = "https://legacy-h2-cap.test:443/owf".parse().unwrap();
+    let ns = ModeNamespace::Owf;
+
+    // H3 failure caps future dials to XhttpH2.
+    record_failure_for(ns, &url, TransportMode::XhttpH3).await;
+    assert_eq!(
+        effective_mode_for(ns, &url, TransportMode::XhttpH3).await,
+        TransportMode::XhttpH2
+    );
+
+    // An H2 success in legacy mode does not prove H3 recovered; the H2 cap must stay until TTL.
+    record_success_for(ns, &url, TransportMode::XhttpH2).await;
+    assert_eq!(
+        effective_mode_for(ns, &url, TransportMode::XhttpH3).await,
+        TransportMode::XhttpH2,
+        "legacy H2 success must not clear an H2 cap"
+    );
+
+    // Only an H3 success proves H3 recovered and clears the cap.
+    record_success_for(ns, &url, TransportMode::XhttpH3).await;
+    assert_eq!(
+        effective_mode_for(ns, &url, TransportMode::XhttpH3).await,
+        TransportMode::XhttpH3,
+        "H3 success must clear the H2 cap"
+    );
+}

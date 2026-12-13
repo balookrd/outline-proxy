@@ -1980,3 +1980,232 @@ async fn owf_udp_post_fin_error_during_h3_dgram_select_does_not_abort_inside_sel
     );
     let _ = conn.reader.finish_udp_read_error(err).await;
 }
+
+#[tokio::test]
+async fn owf_udp_close_during_lazy_dial_does_not_leak_session() {
+    let auth_key = crate::owf::tests::test_auth_key();
+    let base_path = "/owf";
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+    let entered_tx = Arc::new(std::sync::Mutex::new(Some(entered_tx)));
+    let release_rx = Arc::new(tokio::sync::Mutex::new(Some(release_rx)));
+    let srv_auth = auth_key.clone();
+
+    let _srv = AbortOnDrop::new(tokio::spawn(async move {
+        if let Ok((tcp, _)) = listener.accept().await {
+            let svc =
+                hyper::service::service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
+                    let auth = srv_auth.clone();
+                    let entered_tx = Arc::clone(&entered_tx);
+                    let release_rx = Arc::clone(&release_rx);
+                    async move {
+                        let authority = format!("127.0.0.1:{}", addr.port());
+                        let now_sec = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap()
+                            .as_secs();
+                        let (_uid, nonce) = verify_cookie_headers(
+                            req.headers(),
+                            "sid",
+                            &authority,
+                            base_path,
+                            now_sec,
+                            std::iter::once(&auth),
+                        )
+                        .expect("valid cookie");
+
+                        if let Some(tx) = entered_tx.lock().unwrap().take() {
+                            let _ = tx.send(());
+                        }
+                        if let Some(rx) = release_rx.lock().await.take() {
+                            let _ = rx.await;
+                        }
+
+                        let marker = build_accept_marker_frame(&auth, &nonce, &[0u8; 4]);
+                        let (down_tx, down_rx) = mpsc::channel::<Bytes>(8);
+                        let _ = down_tx.send(marker).await;
+                        tokio::spawn(async move {
+                            let _keep_tx = down_tx;
+                            tokio::time::sleep(Duration::from_secs(5)).await;
+                        });
+                        let s = futures_util::stream::unfold(down_rx, |mut rx| async move {
+                            rx.recv()
+                                .await
+                                .map(|b| (Ok::<_, std::convert::Infallible>(Frame::data(b)), rx))
+                        });
+                        Ok::<_, std::convert::Infallible>(
+                            hyper::Response::builder()
+                                .status(http::StatusCode::OK)
+                                .body(BodyExt::boxed(StreamBody::new(s)))
+                                .unwrap(),
+                        )
+                    }
+                });
+            let _ = H2ServerBuilder::new(TokioExecutor::new())
+                .serve_connection(TokioIo::new(tcp), svc)
+                .await;
+        }
+    }));
+
+    let url = Url::parse(&format!("http://127.0.0.1:{}{}", addr.port(), base_path)).unwrap();
+    let transport = Arc::new(OwfUdpTransport::new(
+        Arc::new(DnsCache::default()),
+        url,
+        TransportMode::XhttpH2,
+        DialNetworkOptions::default(),
+        auth_key,
+        "sid".to_owned(),
+        None,
+        DialSource::Traffic,
+    ));
+
+    let pkt = socks5_udp_pack(&TargetAddr::IpV4(Ipv4Addr::new(1, 1, 1, 1), 53), b"hello");
+    let send_transport = Arc::clone(&transport);
+    let send_task = tokio::spawn(async move { send_transport.send_packet(&pkt).await });
+
+    entered_rx.await.expect("server received lazy dial request");
+    transport.close().await.expect("close while dial_lazy in flight");
+    let _ = release_tx.send(());
+
+    let send_err = tokio::time::timeout(Duration::from_secs(2), send_task)
+        .await
+        .expect("send_packet finished")
+        .expect("join")
+        .expect_err("send_packet raced with close must fail");
+    assert!(
+        send_err
+            .chain()
+            .any(|e| e.downcast_ref::<crate::WsClosed>().is_some()),
+        "expected WsClosed in error chain, got: {send_err:#}"
+    );
+    assert!(
+        !transport.test_has_active_session(),
+        "session must not remain populated after close raced with lazy dial"
+    );
+}
+
+#[tokio::test]
+async fn owf_udp_terminal_send_drops_down_tx_for_reader_eof() {
+    use outline_wire::owf::{OwfFrame, OwfOpenOk, OwfOpenStatus, OwfStreamDecoder};
+
+    let auth_key = crate::owf::tests::test_auth_key();
+    let base_path = "/owf";
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (open_ok_tx, open_ok_rx) = tokio::sync::oneshot::channel::<()>();
+    let open_ok_tx = Arc::new(std::sync::Mutex::new(Some(open_ok_tx)));
+    let srv_auth = auth_key.clone();
+    let _srv = AbortOnDrop::new(tokio::spawn(async move {
+        if let Ok((tcp, _)) = listener.accept().await {
+            let svc =
+                hyper::service::service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
+                    let auth = srv_auth.clone();
+                    let open_ok_tx = Arc::clone(&open_ok_tx);
+                    async move {
+                        let authority = format!("127.0.0.1:{}", addr.port());
+                        let now_sec = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap()
+                            .as_secs();
+                        let (_uid, nonce) = verify_cookie_headers(
+                            req.headers(),
+                            "sid",
+                            &authority,
+                            base_path,
+                            now_sec,
+                            std::iter::once(&auth),
+                        )
+                        .expect("valid cookie");
+                        let marker = build_accept_marker_frame(&auth, &nonce, &[0u8; 4]);
+                        let (down_tx, down_rx) = mpsc::channel::<Bytes>(8);
+                        down_tx.send(marker).await.unwrap();
+                        let mut body = req.into_body();
+                        tokio::spawn(async move {
+                            let mut dec = OwfStreamDecoder::new();
+                            let mut buf = BytesMut::new();
+                            while let Some(Ok(frame)) = body.frame().await {
+                                if let Ok(data) = frame.into_data() {
+                                    buf.extend_from_slice(&data);
+                                    if let Ok(Some(OwfFrame::Open(_))) = dec.decode(&mut buf) {
+                                        let mut ok = BytesMut::new();
+                                        encode_frame_into(
+                                            &OwfFrame::OpenOk(OwfOpenOk {
+                                                status: OwfOpenStatus::Ok,
+                                                dgram_ok: false,
+                                                issued_session: None,
+                                                resume_hit: None,
+                                            }),
+                                            &mut ok,
+                                        );
+                                        let _ = down_tx.send(ok.freeze()).await;
+                                        if let Some(tx) = open_ok_tx.lock().unwrap().take() {
+                                            let _ = tx.send(());
+                                        }
+                                        break;
+                                    }
+                                }
+                            }
+                            tokio::time::sleep(Duration::from_secs(5)).await;
+                        });
+                        let s = futures_util::stream::unfold(down_rx, |mut rx| async move {
+                            rx.recv()
+                                .await
+                                .map(|b| (Ok::<_, std::convert::Infallible>(Frame::data(b)), rx))
+                        });
+                        Ok::<_, std::convert::Infallible>(
+                            hyper::Response::builder()
+                                .status(http::StatusCode::OK)
+                                .body(BodyExt::boxed(StreamBody::new(s)))
+                                .unwrap(),
+                        )
+                    }
+                });
+            let _ = H2ServerBuilder::new(TokioExecutor::new())
+                .serve_connection(TokioIo::new(tcp), svc)
+                .await;
+        }
+    }));
+
+    let url = Url::parse(&format!("http://127.0.0.1:{}{}", addr.port(), base_path)).unwrap();
+    let transport = OwfUdpTransport::new(
+        Arc::new(DnsCache::default()),
+        url,
+        TransportMode::XhttpH2,
+        DialNetworkOptions::default(),
+        auth_key,
+        "sid".to_owned(),
+        None,
+        DialSource::Traffic,
+    );
+
+    let pkt1 = socks5_udp_pack(&TargetAddr::IpV4(Ipv4Addr::new(1, 1, 1, 1), 53), b"hello");
+    transport.send_packet(&pkt1).await.expect("first packet succeeds");
+    open_ok_rx.await.expect("OPEN_OK sent");
+
+    transport.test_set_terminal_and_stop_reader().await;
+
+    let pkt2 = socks5_udp_pack(&TargetAddr::IpV4(Ipv4Addr::new(1, 1, 1, 1), 53), b"second");
+    let err = transport
+        .send_packet(&pkt2)
+        .await
+        .expect_err("send_packet after terminal state must fail");
+    let _ = err;
+
+    assert!(
+        transport.test_clone_down_tx().is_none(),
+        "terminal send must drop down_tx so downlink reader observes EOF"
+    );
+    let read_res = tokio::time::timeout(Duration::from_millis(200), transport.read_packet())
+        .await
+        .expect("read_packet must return EOF immediately without hanging");
+    let read_err = read_res.expect_err("read_packet must return EOF error");
+    assert!(
+        read_err
+            .chain()
+            .any(|e| e.downcast_ref::<crate::WsClosed>().is_some()),
+        "expected WsClosed EOF in error chain, got: {read_err:#}"
+    );
+}
