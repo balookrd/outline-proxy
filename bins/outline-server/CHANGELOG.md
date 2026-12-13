@@ -8,6 +8,10 @@ This changelog covers the git release tags `v1.0.0` through `1.9.0` (the monorep
 
 ## Unreleased
 
+### Added
+
+- **Per-device OWF telemetry (`device_id`, `GET /control/devices`, `outline_ss_device_*`).** Added `GET /control/devices` in the Control API, `DeviceTracker` cleanup on `DELETE /control/users/{id}`, and Prometheus metrics `outline_ss_device_payload_bytes_total` and `outline_ss_user_active_devices` (alongside `owf_secret` / `owf_secret_fp` / `has_owf_secret` in `/control/users` and `cookie_name` / `kind = "owf"` validation in `/control/config`).
+
 ### Fixed
 
 - **HTTP/3 accept loop no longer drops active QUIC connections after 60 seconds.** The slowloris idle protection introduced in commit `b6a40c75` applied an artificial 60 s timeout on `h3_conn.accept()` for all requests following the first. In HTTP/3, `accept()` waits for *new* request streams on the connection; long-lived tunnels (such as WebSocket-over-H3, XHTTP stream-one, or UDP over H3 DATAGRAM) continue transmitting over already-established streams without opening new requests. The timeout caused the server to exit the connection loop and close the entire QUIC connection with `ApplicationClose: H3_NO_ERROR` while active tunnels were in-flight. The 15 s timeout is now strictly scoped to the initial request (`is_first_request`); subsequent streams are accepted without the artificial 60 s cap, relying on QUIC's protocol-level idle timeout and stream tracking.

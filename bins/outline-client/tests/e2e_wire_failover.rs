@@ -312,10 +312,10 @@ fn wire_failover_no_advance_when_primary_healthy() -> Result<(), BoxError> {
 ///
 /// Topology: `nuxt` (declared first, so it is the default active uplink with
 /// no runtime history yet) has a dead primary wire and one live fallback wire
-/// on `server_a`; `senko` has a healthy primary of its own on `server_b`. If
+/// on `server_a`; `exit-c` has a healthy primary of its own on `server_b`. If
 /// a regression ever turned "primary wire dead" into "uplink dead" (i.e. made
 /// `dial_over_wires`'s per-wire failure escape as an uplink-level runtime
-/// failure), the connect loop would cross over to `senko` instead of trying
+/// failure), the connect loop would cross over to `exit-c` instead of trying
 /// `nuxt`'s fallback wire — exactly the failure mode `e2e_chunk0_cross_uplink.rs`
 /// exercises deliberately for an uplink with *no* fallback wire.
 #[test]
@@ -343,7 +343,7 @@ fn dead_primary_wire_does_not_flap_to_a_sibling_uplink() -> Result<(), BoxError>
     server_b.wait_ready(Duration::from_secs(15))?;
 
     // `nuxt`'s primary is a dead endpoint; its only fallback lands on
-    // `server_a`. `senko`'s primary is live on its own server, `server_b`, and
+    // `server_a`. `exit-c`'s primary is live on its own server, `server_b`, and
     // has no fallback — it must never be dialed at all.
     let dead = RejectingListener::start()?;
     let nuxt = UplinkSpec::new(
@@ -363,8 +363,8 @@ fn dead_primary_wire_does_not_flap_to_a_sibling_uplink() -> Result<(), BoxError>
         },
         Creds::ss(),
     );
-    let senko = UplinkSpec::new(
-        "senko",
+    let exit_c = UplinkSpec::new(
+        "exit-c",
         Wire::SsWs {
             tcp_url: format!("ws://{server_b_addr}{PATH_SS_TCP}"),
             udp_url: None,
@@ -380,7 +380,7 @@ fn dead_primary_wire_does_not_flap_to_a_sibling_uplink() -> Result<(), BoxError>
         ClientConfig::new(socks, &dir.path().join("c.state.toml"), ProbeSpec::disabled())
             .with_control(control, CONTROL_TOKEN)
             .with_metrics(metrics)
-            .group(GroupSpec::new("active_passive", "global").uplink(nuxt).uplink(senko))
+            .group(GroupSpec::new("active_passive", "global").uplink(nuxt).uplink(exit_c))
             .render();
     let client_cfg_path = write_file(dir.path(), "client.toml", &client_cfg)?;
     let mut client = ProxyProcess::start(&client_cfg_path, &dir.path().join("client.log"))?;
@@ -390,7 +390,7 @@ fn dead_primary_wire_does_not_flap_to_a_sibling_uplink() -> Result<(), BoxError>
 
     // First round-trip: `nuxt`'s dead primary wire fails inside
     // `dial_over_wires`, its fallback wire succeeds, and the flow completes —
-    // it must never have reached `senko`.
+    // it must never have reached `exit-c`.
     socks5_echo_roundtrip(socks.port(), echo.tcp_addr(), b"dead-primary-payload").map_err(|e| {
         format!(
             "round-trip failed: {e}\nclient log:\n{}\nserver-a log:\n{}\nserver-b log:\n{}",
@@ -402,7 +402,7 @@ fn dead_primary_wire_does_not_flap_to_a_sibling_uplink() -> Result<(), BoxError>
 
     // A couple more sessions to make the wire advance deterministic, then
     // confirm both that the wire moved within `nuxt` and that `nuxt` (not
-    // `senko`) is still the group's active TCP uplink.
+    // `exit-c`) is still the group's active TCP uplink.
     let _ = socks5_echo_attempt(socks.port(), echo.tcp_addr());
     let topo = poll_topology(
         control,
@@ -434,7 +434,7 @@ fn dead_primary_wire_does_not_flap_to_a_sibling_uplink() -> Result<(), BoxError>
     // fallback is left to try. It never calls `report_runtime_failure` for an
     // intermediate wire failure — only the caller does, and only once the
     // whole chain is exhausted. So `nuxt`'s dead primary must leave
-    // `runtime_failures_total{uplink="nuxt"}` at zero, and `senko` — never
+    // `runtime_failures_total{uplink="nuxt"}` at zero, and `exit-c` — never
     // dialed at all — must have zero selections.
     let m = metrics_scrape(metrics)?;
     let nuxt_runtime_failures =
@@ -446,11 +446,11 @@ fn dead_primary_wire_does_not_flap_to_a_sibling_uplink() -> Result<(), BoxError>
          got {nuxt_runtime_failures} runtime failures on nuxt\n{}",
         m.raw()
     );
-    let senko_selections = m.sum("outline_ws_uplink_selected_total", &[("uplink", "senko")]);
+    let exit_c_selections = m.sum("outline_ws_uplink_selected_total", &[("uplink", "exit-c")]);
     assert_eq!(
-        senko_selections,
+        exit_c_selections,
         0.0,
-        "senko must never have been dialed while nuxt still had a fallback wire\n{}",
+        "exit-c must never have been dialed while nuxt still had a fallback wire\n{}",
         m.raw()
     );
     let nuxt_wire_idx = m.sum(

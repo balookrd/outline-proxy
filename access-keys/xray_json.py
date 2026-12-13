@@ -11,6 +11,7 @@ import os
 from collections.abc import Sequence
 
 from config_model import ServerConfig, User, endpoints_of_kind
+from uri import host_short_label
 
 
 DEFAULT_NODES: tuple[str, ...] = tuple(
@@ -20,23 +21,40 @@ PORT = 443
 
 
 def node_tag(node: str) -> str:
-    """cloud1.example.com -> cloud1. Also the balancer's selector prefix."""
-    return node.split(".", 1)[0]
+    """cloud1.example.com -> cloud1; IPv4/IPv6 preserved. Also the balancer's selector prefix."""
+    return host_short_label(node)
 
 
-def _tls_settings(node: str, alpn: list[str]) -> dict:
-    return {"serverName": node, "alpn": alpn, "fingerprint": "chrome"}
+def _split_node_host_port(node: str) -> tuple[str, int]:
+    """Split optional `:port` and strip brackets around IPv6 literals."""
+    raw = node.strip()
+    if raw.startswith("["):
+        closing = raw.find("]")
+        if closing != -1:
+            addr = raw[1:closing]
+            rest = raw[closing + 1 :]
+            if rest.startswith(":") and rest[1:].isdigit():
+                return addr, int(rest[1:])
+            return addr, PORT
+    head, sep, tail = raw.rpartition(":")
+    if sep and ":" not in head and tail.isdigit():
+        return head, int(tail)
+    return raw, PORT
 
 
-def _vless_outbound(tag: str, node: str, vless_id: str, stream: dict) -> dict:
+def _tls_settings(host: str, alpn: list[str]) -> dict:
+    return {"serverName": host, "alpn": alpn, "fingerprint": "chrome"}
+
+
+def _vless_outbound(tag: str, host: str, port: int, vless_id: str, stream: dict) -> dict:
     return {
         "tag": tag,
         "protocol": "vless",
         "settings": {
             "vnext": [
                 {
-                    "address": node,
-                    "port": PORT,
+                    "address": host,
+                    "port": port,
                     "users": [{"id": vless_id, "encryption": "none", "level": 0}],
                 }
             ]
@@ -56,6 +74,8 @@ def build_outbounds(
     vless_id: str,
     xhttp_path: str | None,
     nodes: Sequence[str],
+    *,
+    alpn_has_h3: bool = True,
 ) -> list[dict]:
     """Six XHTTP proxy legs across two axes — node and HTTP version — then direct/block.
 
@@ -67,22 +87,25 @@ def build_outbounds(
     A path of None drops all proxy legs (no WS fallback is emitted).
     """
     proxies: list[dict] = []
+    legs = _XHTTP_LEGS if alpn_has_h3 else tuple(leg for leg in _XHTTP_LEGS if leg[0] != "h3")
 
     if xhttp_path:
-        for alpn, mode, suffix in _XHTTP_LEGS:
+        for alpn, mode, suffix in legs:
             for node in nodes:
+                host, port = _split_node_host_port(node)
                 proxies.append(
                     _vless_outbound(
                         f"{node_tag(node)}-{suffix}",
-                        node,
+                        host,
+                        port,
                         vless_id,
                         {
                             "network": "xhttp",
                             "security": "tls",
-                            "tlsSettings": _tls_settings(node, [alpn]),
+                            "tlsSettings": _tls_settings(host, [alpn]),
                             "xhttpSettings": {
                                 "path": xhttp_path,
-                                "host": node,
+                                "host": host,
                                 "mode": mode,
                             },
                         },
@@ -164,7 +187,7 @@ def build_config(user: User, nodes: Sequence[str], server: ServerConfig) -> dict
                 "port": 10809,
             },
         ],
-        "outbounds": build_outbounds(user.vless_id, xhttp_path, nodes),
+        "outbounds": build_outbounds(user.vless_id, xhttp_path, nodes, alpn_has_h3=server.alpn_has_h3),
         "routing": {
             "domainStrategy": "AsIs",
             "rules": [

@@ -599,7 +599,7 @@ owf_cookie_name = "sid"
 Если поля `transport`,
 `tcp_ws_url`, `udp_ws_url`, `vless_ws_url`, `vless_xhttp_url`,
 `tcp_mode` / `udp_mode` / `vless_mode`, `link`,
-`method`, `password`, `fwmark`, `ipv6_first`, `ipv4_only` написаны прямо под
+`method`, `password`, `fwmark`, `ipv6_first`, `ipv4_only`, `device_id` написаны прямо под
 `[outline]` (или, для обратной совместимости, на верхнем уровне) —
 описан один неявный аплинк. CLI-флаги (`--tcp-ws-url`, `--password`, …)
 работают именно с этой формой. Не сочетается с `[[outline.uplinks]]` /

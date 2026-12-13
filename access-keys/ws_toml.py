@@ -234,8 +234,8 @@ def quote(value: str) -> str:
 
 
 def node_name(node: str) -> str:
-    """cloud1.example.com -> cloud1. Also the uplink's name."""
-    return node.split(".", 1)[0]
+    """cloud1.example.com -> cloud1; IPv4/IPv6 preserved. Also the uplink's name."""
+    return uri.host_short_label(node)
 
 
 def padding_enabled(user: User, server: ServerConfig) -> bool:

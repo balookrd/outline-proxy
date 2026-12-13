@@ -209,7 +209,7 @@ fn render_prometheus_reports_admin_disabled_uplinks_as_zero() {
 
     let mut snapshot = empty_snapshot();
     let live = snapshot_uplink("nuxt");
-    let mut switched_off = snapshot_uplink("senko");
+    let mut switched_off = snapshot_uplink("exit-c");
     switched_off.admin_disabled = true;
     snapshot.uplinks = vec![live, switched_off];
 
@@ -220,14 +220,15 @@ fn render_prometheus_reports_admin_disabled_uplinks_as_zero() {
         "enabled uplink must report 1:\n{rendered}"
     );
     assert!(
-        rendered.contains("outline_ws_uplink_enabled{group=\"main\",uplink=\"senko\"} 0"),
+        rendered.contains("outline_ws_uplink_enabled{group=\"main\",uplink=\"exit-c\"} 0"),
         "administratively disabled uplink must report 0:\n{rendered}"
     );
     // Neither uplink carries a probe verdict here, so health stays absent —
     // which is precisely the state the new series has to disambiguate.
     assert!(
-        !rendered
-            .contains("outline_ws_uplink_health{group=\"main\",transport=\"tcp\",uplink=\"senko\""),
+        !rendered.contains(
+            "outline_ws_uplink_health{group=\"main\",transport=\"tcp\",uplink=\"exit-c\""
+        ),
         "test premise broken: health must be absent for this to prove anything:\n{rendered}"
     );
 }
@@ -246,7 +247,7 @@ fn render_prometheus_exports_active_wire_rtt_age_gauge() {
     stale.tcp_active_wire_rtt_age_ms = Some(2_400_000);
     snapshot.uplinks.push(stale);
     // A wire that has never been measured has no age to report.
-    snapshot.uplinks.push(snapshot_uplink("senko"));
+    snapshot.uplinks.push(snapshot_uplink("exit-c"));
 
     let rendered = render_prometheus(&[snapshot]).expect("render metrics");
 
@@ -264,7 +265,7 @@ fn render_prometheus_exports_active_wire_rtt_age_gauge() {
     assert!(
         !rendered.lines().any(|l| {
             l.starts_with("outline_ws_uplink_active_wire_rtt_age_seconds")
-                && l.contains("uplink=\"senko\"")
+                && l.contains("uplink=\"exit-c\"")
         }),
         "a never-measured wire must not emit an age"
     );
@@ -281,7 +282,7 @@ fn render_prometheus_exports_uplink_cert_expiry_gauge() {
     with_cert.cert_not_after_unix_ms = Some(4_934_015_152_000);
     snapshot.uplinks.push(with_cert);
     // An uplink with no measured certificate (e.g. plain Shadowsocks).
-    snapshot.uplinks.push(snapshot_uplink("senko"));
+    snapshot.uplinks.push(snapshot_uplink("exit-c"));
 
     let rendered = render_prometheus(&[snapshot]).expect("render metrics");
 
@@ -301,7 +302,7 @@ fn render_prometheus_exports_uplink_cert_expiry_gauge() {
     assert!(
         !rendered.lines().any(|l| {
             l.starts_with("outline_ws_uplink_cert_expiry_timestamp_seconds")
-                && l.contains("uplink=\"senko\"")
+                && l.contains("uplink=\"exit-c\"")
         }),
         "uplink without a measured certificate must not emit the cert-expiry gauge"
     );
@@ -462,7 +463,7 @@ fn render_prometheus_exports_traffic_metrics_with_uplink_labels() {
     let _guard = test_guard();
     init();
     add_bytes("tcp", "up", "main", "nuxt", 128);
-    add_bytes("udp", "down", "main", "senko", 256);
+    add_bytes("udp", "down", "main", "exit-c", 256);
     add_bytes("tcp", "down", DIRECT_GROUP_LABEL, DIRECT_UPLINK_LABEL, 512);
     add_probe_bytes("main", "primary", "tcp", "http", "up", 64);
     add_probe_bytes("main", "primary", "udp", "dns", "down", 96);
@@ -471,9 +472,9 @@ fn render_prometheus_exports_traffic_metrics_with_uplink_labels() {
     record_runtime_failure_cause("tcp", "main", "primary", "timeout");
     record_runtime_failure_signature("tcp", "main", "primary", "read_failed");
     record_runtime_failure_other_detail("tcp", "main", "primary", "failed_to_read_chunk");
-    record_payload_integrity_error("udp", "main", "senko", "decrypt_failed");
+    record_payload_integrity_error("udp", "main", "exit-c", "decrypt_failed");
     add_udp_datagram("up", "main", "nuxt");
-    add_udp_datagram("down", "main", "senko");
+    add_udp_datagram("down", "main", "exit-c");
     add_udp_datagram("down", DIRECT_GROUP_LABEL, DIRECT_UPLINK_LABEL);
     record_dropped_oversized_udp_packet("up", "socks_client");
     record_dropped_malformed_udp_packet("parse");
@@ -483,7 +484,7 @@ fn render_prometheus_exports_traffic_metrics_with_uplink_labels() {
         "outline_ws_bytes_total{direction=\"up\",group=\"main\",protocol=\"tcp\",uplink=\"nuxt\"} 128"
     ));
     assert!(rendered.contains(
-        "outline_ws_bytes_total{direction=\"down\",group=\"main\",protocol=\"udp\",uplink=\"senko\"} 256"
+        "outline_ws_bytes_total{direction=\"down\",group=\"main\",protocol=\"udp\",uplink=\"exit-c\"} 256"
     ));
     assert!(rendered.contains(
         "outline_ws_bytes_total{direction=\"down\",group=\"direct\",protocol=\"tcp\",uplink=\"direct\"} 512"
@@ -510,13 +511,13 @@ fn render_prometheus_exports_traffic_metrics_with_uplink_labels() {
         "outline_ws_uplink_runtime_failure_other_details_total{detail=\"failed_to_read_chunk\",group=\"main\",transport=\"tcp\",uplink=\"primary\"} 1"
     ));
     assert!(rendered.contains(
-        "outline_ws_uplink_payload_integrity_errors_total{cause=\"decrypt_failed\",group=\"main\",transport=\"udp\",uplink=\"senko\"} 1"
+        "outline_ws_uplink_payload_integrity_errors_total{cause=\"decrypt_failed\",group=\"main\",transport=\"udp\",uplink=\"exit-c\"} 1"
     ));
     assert!(rendered.contains(
         "outline_ws_udp_datagrams_total{direction=\"up\",group=\"main\",uplink=\"nuxt\"} 1"
     ));
     assert!(rendered.contains(
-        "outline_ws_udp_datagrams_total{direction=\"down\",group=\"main\",uplink=\"senko\"} 1"
+        "outline_ws_udp_datagrams_total{direction=\"down\",group=\"main\",uplink=\"exit-c\"} 1"
     ));
     assert!(rendered.contains(
         "outline_ws_udp_datagrams_total{direction=\"down\",group=\"direct\",uplink=\"direct\"} 1"
@@ -533,7 +534,7 @@ fn render_prometheus_exports_uplink_fingerprint_profile_strategy_info() {
     let _guard = test_guard();
     init();
 
-    let mut stable = snapshot_uplink("senko");
+    let mut stable = snapshot_uplink("exit-c");
     stable.fingerprint_profile_strategy = "per_host_stable".to_string();
     let off = snapshot_uplink("nuxt"); // default = "none"
 
@@ -565,16 +566,16 @@ fn render_prometheus_exports_uplink_fingerprint_profile_strategy_info() {
     // (even for the default `none` strategy) so an absent series is a
     // pipeline bug, not "feature off".
     assert!(rendered.contains(
-        "outline_ws_uplink_fingerprint_profile_strategy_info{group=\"main\",strategy=\"per_host_stable\",uplink=\"senko\"} 1"
+        "outline_ws_uplink_fingerprint_profile_strategy_info{group=\"main\",strategy=\"per_host_stable\",uplink=\"exit-c\"} 1"
     ));
     assert!(rendered.contains(
-        "outline_ws_uplink_fingerprint_profile_strategy_info{group=\"main\",strategy=\"none\",uplink=\"senko\"} 0"
+        "outline_ws_uplink_fingerprint_profile_strategy_info{group=\"main\",strategy=\"none\",uplink=\"exit-c\"} 0"
     ));
     assert!(rendered.contains(
-        "outline_ws_uplink_fingerprint_profile_strategy_info{group=\"main\",strategy=\"random\",uplink=\"senko\"} 0"
+        "outline_ws_uplink_fingerprint_profile_strategy_info{group=\"main\",strategy=\"random\",uplink=\"exit-c\"} 0"
     ));
     assert!(rendered.contains(
-        "outline_ws_uplink_fingerprint_profile_strategy_info{group=\"main\",strategy=\"process_stable\",uplink=\"senko\"} 0"
+        "outline_ws_uplink_fingerprint_profile_strategy_info{group=\"main\",strategy=\"process_stable\",uplink=\"exit-c\"} 0"
     ));
     assert!(rendered.contains(
         "outline_ws_uplink_fingerprint_profile_strategy_info{group=\"main\",strategy=\"none\",uplink=\"nuxt\"} 1"
@@ -596,7 +597,7 @@ fn render_prometheus_publishes_process_stable_strategy_label() {
     let _guard = test_guard();
     init();
 
-    let mut process = snapshot_uplink("aeza");
+    let mut process = snapshot_uplink("edge-a");
     process.fingerprint_profile_strategy = "process_stable".to_string();
 
     let rendered = render_prometheus(&[UplinkManagerSnapshot {
@@ -623,19 +624,19 @@ fn render_prometheus_publishes_process_stable_strategy_label() {
     .expect("render metrics");
 
     assert!(rendered.contains(
-        "outline_ws_uplink_fingerprint_profile_strategy_info{group=\"main\",strategy=\"process_stable\",uplink=\"aeza\"} 1"
+        "outline_ws_uplink_fingerprint_profile_strategy_info{group=\"main\",strategy=\"process_stable\",uplink=\"edge-a\"} 1"
     ));
     assert!(rendered.contains(
-        "outline_ws_uplink_fingerprint_profile_strategy_info{group=\"main\",strategy=\"per_host_stable\",uplink=\"aeza\"} 0"
+        "outline_ws_uplink_fingerprint_profile_strategy_info{group=\"main\",strategy=\"per_host_stable\",uplink=\"edge-a\"} 0"
     ));
     assert!(rendered.contains(
-        "outline_ws_uplink_fingerprint_profile_strategy_info{group=\"main\",strategy=\"random\",uplink=\"aeza\"} 0"
+        "outline_ws_uplink_fingerprint_profile_strategy_info{group=\"main\",strategy=\"random\",uplink=\"edge-a\"} 0"
     ));
 }
 
 #[test]
 fn render_prometheus_clears_stale_uplink_fingerprint_profile_strategy() {
-    // First scrape pins `senko` to per_host_stable. Second scrape
+    // First scrape pins `exit-c` to per_host_stable. Second scrape
     // flips the override to `none`. The previous `strategy=per_host_stable`
     // gauge MUST flip back to 0; otherwise an operator looking at the
     // dashboard would see "stable" forever after a single transient
@@ -643,7 +644,7 @@ fn render_prometheus_clears_stale_uplink_fingerprint_profile_strategy() {
     let _guard = test_guard();
     init();
 
-    let mut stable = snapshot_uplink("senko");
+    let mut stable = snapshot_uplink("exit-c");
     stable.fingerprint_profile_strategy = "per_host_stable".to_string();
     render_prometheus(&[UplinkManagerSnapshot {
         group: "main".to_string(),
@@ -668,7 +669,7 @@ fn render_prometheus_clears_stale_uplink_fingerprint_profile_strategy() {
     }])
     .expect("render first metrics");
 
-    let off = snapshot_uplink("senko"); // default = "none"
+    let off = snapshot_uplink("exit-c"); // default = "none"
     let rendered = render_prometheus(&[UplinkManagerSnapshot {
         group: "main".to_string(),
         generated_at_unix_ms: 0,
@@ -693,10 +694,10 @@ fn render_prometheus_clears_stale_uplink_fingerprint_profile_strategy() {
     .expect("render second metrics");
 
     assert!(rendered.contains(
-        "outline_ws_uplink_fingerprint_profile_strategy_info{group=\"main\",strategy=\"per_host_stable\",uplink=\"senko\"} 0"
+        "outline_ws_uplink_fingerprint_profile_strategy_info{group=\"main\",strategy=\"per_host_stable\",uplink=\"exit-c\"} 0"
     ));
     assert!(rendered.contains(
-        "outline_ws_uplink_fingerprint_profile_strategy_info{group=\"main\",strategy=\"none\",uplink=\"senko\"} 1"
+        "outline_ws_uplink_fingerprint_profile_strategy_info{group=\"main\",strategy=\"none\",uplink=\"exit-c\"} 1"
     ));
 }
 
@@ -710,7 +711,7 @@ fn render_prometheus_exports_routing_selection_info() {
         generated_at_unix_ms: 0,
         load_balancing_mode: "active_passive".to_string(),
         routing_scope: "global".to_string(),
-        global_active_uplink: Some("senko".to_string()),
+        global_active_uplink: Some("exit-c".to_string()),
         global_active_reason: None,
         tcp_active_uplink: None,
         tcp_active_reason: None,
@@ -735,7 +736,7 @@ fn render_prometheus_exports_routing_selection_info() {
     assert!(rendered.contains("outline_ws_routing_scope_info{group=\"main\",scope=\"global\"} 1"));
     assert!(
         rendered
-            .contains("outline_ws_global_active_uplink_info{group=\"main\",uplink=\"senko\"} 1")
+            .contains("outline_ws_global_active_uplink_info{group=\"main\",uplink=\"exit-c\"} 1")
     );
 }
 
@@ -751,13 +752,13 @@ fn render_prometheus_clears_previous_global_active_uplink() {
         generated_at_unix_ms: 0,
         load_balancing_mode: "active_passive".to_string(),
         routing_scope: "global".to_string(),
-        global_active_uplink: Some("senko".to_string()),
+        global_active_uplink: Some("exit-c".to_string()),
         global_active_reason: None,
         tcp_active_uplink: None,
         tcp_active_reason: None,
         udp_active_uplink: None,
         udp_active_reason: None,
-        uplinks: vec![snapshot_uplink("senko"), snapshot_uplink("nuxt")],
+        uplinks: vec![snapshot_uplink("exit-c"), snapshot_uplink("nuxt")],
         sticky_routes: Vec::new(),
         sticky_routes_total: 0,
         sticky_routes_by_uplink: Vec::new(),
@@ -780,7 +781,7 @@ fn render_prometheus_clears_previous_global_active_uplink() {
         tcp_active_reason: None,
         udp_active_uplink: None,
         udp_active_reason: None,
-        uplinks: vec![snapshot_uplink("senko"), snapshot_uplink("nuxt")],
+        uplinks: vec![snapshot_uplink("exit-c"), snapshot_uplink("nuxt")],
         sticky_routes: Vec::new(),
         sticky_routes_total: 0,
         sticky_routes_by_uplink: Vec::new(),
@@ -794,7 +795,7 @@ fn render_prometheus_clears_previous_global_active_uplink() {
 
     assert!(
         rendered
-            .contains("outline_ws_global_active_uplink_info{group=\"main\",uplink=\"senko\"} 0")
+            .contains("outline_ws_global_active_uplink_info{group=\"main\",uplink=\"exit-c\"} 0")
     );
     assert!(
         rendered.contains("outline_ws_global_active_uplink_info{group=\"main\",uplink=\"nuxt\"} 1")
@@ -1071,15 +1072,15 @@ fn uplink_close_classification_active_vs_inactive_vs_unknown() {
     init();
     crate::active_uplink::reset_for_tests();
 
-    // Group running in `Global` scope with `senko` currently active.
-    set_global_active_uplink("g1", Some("senko"));
+    // Group running in `Global` scope with `exit-c` currently active.
+    set_global_active_uplink("g1", Some("exit-c"));
     assert_eq!(
         current_active_uplink("g1", "tcp").as_deref(),
-        Some("senko"),
+        Some("exit-c"),
         "global active should win for both transports"
     );
 
-    record_uplink_connection_close("g1", "tcp", "senko", "active");
+    record_uplink_connection_close("g1", "tcp", "exit-c", "active");
     record_uplink_connection_close("g1", "tcp", "nuxt", "inactive");
 
     // Group running in `PerUplink` scope (no global) with split TCP/UDP.
@@ -1097,7 +1098,7 @@ fn uplink_close_classification_active_vs_inactive_vs_unknown() {
 
     let rendered = render_prometheus(&[empty_snapshot()]).expect("render metrics");
     assert!(rendered.contains(
-        "outline_ws_uplink_connection_close_total{classification=\"active\",group=\"g1\",transport=\"tcp\",uplink=\"senko\"} 1"
+        "outline_ws_uplink_connection_close_total{classification=\"active\",group=\"g1\",transport=\"tcp\",uplink=\"exit-c\"} 1"
     ), "active close missing in:\n{rendered}");
     assert!(rendered.contains(
         "outline_ws_uplink_connection_close_total{classification=\"inactive\",group=\"g1\",transport=\"tcp\",uplink=\"nuxt\"} 1"
@@ -1204,7 +1205,7 @@ fn an_unmeasured_uplink_publishes_no_loss_series() {
 /// Switching an uplink off must take its loss series with it. The snapshot
 /// keeps whatever was measured last — nothing recomputes it once the uplink
 /// leaves the probe loop and stops carrying traffic — so publishing that value
-/// presents a frozen reading as a live one. On 2026-08-10 nuxt2 was disabled on
+/// presents a frozen reading as a live one. On 2026-08-10 exit-b was disabled on
 /// three nodes while losing ~55% and its gauges stayed at 0.5x, which kept the
 /// loss alert firing over a carrier that was no longer moving a single packet:
 /// turning the bad uplink off, the correct response, made the alert permanent.
@@ -1218,7 +1219,7 @@ fn a_disabled_uplink_publishes_no_loss_series() {
     let mut live = snapshot_uplink("nuxt");
     live.tcp_carrier_loss_ratio = Some(0.02);
     live.tcp_carrier_loss_packets = Some(10_000);
-    let mut switched_off = snapshot_uplink("nuxt2");
+    let mut switched_off = snapshot_uplink("exit-b");
     switched_off.admin_disabled = true;
     switched_off.tcp_carrier_loss_ratio = Some(0.55);
     switched_off.tcp_carrier_loss_packets = Some(20_000);
@@ -1240,13 +1241,13 @@ fn a_disabled_uplink_publishes_no_loss_series() {
     ] {
         assert!(
             !rendered.contains(&format!(
-                "{metric}{{group=\"main\",transport=\"tcp\",uplink=\"nuxt2\"}}"
+                "{metric}{{group=\"main\",transport=\"tcp\",uplink=\"exit-b\"}}"
             )),
             "{metric} must not be published for a disabled uplink:\n{rendered}"
         );
     }
     assert!(
-        rendered.contains("outline_ws_uplink_enabled{group=\"main\",uplink=\"nuxt2\"} 0"),
+        rendered.contains("outline_ws_uplink_enabled{group=\"main\",uplink=\"exit-b\"} 0"),
         "the disabled uplink must still be visible through uplink_enabled:\n{rendered}"
     );
 }
@@ -1459,7 +1460,7 @@ fn inflated_latency_is_rendered_and_absent_without_a_wire_measurement() {
     uplink.tcp_inflated_latency_ms = Some(150);
     snapshot.uplinks.push(uplink);
     // A second uplink with no measurement at all — must not emit the gauge.
-    snapshot.uplinks.push(snapshot_uplink("senko"));
+    snapshot.uplinks.push(snapshot_uplink("exit-c"));
 
     let rendered = render_prometheus(&[snapshot]).expect("render metrics");
 
@@ -1472,7 +1473,7 @@ fn inflated_latency_is_rendered_and_absent_without_a_wire_measurement() {
     assert!(
         !rendered.lines().any(|l| {
             l.starts_with("outline_ws_uplink_latency_inflated_seconds")
-                && l.contains("uplink=\"senko\"")
+                && l.contains("uplink=\"exit-c\"")
         }),
         "uplink without an inflated-latency measurement must not emit the gauge"
     );

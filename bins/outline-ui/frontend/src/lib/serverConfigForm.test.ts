@@ -187,4 +187,32 @@ describe('serverConfigForm', () => {
       { path: '/api/v1/blank', kind: 'owf', padded: true },
     ]);
   });
+
+  it('validateSharedSettings enforces OWF path/cookie_name, matchit chars, and downlink_buffer_bytes cap', () => {
+    const base = sharedFromConfig(sampleConfig);
+
+    const rootOwf = structuredClone(base);
+    rootOwf.endpoints = [{ path: '/', kind: 'owf', padded: true, cookie_name: '' }];
+    expect(validateSharedSettings(rootOwf)).toMatch(/owf/i);
+
+    const trailingOwf = structuredClone(base);
+    trailingOwf.endpoints = [{ path: '/sync/', kind: 'owf', padded: true, cookie_name: '' }];
+    expect(validateSharedSettings(trailingOwf)).toMatch(/trailing/i);
+
+    const reservedCookie = structuredClone(base);
+    reservedCookie.endpoints = [{ path: '/sync', kind: 'owf', padded: true, cookie_name: 'auth_attempts' }];
+    expect(validateSharedSettings(reservedCookie)).toMatch(/auth_attempts/);
+
+    const badCookie = structuredClone(base);
+    badCookie.endpoints = [{ path: '/sync', kind: 'owf', padded: true, cookie_name: 'bad;name' }];
+    expect(validateSharedSettings(badCookie)).toMatch(/cookie/i);
+
+    const matchitPath = structuredClone(base);
+    matchitPath.endpoints = [{ path: '/ws/{id}', kind: 'ws_ss', padded: false, cookie_name: '' }];
+    expect(validateSharedSettings(matchitPath)).toMatch(/matchit|\{|\}|\*/i);
+
+    const tooLargeReplay = structuredClone(base);
+    tooLargeReplay.sessionResumption.downlink_buffer_bytes = 2 * 1024 * 1024 + 1;
+    expect(validateSharedSettings(tooLargeReplay)).toMatch(/downlink_buffer_bytes|2097152|2 MiB/i);
+  });
 });

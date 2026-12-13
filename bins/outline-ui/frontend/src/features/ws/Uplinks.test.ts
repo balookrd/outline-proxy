@@ -51,7 +51,7 @@ describe('Uplinks view (WS)', () => {
     );
     const postCall = mock.callsFor('POST', '/ws/dashboard/api/uplinks')[0];
     expect(postCall.headers['content-type']).toBe('application/json');
-    expect((postCall.body as { instance: string }).instance).toBe('beelink102');
+    expect((postCall.body as { instance: string }).instance).toBe('gw-a');
 
     expect(await screen.findByText('edge-share')).toBeInTheDocument();
 
@@ -73,7 +73,7 @@ describe('Uplinks view (WS)', () => {
       expect(mock.callsFor('POST', '/ws/dashboard/api/apply')).toHaveLength(1),
     );
     expect(mock.callsFor('POST', '/ws/dashboard/api/apply')[0].body).toEqual({
-      instance: 'beelink102',
+      instance: 'gw-a',
     });
   });
 

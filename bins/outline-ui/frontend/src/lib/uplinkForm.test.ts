@@ -922,4 +922,35 @@ describe('OWF transport and share-link support on uplinks and fallbacks', () => 
       fallbacks: [{ link: fb.link }],
     });
   });
+
+  it('validateUplinkForm rejects padding="false" when uplink or fallback uses OWF', () => {
+    const owfExplicit = {
+      ...emptyUplinkFields(),
+      name: 'owf-edge',
+      transport: 'owf',
+      padding: 'false' as const,
+    };
+    expect(validateUplinkForm(owfExplicit, false)).toMatch(/padding/i);
+
+    const owfLink = {
+      ...emptyUplinkFields(),
+      name: 'owf-link',
+      useShareLink: true,
+      link: 'owf://' + 'A'.repeat(43) + '@example.com:443/api/v1/sync',
+      padding: 'false' as const,
+    };
+    expect(validateUplinkForm(owfLink, false)).toMatch(/padding/i);
+
+    const vlessWithOwfFallback = {
+      ...emptyUplinkFields(),
+      name: 'hybrid',
+      transport: 'vless',
+      padding: 'false' as const,
+    };
+    const owfFb = {
+      ...emptyFallbackFields(),
+      transport: 'owf',
+    };
+    expect(validateUplinkForm(vlessWithOwfFallback, false, [owfFb])).toMatch(/padding/i);
+  });
 });

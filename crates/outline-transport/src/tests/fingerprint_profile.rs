@@ -131,8 +131,8 @@ fn select_with_process_stable_returns_same_profile_across_hosts() {
     // the same profile — that's the entire point compared to
     // PerHostStable, where a single source IP would otherwise leak
     // multiple browser identities to a global on-path observer.
-    let url_a: Url = "wss://aeza.example.com/SECRET/tcp".parse().unwrap();
-    let url_b: Url = "wss://senko.example.com:8443/different/path".parse().unwrap();
+    let url_a: Url = "wss://edge-a.example.com/SECRET/tcp".parse().unwrap();
+    let url_b: Url = "wss://exit-c.example.com:8443/different/path".parse().unwrap();
     let url_c: Url = "https://nuxt.example.com:443/xhttp".parse().unwrap();
     let pa = select_with_strategy(&url_a, Strategy::ProcessStable).unwrap();
     let pb = select_with_strategy(&url_b, Strategy::ProcessStable).unwrap();

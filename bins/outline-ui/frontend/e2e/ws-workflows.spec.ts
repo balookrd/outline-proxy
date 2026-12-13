@@ -8,7 +8,7 @@ test.describe('WS dashboard workflows', () => {
 
     // 1. Topology (/ws)
     await page.goto('/ws');
-    await expect(page.getByText('beelink102-primary')).toBeVisible();
+    await expect(page.getByText('gw-a-primary')).toBeVisible();
     await page.getByRole('button', { name: 'Reselect the active uplink for main' }).first().click();
     await expect.poll(() => api.callsFor('POST', '/ws/dashboard/api/reselect').length).toBe(1);
 

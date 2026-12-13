@@ -1252,7 +1252,7 @@ async fn snapshot_process_stable_yields_same_profile_for_all_uplinks() {
     // surfacing four distinct browsers from the same source IP —
     // an instant red flag for any global on-path observer.
     // ProcessStable must collapse those to one.
-    let mut a = make_uplink("aeza", "wss://aeza.example.com/SECRET/tcp");
+    let mut a = make_uplink("edge-a", "wss://edge-a.example.com/SECRET/tcp");
     a.fingerprint_profile = Some(FingerprintProfileStrategy::ProcessStable);
     let mut b = make_uplink("garage", "wss://garage.example.com/SECRET/tcp");
     b.fingerprint_profile = Some(FingerprintProfileStrategy::ProcessStable);
@@ -1974,16 +1974,16 @@ fn deduplicate_attempted_uplink_names_preserves_order_without_duplicates() {
     use crate::manager::deduplicate_attempted_uplink_names;
 
     let result =
-        deduplicate_attempted_uplink_names(["nuxt", "aeza", "nuxt"].iter().copied(), "aeza");
-    assert_eq!(result, vec!["nuxt", "aeza"]);
+        deduplicate_attempted_uplink_names(["nuxt", "edge-a", "nuxt"].iter().copied(), "edge-a");
+    assert_eq!(result, vec!["nuxt", "edge-a"]);
 }
 
 #[test]
 fn deduplicate_attempted_uplink_names_includes_current_when_not_seen() {
     use crate::manager::deduplicate_attempted_uplink_names;
 
-    let result = deduplicate_attempted_uplink_names(["nuxt"].iter().copied(), "aeza");
-    assert_eq!(result, vec!["nuxt", "aeza"]);
+    let result = deduplicate_attempted_uplink_names(["nuxt"].iter().copied(), "edge-a");
+    assert_eq!(result, vec!["nuxt", "edge-a"]);
 }
 
 // ── Silent transport fallback wiring ────────────────────────────────────────

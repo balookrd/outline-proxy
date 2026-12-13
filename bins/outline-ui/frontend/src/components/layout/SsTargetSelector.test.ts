@@ -14,8 +14,8 @@ describe('SsTargetSelector', () => {
     await waitFor(() => expect(select.disabled).toBe(false));
 
     expect(screen.getByRole('option', { name: 'cluster · cloud (2)' })).toHaveValue('cluster:cloud');
-    expect(screen.getByRole('option', { name: 'cluster · nuxt+nuxt2 (2) · auto' })).toHaveValue(
-      'cluster:nuxt+nuxt2',
+    expect(screen.getByRole('option', { name: 'cluster · exit-a+exit-b (2) · auto' })).toHaveValue(
+      'cluster:exit-a+exit-b',
     );
     expect(screen.getByRole('option', { name: 'cloud1' })).toHaveValue('instance:cloud1');
     expect(screen.getByRole('option', { name: 'nuxt' })).toHaveValue('instance:nuxt');

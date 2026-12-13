@@ -13,8 +13,9 @@
 строки меню macOS и клиент для трея Windows.
 
 - [`outline-server`](bins/outline-server/) — серверный data plane.
-  Принимает Shadowsocks AEAD, VLESS или OWF поверх WebSocket (HTTP/1.1,
-  RFC 8441 H2, RFC 9220 H3) и XHTTP и релеит на произвольные TCP/UDP-назначения. У каждого
+  Принимает Shadowsocks AEAD и VLESS поверх WebSocket (HTTP/1.1,
+  RFC 8441 H2, RFC 9220 H3) и XHTTP, а также OWF поверх HTTP/XHTTP (`owf_h3`,
+  `owf_h2`, `owf_h1`), и релеит на произвольные TCP/UDP-назначения. У каждого
   пользователя свои `method`, `fwmark`, флаг `enabled` и IP-`aliases`; сервер
   отдаёт Prometheus-метрики, умеет встроенные TLS- и QUIC/H3-listener'ы и
   mesh-кластер между узлами.

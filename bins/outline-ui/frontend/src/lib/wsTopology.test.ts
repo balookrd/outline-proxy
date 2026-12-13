@@ -207,8 +207,8 @@ describe('uplinkRole — dashboard.html uplinkRole() (:1020-1026)', () => {
 describe('single_exit presentation (active_active + cluster_resume_enabled)', () => {
   const exitUplink = baseUplink({ name: 'garage-bee', active_global: true });
   const ingressUplink = baseUplink({ name: 'nuxt-msk', active_global: false });
-  const downUplink = baseUplink({ name: 'nuxt2-msk', tcp_healthy: false, udp_healthy: false });
-  const disabledUplink = baseUplink({ name: 'nuxt2-bee', admin_disabled: true });
+  const downUplink = baseUplink({ name: 'exit-b-msk', tcp_healthy: false, udp_healthy: false });
+  const disabledUplink = baseUplink({ name: 'exit-b-bee', admin_disabled: true });
   const singleExitGroup = baseGroup({
     load_balancing_mode: 'active_active',
     routing_scope: 'per_flow',

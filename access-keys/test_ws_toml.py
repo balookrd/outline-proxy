@@ -432,6 +432,13 @@ class OwfWsTomlTest(unittest.TestCase):
         self.assertTrue(uplink["link"].startswith("owf://"))
         self.assertNotIn("fallbacks", uplink)
 
+    def test_ipv4_nodes_produce_distinct_uplink_names(self):
+        user = make_user()
+        server = make_server(users=[user], endpoints=FULL_EPS)
+        doc = tomllib.loads(gen.build_config(user, ("198.51.100.10", "198.51.100.11"), server))
+        names = [u["name"] for u in doc["outline"]["uplinks"]]
+        self.assertEqual(names, ["198.51.100.10", "198.51.100.11"])
+
 
 if __name__ == "__main__":
     unittest.main()

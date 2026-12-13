@@ -527,7 +527,7 @@ fn shuffle_wires_on_with_no_fallbacks_is_a_no_op() {
 
 #[test]
 fn shuffle_keeps_combined_ss_fallback_dialable_when_promoted_to_primary() {
-    // Repro of the dashboard "uplink aeza missing tcp dial URL" report.
+    // Repro of the dashboard "uplink edge-a missing tcp dial URL" report.
     // Topology: a VLESS-XHTTP primary with a combined-path SS fallback
     // (`ss_xhttp_url` + `ss_mode`, no split `tcp_*`/`udp_*`). When
     // `shuffle_wires` promoted the SS wire into the primary slot the
@@ -537,7 +537,7 @@ fn shuffle_keeps_combined_ss_fallback_dialable_when_promoted_to_primary() {
     // which is why the chip came and went across restarts.
     let combined = FallbackSection {
         transport: Some(UplinkTransport::Ss),
-        ss_xhttp_url: Some(Url::parse("https://aeza.example.com/ssx").unwrap()),
+        ss_xhttp_url: Some(Url::parse("https://edge-a.example.com/ssx").unwrap()),
         ss_mode: Some(TransportMode::XhttpH3),
         owf_url: None,
         owf_mode: None,
@@ -547,12 +547,15 @@ fn shuffle_keeps_combined_ss_fallback_dialable_when_promoted_to_primary() {
         password: Some("secret".to_string()),
         ..empty_fallback()
     };
-    let combined_url = Url::parse("https://aeza.example.com/ssx").unwrap();
+    let combined_url = Url::parse("https://edge-a.example.com/ssx").unwrap();
 
     let mut saw_ss_primary = false;
     for _ in 0..256 {
-        let mut section =
-            vless_uplink_section("aeza", "https://aeza.example.com/xhttp", vec![combined.clone()]);
+        let mut section = vless_uplink_section(
+            "edge-a",
+            "https://edge-a.example.com/xhttp",
+            vec![combined.clone()],
+        );
         section.shuffle_wires = Some(true);
         let cfg = resolve_and_shuffle(section).unwrap();
 
@@ -578,17 +581,20 @@ fn shuffle_keeps_combined_ss_primary_dialable_when_demoted_to_fallback() {
     // primary->fallback shape extraction used to null the combined fields.
     let vless_fb = FallbackSection {
         transport: Some(UplinkTransport::Vless),
-        vless_ws_url: Some(Url::parse("wss://aeza.example.com/vless").unwrap()),
+        vless_ws_url: Some(Url::parse("wss://edge-a.example.com/vless").unwrap()),
         vless_mode: Some(TransportMode::WsH3),
         vless_id: Some("d9ac06ee-c80b-4938-894b-328fff73222e".to_string()),
         ..empty_fallback()
     };
-    let combined_url = Url::parse("https://aeza.example.com/ssx").unwrap();
+    let combined_url = Url::parse("https://edge-a.example.com/ssx").unwrap();
 
     let mut saw_ss_demoted = false;
     for _ in 0..256 {
-        let mut section =
-            ss_xhttp_uplink_section("aeza", "https://aeza.example.com/ssx", TransportMode::XhttpH3);
+        let mut section = ss_xhttp_uplink_section(
+            "edge-a",
+            "https://edge-a.example.com/ssx",
+            TransportMode::XhttpH3,
+        );
         // Convert the split SS-XHTTP section into a combined one.
         section.tcp_xhttp_url = None;
         section.tcp_mode = None;

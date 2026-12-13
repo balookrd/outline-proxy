@@ -42,7 +42,7 @@ describe('WsSettings view (WS)', () => {
     );
     const patchCall = mock.callsFor('PATCH', '/ws/dashboard/api/config')[0];
     expect(patchCall.headers['content-type']).toBe('application/json');
-    expect(patchCall.url).toBe('/ws/dashboard/api/config?instance=beelink102');
+    expect(patchCall.url).toBe('/ws/dashboard/api/config?instance=gw-a');
     expect(
       (patchCall.body as { socks5: { users: Array<{ username: string }> } }).socks5.users,
     ).toEqual([{ username: 'bob', password: 'pass-bob' }]);
@@ -55,7 +55,7 @@ describe('WsSettings view (WS)', () => {
       expect(mock.callsFor('POST', '/ws/dashboard/api/apply')).toHaveLength(1),
     );
     expect(mock.callsFor('POST', '/ws/dashboard/api/apply')[0].body).toEqual({
-      instance: 'beelink102',
+      instance: 'gw-a',
     });
   });
 });

@@ -23,11 +23,14 @@ Shadowsocks AEAD, WebSocket, HTTP/3, padding, failover): приложение з
   - `process_controller.rs` — запуск, мониторинг состояния и штатное завершение
     сетевого ядра `outline-client.exe`.
   - `profile_store.rs` — безопасное хранение профилей серверов, настроек и
-    подписок в локальном каталоге `%APPDATA%\example.fleet.outline.windows`
-    (JSON-манифест). Поддерживает импорт share-ссылок `owf://`, `vless://` и
+    подписок в локальном каталоге `%APPDATA%\OutlineProxy` (`profiles.json` и
+    `device_id`). Поддерживает импорт share-ссылок `owf://`, `vless://` и
     `ss://` (в том числе обёрнутых в `outline://`), а также подписок `https://`
     в форматах `.toml` и `.txt`; для профилей `owf://` автоматически
     сохраняется `[padding] enabled = true`.
+  - `device_id.rs` — детерминированное непереносимое вычисление 16-hex OWF
+    `device_id` (`SHA-256("outline-owf-device-id-v1:" || MachineGuid)[0..8]`,
+    с fallback-файлом `%APPDATA%\OutlineProxy\device_id`) и инъекция в TOML.
   - `config_generator.rs` — формирует `active_config.toml` и применяет режим
     **Только TCP** (глобально или на профиль): переписывает `xhttp_h3` /
     `ws_h3` в `owf_mode`, `vless_mode`, `ss_mode`, `tcp_mode`, `udp_mode` на
