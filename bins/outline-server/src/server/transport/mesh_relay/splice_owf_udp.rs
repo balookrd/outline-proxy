@@ -503,9 +503,7 @@ pub(in crate::server) async fn relay_owf_udp_via_mesh(
             {
                 Ok(res) => res,
                 Err(err) => {
-                    let _ =
-                        write_owf_mesh_udp_control(&mut mesh_send, OWF_MESH_UDP_TAG_RESET, budget)
-                            .await;
+                    let _ = mesh_send.write_all(&[0u8]).await;
                     let _ = mesh_send.finish();
                     finish_pre_open_await_error(sink, err).await;
                     return;
@@ -558,9 +556,7 @@ pub(in crate::server) async fn relay_owf_udp_via_mesh(
             {
                 Ok(res) => res,
                 Err(err) => {
-                    let _ =
-                        write_owf_mesh_udp_control(&mut mesh_send, OWF_MESH_UDP_TAG_RESET, budget)
-                            .await;
+                    let _ = mesh_send.write_all(&[0u8]).await;
                     let _ = mesh_send.finish();
                     finish_pre_open_await_error(sink, err).await;
                     return;
@@ -603,12 +599,21 @@ pub(in crate::server) async fn relay_owf_udp_via_mesh(
         resume_hit,
         dgram_ok,
     });
-    let init_records = OwfFrameEncoder::pack_h2_frames(
+    let Ok(init_records) = OwfFrameEncoder::pack_h2_frames(
         &[open_ok],
         outline_wire::owf::H2_DATA_PAYLOAD_MAX,
         draw_owf_pad_len(),
-    )
-    .expect("OPEN_OK fits within MAX_FRAME_LEN");
+    ) else {
+        if is_resume {
+            let _ = mesh_send.write_all(&[0u8]).await;
+        } else {
+            let _ =
+                write_owf_mesh_udp_control(&mut mesh_send, OWF_MESH_UDP_TAG_RESET, budget).await;
+        }
+        let _ = mesh_send.finish();
+        sink.finish().await;
+        return;
+    };
     if sink.send_records(init_records).await.is_err() {
         if is_resume {
             let _ = mesh_send.write_all(&[0u8]).await;
@@ -639,7 +644,8 @@ pub(in crate::server) async fn relay_owf_udp_via_mesh(
             .await
             .is_err()
         {
-            send_reset_and_finish(sink, OwfResetCode::UpstreamReset).await;
+            let _ = mesh_send.finish();
+            sink.finish().await;
             return;
         }
         udp_in_counter.increment(len);
@@ -661,7 +667,8 @@ pub(in crate::server) async fn relay_owf_udp_via_mesh(
             .await
             .is_err()
     {
-        send_reset_and_finish(sink, OwfResetCode::UpstreamReset).await;
+        let _ = mesh_send.finish();
+        sink.finish().await;
         return;
     }
 
