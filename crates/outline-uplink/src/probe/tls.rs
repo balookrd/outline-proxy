@@ -32,6 +32,7 @@ use crate::config::{TargetAddr, TlsProbeTarget, TransportMode, UplinkConfig, Upl
 use super::metrics::BytesRecorder;
 use super::transport::{close_probe_tcp_writer, connect_probe_tcp};
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn run_tls_probe(
     cache: &DnsCache,
     group: &str,
