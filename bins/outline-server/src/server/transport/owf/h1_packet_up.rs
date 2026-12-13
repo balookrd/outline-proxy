@@ -539,6 +539,7 @@ pub(in crate::server) async fn owf_h1_get_handler(
     ) {
         OwfH1CreateOutcome::Created(session) => session,
         OwfH1CreateOutcome::Rejected(reason) => {
+            drop(relay_permit);
             state
                 .parent
                 .services

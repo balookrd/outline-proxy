@@ -101,15 +101,23 @@ fn resolve(args: ConfigArgs, file: FileConfig, config_path: Option<PathBuf>) -> 
         .endpoints
         .unwrap_or_default()
         .into_iter()
-        .map(|e| EndpointConfig {
-            path: e.path,
-            kind: e.kind,
-            padded: e.padded.unwrap_or(e.kind.is_owf()),
-            cookie_name: e
-                .cookie_name
-                .unwrap_or_else(|| outline_wire::owf::DEFAULT_COOKIE_NAME.to_owned()),
+        .map(|e| {
+            if e.cookie_name.is_some() && !e.kind.is_owf() {
+                bail!(
+                    "endpoint {:?}: `cookie_name` is only supported on `kind = \"owf\"` endpoints",
+                    e.path
+                );
+            }
+            Ok(EndpointConfig {
+                path: e.path,
+                kind: e.kind,
+                padded: e.padded.unwrap_or(e.kind.is_owf()),
+                cookie_name: e
+                    .cookie_name
+                    .unwrap_or_else(|| outline_wire::owf::DEFAULT_COOKIE_NAME.to_owned()),
+            })
         })
-        .collect();
+        .collect::<Result<Vec<_>>>()?;
 
     let padding = {
         let mut p = PaddingConfig::from_section(file.padding.unwrap_or_default());

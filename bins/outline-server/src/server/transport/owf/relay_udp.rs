@@ -158,6 +158,7 @@ pub(in crate::server) struct UdpResolveQueue {
     sem: Arc<Semaphore>,
     tx: Option<mpsc::Sender<(SocketAddr, Bytes, bool)>>,
     rx: mpsc::Receiver<(SocketAddr, Bytes, bool)>,
+    tasks: tokio::task::JoinSet<()>,
 }
 
 impl UdpResolveQueue {
@@ -167,6 +168,7 @@ impl UdpResolveQueue {
             sem: Arc::new(Semaphore::new(MAX_INFLIGHT_UDP_RESOLVES_PER_SESSION)),
             tx: Some(tx),
             rx,
+            tasks: tokio::task::JoinSet::new(),
         }
     }
 
@@ -175,6 +177,9 @@ impl UdpResolveQueue {
     }
 
     pub(in crate::server) async fn recv(&mut self) -> Option<(SocketAddr, Bytes, bool)> {
+        while let Some(res) = self.tasks.try_join_next() {
+            let _ = res;
+        }
         self.rx.recv().await
     }
 
@@ -182,7 +187,7 @@ impl UdpResolveQueue {
     /// `TargetAddr::Domain` lookups to a bounded background task on cache miss.
     /// Returns `Some(payload_len)` when sent synchronously, `None` when offloaded or dropped.
     pub(in crate::server) async fn dispatch(
-        &self,
+        &mut self,
         sockets: &mut UdpSocketPair,
         udp_ctx: &Arc<UdpServerCtx>,
         default_resolved: SocketAddr,
@@ -221,7 +226,10 @@ impl UdpResolveQueue {
                     };
                     let udp_ctx = Arc::clone(udp_ctx);
                     let addr = addr.clone();
-                    tokio::spawn(async move {
+                    while let Some(res) = self.tasks.try_join_next() {
+                        let _ = res;
+                    }
+                    self.tasks.spawn(async move {
                         let _permit = permit;
                         match tokio::time::timeout(
                             OWF_UDP_PACKET_RESOLVE_TIMEOUT,
@@ -907,6 +915,13 @@ pub(super) async fn run_owf_udp_session(
         })
         .await;
         drop(live_guard);
+        udp_ctx.metrics.record_udp_request(
+            Arc::clone(&user.id),
+            protocol,
+            AppProtocol::Owf,
+            "ok",
+            started_at.elapsed().as_secs_f64(),
+        );
         send_fin_and_finish(sink).await;
         return;
     }

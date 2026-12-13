@@ -154,3 +154,30 @@ fn h3_initial_mtu_rejects_out_of_range() {
         assert!(error.contains("server.h3.initial_mtu"), "unexpected error for {value}: {error}");
     }
 }
+
+#[test]
+fn endpoint_rejects_cookie_name_on_non_owf_endpoint() {
+    let raw = r#"[server]
+listen = "127.0.0.1:443"
+cert_path = "cert.pem"
+key_path = "key.pem"
+
+[server.h3]
+listen = "127.0.0.1:443"
+
+[[endpoint]]
+path = "/ws"
+kind = "ws_ss"
+cookie_name = "sid"
+
+[[users]]
+id = "alice"
+method = "chacha20-ietf-poly1305"
+password = "pw"
+"#;
+    let err = crate::config::parse_and_validate(raw).unwrap_err().to_string();
+    assert!(
+        err.contains("cookie_name"),
+        "expected cookie_name validation error on non-owf endpoint, got: {err}"
+    );
+}

@@ -783,3 +783,28 @@ owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
         crate::config::parse_and_validate(&after_legacy).expect("valid after legacy patch");
     assert!(parsed_legacy.endpoints[0].padded);
 }
+
+#[test]
+fn persist_user_mutation_rejects_invalid_resulting_config() {
+    let dir = std::env::temp_dir().join(format!("outline-persist-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg_path = dir.join("server.toml");
+    // Config missing [server] so parse_and_validate fails.
+    let invalid = r#"[[users]]
+id = "alice"
+cipher = "chacha20-ietf-poly1305"
+password = "pw"
+"#;
+    std::fs::write(&cfg_path, invalid).unwrap();
+
+    let res = persist_user_mutation(&cfg_path, &upsert(entry("bob", "pw2")));
+    assert!(
+        res.is_err(),
+        "persist_user_mutation must validate resulting config before writing"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&cfg_path).unwrap(),
+        invalid,
+        "invalid config must not be overwritten on validation failure"
+    );
+}
