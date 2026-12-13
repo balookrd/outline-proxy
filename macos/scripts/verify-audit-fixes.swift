@@ -367,6 +367,7 @@ func testSubscriptionNormalizationAndConfigGenerator() {
         sourcesDir.appendingPathComponent("Core/Models/ProxyMode.swift").path,
         sourcesDir.appendingPathComponent("Core/Models/ServerProfile.swift").path,
         sourcesDir.appendingPathComponent("Core/Services/TcpOnlyConfig.swift").path,
+        sourcesDir.appendingPathComponent("Core/Services/DeviceIdStore.swift").path,
         sourcesDir.appendingPathComponent("Core/Services/ProfileStore.swift").path,
         sourcesDir.appendingPathComponent("Core/Services/ConfigGenerator.swift").path,
         sourcesDir.appendingPathComponent("Core/Services/SubscriptionFetcher.swift").path,

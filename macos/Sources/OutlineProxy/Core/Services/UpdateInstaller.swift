@@ -350,6 +350,7 @@ private final class ResumableDownloader: NSObject, URLSessionDataDelegate, @unch
     private var resetPartialOnRetry = false
     private var resetFromZero = false
     private var responseETag: String?
+    private var hasReceivedResponse = false
     private var earlyOutcome: AttemptOutcome?
 
     private init(
@@ -551,6 +552,20 @@ private final class ResumableDownloader: NSObject, URLSessionDataDelegate, @unch
         didReceive response: URLResponse,
         completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
     ) {
+        if hasReceivedResponse {
+            rejectBody = true
+            earlyOutcome = .retryableFailure(
+                UpdateInstaller.failure("повторный ответ CFNetwork на ту же попытку докачки"),
+                bytesWritten: bytesThisAttempt,
+                expectedTotal: expectedTotal,
+                resetPartial: false,
+                resetFromZero: false,
+                etag: responseETag
+            )
+            completionHandler(.cancel)
+            return
+        }
+        hasReceivedResponse = true
         guard let http = response as? HTTPURLResponse else {
             earlyOutcome = .retryableFailure(
                 UpdateInstaller.failure("некорректный ответ сервера"),
