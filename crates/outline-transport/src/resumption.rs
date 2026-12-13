@@ -251,6 +251,15 @@ impl ResumeCache {
         insert_bounded(&mut inner.owf_entries, &mut inner.owf_insertion_order, key, entry);
     }
 
+    /// Restores an OWF UDP resume entry if no newer entry was stored under `key` in the meantime.
+    pub fn restore_owf_udp_if_absent(&self, key: impl Into<String>, entry: OwfUdpResumeEntry) {
+        let key = key.into();
+        let inner = &mut *self.inner.lock();
+        if !inner.owf_entries.contains_key(&key) {
+            insert_bounded(&mut inner.owf_entries, &mut inner.owf_insertion_order, key, entry);
+        }
+    }
+
     /// Removes the cached OWF UDP resume entry for `key`.
     pub fn forget_owf_udp(&self, key: &str) {
         let inner = &mut *self.inner.lock();

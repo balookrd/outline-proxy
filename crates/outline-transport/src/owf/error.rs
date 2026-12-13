@@ -30,8 +30,14 @@ pub(in crate::owf) fn is_h3_goaway_or_closing(err: &anyhow::Error) -> bool {
     msg.contains("goaway") || msg.contains("closing") || msg.contains("h3_no_error")
 }
 
+pub(in crate::owf) fn is_h2_goaway(err: &anyhow::Error) -> bool {
+    let msg = format!("{err:#}").to_ascii_lowercase();
+    msg.contains("goaway") || msg.contains("go_away")
+}
+
 pub(in crate::owf) enum OwfUdpReadError {
     Plain(anyhow::Error),
+    AbortNoReset(anyhow::Error),
     ResetAndFail(anyhow::Error),
 }
 

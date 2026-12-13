@@ -5687,3 +5687,116 @@ async fn owf_reader_releases_idle_read_buf_after_grace() {
         "RelayReadBuf must release allocation after idle grace"
     );
 }
+
+#[tokio::test]
+async fn owf_send_chunks_coalesces_large_batches_for_h1_without_16k_splitting() {
+    use futures_util::StreamExt;
+    use http::Method;
+    let auth_key = test_auth_key();
+    let base_path = "/owf-h1-batch";
+    let post_count = Arc::new(AtomicUsize::new(0));
+    let post_count_srv = Arc::clone(&post_count);
+
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let authority = format!("127.0.0.1:{}", addr.port());
+
+    let _srv = AbortOnDrop::new(tokio::spawn(async move {
+        loop {
+            let Ok((tcp, _)) = listener.accept().await else {
+                break;
+            };
+            let auth_key = auth_key.clone();
+            let authority = authority.clone();
+            let post_count = Arc::clone(&post_count_srv);
+            tokio::spawn(async move {
+                let svc = hyper::service::service_fn(move |req: Request<hyper::body::Incoming>| {
+                    let auth_key = auth_key.clone();
+                    let authority = authority.clone();
+                    let post_count = Arc::clone(&post_count);
+                    async move {
+                        let now_sec = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap()
+                            .as_secs();
+                        let (_uid, nonce) = verify_cookie_headers(
+                            req.headers(),
+                            "sid",
+                            &authority,
+                            base_path,
+                            now_sec,
+                            std::iter::once(&auth_key),
+                        )
+                        .unwrap();
+                        if req.method() == Method::GET {
+                            let marker = build_accept_marker_frame(&auth_key, &nonce, &[0u8; 4]);
+                            let mut open_ok = BytesMut::new();
+                            encode_frame_into(
+                                &OwfFrame::OpenOk(OwfOpenOk {
+                                    status: OwfOpenStatus::Ok,
+                                    dgram_ok: false,
+                                    issued_session: None,
+                                    resume_hit: None,
+                                }),
+                                &mut open_ok,
+                            );
+                            let payload = [marker.as_ref(), open_ok.as_ref()].concat();
+                            let s = futures_util::stream::once(std::future::ready(Ok::<
+                                _,
+                                std::convert::Infallible,
+                            >(
+                                Frame::data(Bytes::from(payload)),
+                            )))
+                            .chain(futures_util::stream::pending());
+                            return Ok::<_, std::convert::Infallible>(
+                                Response::builder()
+                                    .status(StatusCode::OK)
+                                    .body(BodyExt::boxed(StreamBody::new(s)))
+                                    .unwrap(),
+                            );
+                        }
+                        post_count.fetch_add(1, Ordering::SeqCst);
+                        let _ = req.into_body().collect().await;
+                        Ok::<_, std::convert::Infallible>(
+                            Response::builder()
+                                .status(StatusCode::OK)
+                                .body(BodyExt::boxed(http_body_util::Empty::<Bytes>::new()))
+                                .unwrap(),
+                        )
+                    }
+                });
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(TokioIo::new(tcp), svc)
+                    .await;
+            });
+        }
+    }));
+
+    let url = Url::parse(&format!("http://127.0.0.1:{}{}", addr.port(), base_path)).unwrap();
+    let dns = DnsCache::default();
+    let ConnectedOwfTcp { mut writer, .. } = connect_owf_tcp(OwfDialOptions {
+        cache: &dns,
+        url: &url,
+        mode: TransportMode::XhttpH1,
+        source: DialSource::Traffic,
+        network: DialNetworkOptions::default(),
+        target: TargetAddr::Domain("example.com".into(), 443),
+        auth_key: &test_auth_key(),
+        cookie_name: "sid",
+        cookie_cache: None,
+        resume_capable: false,
+        home_affinity: None,
+        resume: None,
+        on_session_id: None,
+    })
+    .await
+    .expect("connect_owf_tcp XhttpH1");
+
+    let chunks = vec![Bytes::from(vec![0x11u8; 16_000]); 4];
+    writer.send_chunks(&chunks).await.expect("send_chunks");
+    assert_eq!(
+        post_count.load(Ordering::SeqCst),
+        1,
+        "4 x 16 KiB chunks on H1 must coalesce into 1 POST without 16 KiB splitting"
+    );
+}

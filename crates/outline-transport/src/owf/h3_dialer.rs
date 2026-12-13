@@ -281,7 +281,7 @@ pub(in crate::owf) async fn connect_owf_h3(
 
     enum Step {
         Opened(Box<ConnectedOwfTcp>),
-        Redial(super::h3_pool::ReusedCarrier, SocketAddr),
+        Redial(super::h3_pool::ReusedCarrier, std::sync::Arc<[SocketAddr]>, usize),
     }
 
     let first = async {
@@ -301,7 +301,7 @@ pub(in crate::owf) async fn connect_owf_h3(
         }
 
         let mut last_err = None;
-        for &server_addr in addrs.iter() {
+        for (idx, &server_addr) in addrs.iter().enumerate() {
             let acquired = match super::h3_pool::acquire(
                 server_addr,
                 &parsed.host,
@@ -356,7 +356,7 @@ pub(in crate::owf) async fn connect_owf_h3(
                 %reason,
                 "pooled OWF h3 carrier did not verify accept_tag; redialing"
             );
-            return Ok(Step::Redial(reused, server_addr));
+            return Ok(Step::Redial(reused, addrs, idx));
         }
         Err(tag_endpoint_unreachable_if_l4(last_err.expect("addrs non-empty")))
     };
@@ -365,21 +365,63 @@ pub(in crate::owf) async fn connect_owf_h3(
         .await
         .with_context(|| format!("OWF h3 dial to {} timed out", options.url))??;
 
-    let (stale, server_addr) = match step {
+    let (stale, addrs, idx) = match step {
         Step::Opened(pair) => return Ok(*pair),
-        Step::Redial(stale, addr) => (stale, addr),
+        Step::Redial(stale, addrs, idx) => (stale, addrs, idx),
     };
 
     let retry = async {
-        let fresh = super::h3_pool::redial(
+        let mut last_err;
+        let first_addr = addrs[idx];
+        match super::h3_pool::redial(
             stale,
-            server_addr,
+            first_addr,
             &parsed.host,
             options.network.socket_mark(),
             options.network.disable_udp_gso,
         )
-        .await?;
-        open_on(fresh, options.target.clone(), options.resume_capable, options.home_affinity).await
+        .await
+        {
+            Ok(fresh) => {
+                return open_on(
+                    fresh,
+                    options.target.clone(),
+                    options.resume_capable,
+                    options.home_affinity,
+                )
+                .await;
+            },
+            Err(err) if find_typed::<crate::L4ConnectError>(&err).is_some() => {
+                last_err = Some(err);
+            },
+            Err(err) => return Err(err),
+        }
+        for &server_addr in &addrs[idx + 1..] {
+            let acquired = match super::h3_pool::acquire(
+                server_addr,
+                &parsed.host,
+                parsed.port,
+                options.network.socket_mark(),
+                options.network.disable_udp_gso,
+            )
+            .await
+            {
+                Ok(acq) => acq,
+                Err(err) if find_typed::<crate::L4ConnectError>(&err).is_some() => {
+                    last_err = Some(err);
+                    continue;
+                },
+                Err(err) => return Err(err),
+            };
+            return open_on(
+                acquired.carrier,
+                options.target.clone(),
+                options.resume_capable,
+                options.home_affinity,
+            )
+            .await;
+        }
+        Err(tag_endpoint_unreachable_if_l4(last_err.expect("redial L4 error present")))
     };
     timeout(fresh_connect_timeout(), retry)
         .await

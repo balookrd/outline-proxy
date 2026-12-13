@@ -75,14 +75,15 @@ pub struct ConnectedOwfUdp {
 }
 
 struct ActiveOwfUdp {
-    writer: OwfTcpWriter,
+    writer: Mutex<OwfTcpWriter>,
+    terminal: Arc<super::error::OwfTerminalState>,
     default_target: Arc<OnceLock<TargetAddr>>,
     open_notify: Arc<Notify>,
     #[cfg(feature = "h3")]
     dgram_gate: Arc<AtomicBool>,
     #[cfg(feature = "h3")]
     h3_dgram: Option<(quinn::Connection, u64)>,
-    _reader_task: AbortOnDrop,
+    reader_task: SyncMutex<Option<AbortOnDrop>>,
 }
 
 #[derive(Clone)]
@@ -116,7 +117,8 @@ struct LazyDialConfig {
 /// destination; on H2/H1 all packets use stream `0x06 UDP`.
 pub struct OwfUdpTransport {
     lazy: Option<Box<LazyDialConfig>>,
-    session: Mutex<Option<ActiveOwfUdp>>,
+    session: SyncMutex<Option<Arc<ActiveOwfUdp>>>,
+    dial_lock: Mutex<()>,
     down_tx: SyncMutex<Option<crate::carrier_queue::BudgetedSender<Result<Bytes>>>>,
     down_rx: Mutex<mpsc::Receiver<crate::carrier_queue::Queued<Result<Bytes>>>>,
     pending_err: SyncMutex<Option<anyhow::Error>>,
@@ -156,7 +158,8 @@ impl OwfUdpTransport {
                 resume_store: UdpResumeStore::default(),
                 resume_key: None,
             })),
-            session: Mutex::new(None),
+            session: SyncMutex::new(None),
+            dial_lock: Mutex::new(()),
             down_tx: SyncMutex::new(Some(tx)),
             down_rx: Mutex::new(rx),
             pending_err: SyncMutex::new(None),
@@ -249,6 +252,32 @@ impl OwfUdpTransport {
         Ok(opened.active)
     }
 
+    fn clear_session_if_same(&self, expected: &Arc<ActiveOwfUdp>) {
+        let mut slot = self.session.lock();
+        if slot.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, expected)) {
+            *slot = None;
+        }
+    }
+
+    async fn get_or_dial_session(&self) -> Result<Arc<ActiveOwfUdp>> {
+        if let Some(active) = self.session.lock().clone() {
+            return Ok(active);
+        }
+        let _dial_guard = self.dial_lock.lock().await;
+        if self.closed.load(Ordering::Acquire) {
+            bail!(WsClosed);
+        }
+        if let Some(active) = self.session.lock().clone() {
+            return Ok(active);
+        }
+        let Some(cfg) = self.lazy.as_ref() else {
+            bail!(WsClosed);
+        };
+        let active = Arc::new(self.dial_lazy(cfg).await?);
+        *self.session.lock() = Some(Arc::clone(&active));
+        Ok(active)
+    }
+
     /// Sends a SOCKS5-framed UDP packet (`atyp || addr || port || payload`).
     pub async fn send_packet(&self, socks5_payload: &[u8]) -> Result<()> {
         if self.closed.load(Ordering::Acquire) {
@@ -258,57 +287,47 @@ impl OwfUdpTransport {
             .with_context(|| "invalid SOCKS5 UDP TargetAddr in OWF send_packet")?;
         let payload = &socks5_payload[consumed..];
 
-        let mut guard = self.session.lock().await;
+        let active = self.get_or_dial_session().await?;
         if self.closed.load(Ordering::Acquire) {
             bail!(WsClosed);
         }
 
-        if guard.is_none() {
-            let Some(cfg) = self.lazy.as_ref() else {
-                bail!(WsClosed);
-            };
-            let active = self.dial_lazy(cfg).await?;
-            *guard = Some(active);
-        }
-
-        let active = guard.as_mut().expect("active OWF UDP session populated");
-        if active.writer.shared_terminal().get().is_some() {
+        if active.terminal.get().is_some() {
             let err = active
-                .writer
-                .shared_terminal()
+                .terminal
                 .writer_error("OWF UDP send after stream termination", None);
-            *guard = None;
+            self.clear_session_if_same(&active);
             return Err(err);
         }
 
         // First packet fixes `default_target`, writes `OPEN + UDP + PAD` without waiting for
         // `OPEN_OK`, and wakes the background reader task to enforce `OPEN_OK_TIMEOUT`.
         if active.default_target.get().is_none() {
-            if outline_wire::owf::udp_frame_body_len(None, payload.len())
-                > outline_wire::owf::MAX_FRAME_LEN
-            {
-                anyhow::bail!(crate::OversizedUdpDatagram {
-                    transport: "owf-udp",
-                    payload_len: payload.len(),
-                    limit: outline_wire::owf::MAX_FRAME_LEN,
-                });
+            let mut writer = active.writer.lock().await;
+            if active.default_target.get().is_none() {
+                if outline_wire::owf::udp_frame_body_len(None, payload.len())
+                    > outline_wire::owf::MAX_FRAME_LEN
+                {
+                    anyhow::bail!(crate::OversizedUdpDatagram {
+                        transport: "owf-udp",
+                        payload_len: payload.len(),
+                        limit: outline_wire::owf::MAX_FRAME_LEN,
+                    });
+                }
+                writer.set_open_target(pkt_target.clone());
+                let _ = active.default_target.set(pkt_target);
+                active.open_notify.notify_waiters();
+                let res = writer.send_udp_frame(None, Bytes::copy_from_slice(payload)).await;
+                return match res {
+                    Ok(()) => Ok(()),
+                    Err(err) if crate::is_dropped_oversized_udp_error(&err) => Err(err),
+                    Err(err) => {
+                        self.clear_session_if_same(&active);
+                        drop(self.down_tx.lock().take());
+                        Err(err)
+                    },
+                };
             }
-            active.writer.set_open_target(pkt_target.clone());
-            let _ = active.default_target.set(pkt_target);
-            active.open_notify.notify_waiters();
-            let res = active
-                .writer
-                .send_udp_frame(None, Bytes::copy_from_slice(payload))
-                .await;
-            return match res {
-                Ok(()) => Ok(()),
-                Err(err) if crate::is_dropped_oversized_udp_error(&err) => Err(err),
-                Err(err) => {
-                    *guard = None;
-                    drop(self.down_tx.lock().take());
-                    Err(err)
-                },
-            };
         }
 
         let default_target = active.default_target.get().expect("default_target initialized above");
@@ -381,13 +400,14 @@ impl OwfUdpTransport {
             }
         }
 
-        let res = active
-            .writer
+        let mut writer = active.writer.lock().await;
+        let res = writer
             .send_udp_frame(wire_target, Bytes::copy_from_slice(payload))
             .await;
         if let Err(err) = res {
             if !crate::is_dropped_oversized_udp_error(&err) {
-                *guard = None;
+                self.clear_session_if_same(&active);
+                drop(self.down_tx.lock().take());
             }
             return Err(err);
         }
@@ -453,12 +473,13 @@ impl OwfUdpTransport {
     pub async fn close(&self) -> Result<()> {
         self.closed.store(true, Ordering::Release);
         drop(self.down_tx.lock().take());
-        let active = self.session.lock().await.take();
-        if let Some(mut active) = active {
+        let active = self.session.lock().take();
+        if let Some(active) = active {
+            let mut writer = active.writer.lock().await;
             if active.default_target.get().is_some() {
-                let _ = active.writer.finish().await;
+                let _ = writer.finish().await;
             } else {
-                active.writer.abort_without_open().await;
+                writer.abort_without_open().await;
             }
         }
         Ok(())
@@ -470,12 +491,15 @@ impl OwfUdpTransport {
     pub async fn retire_for_migration(&self) -> Result<()> {
         self.closed.store(true, Ordering::Release);
         drop(self.down_tx.lock().take());
-        let active = self.session.lock().await.take();
-        if let Some(mut active) = active {
-            let res = active.writer.retire_for_migration().await;
-            let reader_handle = active._reader_task.into_inner();
-            reader_handle.abort();
-            let _ = reader_handle.await;
+        let active = self.session.lock().take();
+        if let Some(active) = active {
+            let res = active.writer.lock().await.retire_for_migration().await;
+            let task = active.reader_task.lock().take();
+            if let Some(task) = task {
+                let reader_handle = task.into_inner();
+                reader_handle.abort();
+                let _ = reader_handle.await;
+            }
             res?;
         }
         Ok(())
@@ -489,7 +513,8 @@ pub async fn connect_owf_udp(options: OwfUdpDialOptions<'_>) -> Result<Connected
     let opened = open_active_owf_udp(options, tx).await?;
     let transport = OwfUdpTransport {
         lazy: None,
-        session: Mutex::new(Some(opened.active)),
+        session: SyncMutex::new(Some(Arc::new(opened.active))),
+        dial_lock: Mutex::new(()),
         down_tx: SyncMutex::new(None),
         down_rx: Mutex::new(rx),
         pending_err: SyncMutex::new(None),
@@ -570,7 +595,15 @@ async fn open_active_owf_udp(
         .and_then(|k| options.resume_store.owf().take_owf_udp(k));
 
     let dial_state = if let Some(entry) = cached {
-        let mut connected = connect_owf_udp_resume_stream(&options, &entry).await?;
+        let mut connected = match connect_owf_udp_resume_stream(&options, &entry).await {
+            Ok(c) => c,
+            Err(err) => {
+                if let Some(k) = options.resume_key.as_deref() {
+                    options.resume_store.owf().restore_owf_udp_if_absent(k, entry);
+                }
+                return Err(err);
+            },
+        };
         let resume_res = tokio::time::timeout(Duration::from_secs(4), async {
             connected.writer.flush_pending_open().await?;
             connected.reader.await_udp_open_ok().await
@@ -613,7 +646,12 @@ async fn open_active_owf_udp(
                 drop(connected);
                 DialState::Fresh(connect_owf_udp_fresh_stream(&options).await?)
             },
-            Err(err) => return Err(err),
+            Err(err) => {
+                if let Some(k) = options.resume_key.as_deref() {
+                    options.resume_store.owf().restore_owf_udp_if_absent(k, entry);
+                }
+                return Err(err);
+            },
         }
     } else {
         DialState::Fresh(connect_owf_udp_fresh_stream(&options).await?)
@@ -683,16 +721,18 @@ async fn open_active_owf_udp(
         down_tx,
     );
 
+    let terminal = writer.shared_terminal();
     Ok(OpenedActiveOwfUdp {
         active: ActiveOwfUdp {
-            writer,
+            writer: Mutex::new(writer),
+            terminal,
             default_target,
             open_notify,
             #[cfg(feature = "h3")]
             dgram_gate,
             #[cfg(feature = "h3")]
             h3_dgram,
-            _reader_task: reader_task,
+            reader_task: SyncMutex::new(Some(reader_task)),
         },
         downgraded_from: connected.downgraded_from,
         loss_probe: connected.loss_probe,
