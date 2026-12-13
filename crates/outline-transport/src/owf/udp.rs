@@ -664,13 +664,12 @@ async fn open_active_owf_udp(
                 {
                     bail!("OWF UDP resume returned unexpected OPEN_OK state: {:?}", open_ok);
                 }
-                if let Some(k) = options.resume_key.as_deref()
-                    && let Some(new_id) = open_ok.issued_session
-                {
+                if let Some(k) = options.resume_key.as_deref() {
+                    let session_id = open_ok.issued_session.unwrap_or(entry.session_id);
                     options.resume_store.owf().store_owf_udp(
                         k,
                         OwfUdpResumeEntry {
-                            session_id: new_id,
+                            session_id,
                             default_target: entry.default_target.clone(),
                         },
                     );

@@ -2877,6 +2877,8 @@ async fn load_config_validates_explicit_owf_url_scheme_path_and_fp() {
         ("root path", "https://example.com/"),
         ("empty path", "https://example.com"),
         ("invalid fp", "https://example.com/api/v1/sync?fp=edge"),
+        ("pad param", "https://example.com/api/v1/sync?pad=0"),
+        ("padding param", "https://example.com/api/v1/sync?padding=false"),
     ];
     for (label, owf_url) in bad_cases {
         let p = tmp.path().join(format!("bad_{}.toml", label.replace(' ', "_")));

@@ -23,6 +23,11 @@ pub use tcp::{
 };
 pub use udp::{ConnectedOwfUdp, OwfUdpDialOptions, OwfUdpTransport, connect_owf_udp};
 
+/// Extra headroom above per-address L4 dial budgets for lock acquisition and
+/// `OPEN`/`accept_tag` exchange so the outer timeout does not pre-empt L4
+/// classification or valid slow-address completion.
+pub(super) const OWF_DIAL_OPEN_HEADROOM: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Total outer dial/redial budget across resolved dual-stack addresses,
 /// allowing fallback to subsequent addresses after an L4 connect timeout on an
 /// earlier address (capped at 4 addresses).
@@ -31,6 +36,15 @@ pub(crate) fn dual_stack_dial_budget(
     addr_count: usize,
 ) -> std::time::Duration {
     per_addr * (addr_count.clamp(1, 4) as u32)
+}
+
+/// Outer `timeout(...)` budget for dual-stack OWF dial/redial including headroom
+/// for pool lock contention and `OPEN`/`accept_tag` exchange.
+pub(crate) fn dual_stack_outer_budget(
+    per_addr: std::time::Duration,
+    addr_count: usize,
+) -> std::time::Duration {
+    dual_stack_dial_budget(per_addr, addr_count).saturating_add(OWF_DIAL_OPEN_HEADROOM)
 }
 
 #[cfg(test)]

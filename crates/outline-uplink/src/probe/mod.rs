@@ -291,6 +291,7 @@ async fn run_tcp_probe(
                 url,
                 Arc::clone(&dial_limit),
                 effective_tcp_mode,
+                probe.timeout,
                 warm_tcp_slot.as_ref(),
                 owf_carrier_flag.clone(),
             ),

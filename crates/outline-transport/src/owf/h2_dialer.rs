@@ -383,9 +383,13 @@ pub(in crate::owf) async fn connect_owf_h2(
         Err(tag_endpoint_unreachable_if_l4(last_err.expect("addrs non-empty")))
     };
 
-    let step = timeout(super::dual_stack_dial_budget(fresh_connect_timeout(), addr_count), first)
+    let step = timeout(super::dual_stack_outer_budget(fresh_connect_timeout(), addr_count), first)
         .await
-        .with_context(|| format!("OWF h2 dial to {} timed out", options.url))??;
+        .unwrap_or_else(|_| {
+            Err(tag_endpoint_unreachable_if_l4(
+                anyhow!("OWF h2 dial to {} timed out", options.url).context(crate::L4ConnectError),
+            ))
+        })?;
 
     let (stale, addrs, idx) = match step {
         Step::Opened(connected) => return Ok(*connected),
@@ -439,7 +443,12 @@ pub(in crate::owf) async fn connect_owf_h2(
         }
         Err(tag_endpoint_unreachable_if_l4(last_err.expect("redial L4 error present")))
     };
-    timeout(super::dual_stack_dial_budget(fresh_connect_timeout(), addr_count), retry)
+    timeout(super::dual_stack_outer_budget(fresh_connect_timeout(), addr_count), retry)
         .await
-        .with_context(|| format!("OWF h2 redial to {} timed out", options.url))?
+        .unwrap_or_else(|_| {
+            Err(tag_endpoint_unreachable_if_l4(
+                anyhow!("OWF h2 redial to {} timed out", options.url)
+                    .context(crate::L4ConnectError),
+            ))
+        })
 }
