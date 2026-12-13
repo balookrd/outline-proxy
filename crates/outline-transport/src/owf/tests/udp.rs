@@ -1683,3 +1683,288 @@ async fn owf_h2_and_udp_queues_enforce_carrier_queue_bytes_budget() {
         "OwfUdpTransport down_tx must enforce CARRIER_QUEUE_BYTES, sent={udp_sent}"
     );
 }
+
+#[tokio::test]
+async fn owf_udp_lazy_second_packet_error_closes_downlink_rx() {
+    use outline_wire::owf::{OwfFrame, OwfOpenOk, OwfOpenStatus, OwfStreamDecoder};
+
+    let auth_key = crate::owf::tests::test_auth_key();
+    let base_path = "/owf";
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (conn_handle_tx, conn_handle_rx) = tokio::sync::oneshot::channel::<()>();
+    let conn_handle_tx = Arc::new(std::sync::Mutex::new(Some(conn_handle_tx)));
+    let srv_auth = auth_key.clone();
+    let srv = AbortOnDrop::new(tokio::spawn(async move {
+        if let Ok((tcp, _)) = listener.accept().await {
+            let svc =
+                hyper::service::service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
+                    let auth = srv_auth.clone();
+                    let conn_handle_tx = Arc::clone(&conn_handle_tx);
+                    async move {
+                        let authority = format!("127.0.0.1:{}", addr.port());
+                        let now_sec = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap()
+                            .as_secs();
+                        let (_uid, nonce) = verify_cookie_headers(
+                            req.headers(),
+                            "sid",
+                            &authority,
+                            base_path,
+                            now_sec,
+                            std::iter::once(&auth),
+                        )
+                        .expect("valid cookie");
+                        let marker = build_accept_marker_frame(&auth, &nonce, &[0u8; 4]);
+                        let (down_tx, down_rx) = mpsc::channel::<Bytes>(8);
+                        down_tx.send(marker).await.unwrap();
+                        let mut body = req.into_body();
+                        tokio::spawn(async move {
+                            let mut dec = OwfStreamDecoder::new();
+                            let mut buf = BytesMut::new();
+                            while let Some(Ok(frame)) = body.frame().await {
+                                if let Ok(data) = frame.into_data() {
+                                    buf.extend_from_slice(&data);
+                                    if let Ok(Some(OwfFrame::Open(_))) = dec.decode(&mut buf) {
+                                        let mut ok = BytesMut::new();
+                                        encode_frame_into(
+                                            &OwfFrame::OpenOk(OwfOpenOk {
+                                                status: OwfOpenStatus::Ok,
+                                                dgram_ok: false,
+                                                issued_session: None,
+                                                resume_hit: None,
+                                            }),
+                                            &mut ok,
+                                        );
+                                        let _ = down_tx.send(ok.freeze()).await;
+                                        if let Some(tx) = conn_handle_tx.lock().unwrap().take() {
+                                            let _ = tx.send(());
+                                        }
+                                        break;
+                                    }
+                                }
+                            }
+                            // Drop down_tx shortly after OPEN_OK so H2 stream ends.
+                            tokio::time::sleep(Duration::from_millis(40)).await;
+                        });
+                        let s = futures_util::stream::unfold(down_rx, |mut rx| async move {
+                            rx.recv()
+                                .await
+                                .map(|b| (Ok::<_, std::convert::Infallible>(Frame::data(b)), rx))
+                        });
+                        Ok::<_, std::convert::Infallible>(
+                            hyper::Response::builder()
+                                .status(http::StatusCode::OK)
+                                .body(BodyExt::boxed(StreamBody::new(s)))
+                                .unwrap(),
+                        )
+                    }
+                });
+            let _ = H2ServerBuilder::new(TokioExecutor::new())
+                .serve_connection(TokioIo::new(tcp), svc)
+                .await;
+        }
+    }));
+
+    let url = Url::parse(&format!("http://127.0.0.1:{}{}", addr.port(), base_path)).unwrap();
+    let transport = OwfUdpTransport::new(
+        Arc::new(DnsCache::default()),
+        url,
+        TransportMode::XhttpH2,
+        DialNetworkOptions::default(),
+        auth_key,
+        "sid".to_owned(),
+        None,
+        DialSource::Traffic,
+    );
+
+    let pkt1 = socks5_udp_pack(&TargetAddr::IpV4(Ipv4Addr::new(1, 1, 1, 1), 53), b"hello");
+    transport.send_packet(&pkt1).await.expect("first packet must succeed");
+    let _ = conn_handle_rx.await;
+
+    // Shut down the mock server and wait for the H2 carrier to drop, then force a second send error
+    // without calling transport.close() (simulates lazy second-packet send failure).
+    drop(srv);
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    let pkt2 = socks5_udp_pack(&TargetAddr::IpV4(Ipv4Addr::new(1, 1, 1, 1), 53), b"second");
+    let _ = transport.send_packet(&pkt2).await;
+
+    // Even if reader hasn't drained or if second packet errored on writer, read_packet must not hang.
+    let read_res = tokio::time::timeout(Duration::from_millis(500), transport.read_packet())
+        .await
+        .expect("read_packet must unblock promptly after lazy second-packet error");
+    assert!(read_res.is_err(), "expected error after carrier drop, got {read_res:?}");
+}
+
+#[tokio::test]
+async fn owf_udp_transient_resume_dial_error_preserves_resume_entry() {
+    let auth_key = crate::owf::tests::test_auth_key();
+    let closed_listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let closed_port = closed_listener.local_addr().unwrap().port();
+    drop(closed_listener);
+
+    let url = Url::parse(&format!("http://127.0.0.1:{closed_port}/owf")).unwrap();
+    let store = crate::UdpResumeStore::private();
+    let key = "uplink:transient#owf-udp";
+    let entry = crate::OwfUdpResumeEntry {
+        session_id: crate::SessionId::from_bytes([0x44; 16]),
+        default_target: TargetAddr::IpV4(Ipv4Addr::new(1, 1, 1, 1), 53),
+    };
+    store.owf().store_owf_udp(key, entry.clone());
+
+    let dns = DnsCache::default();
+    let res = connect_owf_udp(OwfUdpDialOptions {
+        cache: &dns,
+        url: &url,
+        mode: TransportMode::XhttpH2,
+        source: DialSource::Traffic,
+        network: DialNetworkOptions::default(),
+        auth_key: &auth_key,
+        cookie_name: "sid",
+        cookie_cache: None,
+        resume_capable: true,
+        home_affinity: None,
+        on_session_id_fn: None,
+        uplink_binding: None,
+        resume_store: store.clone(),
+        resume_key: Some(key.to_owned()),
+    })
+    .await;
+    assert!(res.is_err(), "dial to closed port must fail");
+    assert_eq!(
+        store.owf().load_owf_udp(key),
+        Some(entry),
+        "transient dial error before OPEN_OK must restore OwfUdpResumeEntry"
+    );
+}
+
+#[tokio::test]
+async fn owf_udp_post_fin_error_during_h3_dgram_select_does_not_abort_inside_select() {
+    use futures_util::StreamExt;
+    use outline_wire::owf::{OwfFrame, OwfOpenOk, OwfOpenStatus};
+
+    let auth_key = crate::owf::tests::test_auth_key();
+    let (down_tx, down_rx) = mpsc::channel::<Bytes>(8);
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (abort_seen_tx, abort_seen_rx) = tokio::sync::oneshot::channel::<()>();
+    let abort_seen_tx = Arc::new(std::sync::Mutex::new(Some(abort_seen_tx)));
+    let down_rx = Arc::new(tokio::sync::Mutex::new(Some(down_rx)));
+    let _srv = outline_net::task::AbortOnDrop::new(tokio::spawn(async move {
+        if let Ok((tcp, _)) = listener.accept().await {
+            let down_rx = Arc::clone(&down_rx);
+            let abort_seen_tx = Arc::clone(&abort_seen_tx);
+            let auth_key = auth_key.clone();
+            let svc =
+                hyper::service::service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
+                    let down_rx = Arc::clone(&down_rx);
+                    let abort_seen_tx = Arc::clone(&abort_seen_tx);
+                    let auth_key = auth_key.clone();
+                    async move {
+                        let authority = format!("127.0.0.1:{}", addr.port());
+                        let now_sec = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap()
+                            .as_secs();
+                        let (_uid, nonce) = verify_cookie_headers(
+                            req.headers(),
+                            "sid",
+                            &authority,
+                            "/owf",
+                            now_sec,
+                            std::iter::once(&auth_key),
+                        )
+                        .expect("valid cookie");
+                        let marker = build_accept_marker_frame(&auth_key, &nonce, &[0u8; 4]);
+                        let mut body = req.into_body();
+                        tokio::spawn(async move {
+                            use http_body_util::BodyExt;
+                            while let Some(Ok(frame)) = body.frame().await {
+                                if let Ok(data) = frame.into_data()
+                                    && data.windows(2).any(|w| w[0] == 0x05)
+                                    && let Some(tx) = abort_seen_tx.lock().unwrap().take()
+                                {
+                                    let _ = tx.send(());
+                                }
+                            }
+                        });
+                        let rx = down_rx.lock().await.take().unwrap();
+                        let s = futures_util::stream::once(std::future::ready(Ok::<
+                            _,
+                            std::convert::Infallible,
+                        >(
+                            Frame::data(marker),
+                        )))
+                        .chain(futures_util::stream::unfold(
+                            rx,
+                            |mut rx| async move {
+                                rx.recv().await.map(|b| {
+                                    (Ok::<_, std::convert::Infallible>(Frame::data(b)), rx)
+                                })
+                            },
+                        ));
+                        Ok::<_, std::convert::Infallible>(
+                            hyper::Response::builder()
+                                .status(http::StatusCode::OK)
+                                .body(http_body_util::BodyExt::boxed(
+                                    http_body_util::StreamBody::new(s),
+                                ))
+                                .unwrap(),
+                        )
+                    }
+                });
+            let _ = hyper::server::conn::http2::Builder::new(hyper_util::rt::TokioExecutor::new())
+                .serve_connection(hyper_util::rt::TokioIo::new(tcp), svc)
+                .await;
+        }
+    }));
+    let _ = &abort_seen_rx;
+
+    let mut open_ok = BytesMut::new();
+    encode_frame_into(
+        &OwfFrame::OpenOk(OwfOpenOk {
+            status: OwfOpenStatus::Ok,
+            dgram_ok: false,
+            issued_session: None,
+            resume_hit: None,
+        }),
+        &mut open_ok,
+    );
+    // Send Fin followed immediately by an illegal Data frame after FIN.
+    encode_frame_into(&OwfFrame::Fin, &mut open_ok);
+    encode_frame_into(&OwfFrame::Data(Bytes::from_static(b"illegal")), &mut open_ok);
+    down_tx.send(open_ok.freeze()).await.unwrap();
+
+    let dns = DnsCache::default();
+    let url = Url::parse(&format!("http://127.0.0.1:{}/owf", addr.port())).unwrap();
+    let mut conn = super::super::tcp::connect_owf_tcp(crate::owf::OwfDialOptions {
+        cache: &dns,
+        url: &url,
+        mode: TransportMode::XhttpH2,
+        source: DialSource::Traffic,
+        network: DialNetworkOptions::default(),
+        target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, 53),
+        auth_key: &crate::owf::tests::test_auth_key(),
+        cookie_name: "sid",
+        cookie_cache: None,
+        resume_capable: false,
+        home_affinity: None,
+        resume: None,
+        on_session_id: None,
+    })
+    .await
+    .unwrap();
+    conn.writer.send_chunk(b"x").await.unwrap();
+    conn.reader.await_udp_open_ok().await.unwrap();
+
+    let err = conn.reader.read_next_udp_frame_no_abort().await.unwrap_err();
+    // Before finish_udp_read_error is called, no Reset may be sent on the wire!
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), abort_seen_rx)
+            .await
+            .is_err(),
+        "read_next_udp_frame_no_abort must NOT send Reset inside cancellable select! branch"
+    );
+    let _ = conn.reader.finish_udp_read_error(err).await;
+}

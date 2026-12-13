@@ -338,10 +338,14 @@ impl OwfTcpWriter {
         res
     }
 
-    /// Coalesces small consecutive chunks into `H2_DATA_PAYLOAD_MAX - 3` batches before
-    /// sending, avoiding per-packet TLV/H2 framing overhead while bounding scratch size.
+    /// Coalesces small consecutive chunks into carrier-appropriate batches before
+    /// sending (`MAX_H1_POST_PAYLOAD` on H1, `H2_DATA_PAYLOAD_MAX - 3` on H2/H3),
+    /// avoiding per-packet framing overhead while bounding scratch size.
     pub async fn send_chunks(&mut self, chunks: &[Bytes]) -> Result<()> {
-        const BATCH_CAP: usize = H2_DATA_PAYLOAD_MAX - 3;
+        let batch_cap = match self.sink.as_ref() {
+            Some(WriterSink::H1 { .. }) => MAX_H1_POST_PAYLOAD,
+            _ => H2_DATA_PAYLOAD_MAX - 3,
+        };
         if chunks.is_empty() {
             return Ok(());
         }
@@ -353,11 +357,11 @@ impl OwfTcpWriter {
             if chunk.is_empty() {
                 continue;
             }
-            if !scratch.is_empty() && scratch.len() + chunk.len() > BATCH_CAP {
+            if !scratch.is_empty() && scratch.len() + chunk.len() > batch_cap {
                 self.send_chunk(&scratch).await?;
                 scratch.clear();
             }
-            if chunk.len() >= BATCH_CAP {
+            if chunk.len() >= batch_cap {
                 self.send_chunk(chunk).await?;
             } else {
                 scratch.extend_from_slice(chunk);
@@ -389,10 +393,7 @@ impl OwfTcpWriter {
                     }
                     out.push(current.split().freeze());
                 }
-                try_encode_frame_into(
-                    &OwfFrame::Data(Bytes::copy_from_slice(slice)),
-                    &mut current,
-                )?;
+                outline_wire::owf::encode_data_frame_into(slice, &mut current)?;
                 offset = end;
             }
             let pad_len = rng.random_range(0..=OWF_PAD_MAX);
@@ -475,10 +476,7 @@ impl OwfTcpWriter {
             let mut offset = 0usize;
             while offset < payload.len() {
                 let end = (offset + MAX_FRAME_LEN).min(payload.len());
-                try_encode_frame_into(
-                    &OwfFrame::Data(Bytes::copy_from_slice(&payload[offset..end])),
-                    &mut out,
-                )?;
+                outline_wire::owf::encode_data_frame_into(&payload[offset..end], &mut out)?;
                 offset = end;
             }
             let pad_len = rng.random_range(0..=OWF_PAD_MAX);
@@ -629,8 +627,11 @@ impl OwfTcpWriter {
         if self.finished {
             return Ok(());
         }
-        if self.pending_open.is_some() {
-            self.flush_pending_open().await?;
+        if self.pending_open.is_some()
+            && let Err(err) = self.flush_pending_open().await
+        {
+            self.sink.take();
+            return Err(err);
         }
         self.finished = true;
         let mut out = BytesMut::new();
@@ -692,10 +693,10 @@ impl OwfTcpWriter {
     ///
     /// For HTTP/2 (`WriterSink::H2`), dropping `frame_tx` only releases the
     /// writer half of the request-body channel; the paired [`OwfTcpReader`]
-    /// holds the other clone of `frame_tx` (for example, to send `OwfFrame::Reset`
-    /// on protocol errors). For an immediate `END_STREAM` on the HTTP/2 request
-    /// stream, the caller must therefore also finish or drop the paired
-    /// [`OwfTcpReader`].
+    /// (or background reader task in `OwfUdpTransport`) holds the other clone of
+    /// `frame_tx` (for example, to send `OwfFrame::Reset` on protocol errors).
+    /// For an immediate `END_STREAM` on the HTTP/2 request stream, the caller
+    /// must therefore also finish or drop the paired reader.
     pub async fn retire_for_migration(&mut self) -> Result<()> {
         if self.finished {
             return Ok(());
@@ -1073,10 +1074,9 @@ impl OwfTcpReader {
                     },
                     Err(_elapsed) => {
                         self.abort_stream_with_reset(OwfResetCode::Abort).await;
-                        return Err(anyhow::Error::new(OwfCarrierBroken).context(format!(
-                            "OWF OPEN_OK timed out after {}s",
-                            OPEN_OK_TIMEOUT.as_secs()
-                        )));
+                        return Err(
+                            anyhow::Error::new(OwfCarrierBroken).context("OWF OPEN_OK timed out")
+                        );
                     },
                 },
                 Err(err) => {
@@ -1099,6 +1099,7 @@ impl OwfTcpReader {
             return Ok(None);
         }
         if !self.open_ok_received {
+            self.terminal.wait_open_sent().await;
             let deadline = Instant::now() + budget.min(OPEN_OK_TIMEOUT);
             self.wait_for_open_ok_with_deadline(deadline).await?;
         }
@@ -1128,6 +1129,7 @@ impl OwfTcpReader {
         }
         let deadline = Instant::now() + budget;
         if !self.open_ok_received {
+            self.terminal.wait_open_sent().await;
             let open_deadline = deadline.min(Instant::now() + OPEN_OK_TIMEOUT);
             self.wait_for_open_ok_with_deadline(open_deadline).await?;
         }
@@ -1219,19 +1221,21 @@ impl OwfTcpReader {
         &mut self,
         stream_label: &str,
         wait_for_stream_end: bool,
-    ) -> Result<()> {
+    ) -> std::result::Result<(), OwfUdpReadError> {
         const POST_FIN_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
         let deadline = Instant::now() + POST_FIN_DRAIN_TIMEOUT;
         loop {
             match self.decoder.decode(&mut self.read_buf) {
                 Ok(Some(OwfFrame::Pad(_))) => continue,
                 Ok(Some(OwfFrame::Reset(code))) => {
-                    self.abort_stream_with_reset(OwfResetCode::ProtocolError).await;
-                    bail!("OWF {stream_label} stream reset by peer after FIN: {code:?}");
+                    return Err(OwfUdpReadError::ResetAndFail(anyhow!(
+                        "OWF {stream_label} stream reset by peer after FIN: {code:?}"
+                    )));
                 },
                 Ok(Some(_)) => {
-                    self.abort_stream_with_reset(OwfResetCode::ProtocolError).await;
-                    bail!("OWF protocol violation: unexpected frame after FIN");
+                    return Err(OwfUdpReadError::ResetAndFail(anyhow!(
+                        "OWF protocol violation: unexpected frame after FIN"
+                    )));
                 },
                 Ok(None) if !wait_for_stream_end && self.read_buf.is_empty() => {
                     self.eof = true;
@@ -1243,7 +1247,9 @@ impl OwfTcpReader {
                     },
                     Ok(Ok(None)) | Err(_) => {
                         if !self.read_buf.is_empty() && !wait_for_stream_end {
-                            bail!("OWF {stream_label} stream ended with truncated bytes after FIN");
+                            return Err(OwfUdpReadError::Plain(anyhow!(
+                                "OWF {stream_label} stream ended with truncated bytes after FIN"
+                            )));
                         }
                         self.eof = true;
                         return Ok(());
@@ -1254,11 +1260,12 @@ impl OwfTcpReader {
                         self.eof = true;
                         return Ok(());
                     },
-                    Ok(Err(err)) => return Err(err),
+                    Ok(Err(err)) => return Err(OwfUdpReadError::Plain(err)),
                 },
                 Err(err) => {
-                    self.abort_stream_with_reset(OwfResetCode::ProtocolError).await;
-                    return Err(anyhow!(err)).context("OWF decode failed after FIN");
+                    return Err(OwfUdpReadError::ResetAndFail(
+                        anyhow!(err).context("OWF decode failed after FIN"),
+                    ));
                 },
             }
         }
@@ -1274,18 +1281,22 @@ impl OwfTcpReader {
         }
         loop {
             match self.decoder.decode(&mut self.read_buf) {
-                Ok(Some(OwfFrame::Pad(_))) => continue,
-                Ok(Some(OwfFrame::Udp { target, payload })) => return Ok(Some((target, payload))),
+                Ok(Some(OwfFrame::Pad(_))) => {
+                    self.maybe_shrink_read_buf();
+                    continue;
+                },
+                Ok(Some(OwfFrame::Udp { target, payload })) => {
+                    self.maybe_shrink_read_buf();
+                    return Ok(Some((target, payload)));
+                },
                 Ok(Some(OwfFrame::Fin)) => {
                     self.record_clean_fin();
-                    self.drain_post_fin("UDP", true)
-                        .await
-                        .map_err(OwfUdpReadError::Plain)?;
+                    self.drain_post_fin("UDP", true).await?;
                     return Ok(None);
                 },
                 Ok(Some(OwfFrame::Reset(code))) => {
                     self.record_reset(code);
-                    return Err(OwfUdpReadError::Plain(peer_reset_error(
+                    return Err(OwfUdpReadError::AbortNoReset(peer_reset_error(
                         "OWF UDP stream reset by peer",
                         code,
                     )));
@@ -1316,6 +1327,10 @@ impl OwfTcpReader {
     pub(super) async fn finish_udp_read_error(&mut self, err: OwfUdpReadError) -> anyhow::Error {
         match err {
             OwfUdpReadError::Plain(e) => e,
+            OwfUdpReadError::AbortNoReset(e) => {
+                self.abort_stream_no_reset().await;
+                e
+            },
             OwfUdpReadError::ResetAndFail(e) => {
                 self.abort_stream_with_reset(OwfResetCode::ProtocolError).await;
                 e
@@ -1364,11 +1379,14 @@ impl OwfTcpReader {
                 },
                 Ok(Some(OwfFrame::Fin)) => {
                     self.record_clean_fin();
-                    self.drain_post_fin("TCP", false).await?;
+                    if let Err(err) = self.drain_post_fin("TCP", false).await {
+                        return Err(self.finish_udp_read_error(err).await);
+                    }
                     return Ok(None);
                 },
                 Ok(Some(OwfFrame::Reset(code))) => {
                     self.record_reset(code);
+                    self.abort_stream_no_reset().await;
                     return Err(peer_reset_error("OWF stream reset by peer", code));
                 },
                 Ok(Some(_other)) => {

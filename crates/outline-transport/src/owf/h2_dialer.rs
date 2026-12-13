@@ -161,48 +161,53 @@ pub(in crate::owf) async fn connect_owf_h2(
                             H2StreamControl::Active => {},
                         }
                     }
-                    match abort_opt.take() {
-                        Some(mut abort) => {
-                            let res = tokio::select! {
-                                biased;
-                                res = abort.changed() => EitherAbortOrRecv::Abort(res),
-                                maybe = rx.recv() => EitherAbortOrRecv::Recv(maybe),
-                            };
-                            match res {
-                                EitherAbortOrRecv::Abort(Ok(())) => {
-                                    let ctrl = abort.borrow().clone();
-                                    match ctrl {
-                                        H2StreamControl::ResetThenAbort(reset_bytes) => Some((
+                    let Some(mut abort) = abort_opt.take() else {
+                        return rx
+                            .recv()
+                            .await
+                            .map(|queued| (queued.into_parts().0, (rx, None, false)));
+                    };
+                    loop {
+                        let res = tokio::select! {
+                            biased;
+                            res = abort.changed() => EitherAbortOrRecv::Abort(res),
+                            maybe = rx.recv() => EitherAbortOrRecv::Recv(maybe),
+                        };
+                        match res {
+                            EitherAbortOrRecv::Abort(Ok(())) => {
+                                let ctrl = abort.borrow().clone();
+                                match ctrl {
+                                    H2StreamControl::ResetThenAbort(reset_bytes) => {
+                                        return Some((
                                             Ok(Frame::data(reset_bytes)),
                                             (rx, Some(abort), true),
-                                        )),
-                                        H2StreamControl::AbortOnly => Some((
+                                        ));
+                                    },
+                                    H2StreamControl::AbortOnly => {
+                                        return Some((
                                             Err(std::io::Error::new(
                                                 std::io::ErrorKind::ConnectionAborted,
                                                 "OWF stream aborted",
                                             )),
                                             (rx, Some(abort), false),
-                                        )),
-                                        H2StreamControl::Active => rx.recv().await.map(|queued| {
-                                            (queued.into_parts().0, (rx, Some(abort), false))
-                                        }),
-                                    }
-                                },
-                                EitherAbortOrRecv::Abort(Err(_)) => {
-                                    // All abort_tx senders dropped; drain remaining queued frames.
-                                    rx.recv()
-                                        .await
-                                        .map(|queued| (queued.into_parts().0, (rx, None, false)))
-                                },
-                                EitherAbortOrRecv::Recv(maybe) => maybe.map(|queued| {
+                                        ));
+                                    },
+                                    H2StreamControl::Active => continue,
+                                }
+                            },
+                            EitherAbortOrRecv::Abort(Err(_)) => {
+                                // All abort_tx senders dropped; drain remaining queued frames.
+                                return rx
+                                    .recv()
+                                    .await
+                                    .map(|queued| (queued.into_parts().0, (rx, None, false)));
+                            },
+                            EitherAbortOrRecv::Recv(maybe) => {
+                                return maybe.map(|queued| {
                                     (queued.into_parts().0, (rx, Some(abort), false))
-                                }),
-                            }
-                        },
-                        None => rx
-                            .recv()
-                            .await
-                            .map(|queued| (queued.into_parts().0, (rx, None, false))),
+                                });
+                            },
+                        }
                     }
                 },
             );
@@ -290,7 +295,7 @@ pub(in crate::owf) async fn connect_owf_h2(
 
     enum Step {
         Opened(Box<ConnectedOwfTcp>),
-        Redial(super::h2_pool::ReusedOwfH2Carrier, SocketAddr),
+        Redial(super::h2_pool::ReusedOwfH2Carrier, std::sync::Arc<[SocketAddr]>, usize),
     }
 
     let first = async {
@@ -310,7 +315,7 @@ pub(in crate::owf) async fn connect_owf_h2(
         }
 
         let mut last_err = None;
-        for &server_addr in addrs.iter() {
+        for (idx, &server_addr) in addrs.iter().enumerate() {
             let acquired = match super::h2_pool::acquire(
                 server_addr,
                 &parsed.host,
@@ -340,7 +345,7 @@ pub(in crate::owf) async fn connect_owf_h2(
             };
 
             if !reused.is_alive() {
-                return Ok(Step::Redial(reused, server_addr));
+                return Ok(Step::Redial(reused, addrs, idx));
             }
 
             let budget = crate::dial_timeouts::reused_h3_open_floor();
@@ -357,7 +362,9 @@ pub(in crate::owf) async fn connect_owf_h2(
             {
                 Ok(Ok(opened)) => return Ok(Step::Opened(Box::new(opened))),
                 Ok(Err(err)) if find_typed::<OwfConfigRejected>(&err).is_some() => return Err(err),
-                Ok(Err(err)) if reused.is_alive() => return Err(err),
+                Ok(Err(err)) if reused.is_alive() && !super::error::is_h2_goaway(&err) => {
+                    return Err(err);
+                },
                 Ok(Err(err)) => format!("{err:#}"),
                 Err(_) => format!("no OWF accept_tag within {budget:?}"),
             };
@@ -367,7 +374,7 @@ pub(in crate::owf) async fn connect_owf_h2(
                 %reason,
                 "pooled OWF h2 carrier did not verify accept_tag; redialing"
             );
-            return Ok(Step::Redial(reused, server_addr));
+            return Ok(Step::Redial(reused, addrs, idx));
         }
         Err(tag_endpoint_unreachable_if_l4(last_err.expect("addrs non-empty")))
     };
@@ -376,17 +383,57 @@ pub(in crate::owf) async fn connect_owf_h2(
         .await
         .with_context(|| format!("OWF h2 dial to {} timed out", options.url))??;
 
-    let (stale, server_addr) = match step {
+    let (stale, addrs, idx) = match step {
         Step::Opened(connected) => return Ok(*connected),
-        Step::Redial(stale, addr) => (stale, addr),
+        Step::Redial(stale, addrs, idx) => (stale, addrs, idx),
     };
 
     let retry = async {
-        let fresh =
-            super::h2_pool::redial(stale, server_addr, &parsed.host, options.network.socket_mark())
-                .await?;
-        open_h2_on(fresh, options.target.clone(), options.resume_capable, options.home_affinity)
+        let mut last_err;
+        let first_addr = addrs[idx];
+        match super::h2_pool::redial(stale, first_addr, &parsed.host, options.network.socket_mark())
             .await
+        {
+            Ok(fresh) => {
+                return open_h2_on(
+                    fresh,
+                    options.target.clone(),
+                    options.resume_capable,
+                    options.home_affinity,
+                )
+                .await;
+            },
+            Err(err) if find_typed::<crate::L4ConnectError>(&err).is_some() => {
+                last_err = Some(err);
+            },
+            Err(err) => return Err(err),
+        }
+        for &server_addr in &addrs[idx + 1..] {
+            let acquired = match super::h2_pool::acquire(
+                server_addr,
+                &parsed.host,
+                parsed.port,
+                parsed.use_tls,
+                options.network.socket_mark(),
+            )
+            .await
+            {
+                Ok(acq) => acq,
+                Err(err) if find_typed::<crate::L4ConnectError>(&err).is_some() => {
+                    last_err = Some(err);
+                    continue;
+                },
+                Err(err) => return Err(err),
+            };
+            return open_h2_on(
+                acquired.carrier,
+                options.target.clone(),
+                options.resume_capable,
+                options.home_affinity,
+            )
+            .await;
+        }
+        Err(tag_endpoint_unreachable_if_l4(last_err.expect("redial L4 error present")))
     };
     timeout(fresh_connect_timeout(), retry)
         .await

@@ -91,7 +91,7 @@ struct SharedH3SessionConnection {
     active_sessions: Arc<AtomicU64>,
     sessions_opened: Arc<AtomicU64>,
     idle_sweeps: AtomicU32,
-    closed: AtomicBool,
+    closed: Arc<AtomicBool>,
     /// Soft-retirement deadline for source-port rotation: once reached,
     /// `is_open()` turns `false` so new sessions dial a fresh QUIC endpoint
     /// while existing sessions keep draining undisturbed.
@@ -422,8 +422,11 @@ impl H3SessionPool {
         let conn_life_driver = Arc::clone(&conn_life);
         let registry_ref = Arc::clone(self.registry());
         let conn_life_mode = self.policy.conn_life_mode;
+        let closed = Arc::new(AtomicBool::new(false));
+        let closed_driver = Arc::clone(&closed);
         let driver_task = AbortOnDrop::new(tokio::spawn(async move {
             let err = std::future::poll_fn(|cx| driver.poll_close(cx)).await;
+            closed_driver.store(true, Ordering::Release);
             // Drop the entry as soon as the connection dies, so the next session
             // dials instead of waiting for the 15 s sweep to notice.
             registry_ref.invalidate_if_current(&cache_key, id).await;
@@ -445,7 +448,7 @@ impl H3SessionPool {
             active_sessions: Arc::new(AtomicU64::new(0)),
             sessions_opened,
             idle_sweeps: AtomicU32::new(0),
-            closed: AtomicBool::new(false),
+            closed,
             retire_at: tokio::time::Instant::now()
                 + crate::shared_cache::sample_pooled_carrier_max_age(),
             _connection_guard: H3ConnectionGuard(connection),
