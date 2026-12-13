@@ -1880,12 +1880,18 @@ async fn owf_udp_post_fin_error_during_h3_dgram_select_does_not_abort_inside_sel
                         let mut body = req.into_body();
                         tokio::spawn(async move {
                             use http_body_util::BodyExt;
+                            let mut dec = outline_wire::owf::OwfStreamDecoder::new_for_request();
+                            let mut buf = BytesMut::new();
                             while let Some(Ok(frame)) = body.frame().await {
-                                if let Ok(data) = frame.into_data()
-                                    && data.windows(2).any(|w| w[0] == 0x05)
-                                    && let Some(tx) = abort_seen_tx.lock().unwrap().take()
-                                {
-                                    let _ = tx.send(());
+                                if let Ok(data) = frame.into_data() {
+                                    buf.extend_from_slice(&data);
+                                    while let Ok(Some(f)) = dec.decode(&mut buf) {
+                                        if matches!(f, OwfFrame::Reset(_))
+                                            && let Some(tx) = abort_seen_tx.lock().unwrap().take()
+                                        {
+                                            let _ = tx.send(());
+                                        }
+                                    }
                                 }
                             }
                         });
