@@ -152,36 +152,6 @@ pub(in crate::server) async fn send_udp_to_resolved_upstream(
     }
 }
 
-pub(in crate::server) async fn send_udp_to_upstream(
-    sockets: &mut UdpSocketPair,
-    services: &Services,
-    default_resolved: SocketAddr,
-    target: Option<TargetAddr>,
-    payload: &[u8],
-) -> bool {
-    let udp_ctx = &services.udp_server;
-    let dst = match target {
-        None => default_resolved,
-        Some(TargetAddr::IpV4(ip, port)) => SocketAddr::new(ip.into(), port),
-        Some(TargetAddr::IpV6(ip, port)) => SocketAddr::new(ip.into(), port),
-        Some(ref addr) => match resolve_udp_target(
-            &udp_ctx.dns_cache,
-            addr,
-            udp_ctx.prefer_ipv4_upstream,
-            &udp_ctx.outbound_filter,
-        )
-        .await
-        {
-            Ok(resolved) => resolved,
-            Err(err) => {
-                debug!(%addr, %err, "owf udp packet target rejected or dns failed");
-                return false;
-            },
-        },
-    };
-    send_udp_to_resolved_upstream(sockets, dst, payload).await
-}
-
 /// Non-blocking DNS resolution queue for OWF UDP `TargetAddr::Domain` packets so a
 /// stalled DNS lookup never head-of-line blocks concurrent IPv4/IPv6 packets.
 pub(in crate::server) struct UdpResolveQueue {
@@ -217,40 +187,53 @@ impl UdpResolveQueue {
     ) -> Option<usize> {
         let dst = match target {
             None => default_resolved,
-            Some(TargetAddr::IpV4(ip, port)) => SocketAddr::new(ip.into(), port),
-            Some(TargetAddr::IpV6(ip, port)) => SocketAddr::new(ip.into(), port),
-            Some(addr @ TargetAddr::Domain(..)) => {
-                let Ok(permit) = Arc::clone(&self.sem).try_acquire_owned() else {
-                    debug!(%addr, "dropping OWF UDP domain packet: resolve concurrency cap reached");
-                    return None;
-                };
-                let udp_ctx = Arc::clone(udp_ctx);
-                let tx = self.tx.clone();
-                tokio::spawn(async move {
-                    let _permit = permit;
-                    match tokio::time::timeout(
-                        OWF_UDP_PACKET_RESOLVE_TIMEOUT,
-                        resolve_udp_target(
-                            &udp_ctx.dns_cache,
-                            &addr,
-                            udp_ctx.prefer_ipv4_upstream,
-                            &udp_ctx.outbound_filter,
-                        ),
-                    )
-                    .await
-                    {
-                        Ok(Ok(resolved)) => {
-                            let _ = tx.send((resolved, payload)).await;
-                        },
-                        Ok(Err(err)) => {
-                            debug!(%addr, %err, "owf udp packet target rejected or dns failed");
-                        },
-                        Err(_) => {
-                            debug!(%addr, "owf udp packet domain resolve timed out");
+            Some(ref addr) => {
+                if let Some(res) = crate::server::connect::resolve_literal_udp_target(
+                    addr,
+                    udp_ctx.prefer_ipv4_upstream,
+                    &udp_ctx.outbound_filter,
+                ) {
+                    match res {
+                        Ok(resolved) => resolved,
+                        Err(err) => {
+                            debug!(%addr, %err, "owf udp packet target rejected");
+                            return None;
                         },
                     }
-                });
-                return None;
+                } else {
+                    let Ok(permit) = Arc::clone(&self.sem).try_acquire_owned() else {
+                        debug!(%addr, "dropping OWF UDP domain packet: resolve concurrency cap reached");
+                        return None;
+                    };
+                    let udp_ctx = Arc::clone(udp_ctx);
+                    let tx = self.tx.clone();
+                    let addr = addr.clone();
+                    tokio::spawn(async move {
+                        let _permit = permit;
+                        match tokio::time::timeout(
+                            OWF_UDP_PACKET_RESOLVE_TIMEOUT,
+                            resolve_udp_target(
+                                &udp_ctx.dns_cache,
+                                &addr,
+                                udp_ctx.prefer_ipv4_upstream,
+                                &udp_ctx.outbound_filter,
+                            ),
+                        )
+                        .await
+                        {
+                            Ok(Ok(resolved)) => {
+                                let _ = tx.send((resolved, payload)).await;
+                            },
+                            Ok(Err(err)) => {
+                                debug!(%addr, %err, "owf udp packet target rejected or dns failed");
+                            },
+                            Err(_) => {
+                                debug!(%addr, "owf udp packet domain resolve timed out");
+                            },
+                        }
+                    });
+                    return None;
+                }
             },
         };
         let len = payload.len();
@@ -837,9 +820,12 @@ pub(super) async fn run_owf_udp_session(
         }
     }
 
+    let mut resolve_queue = UdpResolveQueue::new();
     for (target, payload) in initial_udps {
-        let len = payload.len();
-        if send_udp_to_upstream(&mut sockets, &services, default_resolved, target, &payload).await {
+        if let Some(len) = resolve_queue
+            .dispatch(&mut sockets, udp_ctx, default_resolved, target, payload)
+            .await
+        {
             udp_in_counter.increment(len as u64);
             if dgram_ok {
                 udp_ctx.metrics.record_udp_h3_datagram_fallback(
@@ -862,7 +848,6 @@ pub(super) async fn run_owf_udp_session(
     let mut last_activity = Instant::now();
     let mut shutdown = services.shutdown_signal();
     let mut pending_packet: Option<(SocketAddr, Bytes)> = None;
-    let mut resolve_queue = UdpResolveQueue::new();
 
     let exit = loop {
         let idle_deadline = last_activity + idle_timeout;
@@ -914,7 +899,7 @@ pub(super) async fn run_owf_udp_session(
                                 udp_ctx,
                                 default_resolved,
                                 decoded.target,
-                                Bytes::copy_from_slice(&decoded.payload),
+                                decoded.payload,
                             )
                             .await
                         {

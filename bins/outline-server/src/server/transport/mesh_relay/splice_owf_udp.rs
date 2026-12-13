@@ -64,25 +64,21 @@ async fn write_owf_mesh_udp_datagram(
     payload: &[u8],
     budget: Duration,
 ) -> Result<(), ()> {
-    let addr_wire = match target {
-        Some(t) => match t.to_wire_bytes() {
-            Ok(w) => Some(w),
-            Err(_) => return Err(()),
-        },
-        None => None,
+    let addr_len = match target {
+        Some(t) => t.wire_len().map_err(|_| ())?,
+        None => 0,
     };
-    let addr_len = addr_wire.as_ref().map_or(0, Vec::len);
     let body_len = 1usize.saturating_add(addr_len).saturating_add(payload.len());
     if body_len > MAX_OWF_MESH_UDP_BODY {
         return Ok(());
     }
-    let mut buf = Vec::with_capacity(4 + body_len);
+    let mut buf = BytesMut::with_capacity(4 + body_len);
     buf.extend_from_slice(&(body_len as u32).to_be_bytes());
-    if let Some(wire) = addr_wire {
-        buf.push(OWF_MESH_UDP_ADDR_PRESENT);
-        buf.extend_from_slice(&wire);
+    if let Some(t) = target {
+        buf.extend_from_slice(&[OWF_MESH_UDP_ADDR_PRESENT]);
+        t.encode_wire_into(&mut buf).map_err(|_| ())?;
     } else {
-        buf.push(OWF_MESH_UDP_ADDR_OMITTED);
+        buf.extend_from_slice(&[OWF_MESH_UDP_ADDR_OMITTED]);
     }
     buf.extend_from_slice(payload);
     match tokio::time::timeout(budget, send.write_all(&buf)).await {

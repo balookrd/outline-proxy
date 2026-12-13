@@ -20,12 +20,31 @@ use crate::{
 use super::constants::{TCP_CONNECT_TIMEOUT_SECS, TCP_HAPPY_EYEBALLS_DELAY_MS};
 use super::dns_cache::DnsCache;
 
+pub(super) fn resolve_literal_udp_target(
+    target: &TargetAddr,
+    prefer_ipv4_upstream: bool,
+    outbound_filter: &super::outbound_filter::OutboundFilter,
+) -> Option<Result<SocketAddr>> {
+    let raw = match target {
+        TargetAddr::IpV4(ip, port) => SocketAddr::from((*ip, *port)),
+        TargetAddr::IpV6(ip, port) => SocketAddr::from((*ip, *port)),
+        TargetAddr::Domain(..) => return None,
+    };
+    Some(literal_ip_addr(raw, prefer_ipv4_upstream).and_then(|addr| {
+        outbound_filter.check_ip(addr.ip())?;
+        Ok(addr)
+    }))
+}
+
 pub(super) async fn resolve_udp_target(
     dns_cache: &DnsCache,
     target: &TargetAddr,
     prefer_ipv4_upstream: bool,
     outbound_filter: &super::outbound_filter::OutboundFilter,
 ) -> Result<SocketAddr> {
+    if let Some(res) = resolve_literal_udp_target(target, prefer_ipv4_upstream, outbound_filter) {
+        return res;
+    }
     match target {
         TargetAddr::Domain(host, port) => {
             if let Some(resolved) = dns_cache.lookup_one(host, *port, prefer_ipv4_upstream)
@@ -45,16 +64,7 @@ pub(super) async fn resolve_udp_target(
                     )
                 })
         },
-        TargetAddr::IpV4(ip, port) => {
-            let addr = literal_ip_addr(SocketAddr::from((*ip, *port)), prefer_ipv4_upstream)?;
-            outbound_filter.check_ip(addr.ip())?;
-            Ok(addr)
-        },
-        TargetAddr::IpV6(ip, port) => {
-            let addr = literal_ip_addr(SocketAddr::from((*ip, *port)), prefer_ipv4_upstream)?;
-            outbound_filter.check_ip(addr.ip())?;
-            Ok(addr)
-        },
+        TargetAddr::IpV4(..) | TargetAddr::IpV6(..) => unreachable!("handled above"),
     }
 }
 
