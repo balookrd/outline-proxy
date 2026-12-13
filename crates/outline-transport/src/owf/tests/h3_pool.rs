@@ -168,6 +168,7 @@ async fn owf_h3_pool_redials_when_server_sends_goaway() {
         cookie_cache: Some(&cache),
         resume_capable: false,
         home_affinity: None,
+        device_id: None,
         resume: None,
         on_session_id: None,
     })
@@ -192,6 +193,7 @@ async fn owf_h3_pool_redials_when_server_sends_goaway() {
         cookie_cache: Some(&cache),
         resume_capable: false,
         home_affinity: None,
+        device_id: None,
         resume: None,
         on_session_id: None,
     })

@@ -247,6 +247,26 @@ curl -fsS -X POST http://127.0.0.1:9191/control/apply \
    в структурных таблицах OWF, где `owf_mode` был опущен) и подставляет
    `alpn=h2` в ссылки `owf://`, сохраняя встроенный фреймовый паддинг OWF.
 
+### 4.3. Учёт устройств (`device_id`, флаг `0x20`)
+
+1. **Порядок выкатки:** сначала обновите `outline-server` на всех узлах парка
+   по одному за раз (старые серверы отклоняют неизвестный флаг `0x20` в `OPEN`),
+   и только после этого выпускайте обновления клиентов (`outline-client`,
+   `Android`, `macOS`, `Windows`).
+2. **Wire-формат и конфиг клиента:** при наличии `device_id` (16 hex-символов,
+   верхний уровень TOML или `[outline].device_id`) клиент ставит флаг
+   `HAS_DEVICE_ID` (`0x20`) в зашифрованном фрейме `OPEN` (`Fresh` и `Resume`)
+   и дописывает 8 байт `OwfDeviceId` в конец тела кадра. Фоновые пробы
+   (`DialSource::Probe`) передают `device_id: None`. Клиентские приложения
+   вычисляют ID детерминированно как
+   `hex_lower(SHA-256("outline-owf-device-id-v1:" || raw_host_id)[0..8])`
+   (`ANDROID_ID`, `IOPlatformUUID`, `MachineGuid`) с локальным random-fallback.
+3. **Метрики и Control API:** сервер ведёт bounded LRU-трекер (`MAX_DEVICES_PER_USER = 16`,
+   окно активности `300 с`), отдаёт вручную отрендеренные метрики
+   `outline_ss_device_payload_bytes_total{user,device,direction}` (`counter`) и
+   `outline_ss_user_active_devices{user}` (`gauge`), а также JSON-снимок на
+   `GET /control/devices`.
+
 ---
 
 ## 5. Процедура мгновенного отката на `VLESS` (< 30 секунд)

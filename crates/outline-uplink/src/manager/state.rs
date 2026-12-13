@@ -135,6 +135,7 @@ pub(crate) struct UplinkManagerInner {
     /// group (or always in `single_exit` mode) so brand-new sessions send
     /// `x-outline-home-affinity`.
     pub(super) home_affinity_active: AtomicBool,
+    pub(crate) owf_device_id: Option<outline_wire::owf::OwfDeviceId>,
 }
 
 impl UplinkManager {

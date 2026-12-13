@@ -154,6 +154,7 @@ pub(super) fn make_group_config(name: &str, bypass_when_down: bool) -> UplinkGro
         uplinks: vec![make_uplink(name)],
         probe: make_probe(),
         load_balancing: make_lb(bypass_when_down),
+        owf_device_id: None,
     }
 }
 

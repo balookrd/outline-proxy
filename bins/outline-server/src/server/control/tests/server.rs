@@ -52,6 +52,7 @@ fn test_control_state() -> ControlState {
         config: Arc::new(crate::server::tests::sample_config("127.0.0.1:0".parse().unwrap())),
         token: Arc::from("test-token"),
         access_keys: None,
+        device_tracker: Arc::new(crate::metrics::DeviceTracker::new()),
     }
 }
 
@@ -199,4 +200,51 @@ async fn control_router_rejects_oversized_body_with_413() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+#[tokio::test]
+async fn devices_route_requires_bearer_and_returns_tracked_devices_json() {
+    use tower::ServiceExt;
+
+    let state = test_control_state();
+    let user: Arc<str> = Arc::from("alice");
+    let entry = state.device_tracker.record_or_get(
+        &user,
+        outline_wire::owf::OwfDeviceId([0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef]),
+        crate::metrics::Protocol::Http3,
+    );
+    entry.record_up(100);
+    entry.record_down(250);
+
+    let unauth = build_control_router(state.clone())
+        .oneshot(
+            Request::builder()
+                .uri("/control/devices")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+    let auth = build_control_router(state)
+        .oneshot(
+            Request::builder()
+                .uri("/control/devices")
+                .header(AUTHORIZATION, "Bearer test-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(auth.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(auth.into_body(), 1024 * 1024).await.unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(json["users"][0]["user"], "alice");
+    assert_eq!(json["users"][0]["active_devices"], 1);
+    assert_eq!(json["users"][0]["devices"][0]["device_id"], "0123456789abcdef");
+    assert_eq!(json["users"][0]["devices"][0]["bytes_up"], 100);
+    assert_eq!(json["users"][0]["devices"][0]["bytes_down"], 250);
+    assert_eq!(json["users"][0]["devices"][0]["last_transport"], "http3");
+    assert_eq!(json["users"][0]["devices"][0]["active"], true);
 }

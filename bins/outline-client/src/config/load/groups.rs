@@ -1,6 +1,6 @@
 use anyhow::{Result, anyhow, bail};
 
-use outline_uplink::{UplinkConfig, UplinkGroupConfig};
+use outline_uplink::{OwfDeviceId, UplinkConfig, UplinkGroupConfig};
 
 use super::super::args::Args;
 use super::super::schema::{
@@ -15,6 +15,11 @@ pub(super) fn load_groups(
     file: Option<&ConfigFile>,
     args: &Args,
 ) -> Result<Vec<UplinkGroupConfig>> {
+    let owf_device_id = parse_device_id(
+        outline
+            .and_then(|o| o.device_id.as_deref())
+            .or_else(|| file.and_then(|f| f.device_id.as_deref())),
+    )?;
     let group_sections = file.and_then(|f| f.uplink_group.as_ref());
     if group_sections.is_none_or(|v| v.is_empty()) {
         // Legacy single-group path — reuse existing flat-config logic.
@@ -27,6 +32,7 @@ pub(super) fn load_groups(
             uplinks,
             probe,
             load_balancing,
+            owf_device_id,
         }]);
     }
 
@@ -132,10 +138,22 @@ pub(super) fn load_groups(
             uplinks: bucket,
             probe,
             load_balancing,
+            owf_device_id,
         });
     }
 
     Ok(groups)
+}
+
+fn parse_device_id(raw: Option<&str>) -> Result<Option<OwfDeviceId>> {
+    let Some(s) = raw else {
+        return Ok(None);
+    };
+    let trimmed = s.trim();
+    let parsed = trimmed
+        .parse::<OwfDeviceId>()
+        .map_err(|_| anyhow!("invalid `device_id` {s:?}: expected 16 hex characters"))?;
+    Ok(Some(parsed))
 }
 
 /// Field-by-field merge of a probe template with a per-group override.

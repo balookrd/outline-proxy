@@ -162,6 +162,7 @@ async fn fallback_200_ok_html_empty_or_0x01_blob_aborts_before_sending_open_and_
             home_affinity: None,
             resume: None,
             on_session_id: None,
+            device_id: None,
         })
         .await
         {
@@ -280,6 +281,7 @@ async fn h3_fallback_rejection_skips_h2(auth_key: &OwfAuthKey) {
             home_affinity: None,
             resume: None,
             on_session_id: None,
+            device_id: None,
         })
         .await
         {
@@ -426,6 +428,7 @@ async fn slow_target_connect_4s_on_warm_h3_pool_does_not_trigger_stale_redial_or
         home_affinity: None,
         resume: None,
         on_session_id: None,
+        device_id: None,
     })
     .await
     .expect("warm up dial 1");
@@ -449,6 +452,7 @@ async fn slow_target_connect_4s_on_warm_h3_pool_does_not_trigger_stale_redial_or
         home_affinity: None,
         resume: None,
         on_session_id: None,
+        device_id: None,
     })
     .await
     .expect("warm up dial 2");
@@ -475,6 +479,7 @@ async fn slow_target_connect_4s_on_warm_h3_pool_does_not_trigger_stale_redial_or
         home_affinity: None,
         resume: None,
         on_session_id: None,
+        device_id: None,
     })
     .await
     .expect("third dial on warm pool");
@@ -587,6 +592,7 @@ async fn open_ok_timeout_aborts_without_resending_client_data() {
         home_affinity: None,
         resume: None,
         on_session_id: None,
+        device_id: None,
     })
     .await
     .expect("connect_owf_tcp");
@@ -694,6 +700,7 @@ async fn reader_treats_end_of_http_stream_without_fin_as_error() {
         home_affinity: None,
         resume: None,
         on_session_id: None,
+        device_id: None,
     })
     .await
     .expect("connect_owf_tcp");
@@ -810,6 +817,7 @@ async fn open_ok_timeout_emits_reset_abort_and_resets_h2_stream() {
         home_affinity: None,
         resume: None,
         on_session_id: None,
+        device_id: None,
     })
     .await
     .expect("connect_owf_tcp");
@@ -912,6 +920,7 @@ async fn owf_h2_multiplexes_concurrent_streams_over_pooled_connection() {
                 home_affinity: None,
                 resume: None,
                 on_session_id: None,
+                device_id: None,
             })
             .await
         });
@@ -1040,6 +1049,7 @@ async fn connect_owf_tcp_binds_dial_profile_for_tls_and_h2_pool_key() {
             home_affinity: None,
             resume: None,
             on_session_id: None,
+            device_id: None,
         })
         .await
     })
@@ -1170,6 +1180,7 @@ async fn reader_drains_fragmented_trailing_pad_after_fin_cleanly() {
         home_affinity: None,
         resume: None,
         on_session_id: None,
+        device_id: None,
     })
     .await
     .expect("connect_owf_tcp");
@@ -1354,6 +1365,7 @@ async fn connect_owf_tcp_uses_xhttp_h1_from_cache_and_probe_bypasses_it() {
             home_affinity: None,
             resume: None,
             on_session_id: None,
+            device_id: None,
         })
         .await
         .expect("Traffic dial must reach XhttpH1 when mode cache failed H3 and H2");
@@ -1377,6 +1389,7 @@ async fn connect_owf_tcp_uses_xhttp_h1_from_cache_and_probe_bypasses_it() {
             home_affinity: None,
             resume: None,
             on_session_id: None,
+            device_id: None,
         })
         .await
         .expect("Probe dial must bypass mode cache and test XhttpH3");
@@ -1477,6 +1490,7 @@ async fn connect_owf_tcp_uses_xhttp_h1_from_cache_and_probe_bypasses_it() {
             home_affinity: None,
             resume: None,
             on_session_id: None,
+            device_id: None,
         })
         .await
         .expect("Traffic dial must reach XhttpH1 when mode cache failed H3 and H2");
@@ -1498,6 +1512,7 @@ async fn connect_owf_tcp_uses_xhttp_h1_from_cache_and_probe_bypasses_it() {
             home_affinity: None,
             resume: None,
             on_session_id: None,
+            device_id: None,
         })
         .await
         .expect("Probe dial must bypass mode cache");
@@ -1738,6 +1753,7 @@ async fn owf_h1_tcp_streams_with_browser_header_case_and_single_initial_post() {
             home_affinity: None,
             resume: None,
             on_session_id: None,
+            device_id: None,
         })
         .await
     })
@@ -1863,6 +1879,7 @@ async fn owf_h1_wrong_accept_tag_rejects_before_sending_post_0() {
         home_affinity: None,
         resume: None,
         on_session_id: None,
+        device_id: None,
     })
     .await
     {
@@ -1969,6 +1986,7 @@ async fn owf_h1_semaphore_caps_concurrent_flows_at_6_per_server_and_holds_until_
             home_affinity: None,
             resume: None,
             on_session_id: None,
+            device_id: None,
         })
     };
 
@@ -2136,6 +2154,7 @@ async fn owf_client_resume_sends_open_without_data_and_preserves_live_tail_after
         home_affinity: None,
         resume: Some((sid, 128)),
         on_session_id: None,
+        device_id: None,
     })
     .await
     .expect("connect_owf_tcp resume");
@@ -2182,6 +2201,7 @@ async fn owf_client_resume_sends_open_without_data_and_preserves_live_tail_after
                 dgram_capable: false,
                 session_id,
                 down_acked: 128,
+                device_id: None,
             }) if *session_id == sid
         )),
         "expected OPEN(Resume) with down_acked=128, got: {frames:?}"
@@ -2298,6 +2318,7 @@ async fn owf_client_retire_for_migration_closes_stream_without_sending_fin_frame
         home_affinity: None,
         resume: None,
         on_session_id: None,
+        device_id: None,
     })
     .await
     .expect("connect_owf_tcp");
@@ -2418,6 +2439,7 @@ async fn owf_client_resume_truncated_surfaces_downlink_replay_truncated_outcome(
         home_affinity: None,
         resume: Some((sid, 42)),
         on_session_id: None,
+        device_id: None,
     })
     .await
     .expect("connect_owf_tcp resume");
@@ -2560,6 +2582,7 @@ async fn owf_h1_retire_for_migration_aborts_sockets_without_sending_fin_and_rele
         home_affinity: None,
         resume: None,
         on_session_id: None,
+        device_id: None,
     })
     .await
     .expect("connect_owf_tcp H1");
@@ -2719,6 +2742,7 @@ async fn owf_h3_retire_for_migration_finishes_stream_without_fin_and_preserves_h
         home_affinity: None,
         resume: None,
         on_session_id: None,
+        device_id: None,
     })
     .await
     .expect("connect_owf_tcp H3 #1");
@@ -2764,6 +2788,7 @@ async fn owf_h3_retire_for_migration_finishes_stream_without_fin_and_preserves_h
         home_affinity: None,
         resume: None,
         on_session_id: None,
+        device_id: None,
     })
     .await
     .expect("connect_owf_tcp H3 #2 on pooled carrier");
@@ -2926,6 +2951,7 @@ async fn owf_udp_client_resumes_immediately_and_receives_buffered_packets_before
         uplink_binding: None,
         resume_store: store.clone(),
         resume_key: Some(resume_key.to_owned()),
+        device_id: None,
     })
     .await
     .expect("connect_owf_udp resume");
@@ -3139,6 +3165,7 @@ async fn owf_udp_client_falls_back_transparently_on_resume_miss() {
         uplink_binding: None,
         resume_store: store.clone(),
         resume_key: Some(resume_key.to_owned()),
+        device_id: None,
     })
     .await
     .expect("connect_owf_udp must fall back to fresh stream on ResumeMiss");
@@ -3419,6 +3446,7 @@ async fn owf_udp_h1_retire_for_migration_closes_without_fin_and_resumes() {
         uplink_binding: None,
         resume_store: store.clone(),
         resume_key: Some(resume_key.to_owned()),
+        device_id: None,
     })
     .await
     .expect("H1 fresh connect");
@@ -3467,6 +3495,7 @@ async fn owf_udp_h1_retire_for_migration_closes_without_fin_and_resumes() {
         uplink_binding: None,
         resume_store: store.clone(),
         resume_key: Some(resume_key.to_owned()),
+        device_id: None,
     })
     .await
     .expect("H1 resume connect");
@@ -3709,6 +3738,7 @@ async fn owf_udp_h3_resume_arms_dgram_gate_and_retires_without_fin() {
         uplink_binding: None,
         resume_store: store.clone(),
         resume_key: Some(resume_key.to_owned()),
+        device_id: None,
     })
     .await
     .expect("H3 fresh connect");
@@ -3750,6 +3780,7 @@ async fn owf_udp_h3_resume_arms_dgram_gate_and_retires_without_fin() {
         uplink_binding: None,
         resume_store: store.clone(),
         resume_key: Some(resume_key.to_owned()),
+        device_id: None,
     })
     .await
     .expect("H3 resume connect");
@@ -3898,6 +3929,7 @@ async fn owf_tcp_resume_open_ok_without_resume_hit_does_not_invoke_on_session_id
                 guard.push(id);
             }
         })),
+        device_id: None,
     })
     .await
     .expect("connect_owf_tcp resume");
@@ -4021,6 +4053,7 @@ async fn owf_udp_eof_before_fin_returns_owf_carrier_broken() {
         uplink_binding: None,
         resume_store: store,
         resume_key: Some("cluster:eof-test#owf-udp".to_owned()),
+        device_id: None,
     })
     .await
     .expect("connect_owf_udp");
@@ -4149,6 +4182,7 @@ async fn reader_returns_eof_on_server_fin_while_response_body_stays_open_for_hal
         home_affinity: None,
         resume: None,
         on_session_id: None,
+        device_id: None,
     })
     .await
     .expect("connect_owf_tcp");
@@ -4254,6 +4288,7 @@ async fn owf_url_fp_pin_chrome_sends_chrome_headers_and_strips_fp_from_request_t
             home_affinity: None,
             resume: None,
             on_session_id: None,
+            device_id: None,
         }),
     )
     .await
@@ -4289,6 +4324,7 @@ async fn owf_url_fp_pin_chrome_sends_chrome_headers_and_strips_fp_from_request_t
         home_affinity: None,
         resume: None,
         on_session_id: None,
+        device_id: None,
     })
     .await
     {
@@ -4315,6 +4351,7 @@ async fn owf_url_fp_pin_chrome_sends_chrome_headers_and_strips_fp_from_request_t
             home_affinity: None,
             resume: None,
             on_session_id: None,
+            device_id: None,
         }),
     )
     .await
@@ -4518,6 +4555,7 @@ async fn tcp_reader_owf_eof_returns_ws_closed_instead_of_empty_chunk() {
         home_affinity: None,
         resume: None,
         on_session_id: None,
+        device_id: None,
     })
     .await
     .expect("connect_owf_tcp");
@@ -4623,6 +4661,7 @@ async fn owf_h1_post_rejects_oversized_response_body_without_oom() {
         home_affinity: None,
         resume: None,
         on_session_id: None,
+        device_id: None,
     })
     .await
     .expect("connect_owf_tcp");
@@ -4760,6 +4799,7 @@ async fn owf_h3_cancelled_send_data_does_not_trigger_connection_internal_error()
         home_affinity: None,
         resume: None,
         on_session_id: None,
+        device_id: None,
     })
     .await
     .expect("stream 0 connect");
@@ -4794,6 +4834,7 @@ async fn owf_h3_cancelled_send_data_does_not_trigger_connection_internal_error()
         home_affinity: None,
         resume: None,
         on_session_id: None,
+        device_id: None,
     })
     .await
     .expect("stream 1 connect on shared H3 connection");
@@ -4901,6 +4942,7 @@ async fn owf_h2_half_close_sends_end_stream_while_reader_remains_open() {
         home_affinity: None,
         resume: None,
         on_session_id: None,
+        device_id: None,
     })
     .await
     .expect("connect_owf_tcp");
@@ -5000,6 +5042,7 @@ async fn owf_h2_abort_unblocks_full_send_queue() {
         home_affinity: None,
         resume: None,
         on_session_id: None,
+        device_id: None,
     })
     .await
     .expect("connect_owf_tcp");
@@ -5118,6 +5161,7 @@ async fn owf_drain_post_fin_times_out_if_peer_keeps_stream_open() {
         home_affinity: None,
         resume: None,
         on_session_id: None,
+        device_id: None,
     })
     .await
     .expect("connect_owf_tcp");
@@ -5204,6 +5248,7 @@ async fn owf_h1_and_cleartext_never_reuse_cookie_nonce_across_streams() {
             home_affinity: None,
             resume: None,
             on_session_id: None,
+            device_id: None,
         })
         .await
         .expect("H1 connect");
@@ -5329,6 +5374,7 @@ async fn owf_h2_reused_stream_error_does_not_evict_live_carrier_with_active_stre
         home_affinity: None,
         resume: None,
         on_session_id: None,
+        device_id: None,
     })
     .await
     .expect("stream 0 connect");
@@ -5348,6 +5394,7 @@ async fn owf_h2_reused_stream_error_does_not_evict_live_carrier_with_active_stre
         home_affinity: None,
         resume: None,
         on_session_id: None,
+        device_id: None,
     })
     .await
     .expect("stream 1 connect");
@@ -5369,6 +5416,7 @@ async fn owf_h2_reused_stream_error_does_not_evict_live_carrier_with_active_stre
         home_affinity: None,
         resume: None,
         on_session_id: None,
+        device_id: None,
     })
     .await
     .err()
@@ -5390,6 +5438,7 @@ async fn owf_h2_reused_stream_error_does_not_evict_live_carrier_with_active_stre
         home_affinity: None,
         resume: None,
         on_session_id: None,
+        device_id: None,
     })
     .await
     .expect("stream 3 must reuse live H2 carrier");
@@ -5481,6 +5530,7 @@ async fn owf_dial_falls_back_across_dual_stack_addresses_and_tags_endpoint_unrea
         home_affinity: None,
         resume: None,
         on_session_id: None,
+        device_id: None,
     })
     .await
     .expect("must fall back from dead [::1] to live 127.0.0.1");
@@ -5514,6 +5564,7 @@ async fn owf_dial_falls_back_across_dual_stack_addresses_and_tags_endpoint_unrea
         home_affinity: None,
         resume: None,
         on_session_id: None,
+        device_id: None,
     })
     .await
     .err()
@@ -5652,6 +5703,7 @@ async fn owf_reader_releases_idle_read_buf_after_grace() {
         home_affinity: None,
         resume: None,
         on_session_id: None,
+        device_id: None,
     })
     .await
     .expect("connect");
@@ -5788,6 +5840,7 @@ async fn owf_send_chunks_coalesces_large_batches_for_h1_without_16k_splitting() 
         home_affinity: None,
         resume: None,
         on_session_id: None,
+        device_id: None,
     })
     .await
     .expect("connect_owf_tcp XhttpH1");

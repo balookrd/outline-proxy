@@ -8,7 +8,7 @@ use serde::Deserialize;
 use url::Url;
 
 pub use outline_transport::{ServerAddr, SsPathKind, TransportMode, VlessUdpMuxLimits};
-pub use outline_wire::owf::OwfSecret;
+pub use outline_wire::owf::{OwfDeviceId, OwfDeviceIdParseError, OwfSecret};
 pub use shadowsocks_crypto::CipherKind;
 pub use socks5_proto::TargetAddr;
 
@@ -70,6 +70,7 @@ pub struct UplinkGroupConfig {
     pub uplinks: Vec<UplinkConfig>,
     pub probe: ProbeConfig,
     pub load_balancing: LoadBalancingConfig,
+    pub owf_device_id: Option<OwfDeviceId>,
 }
 
 // ── FallbackTransport ────────────────────────────────────────────────────────

@@ -479,7 +479,8 @@ fn build_state(
             init_tcp,
             init_udp,
             init_disabled,
-        )?;
+        )?
+        .with_owf_device_id(group.owf_device_id);
         managed.push(UplinkGroupHandle { name: group.name, manager });
     }
     Ok(RegistryState { groups: managed, by_name })

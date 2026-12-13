@@ -16,6 +16,7 @@ pub mod udp;
 
 pub use cookie_cache::{OwfCookieCache, global_cookie_cache};
 pub use h1::{OWF_H1_FLOW_ACQUIRE_TIMEOUT, OWF_H1_MAX_CONCURRENT_FLOWS};
+pub use outline_wire::owf::{OwfDeviceId, OwfDeviceIdParseError};
 pub use tcp::{
     ConnectedOwfTcp, DialSource, OPEN_OK_TIMEOUT, OwfDialOptions, OwfTcpReader, OwfTcpWriter,
     connect_owf_tcp,

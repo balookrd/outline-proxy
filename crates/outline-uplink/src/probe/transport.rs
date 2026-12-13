@@ -196,6 +196,7 @@ async fn connect_probe_tcp_inner(
                     cookie_cache: Some(global_cookie_cache()),
                     resume_capable: false,
                     home_affinity: None,
+                    device_id: None,
                     resume: None,
                     on_session_id: None,
                 })),

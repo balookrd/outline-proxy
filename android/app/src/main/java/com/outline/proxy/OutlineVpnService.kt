@@ -587,7 +587,10 @@ class OutlineVpnService : VpnService() {
                 } else {
                     configToml
                 }
-                val powerOptimizedToml = MobilePowerConfig.sanitize(withDialBudget(tomlWithTcpOnly))
+                val powerOptimizedToml = DeviceIdStore.injectIntoToml(
+                    MobilePowerConfig.sanitize(withDialBudget(tomlWithTcpOnly)),
+                    DeviceIdStore.getOrCreate(this@OutlineVpnService),
+                )
                 start(powerOptimizedToml, filesDir.absolutePath, tun.fd)
                 isTunnelActive = true
                 Log.i(TAG, "outline-client started with native TUN (fd=${tun.fd})")

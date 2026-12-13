@@ -135,6 +135,7 @@ pub async fn run(config: Config) -> Result<()> {
             control_config,
             Arc::clone(&config),
             manager,
+            Arc::clone(built.services.tcp_server.metrics.device_tracker()),
             shutdown_signal.clone(),
         );
     }

@@ -796,6 +796,7 @@ async fn serve_owf_resume(
                 sockets,
                 nat_slot_guard,
                 default_resolved,
+                device_entry: _,
             } = parked.into_active().await;
             if write_owf_mesh_reply(&mut stream.send, &OwfMeshReply::ResumeUdpHit)
                 .await

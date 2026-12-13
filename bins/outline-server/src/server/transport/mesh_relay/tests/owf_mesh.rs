@@ -324,6 +324,7 @@ async fn owf_cluster_tcp_home_affinity_and_cross_edge_resume() {
             dgram_capable: false,
             target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, target_addr.port()),
             home_affinity: Some(affinity),
+            device_id: None,
         }))
         .await;
 
@@ -370,6 +371,7 @@ async fn owf_cluster_tcp_home_affinity_and_cross_edge_resume() {
             dgram_capable: false,
             session_id,
             down_acked: b"hello-from-target".len() as u64,
+            device_id: None,
         }))
         .await;
     let bob_ok = bob_client.expect_open_ok().await;
@@ -388,6 +390,7 @@ async fn owf_cluster_tcp_home_affinity_and_cross_edge_resume() {
             dgram_capable: false,
             session_id,
             down_acked: b"hello-from-target".len() as u64,
+            device_id: None,
         }))
         .await;
     let open_ok2 = client2.expect_open_ok().await;
@@ -464,6 +467,7 @@ async fn owf_cluster_udp_cross_edge_resume_preserves_home_socket_and_buffered_pa
             dgram_capable: false,
             target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, target_addr.port()),
             home_affinity: None,
+            device_id: None,
         }))
         .await;
     let open_ok1 = client1.expect_open_ok().await;
@@ -511,6 +515,7 @@ async fn owf_cluster_udp_cross_edge_resume_preserves_home_socket_and_buffered_pa
             dgram_capable: false,
             session_id,
             down_acked: 0,
+            device_id: None,
         }))
         .await;
     let open_ok2 = client2.expect_open_ok().await;
@@ -590,6 +595,7 @@ async fn owf_cluster_home_affinity_falls_back_to_local_when_home_unreachable() {
             dgram_capable: false,
             target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, target_addr.port()),
             home_affinity: Some(affinity),
+            device_id: None,
         }))
         .await;
 
@@ -649,6 +655,7 @@ async fn owf_cluster_tcp_resume_sink_drop_before_open_ok_keeps_original_session_
             dgram_capable: false,
             target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, target_addr.port()),
             home_affinity: None,
+            device_id: None,
         }))
         .await;
     let open_ok1 = client1.expect_open_ok().await;
@@ -684,6 +691,7 @@ async fn owf_cluster_tcp_resume_sink_drop_before_open_ok_keeps_original_session_
             dgram_capable: false,
             session_id,
             down_acked: 0,
+            device_id: None,
         }),
         &mut open_buf,
     );
@@ -701,6 +709,7 @@ async fn owf_cluster_tcp_resume_sink_drop_before_open_ok_keeps_original_session_
             dgram_capable: false,
             session_id,
             down_acked: 0,
+            device_id: None,
         }))
         .await;
     let open_ok3 = client3.expect_open_ok().await;
@@ -747,6 +756,7 @@ async fn owf_cluster_tcp_reset_and_resume_truncated_behavior() {
             dgram_capable: false,
             target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, target_addr.port()),
             home_affinity: Some(affinity),
+            device_id: None,
         }))
         .await;
     let open_ok1 = client1.expect_open_ok().await;
@@ -765,6 +775,7 @@ async fn owf_cluster_tcp_reset_and_resume_truncated_behavior() {
             dgram_capable: false,
             session_id,
             down_acked: 999_999,
+            device_id: None,
         }))
         .await;
     let open_ok2 = client2.expect_open_ok().await;
@@ -784,6 +795,7 @@ async fn owf_cluster_tcp_reset_and_resume_truncated_behavior() {
             dgram_capable: false,
             target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, closed_port),
             home_affinity: Some(affinity),
+            device_id: None,
         }))
         .await;
     let open_ok3 = client3.expect_open_ok().await;
@@ -833,6 +845,7 @@ async fn owf_cluster_home_shutdown_parks_without_reset_and_allows_resume() {
             dgram_capable: false,
             target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, target_addr.port()),
             home_affinity: Some(affinity),
+            device_id: None,
         }))
         .await;
     let open_ok1 = client1.expect_open_ok().await;
@@ -871,6 +884,7 @@ async fn owf_cluster_home_shutdown_parks_without_reset_and_allows_resume() {
             dgram_capable: false,
             session_id,
             down_acked: 2,
+            device_id: None,
         }))
         .await;
     let open_ok2 = client2.expect_open_ok().await;
@@ -907,6 +921,7 @@ async fn owf_cluster_udp_first_buffer_open_udp_fin_delivers_response_and_fin() {
             dgram_capable: false,
             target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, target_addr.port()),
             home_affinity: None,
+            device_id: None,
         }))
         .await;
     let open_ok1 = client1.expect_open_ok().await;
@@ -938,6 +953,7 @@ async fn owf_cluster_udp_first_buffer_open_udp_fin_delivers_response_and_fin() {
             dgram_capable: false,
             session_id,
             down_acked: 0,
+            device_id: None,
         }),
         &mut combined,
     );
@@ -1007,6 +1023,7 @@ async fn owf_cluster_udp_first_buffer_open_udp_fin_delivers_response_and_fin() {
             dgram_capable: false,
             target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, target_addr.port()),
             home_affinity: Some(affinity),
+            device_id: None,
         }),
         &mut fresh_buf,
     );
@@ -1084,6 +1101,7 @@ async fn owf_cluster_home_live_preemption_and_half_closed_edge_drop_park_on_home
             dgram_capable: false,
             target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, target_addr.port()),
             home_affinity: Some(affinity),
+            device_id: None,
         }))
         .await;
     let ok1 = client1.expect_open_ok().await;
@@ -1113,6 +1131,7 @@ async fn owf_cluster_home_live_preemption_and_half_closed_edge_drop_park_on_home
             dgram_capable: false,
             session_id: id1,
             down_acked: 0,
+            device_id: None,
         }))
         .await;
     let ok2 = client2.expect_open_ok().await;
@@ -1149,6 +1168,7 @@ async fn owf_cluster_home_live_preemption_and_half_closed_edge_drop_park_on_home
             dgram_capable: false,
             session_id: id2,
             down_acked: 0,
+            device_id: None,
         }))
         .await;
     let ok3 = client3.expect_open_ok().await;
@@ -1184,6 +1204,7 @@ async fn owf_udp_edge_mesh_write_error_closes_as_carrier_broken_without_upstream
             dgram_capable: false,
             target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, target_addr.port()),
             home_affinity: None,
+            device_id: None,
         }))
         .await;
     let ok1 = client1.expect_open_ok().await;
@@ -1200,6 +1221,7 @@ async fn owf_udp_edge_mesh_write_error_closes_as_carrier_broken_without_upstream
             dgram_capable: false,
             session_id: sid1,
             down_acked: 0,
+            device_id: None,
         }))
         .await;
     let ok2 = client2.expect_open_ok().await;
@@ -1295,6 +1317,7 @@ async fn owf_mesh_udp_home_blocks_literal_private_ip_by_outbound_filter() {
             dgram_capable: false,
             target: TargetAddr::IpV4(Ipv4Addr::new(198, 51, 100, 1), 9999),
             home_affinity: Some(affinity),
+            device_id: None,
         }))
         .await;
     let ok = client.expect_open_ok().await;
@@ -1347,6 +1370,7 @@ async fn owf_mesh_edge_abort_during_pre_open_await_does_not_park_phantom_session
             dgram_capable: false,
             target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, target_addr.port()),
             home_affinity: Some(affinity),
+            device_id: None,
         }),
         &mut open_buf,
     );

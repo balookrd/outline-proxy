@@ -24,7 +24,7 @@ use tokio::net::{
 use parking_lot::Mutex;
 
 use crate::{
-    metrics::{PerUserCounters, TcpUpstreamGuard},
+    metrics::{DeviceEntry, PerUserCounters, TcpUpstreamGuard},
     protocol::vless::VlessUser,
     server::{nat::NatKey, resumption::downlink_ring::DownlinkRing},
 };
@@ -235,5 +235,6 @@ pub(crate) struct ParkedOwfTcp {
     pub(crate) target_host: Arc<str>,
     pub(crate) owner: Arc<str>,
     pub(crate) user_counters: Arc<PerUserCounters>,
+    pub(crate) device_entry: Option<Arc<DeviceEntry>>,
     pub(crate) upstream_guard: TcpUpstreamGuard,
 }

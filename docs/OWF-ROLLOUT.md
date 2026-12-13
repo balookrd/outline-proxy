@@ -251,6 +251,26 @@ Verify the telemetry checklist before moving to the next client node:
    structured OWF tables where `owf_mode` was omitted) and injects `alpn=h2`
    into `owf://` links while OWF's built-in frame padding stays active.
 
+### 4.3. Per-device tracking (`device_id`, flag `0x20`)
+
+1. **Rollout order:** upgrade `outline-server` across every fleet node one at
+   a time first (older servers reject the unknown `0x20` flag in `OPEN`), and
+   only then ship client updates (`outline-client`, `Android`, `macOS`,
+   `Windows`).
+2. **Wire format and client config:** when `device_id` (16 hex characters,
+   top-level TOML or `[outline].device_id`) is configured, the client sets
+   `HAS_DEVICE_ID` (`0x20`) in encrypted `OPEN` frames (`Fresh` and `Resume`)
+   and appends the 8-byte `OwfDeviceId` to the frame body. Background probes
+   (`DialSource::Probe`) always send `device_id: None`. Desktop and mobile apps
+   derive the ID deterministically as
+   `hex_lower(SHA-256("outline-owf-device-id-v1:" || raw_host_id)[0..8])`
+   (`ANDROID_ID`, `IOPlatformUUID`, `MachineGuid`) with a local random fallback.
+3. **Metrics and Control API:** `outline-server` maintains a bounded per-user
+   LRU tracker (`MAX_DEVICES_PER_USER = 16`, `300 s` active window), exports
+   manually rendered `outline_ss_device_payload_bytes_total{user,device,direction}`
+   (`counter`) and `outline_ss_user_active_devices{user}` (`gauge`) Prometheus
+   series, and exposes the live snapshot at `GET /control/devices`.
+
 ---
 
 ## 5. Instant rollback to `VLESS` (< 30 seconds)

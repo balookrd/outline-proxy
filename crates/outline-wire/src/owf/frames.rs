@@ -24,7 +24,75 @@ const OPEN_FLAG_RESUME_CAPABLE: u8 = 0x02;
 const OPEN_FLAG_HAS_RESUME: u8 = 0x04;
 const OPEN_FLAG_HAS_HOME_AFFINITY: u8 = 0x08;
 const OPEN_FLAG_DGRAM_CAPABLE: u8 = 0x10;
-const OPEN_FLAGS_RESERVED_MASK: u8 = 0xe0;
+const OPEN_FLAG_HAS_DEVICE_ID: u8 = 0x20;
+const OPEN_FLAGS_RESERVED_MASK: u8 = 0xc0;
+
+/// Opaque 8-byte client device identifier transmitted inside OWF `OPEN` frames.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct OwfDeviceId(pub [u8; 8]);
+
+/// Error returned by [`OwfDeviceId::from_hex`].
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+#[error("invalid OWF device_id hex: expected 16 hex characters")]
+pub struct OwfDeviceIdParseError;
+
+const fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+impl OwfDeviceId {
+    /// Returns the raw 8-byte identifier.
+    pub fn as_bytes(&self) -> &[u8; 8] {
+        &self.0
+    }
+
+    /// Encodes the identifier as 16 lowercase hexadecimal characters.
+    pub fn to_hex(&self) -> String {
+        use std::fmt::Write;
+        let mut out = String::with_capacity(16);
+        for b in self.0 {
+            let _ = write!(out, "{b:02x}");
+        }
+        out
+    }
+
+    /// Parses 16 hexadecimal characters (case-insensitive) into an [`OwfDeviceId`].
+    pub fn from_hex(s: &str) -> Result<Self, OwfDeviceIdParseError> {
+        let bytes = s.as_bytes();
+        if bytes.len() != 16 {
+            return Err(OwfDeviceIdParseError);
+        }
+        let mut out = [0u8; 8];
+        for (i, &[hi_b, lo_b]) in bytes.as_chunks::<2>().0.iter().enumerate() {
+            let hi = hex_nibble(hi_b).ok_or(OwfDeviceIdParseError)?;
+            let lo = hex_nibble(lo_b).ok_or(OwfDeviceIdParseError)?;
+            out[i] = (hi << 4) | lo;
+        }
+        Ok(Self(out))
+    }
+}
+
+impl std::fmt::Display for OwfDeviceId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for b in self.0 {
+            write!(f, "{b:02x}")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::str::FromStr for OwfDeviceId {
+    type Err = OwfDeviceIdParseError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::from_hex(s)
+    }
+}
 
 const OPEN_OK_FLAG_SESSION_ISSUED: u8 = 0x01;
 const OPEN_OK_FLAG_RESUME_HIT: u8 = 0x02;
@@ -43,13 +111,24 @@ pub enum OwfOpenMode {
         dgram_capable: bool,
         target: TargetAddr,
         home_affinity: Option<SessionId>,
+        device_id: Option<OwfDeviceId>,
     },
     Resume {
         is_udp: bool,
         dgram_capable: bool,
         session_id: SessionId,
         down_acked: u64,
+        device_id: Option<OwfDeviceId>,
     },
+}
+
+impl OwfOpenMode {
+    /// Returns the optional client device identifier carried in this `OPEN` frame.
+    pub fn device_id(&self) -> Option<OwfDeviceId> {
+        match self {
+            Self::Fresh { device_id, .. } | Self::Resume { device_id, .. } => *device_id,
+        }
+    }
 }
 
 /// `OPEN_OK` (`0x03`, server-to-client) status byte.
@@ -290,6 +369,7 @@ pub fn try_encode_frame_into(frame: &OwfFrame, out: &mut BytesMut) -> Result<(),
                     dgram_capable,
                     target,
                     home_affinity,
+                    device_id,
                 } => {
                     let mut flags = 0u8;
                     if *is_udp {
@@ -307,10 +387,16 @@ pub fn try_encode_frame_into(frame: &OwfFrame, out: &mut BytesMut) -> Result<(),
                         }
                         flags |= OPEN_FLAG_DGRAM_CAPABLE;
                     }
+                    if device_id.is_some() {
+                        flags |= OPEN_FLAG_HAS_DEVICE_ID;
+                    }
                     body.put_u8(flags);
                     target.encode_wire_into(&mut body)?;
                     if let Some(affinity) = home_affinity {
                         body.put_slice(affinity.as_bytes());
+                    }
+                    if let Some(id) = device_id {
+                        body.put_slice(&id.0);
                     }
                 },
                 OwfOpenMode::Resume {
@@ -318,6 +404,7 @@ pub fn try_encode_frame_into(frame: &OwfFrame, out: &mut BytesMut) -> Result<(),
                     dgram_capable,
                     session_id,
                     down_acked,
+                    device_id,
                 } => {
                     let mut flags = OPEN_FLAG_HAS_RESUME;
                     if *is_udp {
@@ -329,10 +416,16 @@ pub fn try_encode_frame_into(frame: &OwfFrame, out: &mut BytesMut) -> Result<(),
                         }
                         flags |= OPEN_FLAG_DGRAM_CAPABLE;
                     }
+                    if device_id.is_some() {
+                        flags |= OPEN_FLAG_HAS_DEVICE_ID;
+                    }
                     body.put_u8(flags);
                     body.put_slice(session_id.as_bytes());
                     if !*is_udp && !try_encode_varint(*down_acked, &mut body) {
                         return Err(OwfEncodeError::VarintOutOfRange(*down_acked));
+                    }
+                    if let Some(id) = device_id {
+                        body.put_slice(&id.0);
                     }
                 },
             }
@@ -887,6 +980,16 @@ fn read_session_id(slice: &[u8], pos: &mut usize) -> Result<SessionId, OwfDecode
     Ok(SessionId::from_bytes(bytes))
 }
 
+fn read_device_id(slice: &[u8], pos: &mut usize) -> Result<OwfDeviceId, OwfDecodeError> {
+    if slice.len().saturating_sub(*pos) < 8 {
+        return Err(OwfDecodeError::ProtocolViolation("truncated OPEN device_id"));
+    }
+    let mut bytes = [0u8; 8];
+    bytes.copy_from_slice(&slice[*pos..*pos + 8]);
+    *pos += 8;
+    Ok(OwfDeviceId(bytes))
+}
+
 fn decode_open(body: &[u8]) -> Result<OwfOpenMode, OwfDecodeError> {
     if body.len() < 2 {
         return Err(OwfDecodeError::ProtocolViolation("truncated OPEN header"));
@@ -904,6 +1007,7 @@ fn decode_open(body: &[u8]) -> Result<OwfOpenMode, OwfDecodeError> {
     let has_resume = flags & OPEN_FLAG_HAS_RESUME != 0;
     let has_home_affinity = flags & OPEN_FLAG_HAS_HOME_AFFINITY != 0;
     let dgram_capable = flags & OPEN_FLAG_DGRAM_CAPABLE != 0;
+    let has_device_id = flags & OPEN_FLAG_HAS_DEVICE_ID != 0;
 
     if has_resume && has_home_affinity {
         return Err(OwfDecodeError::ProtocolViolation(
@@ -928,12 +1032,18 @@ fn decode_open(body: &[u8]) -> Result<OwfOpenMode, OwfDecodeError> {
         } else {
             None
         };
+        let device_id = if has_device_id {
+            Some(read_device_id(body, &mut pos)?)
+        } else {
+            None
+        };
         OwfOpenMode::Fresh {
             is_udp,
             resume_capable,
             dgram_capable,
             target,
             home_affinity,
+            device_id,
         }
     } else {
         let session_id = read_session_id(body, &mut pos)?;
@@ -946,11 +1056,17 @@ fn decode_open(body: &[u8]) -> Result<OwfOpenMode, OwfDecodeError> {
             pos += consumed;
             ack
         };
+        let device_id = if has_device_id {
+            Some(read_device_id(body, &mut pos)?)
+        } else {
+            None
+        };
         OwfOpenMode::Resume {
             is_udp,
             dgram_capable,
             session_id,
             down_acked,
+            device_id,
         }
     };
 

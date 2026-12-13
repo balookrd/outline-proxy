@@ -25,9 +25,9 @@ pub mod wire_spec;
 
 pub use config::{
     CipherKind, DnsProbeConfig, FallbackTransport, HttpProbeConfig, LoadBalancingConfig,
-    LoadBalancingMode, OverflowPolicy, OwfSecret, ProbeConfig, RoutingScope, ServerAddr,
-    TargetAddr, TcpProbeConfig, TlsProbeConfig, TlsProbeTarget, TransportMode, UplinkConfig,
-    UplinkGroupConfig, UplinkTransport, VlessUdpMuxLimits, WsProbeConfig,
+    LoadBalancingMode, OverflowPolicy, OwfDeviceId, OwfSecret, ProbeConfig, RoutingScope,
+    ServerAddr, TargetAddr, TcpProbeConfig, TlsProbeConfig, TlsProbeTarget, TransportMode,
+    UplinkConfig, UplinkGroupConfig, UplinkTransport, VlessUdpMuxLimits, WsProbeConfig,
 };
 pub use owf_share_link::OwfShareLink;
 pub use share_link::VlessShareLink;

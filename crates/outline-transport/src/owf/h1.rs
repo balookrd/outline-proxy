@@ -395,6 +395,7 @@ pub(super) async fn connect_owf_h1_with_kind(
                 target: options.target.clone(),
                 resume_capable: options.resume_capable,
                 home_affinity: options.home_affinity,
+                device_id: options.device_id,
                 resume: options.resume,
                 is_udp,
                 dgram_capable: false,

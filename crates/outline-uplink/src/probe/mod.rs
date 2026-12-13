@@ -581,6 +581,7 @@ async fn run_owf_carrier_probe(
             cookie_cache: Some(global_cookie_cache()),
             resume_capable: false,
             home_affinity: None,
+            device_id: None,
             resume: None,
             on_session_id: None,
         })),

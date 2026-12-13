@@ -2928,3 +2928,89 @@ async fn load_config_validates_explicit_owf_url_scheme_path_and_fp() {
         "fallback explicit owf_url with root path must be rejected"
     );
 }
+
+#[tokio::test]
+async fn device_id_top_level_and_outline_section_without_deprecation_warning() {
+    let tmp = TempDir::new().unwrap();
+
+    // 1. Top-level device_id alongside [outline] must NOT trigger top-level uplink deprecation.
+    let top_level_cfg = r#"
+        device_id = "0123456789ABCDEF"
+
+        [socks5]
+        listen = "127.0.0.1:1080"
+
+        [[outline.uplinks]]
+        name = "owf-up"
+        transport = "owf"
+        owf_url = "https://example.com/api/v1/sync"
+        owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "#;
+    let parsed: ConfigFile = toml::from_str(top_level_cfg).unwrap();
+    assert!(
+        !crate::config::compat::top_level_uplink_fields_present(&parsed),
+        "top-level device_id alone must not mark top-level uplink fields as present"
+    );
+
+    let path = tmp.path().join("top_device_id.toml");
+    std::fs::write(&path, top_level_cfg).unwrap();
+    let app = load_config(&path, &super::Args::parse_from(["test"])).await.unwrap();
+    assert_eq!(
+        app.groups[0].owf_device_id,
+        Some(outline_uplink::OwfDeviceId([0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef]))
+    );
+
+    // 2. [outline].device_id overrides top-level device_id.
+    let override_path = tmp.path().join("override_device_id.toml");
+    std::fs::write(
+        &override_path,
+        r#"
+        device_id = "0123456789abcdef"
+
+        [socks5]
+        listen = "127.0.0.1:1080"
+
+        [outline]
+        device_id = "fedcba9876543210"
+
+        [[outline.uplinks]]
+        name = "owf-up"
+        transport = "owf"
+        owf_url = "https://example.com/api/v1/sync"
+        owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        "#,
+    )
+    .unwrap();
+    let app_override = load_config(&override_path, &super::Args::parse_from(["test"]))
+        .await
+        .unwrap();
+    assert_eq!(
+        app_override.groups[0].owf_device_id,
+        Some(outline_uplink::OwfDeviceId([0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10]))
+    );
+
+    // 3. Invalid device_id must be rejected at config load.
+    let bad_path = tmp.path().join("bad_device_id.toml");
+    std::fs::write(
+        &bad_path,
+        r#"
+        device_id = "not-16-hex"
+
+        [socks5]
+        listen = "127.0.0.1:1080"
+
+        [[outline.uplinks]]
+        name = "owf-up"
+        transport = "owf"
+        owf_url = "https://example.com/api/v1/sync"
+        owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        "#,
+    )
+    .unwrap();
+    assert!(
+        load_config(&bad_path, &super::Args::parse_from(["test"]))
+            .await
+            .is_err(),
+        "non-hex device_id must fail config validation"
+    );
+}

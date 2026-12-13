@@ -149,6 +149,7 @@ fn group_config(name: &str, bypass_when_down: bool) -> UplinkGroupConfig {
         uplinks: vec![uplink(name)],
         probe: probe_disabled(),
         load_balancing: lb(bypass_when_down),
+        owf_device_id: None,
     }
 }
 

@@ -39,6 +39,7 @@ pub(crate) struct ConfigFile {
     pub(super) owf_mode: Option<TransportMode>,
     pub(super) owf_secret: Option<String>,
     pub(super) owf_cookie_name: Option<String>,
+    pub(super) device_id: Option<String>,
     /// Share-link URI. An `owf://<base64url(owf_secret)>@HOST:PORT/BASE_PATH?...#NAME`
     /// link expands into `owf_url` / `owf_secret` / `owf_mode` /
     /// `owf_cookie_name` (`transport = "owf"`); a `vless://UUID@HOST:PORT?...#NAME`
@@ -226,6 +227,7 @@ pub(crate) struct OutlineSection {
     pub(super) owf_mode: Option<TransportMode>,
     pub(super) owf_secret: Option<String>,
     pub(super) owf_cookie_name: Option<String>,
+    pub(super) device_id: Option<String>,
     /// Share-link URI (`owf://…`, `vless://…`, or `ss://…`). Same semantics as
     /// `ConfigFile::link`; provided here so the inline-uplink shape can carry
     /// a one-line OWF, VLESS, or SS config.

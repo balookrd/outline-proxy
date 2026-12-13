@@ -3,6 +3,7 @@ use tauri::{Emitter, Manager};
 
 pub mod commands;
 pub mod config_generator;
+pub mod device_id;
 pub mod process_controller;
 pub mod profile_store;
 pub mod proxy_manager;

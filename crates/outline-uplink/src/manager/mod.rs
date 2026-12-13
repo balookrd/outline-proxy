@@ -331,8 +331,20 @@ impl UplinkManager {
                 admin_enabled,
                 pinned_home_id: parking_lot::Mutex::new(self::state::PinnedHomeState::default()),
                 home_affinity_active: std::sync::atomic::AtomicBool::new(single_exit),
+                owf_device_id: None,
             }),
         })
+    }
+
+    /// Attaches an optional persistent OWF client `device_id` to this group's traffic dials.
+    pub fn with_owf_device_id(
+        mut self,
+        owf_device_id: Option<outline_wire::owf::OwfDeviceId>,
+    ) -> Self {
+        Arc::get_mut(&mut self.inner)
+            .expect("UplinkManager::with_owf_device_id called while Arc is shared")
+            .owf_device_id = owf_device_id;
+        self
     }
 
     /// Name of the group this manager represents. Used as the `group`

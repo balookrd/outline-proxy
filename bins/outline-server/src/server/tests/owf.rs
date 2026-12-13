@@ -547,6 +547,7 @@ async fn owf_h2_tcp_round_trip_half_close_and_connect_refused() -> Result<()> {
             dgram_capable: false,
             target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, echo_addr.port()),
             home_affinity: None,
+            device_id: None,
         }),
         &mut initial,
     );
@@ -660,6 +661,7 @@ async fn owf_h2_tcp_round_trip_half_close_and_connect_refused() -> Result<()> {
             dgram_capable: false,
             target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, closed_addr.port()),
             home_affinity: None,
+            device_id: None,
         }),
         &mut open2,
     );
@@ -763,6 +765,7 @@ async fn owf_h3_tcp_round_trip_half_close_and_connect_refused() -> Result<()> {
             dgram_capable: false,
             target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, echo_addr.port()),
             home_affinity: None,
+            device_id: None,
         }),
         &mut initial,
     );
@@ -1087,6 +1090,7 @@ async fn server_closes_upstream_immediately_when_client_aborts_before_open_ok() 
             dgram_capable: false,
             target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, target_addr.port()),
             home_affinity: None,
+            device_id: None,
         }),
         &mut initial,
     );
@@ -1208,6 +1212,7 @@ async fn server_closes_upstream_when_client_ends_stream_without_fin_after_open_o
             dgram_capable: false,
             target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, target_addr.port()),
             home_affinity: None,
+            device_id: None,
         }),
         &mut initial,
     );
@@ -1368,6 +1373,7 @@ async fn server_sends_protocol_error_reset_on_invalid_pre_open_frame_and_data_af
             dgram_capable: false,
             target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, echo_addr.port()),
             home_affinity: None,
+            device_id: None,
         }),
         &mut open_and_data,
     );
@@ -1499,6 +1505,7 @@ async fn owf_bidirectional_idle_session_survives_past_half_close_idle_window() -
             dgram_capable: false,
             target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, target_addr.port()),
             home_affinity: None,
+            device_id: None,
         }),
         &mut initial,
     );
@@ -1716,6 +1723,7 @@ async fn owf_h1_packet_up_roundtrip_and_half_close() -> Result<()> {
             dgram_capable: false,
             target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, echo_addr.port()),
             home_affinity: None,
+            device_id: None,
         }),
         &mut post0_buf,
     );
@@ -2055,6 +2063,7 @@ async fn owf_h2_udp_multi_target_and_domain_default_roundtrip() -> Result<()> {
             dgram_capable: false,
             target: TargetAddr::Domain("localhost".into(), echo_a.port()),
             home_affinity: None,
+            device_id: None,
         }),
         &mut initial,
     );
@@ -2246,6 +2255,7 @@ async fn owf_h3_udp_datagram_multi_target_and_oversize_fallback() -> Result<()> 
             dgram_capable: true,
             target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, echo_a.port()),
             home_affinity: None,
+            device_id: None,
         }),
         &mut open_buf,
     );
@@ -2434,6 +2444,7 @@ async fn owf_h1_udp_multi_target_packet_up_roundtrip() -> Result<()> {
             dgram_capable: false,
             target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, echo_a.port()),
             home_affinity: None,
+            device_id: None,
         }),
         &mut post0,
     );
@@ -2664,6 +2675,7 @@ async fn owf_udp_enforces_per_user_nat_limit_and_outbound_filter() -> Result<()>
             dgram_capable: true,
             target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, echo_a.port()),
             home_affinity: None,
+            device_id: None,
         }),
         &mut open_buf,
     );
@@ -2710,6 +2722,7 @@ async fn owf_udp_enforces_per_user_nat_limit_and_outbound_filter() -> Result<()>
             dgram_capable: true,
             target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, echo_a.port()),
             home_affinity: None,
+            device_id: None,
         }),
         &mut open_buf2,
     );
@@ -2791,6 +2804,7 @@ async fn owf_udp_enforces_per_user_nat_limit_and_outbound_filter() -> Result<()>
             dgram_capable: true,
             target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, echo_a.port()),
             home_affinity: None,
+            device_id: None,
         }),
         &mut open_buf3,
     );
@@ -2895,6 +2909,7 @@ async fn owf_udp_enforces_per_user_nat_limit_and_outbound_filter() -> Result<()>
             dgram_capable: false,
             target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, echo_a.port()),
             home_affinity: None,
+            device_id: None,
         }),
         &mut open_denied,
     );
@@ -3090,6 +3105,7 @@ async fn owf_tcp_resume_across_h3_h2_h1_replays_exact_bytes_and_mutual_fin_does_
             dgram_capable: false,
             target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, target_addr.port()),
             home_affinity: None,
+            device_id: None,
         }),
         &mut open_h3,
     );
@@ -3160,6 +3176,7 @@ async fn owf_tcp_resume_across_h3_h2_h1_replays_exact_bytes_and_mutual_fin_does_
             dgram_capable: false,
             session_id: id0,
             down_acked: 0,
+            device_id: None,
         }),
         &mut open_h2,
     );
@@ -3283,6 +3300,7 @@ async fn owf_tcp_resume_across_h3_h2_h1_replays_exact_bytes_and_mutual_fin_does_
             dgram_capable: false,
             session_id: id1,
             down_acked: 256,
+            device_id: None,
         }),
         &mut post0,
     );
@@ -3367,6 +3385,7 @@ async fn owf_tcp_resume_across_h3_h2_h1_replays_exact_bytes_and_mutual_fin_does_
             dgram_capable: false,
             session_id: id2,
             down_acked: 0,
+            device_id: None,
         }),
         &mut miss_open,
     );
@@ -3484,6 +3503,7 @@ async fn owf_tcp_resume_truncated_closes_upstream_and_increments_metric() -> Res
             dgram_capable: false,
             target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, target_addr.port()),
             home_affinity: None,
+            device_id: None,
         }),
         &mut open1,
     );
@@ -3544,6 +3564,7 @@ async fn owf_tcp_resume_truncated_closes_upstream_and_increments_metric() -> Res
             dgram_capable: false,
             session_id,
             down_acked: 0,
+            device_id: None,
         }),
         &mut open2,
     );
@@ -3684,6 +3705,7 @@ async fn owf_tcp_reset_evicts_any_session_and_shutdown_signal_parks_without_fin_
             dgram_capable: false,
             target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, target_addr.port()),
             home_affinity: None,
+            device_id: None,
         }),
         &mut open1,
     );
@@ -3771,6 +3793,7 @@ async fn owf_tcp_reset_evicts_any_session_and_shutdown_signal_parks_without_fin_
             dgram_capable: false,
             session_id: id1,
             down_acked: 4,
+            device_id: None,
         }),
         &mut open2,
     );
@@ -3897,6 +3920,7 @@ async fn owf_udp_resume_preserves_source_port_and_drains_buffered_packets() -> R
             dgram_capable: false,
             target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, udp_addr.port()),
             home_affinity: None,
+            device_id: None,
         }),
         &mut open1,
     );
@@ -4000,6 +4024,7 @@ async fn owf_udp_resume_preserves_source_port_and_drains_buffered_packets() -> R
             dgram_capable: false,
             session_id: uid1,
             down_acked: 0,
+            device_id: None,
         }),
         &mut post0,
     );
@@ -4171,6 +4196,7 @@ async fn owf_tcp_resume_sink_drop_before_open_ok_keeps_original_session_id() -> 
             dgram_capable: false,
             target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, target_addr.port()),
             home_affinity: None,
+            device_id: None,
         }),
         &mut open1,
     );
@@ -4211,6 +4237,7 @@ async fn owf_tcp_resume_sink_drop_before_open_ok_keeps_original_session_id() -> 
             dgram_capable: false,
             session_id: id1,
             down_acked: 0,
+            device_id: None,
         }),
         &mut open2,
     );
@@ -4256,6 +4283,7 @@ async fn owf_tcp_resume_sink_drop_before_open_ok_keeps_original_session_id() -> 
             dgram_capable: false,
             session_id: id1,
             down_acked: 0,
+            device_id: None,
         }),
         &mut open3,
     );
@@ -4336,6 +4364,7 @@ async fn owf_udp_resume_sink_drop_before_open_ok_keeps_original_session_id() -> 
             dgram_capable: false,
             target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, udp_addr.port()),
             home_affinity: None,
+            device_id: None,
         }),
         &mut open1,
     );
@@ -4384,6 +4413,7 @@ async fn owf_udp_resume_sink_drop_before_open_ok_keeps_original_session_id() -> 
             dgram_capable: false,
             session_id: uid1,
             down_acked: 0,
+            device_id: None,
         }),
         &mut open2,
     );
@@ -4428,6 +4458,7 @@ async fn owf_udp_resume_sink_drop_before_open_ok_keeps_original_session_id() -> 
             dgram_capable: false,
             session_id: uid1,
             down_acked: 0,
+            device_id: None,
         }),
         &mut open3,
     );
@@ -4528,6 +4559,7 @@ async fn owf_tcp_resume_partial_replay_drop_preserves_client_fin() -> Result<()>
             dgram_capable: false,
             target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, target_addr.port()),
             home_affinity: None,
+            device_id: None,
         }),
         &mut open1,
     );
@@ -4586,6 +4618,7 @@ async fn owf_tcp_resume_partial_replay_drop_preserves_client_fin() -> Result<()>
             dgram_capable: false,
             session_id: id1,
             down_acked: 0,
+            device_id: None,
         }),
         &mut open2,
     );
@@ -4659,6 +4692,7 @@ async fn owf_tcp_resume_partial_replay_drop_preserves_client_fin() -> Result<()>
             dgram_capable: false,
             session_id: id2,
             down_acked: first_received,
+            device_id: None,
         }),
         &mut open3,
     );
@@ -4762,6 +4796,7 @@ async fn owf_tcp_parked_socket_with_256kib_kernel_backlog_resumes_without_false_
             dgram_capable: false,
             target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, target_addr.port()),
             home_affinity: None,
+            device_id: None,
         }),
         &mut open1,
     );
@@ -4811,6 +4846,7 @@ async fn owf_tcp_parked_socket_with_256kib_kernel_backlog_resumes_without_false_
             dgram_capable: false,
             session_id: id1,
             down_acked: 0,
+            device_id: None,
         }),
         &mut open2,
     );
@@ -4909,6 +4945,7 @@ async fn owf_tcp_open_resume_followed_by_reset_evicts_park_and_server_fin_upload
             dgram_capable: false,
             target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, target_addr.port()),
             home_affinity: None,
+            device_id: None,
         }),
         &mut open1,
     );
@@ -4966,6 +5003,7 @@ async fn owf_tcp_open_resume_followed_by_reset_evicts_park_and_server_fin_upload
             dgram_capable: false,
             session_id: id1,
             down_acked: 0,
+            device_id: None,
         }),
         &mut open2,
     );
@@ -5024,6 +5062,7 @@ async fn owf_tcp_open_resume_followed_by_reset_evicts_park_and_server_fin_upload
             dgram_capable: false,
             target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, target_addr.port()),
             home_affinity: None,
+            device_id: None,
         }),
         &mut open3,
     );
@@ -5065,6 +5104,7 @@ async fn owf_tcp_open_resume_followed_by_reset_evicts_park_and_server_fin_upload
             dgram_capable: false,
             session_id: id_b,
             down_acked: 0,
+            device_id: None,
         }),
         &mut open_reset,
     );
@@ -5129,6 +5169,7 @@ async fn owf_udp_rejects_dgram_capable_on_h2_and_preserves_trigger_packet_on_car
             dgram_capable: true,
             target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, target_addr.port()),
             home_affinity: None,
+            device_id: None,
         }),
         &mut bad_open,
     );
@@ -5176,6 +5217,7 @@ async fn owf_udp_rejects_dgram_capable_on_h2_and_preserves_trigger_packet_on_car
             dgram_capable: false,
             target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, target_addr.port()),
             home_affinity: None,
+            device_id: None,
         }),
         &mut open1,
     );
@@ -5231,6 +5273,7 @@ async fn owf_udp_rejects_dgram_capable_on_h2_and_preserves_trigger_packet_on_car
             dgram_capable: false,
             session_id: uid1,
             down_acked: 0,
+            device_id: None,
         }),
         &mut open2,
     );
@@ -5309,6 +5352,7 @@ async fn owf_udp_domain_dns_stall_does_not_block_concurrent_ip_targets() -> anyh
             dgram_capable: false,
             target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, echo_addr.port()),
             home_affinity: None,
+            device_id: None,
         }),
         &mut open_buf,
     );
@@ -5412,6 +5456,7 @@ async fn owf_tcp_client_abort_during_slow_connect_cancels_connect_without_waitin
             dgram_capable: false,
             target: TargetAddr::IpV4(Ipv4Addr::new(192, 0, 2, 1), 443),
             home_affinity: None,
+            device_id: None,
         }),
         &mut open_buf,
     );
@@ -5453,6 +5498,7 @@ async fn owf_tcp_trailing_invalid_frame_after_fin_during_connect_cancels_immedia
             dgram_capable: false,
             target: TargetAddr::IpV4(Ipv4Addr::new(127, 0, 0, 1), 80),
             home_affinity: None,
+            device_id: None,
         }),
         &mut init_buf,
     );
@@ -5498,6 +5544,7 @@ async fn owf_tcp_trailing_invalid_frame_after_fin_during_connect_cancels_immedia
             dgram_capable: false,
             target: TargetAddr::IpV4(Ipv4Addr::new(127, 0, 0, 1), 80),
             home_affinity: None,
+            device_id: None,
         }),
         &mut init_buf,
     );
@@ -5609,6 +5656,7 @@ async fn owf_udp_multi_target_literal_ip_respects_outbound_filter_and_prefer_ipv
             dgram_capable: false,
             target: TargetAddr::IpV4(Ipv4Addr::new(198, 51, 100, 1), 9999),
             home_affinity: None,
+            device_id: None,
         }),
         &mut pkt1,
     );
@@ -5677,6 +5725,7 @@ async fn owf_udp_multi_target_literal_ip_respects_outbound_filter_and_prefer_ipv
             dgram_capable: false,
             target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, allowed_v4_port),
             home_affinity: None,
+            device_id: None,
         }),
         &mut pkt2,
     );
@@ -5758,6 +5807,7 @@ async fn owf_udp_initial_domain_packets_do_not_stall_loop_beyond_timeout() -> Re
             dgram_capable: false,
             target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, echo_port),
             home_affinity: None,
+            device_id: None,
         }),
         &mut pkt,
     );
@@ -5869,6 +5919,7 @@ async fn owf_h1_slow_get_consumer_evicted_and_releases_relay_permit() -> Result<
             dgram_capable: false,
             target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, blaster_addr.port()),
             home_affinity: None,
+            device_id: None,
         }),
         &mut open_buf,
     );

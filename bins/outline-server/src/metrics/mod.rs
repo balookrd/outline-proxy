@@ -1,3 +1,4 @@
+mod device_tracker;
 mod frame_counters;
 mod guards;
 mod labels;
@@ -7,6 +8,7 @@ mod render;
 mod sampler;
 mod user_counters;
 
+pub use device_tracker::{DeviceEntry, DeviceTracker, UserDevicesSnapshot};
 pub use guards::{MeshRelayGuard, TcpUpstreamGuard, WebSocketSessionGuard};
 pub use labels::{AppProtocol, DisconnectReason, Protocol, Transport};
 pub use process_memory::ProcessMemorySnapshot;
@@ -60,6 +62,7 @@ pub struct Metrics {
     /// See [`frame_counters`] for why only counters (not the frame-size
     /// histogram) are cached here.
     frame_counters: frame_counters::FrameCounterMatrix,
+    device_tracker: Arc<DeviceTracker>,
     orphan_udp_dropped_count: AtomicU64,
     pub(super) recorder: PrometheusRecorder,
     pub(super) handle: PrometheusHandle,
@@ -80,6 +83,7 @@ impl Metrics {
             user_counters_cache: DashMap::new(),
             tls_no_cert_chain_snis: DashMap::new(),
             frame_counters: frame_counters::FrameCounterMatrix::new(),
+            device_tracker: Arc::new(DeviceTracker::new()),
             orphan_udp_dropped_count: AtomicU64::new(0),
             recorder,
             handle,
@@ -348,6 +352,19 @@ impl Metrics {
             .entry(Arc::clone(user))
             .or_insert_with(|| Arc::new(PerUserCounters::new(&self.recorder, Arc::clone(user))));
         Arc::clone(counters.value())
+    }
+
+    pub fn device_tracker(&self) -> &Arc<DeviceTracker> {
+        &self.device_tracker
+    }
+
+    pub fn record_device(
+        &self,
+        user: &Arc<str>,
+        device_id: outline_wire::owf::OwfDeviceId,
+        protocol: Protocol,
+    ) -> Arc<DeviceEntry> {
+        self.device_tracker.record_or_get(user, device_id, protocol)
     }
 
     pub fn record_udp_request(
