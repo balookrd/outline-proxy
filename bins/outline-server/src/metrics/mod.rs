@@ -8,7 +8,9 @@ mod render;
 mod sampler;
 mod user_counters;
 
-pub use device_tracker::{DeviceEntry, DeviceTracker, UserDevicesSnapshot};
+#[cfg(any(feature = "control", test))]
+pub use device_tracker::UserDevicesSnapshot;
+pub use device_tracker::{DeviceEntry, DeviceTracker};
 pub use guards::{MeshRelayGuard, TcpUpstreamGuard, WebSocketSessionGuard};
 pub use labels::{AppProtocol, DisconnectReason, Protocol, Transport};
 pub use process_memory::ProcessMemorySnapshot;
@@ -354,6 +356,7 @@ impl Metrics {
         Arc::clone(counters.value())
     }
 
+    #[cfg(any(feature = "control", test))]
     pub fn device_tracker(&self) -> &Arc<DeviceTracker> {
         &self.device_tracker
     }
