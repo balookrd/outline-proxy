@@ -198,3 +198,21 @@ proptest! {
         let _ = decode_owf_h3_datagram(&data);
     }
 }
+
+#[test]
+fn clamp_pad_len_with_huge_room_does_not_overflow_or_exceed_max_varint() {
+    use rand::{SeedableRng, rngs::StdRng};
+
+    let mut rng = StdRng::seed_from_u64(1);
+    let encoded = super::super::datagram::encode_owf_h3_datagram_bytes(
+        1,
+        None,
+        b"x",
+        (0, 8),
+        usize::MAX,
+        &mut rng,
+    )
+    .unwrap();
+    let decoded = decode_owf_h3_datagram(&encoded).unwrap();
+    assert_eq!(decoded.payload.as_ref(), b"x");
+}

@@ -6,7 +6,7 @@
 //! layouts, protocol constants — as pure parsing/encoding logic with no
 //! async runtime (except the opt-in `h3-datagram` feature, which adds quinn and
 //! tokio for the datagram demultiplexer) and no AEAD backend. AEAD sealing/opening stays on each
-//! side (`ring` on the server, RustCrypto on the client); the only crypto
+//! side (`aws-lc-rs` across server and client); the only crypto
 //! hosted here is the backend-neutral key material both sides must derive
 //! identically (EVP_BytesToKey, the BLAKE3 SS2022 session subkey). Functions
 //! operate on plaintext bytes and take the current time as a parameter so

@@ -17,6 +17,8 @@ use super::{
 
 /// Maximum number of candidate OWF cookies inspected per HTTP request.
 pub const MAX_COOKIE_CANDIDATES: usize = 4;
+const MAX_COOKIE_CRUMBS: usize = 16;
+const COOKIE_TOKEN_B64_LEN: usize = 38;
 
 const COOKIE_KEY_CONTEXT: &str = "owf v1 user cookie key";
 const COOKIE_MAC_DOMAIN: &[u8] = b"owf-cookie-v1";
@@ -155,15 +157,25 @@ pub fn normalize_authority(raw: &str) -> String {
         && let Some((inner, rest)) = after_open.split_once(']')
         && let Ok(ip) = inner.parse::<std::net::Ipv6Addr>()
     {
-        return match rest.strip_prefix(':') {
-            None | Some("") | Some("443") | Some("80") => format!("[{ip}]"),
-            Some(port) => format!("[{ip}]:{port}"),
-        };
+        if rest.is_empty() {
+            return format!("[{ip}]");
+        }
+        if let Some(port) = rest.strip_prefix(':')
+            && !port.is_empty()
+            && port.bytes().all(|b| b.is_ascii_digit())
+        {
+            if port == "443" || port == "80" {
+                return format!("[{ip}]");
+            }
+            return format!("[{ip}]:{port}");
+        }
+        return trimmed;
     }
     if let Ok(ip) = trimmed.parse::<std::net::Ipv6Addr>() {
         return format!("[{ip}]");
     }
-    if let Some((host, port)) = trimmed.rsplit_once(':')
+    let trimmed_no_dot = trimmed.trim_end_matches('.');
+    if let Some((host, port)) = trimmed_no_dot.rsplit_once(':')
         && !host.contains(':')
         && (port.is_empty() || port.bytes().all(|b| b.is_ascii_digit()))
     {
@@ -173,7 +185,7 @@ pub fn normalize_authority(raw: &str) -> String {
         }
         return format!("{clean_host}:{port}");
     }
-    trimmed.trim_end_matches('.').to_owned()
+    trimmed_no_dot.to_owned()
 }
 
 fn compute_cookie_mac(
@@ -240,6 +252,7 @@ fn trim_ascii_ws(mut s: &[u8]) -> &[u8] {
     s
 }
 
+#[derive(Clone, Copy)]
 struct CookieCandidate {
     nonce: [u8; 8],
     ts_sec: u32,
@@ -262,11 +275,17 @@ where
 {
     let now_i64 = i64::try_from(now_unix_sec).ok()?;
     let cookie_name_bytes = cookie_name.as_bytes();
-    let mut candidates = Vec::new();
+    let mut candidates = [CookieCandidate {
+        nonce: [0u8; 8],
+        ts_sec: 0,
+        mac: [0u8; 16],
+    }; MAX_COOKIE_CANDIDATES];
+    let mut cand_len = 0usize;
+    let mut sid_crumbs = 0usize;
 
     'headers: for value in headers.get_all(COOKIE) {
         for crumb in value.as_bytes().split(|&b| b == b';') {
-            if candidates.len() >= MAX_COOKIE_CANDIDATES {
+            if cand_len >= MAX_COOKIE_CANDIDATES {
                 break 'headers;
             }
             let crumb = trim_ascii_ws(crumb);
@@ -277,14 +296,22 @@ where
             if name != cookie_name_bytes {
                 continue;
             }
+            sid_crumbs += 1;
+            if sid_crumbs > MAX_COOKIE_CRUMBS {
+                break 'headers;
+            }
             let mut token = trim_ascii_ws(&crumb[eq_pos + 1..]);
             if token.len() >= 2 && token.starts_with(b"\"") && token.ends_with(b"\"") {
                 token = &token[1..token.len() - 1];
             }
-            let Ok(decoded) = URL_SAFE_NO_PAD.decode(token) else {
+            if token.len() != COOKIE_TOKEN_B64_LEN {
+                continue;
+            }
+            let mut decoded = [0u8; COOKIE_TOKEN_RAW_LEN];
+            let Ok(n) = URL_SAFE_NO_PAD.decode_slice(token, &mut decoded) else {
                 continue;
             };
-            if decoded.len() != COOKIE_TOKEN_RAW_LEN {
+            if n != COOKIE_TOKEN_RAW_LEN {
                 continue;
             }
             let mut nonce = [0u8; 8];
@@ -295,18 +322,19 @@ where
             }
             let mut mac = [0u8; 16];
             mac.copy_from_slice(&decoded[12..28]);
-            candidates.push(CookieCandidate { nonce, ts_sec, mac });
+            candidates[cand_len] = CookieCandidate { nonce, ts_sec, mac };
+            cand_len += 1;
         }
     }
 
-    if candidates.is_empty() {
+    if cand_len == 0 {
         return None;
     }
 
     let norm_authority = normalize_authority(authority);
     let mut matched: Option<(usize, [u8; 8])> = None;
     for (idx, key) in users.into_iter().enumerate() {
-        for cand in &candidates {
+        for cand in &candidates[..cand_len] {
             let expected =
                 compute_cookie_mac(key, &cand.nonce, cand.ts_sec, &norm_authority, base_path);
             if ct_eq_16(&expected, &cand.mac) && matched.is_none() {

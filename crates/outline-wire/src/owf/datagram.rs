@@ -84,9 +84,9 @@ fn clamp_pad_len(requested: usize, room: usize) -> usize {
     if requested == 0 || room < 2 {
         return 0;
     }
-    let mut n = requested.min(room - 1);
+    let mut n = requested.min(room - 1).min(crate::varint::MAX_VARINT as usize);
     while n > 0 {
-        if varint_len(n as u64) + n <= room {
+        if varint_len(n as u64).checked_add(n).is_some_and(|total| total <= room) {
             return n;
         }
         n -= 1;
@@ -150,7 +150,9 @@ pub fn encode_owf_h3_datagram_bytes<R: rand::Rng + ?Sized>(
             0
         };
     let mut tmp = BytesMut::with_capacity(total_len);
-    encode_varint(quarter_stream_id, &mut tmp);
+    if !crate::varint::try_encode_varint(quarter_stream_id, &mut tmp) {
+        return Err(OwfDatagramEncodeError::ExceedsMaxDatagramSize);
+    }
     tmp.put_u8(flags);
     if pad_len > 0 {
         encode_varint(pad_len as u64, &mut tmp);

@@ -21,6 +21,9 @@ pub fn encode_datagram(quarter_stream_id: u64, payload: &[u8]) -> Bytes {
 }
 
 /// `None` on an empty or truncated prefix.
+///
+/// Uses permissive `decode_varint` per RFC 9297 `quarter_stream_id` framing (shared with
+/// XHTTP/SS/VLESS); OWF-specific strict decoding lives in `owf::decode_owf_h3_datagram`.
 pub fn decode_datagram(mut datagram: Bytes) -> Option<(u64, Bytes)> {
     let (id, len) = decode_varint(&datagram)?;
     let payload = datagram.split_off(len);

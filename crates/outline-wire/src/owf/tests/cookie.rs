@@ -260,3 +260,66 @@ fn cookie_mac_uses_u16_lengths_compatible_with_owf_v25() {
     let token = encode_cookie_token(&key, nonce, ts_sec, authority, base_path);
     assert_eq!(token, URL_SAFE_NO_PAD.encode(expected_raw));
 }
+
+#[test]
+fn verify_cookie_headers_caps_crumbs_and_ignores_non_38_len_tokens() {
+    use http::{HeaderMap, HeaderValue, header::COOKIE};
+
+    let key = OwfAuthKey::derive(&OwfSecret::from_bytes([0x22; 32]));
+    let nonce = [0x09u8; 8];
+    let ts_sec = 1_750_000_000u32;
+    let authority = "example.com";
+    let base_path = "/owf";
+    let valid_token = encode_cookie_token(&key, nonce, ts_sec, authority, base_path);
+
+    // 1. Non-38-char tokens before valid token are skipped without exhausting candidate slots.
+    let mut hdrs1 = HeaderMap::new();
+    let mut s1 = String::new();
+    for _ in 0..8 {
+        s1.push_str("sid=short; ");
+    }
+    s1.push_str(&format!("sid={valid_token}"));
+    hdrs1.insert(COOKIE, HeaderValue::from_str(&s1).unwrap());
+    assert!(
+        verify_cookie_headers(
+            &hdrs1,
+            DEFAULT_COOKIE_NAME,
+            authority,
+            base_path,
+            u64::from(ts_sec),
+            [&key],
+        )
+        .is_some()
+    );
+
+    // 2. More than MAX_COOKIE_CRUMBS (16) `sid=` crumbs stops scanning to bound CPU/DoS.
+    let mut hdrs2 = HeaderMap::new();
+    let mut s2 = String::new();
+    for _ in 0..17 {
+        s2.push_str("sid=bad; ");
+    }
+    s2.push_str(&format!("sid={valid_token}"));
+    hdrs2.insert(COOKIE, HeaderValue::from_str(&s2).unwrap());
+    assert!(
+        verify_cookie_headers(
+            &hdrs2,
+            DEFAULT_COOKIE_NAME,
+            authority,
+            base_path,
+            u64::from(ts_sec),
+            [&key],
+        )
+        .is_none(),
+        "must stop scanning after MAX_COOKIE_CRUMBS sid= crumbs"
+    );
+}
+
+#[test]
+fn normalize_authority_rejects_trailing_garbage_on_ipv6_and_handles_trailing_dot_port() {
+    assert_ne!(normalize_authority("[::1]foo"), "[::1]");
+    assert_ne!(normalize_authority("[::1]:abc"), "[::1]:abc-mismatch-ignored");
+    assert!(!normalize_authority("[::1]:abc").eq("[::1]"));
+    assert_ne!(normalize_authority("[::1]:"), "[::1]");
+    assert_eq!(normalize_authority("Example.COM:443."), "example.com");
+    assert_eq!(normalize_authority("Example.COM.:8443."), "example.com:8443");
+}

@@ -265,3 +265,16 @@ fn cover_backoff_scales_gap_with_step_and_respects_floor_100() {
     assert_eq!(clamped.backoff_percent, 100);
     assert_eq!(clamped.next_gap_for_step(3, &mut rng), Duration::from_millis(100));
 }
+
+#[test]
+fn try_frame_datagram_into_returns_false_for_oversized_payload_without_panic() {
+    let scheme = PaddingScheme::new(0, 16);
+    let mut rng = StdRng::seed_from_u64(9);
+    let big = vec![0xAAu8; MAX_PADDING_SEGMENT + 1];
+    let mut out = Vec::new();
+    assert!(
+        !try_frame_datagram_into(scheme, &big, usize::MAX, &mut rng, &mut out),
+        "payload > MAX_PADDING_SEGMENT must return false without panicking"
+    );
+    assert!(out.is_empty());
+}
