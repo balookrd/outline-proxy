@@ -101,6 +101,15 @@ fn endpoint_check_worthwhile(probe: &ProbeConfig, outcome: &Result<ProbeOutcome>
     probe.endpoint_check && probe_confirms_failure(outcome)
 }
 
+pub(super) fn uplink_uses_warm_probe_slots(transport: crate::config::UplinkTransport) -> bool {
+    matches!(
+        transport,
+        crate::config::UplinkTransport::Vless
+            | crate::config::UplinkTransport::Ss
+            | crate::config::UplinkTransport::Owf
+    )
+}
+
 pub(super) fn should_skip_probe_cycle_for_recent_activity(
     status: &UplinkStatus,
     now: Instant,
@@ -349,16 +358,13 @@ impl UplinkManager {
             // ping/pong at the connection level).
             let effective_tcp_mode = self.effective_tcp_mode(index).await;
             let effective_udp_mode = self.effective_udp_mode(index).await;
-            // VLESS and Shadowsocks-over-WS uplinks reuse warm probe pipes
-            // (the `else` arm is kept defensive: the transport enum is
-            // WS / VLESS today, so both already qualify).
+            // VLESS, Shadowsocks-over-WS, and OWF (`stream-one` H2/H3) uplinks
+            // reuse warm probe pipes; `XhttpH1` and plain SS are gated out
+            // inside `run_http_probe` / `connect_probe_*`.
             let (warm_tcp_slot, warm_udp_slot): (
                 Option<WarmTcpProbeSlot>,
                 Option<WarmUdpProbeSlot>,
-            ) = if matches!(
-                uplink.transport,
-                crate::config::UplinkTransport::Vless | crate::config::UplinkTransport::Ss,
-            ) {
+            ) = if uplink_uses_warm_probe_slots(uplink.transport) {
                 (
                     Some(Arc::clone(self.inner.warm_tcp_probe_slot(index))),
                     Some(Arc::clone(self.inner.warm_udp_probe_slot(index))),

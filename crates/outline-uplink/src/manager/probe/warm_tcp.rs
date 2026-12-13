@@ -12,7 +12,8 @@
 //! `mode_downgrade` (cached carrier no longer matches), or when the upstream
 //! server signals it intends to close (`Connection: close` or HTTP/1.0).
 //!
-//! Scope: VLESS only. Plain Shadowsocks TCP probes still dial fresh.
+//! Scope: VLESS, SS-over-WS, and OWF `stream-one` (`XhttpH2` / `XhttpH3`).
+//! OWF `XhttpH1` (`packet-up`) and plain Shadowsocks TCP probes still dial fresh.
 
 use std::sync::Arc;
 

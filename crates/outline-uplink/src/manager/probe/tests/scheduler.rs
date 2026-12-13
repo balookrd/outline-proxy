@@ -444,3 +444,12 @@ mod active_wire_rtt_refresh {
         );
     }
 }
+
+#[test]
+fn owf_uplink_receives_warm_probe_slots_in_scheduler() {
+    use crate::config::UplinkTransport;
+
+    assert!(super::uplink_uses_warm_probe_slots(UplinkTransport::Vless));
+    assert!(super::uplink_uses_warm_probe_slots(UplinkTransport::Ss));
+    assert!(super::uplink_uses_warm_probe_slots(UplinkTransport::Owf));
+}

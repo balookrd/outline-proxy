@@ -124,6 +124,13 @@ pub(super) async fn run_http_probe(
     )
     .await;
 
+    if result.is_ok()
+        && !dialed_fresh
+        && let Some(flag) = owf_carrier_confirmed.as_ref()
+    {
+        flag.store(true, Ordering::Release);
+    }
+
     // If a cached warm pipe failed (idle stream/keep-alive closed by server),
     // close it and retry once on a fresh dial so stale warm slots neither
     // fail the probe nor leave `owf_carrier_confirmed` unset.
