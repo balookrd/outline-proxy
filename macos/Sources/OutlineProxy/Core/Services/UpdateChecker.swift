@@ -187,6 +187,7 @@ enum UpdateNetwork {
             kCFNetworkProxiesProxyAutoDiscoveryEnable as String: false,
         ]
         config.timeoutIntervalForRequest = 30
+        config.timeoutIntervalForResource = 600
         return config
     }
 }

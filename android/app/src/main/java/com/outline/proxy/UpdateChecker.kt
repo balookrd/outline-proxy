@@ -11,8 +11,12 @@ import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 
 /**
  * Checks GitHub for a newer build of *this* app's channel and hands the APK to
@@ -36,8 +40,12 @@ object UpdateChecker {
     private const val NIGHTLY_TAG = "android-nightly"
     private const val RELEASE_TAG_PREFIX = "v"
     private const val ASSET_SUFFIX = "-arm64-v8a.apk"
-    private const val CONNECT_TIMEOUT_MS = 10_000
-    private const val READ_TIMEOUT_MS = 15_000
+    private const val CHECKSUMS_ASSET = "SHA256SUMS.txt"
+    private const val CONNECT_TIMEOUT_MS = 15_000
+    private const val READ_TIMEOUT_MS = 30_000
+    private const val MAX_CONSECUTIVE_STALLS = 6
+    private const val MAX_TOTAL_ATTEMPTS = 24
+    private const val CHUNK_SIZE_BYTES = 64 * 1024
 
     internal data class ReleaseAsset(val name: String, val downloadUrl: String)
 
@@ -60,6 +68,7 @@ object UpdateChecker {
             val url: String,
             /** Raw GitHub release body (Markdown); "" when the release has none. */
             val notes: String,
+            val checksumsUrl: String? = null,
         ) : Result
 
         data class Failed(val reason: String) : Result
@@ -91,6 +100,13 @@ object UpdateChecker {
         val asset = apkAsset(release) ?: return Result.Failed("no APK in the nightly release")
         val name = asset.getString("name")
         val sha = name.removePrefix("outline-proxy-nightly-").removeSuffix(ASSET_SUFFIX)
+        val checksumsUrl = release.optJSONArray("assets")?.let { assets ->
+            (0 until assets.length())
+                .map { assets.getJSONObject(it) }
+                .firstOrNull { it.optString("name").equals(CHECKSUMS_ASSET, ignoreCase = true) }
+                ?.optString("browser_download_url")
+                ?.takeIf { it.isNotBlank() }
+        }
         return if (sha.isNotEmpty() && sha == BuildConfig.GIT_SHA) {
             Result.UpToDate
         } else {
@@ -99,6 +115,7 @@ object UpdateChecker {
                 name,
                 asset.getString("browser_download_url"),
                 release.optString("body"),
+                checksumsUrl,
             )
         }
     }
@@ -123,11 +140,16 @@ object UpdateChecker {
         }
         val asset = release.assets.firstOrNull { it.name.endsWith(ASSET_SUFFIX) }
             ?: return Result.Failed("no APK in $tag")
+        val checksumsUrl = release.assets
+            .firstOrNull { it.name.equals(CHECKSUMS_ASSET, ignoreCase = true) }
+            ?.downloadUrl
+            ?.takeIf { it.isNotBlank() }
         return Result.Available(
             tag,
             asset.name,
             asset.downloadUrl,
             release.body,
+            checksumsUrl,
         )
     }
 
@@ -179,26 +201,266 @@ object UpdateChecker {
             }
         }
 
+    internal data class ContentRange(val start: Long, val end: Long, val total: Long)
+
+    internal fun parseContentRange(header: String?): ContentRange? {
+        val raw = header?.trim() ?: return null
+        if (!raw.startsWith("bytes ", ignoreCase = true)) return null
+        val spec = raw.substring(6).trim()
+        val slash = spec.indexOf('/')
+        if (slash <= 0) return null
+        val rangePart = spec.substring(0, slash).trim()
+        val totalPart = spec.substring(slash + 1).trim()
+        if (totalPart == "*") return null
+        val total = totalPart.toLongOrNull()?.takeIf { it > 0 } ?: return null
+        val dash = rangePart.indexOf('-')
+        if (dash <= 0) return null
+        val start = rangePart.substring(0, dash).trim().toLongOrNull()?.takeIf { it >= 0 } ?: return null
+        val end = rangePart.substring(dash + 1).trim().toLongOrNull()?.takeIf { it >= start && it < total } ?: return null
+        return ContentRange(start, end, total)
+    }
+
+    internal fun expectedDigest(checksums: String, assetName: String): String? {
+        val targetName = assetName.substringAfterLast('/').substringAfterLast('\\')
+        for (line in checksums.lineSequence()) {
+            val trimmed = line.trim()
+            if (trimmed.isEmpty() || trimmed.startsWith("#")) continue
+            val firstWs = trimmed.indexOfFirst { it.isWhitespace() }
+            if (firstWs <= 0) continue
+            val hash = trimmed.substring(0, firstWs)
+            if (hash.length != 64 || !hash.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
+                continue
+            }
+            val rest = trimmed.substring(firstWs).trimStart()
+            val name = (if (rest.startsWith("*")) rest.substring(1) else rest).trim()
+            val basename = name.substringAfterLast('/').substringAfterLast('\\')
+            if (basename.equals(targetName, ignoreCase = true)) {
+                return hash.lowercase()
+            }
+        }
+        return null
+    }
+
+    internal fun sha256Hex(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(CHUNK_SIZE_BYTES)
+        file.inputStream().use { input ->
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                if (read > 0) digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
     private fun save(
         context: Context,
         update: Result.Available,
         onProgress: (Int) -> Unit,
     ): Download {
-        var connection: HttpURLConnection? = null
+        val expectedHash = update.checksumsUrl?.takeIf { it.isNotBlank() }?.let { checksumsUrl ->
+            val sumsText = getWithRetry(checksumsUrl, acceptJson = false)
+            expectedDigest(sumsText, update.assetName)
+                ?: throw IllegalStateException("checksum not found in $CHECKSUMS_ASSET for ${update.assetName}")
+        }
+
+        val tmpFile = File(context.cacheDir, "outline-update-${System.nanoTime()}.apk.part")
         try {
-            connection = (URL(update.url).openConnection() as HttpURLConnection).apply {
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_MS
-                instanceFollowRedirects = true
+            downloadResumableToFile(update.url, tmpFile, onProgress)
+            if (expectedHash != null) {
+                val actualHash = sha256Hex(tmpFile)
+                if (!actualHash.equals(expectedHash, ignoreCase = true)) {
+                    throw IllegalStateException("APK checksum mismatch")
+                }
             }
-            val code = connection.responseCode
-            if (code != HttpURLConnection.HTTP_OK) throw IllegalStateException("HTTP $code")
-            val total = connection.contentLengthLong
-            return connection.inputStream.use { body ->
-                writeToDownloads(context, update.assetName, body, total, onProgress)
-            }
+            return publishToDownloads(context, update.assetName, tmpFile)
         } finally {
-            connection?.disconnect()
+            tmpFile.delete()
+        }
+    }
+
+    internal fun downloadResumableToFile(
+        url: String,
+        targetFile: File,
+        onProgress: (Int) -> Unit = {},
+        connectTimeoutMs: Int = CONNECT_TIMEOUT_MS,
+        readTimeoutMs: Int = READ_TIMEOUT_MS,
+        maxConsecutiveStalls: Int = MAX_CONSECUTIVE_STALLS,
+        maxTotalAttempts: Int = MAX_TOTAL_ATTEMPTS,
+        sleepFn: (Long) -> Unit = Thread::sleep,
+    ): Long {
+        var downloaded = 0L
+        var expectedTotal = -1L
+        var consecutiveStalls = 0
+        var totalAttempts = 0
+        var lastPercent = -1
+        var lastError: Throwable? = null
+        val buffer = ByteArray(CHUNK_SIZE_BYTES)
+
+        fun reportProgress() {
+            if (expectedTotal > 0) {
+                val percent = ((downloaded * 100) / expectedTotal).toInt().coerceIn(0, 100)
+                if (percent != lastPercent) {
+                    lastPercent = percent
+                    onProgress(percent)
+                }
+            }
+        }
+
+        fun resetPartial() {
+            downloaded = 0L
+            expectedTotal = -1L
+            lastPercent = -1
+            if (targetFile.exists()) {
+                FileOutputStream(targetFile, false).use { it.channel.truncate(0) }
+            }
+        }
+
+        while (true) {
+            totalAttempts += 1
+            if (totalAttempts > maxTotalAttempts) {
+                throw IllegalStateException(
+                    "download exceeded $maxTotalAttempts attempts" +
+                        (lastError?.message?.let { ": $it" } ?: "")
+                )
+            }
+
+            var bytesThisAttempt = 0L
+            var connection: HttpURLConnection? = null
+            var attemptError: Throwable? = null
+            var cleanEof = false
+
+            try {
+                connection = (URL(url).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = connectTimeoutMs
+                    readTimeout = readTimeoutMs
+                    instanceFollowRedirects = true
+                    setRequestProperty("Accept-Encoding", "identity")
+                    if (downloaded > 0) {
+                        setRequestProperty("Range", "bytes=$downloaded-")
+                    }
+                }
+
+                val code = connection.responseCode
+                when {
+                    code == HttpURLConnection.HTTP_PARTIAL -> {
+                        val cr = parseContentRange(connection.getHeaderField("Content-Range"))
+                        if (cr == null || cr.start != downloaded || (expectedTotal > 0 && cr.total != expectedTotal)) {
+                            resetPartial()
+                            attemptError = IllegalStateException("server returned mismatched Content-Range")
+                        } else {
+                            expectedTotal = cr.total
+                            connection.inputStream.use { body ->
+                                FileOutputStream(targetFile, true).use { out ->
+                                    while (true) {
+                                        val read = body.read(buffer)
+                                        if (read < 0) {
+                                            cleanEof = true
+                                            break
+                                        }
+                                        if (read > 0) {
+                                            out.write(buffer, 0, read)
+                                            downloaded += read
+                                            bytesThisAttempt += read
+                                            reportProgress()
+                                        }
+                                    }
+                                    out.flush()
+                                }
+                            }
+                        }
+                    }
+
+                    code == HttpURLConnection.HTTP_OK -> {
+                        if (downloaded > 0) {
+                            resetPartial()
+                        }
+                        val len = connection.contentLengthLong
+                        expectedTotal = if (len > 0) len else -1L
+                        connection.inputStream.use { body ->
+                            FileOutputStream(targetFile, false).use { out ->
+                                while (true) {
+                                    val read = body.read(buffer)
+                                    if (read < 0) {
+                                        cleanEof = true
+                                        break
+                                    }
+                                    if (read > 0) {
+                                        out.write(buffer, 0, read)
+                                        downloaded += read
+                                        bytesThisAttempt += read
+                                        reportProgress()
+                                    }
+                                }
+                                out.flush()
+                            }
+                        }
+                    }
+
+                    code == 416 -> {
+                        if (expectedTotal > 0 && downloaded == expectedTotal) {
+                            reportProgress()
+                            return downloaded
+                        }
+                        resetPartial()
+                        attemptError = IllegalStateException("HTTP 416")
+                    }
+
+                    code == 408 || code == 429 || code in 500..599 -> {
+                        attemptError = IllegalStateException("HTTP $code")
+                    }
+
+                    code in 400..499 -> {
+                        throw IllegalStateException("HTTP $code")
+                    }
+
+                    else -> {
+                        attemptError = IllegalStateException("HTTP $code")
+                    }
+                }
+            } catch (e: IOException) {
+                attemptError = e
+            } finally {
+                connection?.disconnect()
+            }
+
+            if (attemptError == null && cleanEof) {
+                if (expectedTotal > 0 && downloaded == expectedTotal) {
+                    reportProgress()
+                    return downloaded
+                }
+                if (expectedTotal > 0 && downloaded > expectedTotal) {
+                    resetPartial()
+                    attemptError = IllegalStateException("downloaded bytes exceeded Content-Length")
+                } else if (expectedTotal <= 0 && downloaded > 0) {
+                    return downloaded
+                } else {
+                    attemptError = IllegalStateException(
+                        "premature EOF ($downloaded/${if (expectedTotal > 0) expectedTotal else "?"})"
+                    )
+                }
+            }
+
+            lastError = attemptError ?: IllegalStateException("incomplete download")
+            if (bytesThisAttempt > 0) {
+                consecutiveStalls = 0
+                if (totalAttempts < maxTotalAttempts) {
+                    sleepFn(500L)
+                }
+            } else {
+                consecutiveStalls += 1
+                if (consecutiveStalls >= maxConsecutiveStalls) {
+                    throw IllegalStateException(
+                        "download stalled after $consecutiveStalls attempts: ${lastError.message}",
+                        lastError,
+                    )
+                }
+                val backoffMs = (1000L shl (consecutiveStalls - 1).coerceAtMost(3)).coerceAtMost(8000L)
+                if (totalAttempts < maxTotalAttempts) {
+                    sleepFn(backoffMs)
+                }
+            }
         }
     }
 
@@ -224,12 +486,10 @@ object UpdateChecker {
      * place, so they get the app's own external files directory instead — a new
      * permission is not worth it for a two-release tail.
      */
-    private fun writeToDownloads(
+    private fun publishToDownloads(
         context: Context,
         name: String,
-        body: java.io.InputStream,
-        total: Long,
-        onProgress: (Int) -> Unit,
+        sourceFile: File,
     ): Download {
         val safeName = sanitizeFilename(name)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -244,51 +504,41 @@ object UpdateChecker {
                 ?: throw IllegalStateException("MediaStore refused the download entry")
             // IS_PENDING hides the half-written file from other apps; clearing it
             // is what publishes the APK, so it must happen only after the copy.
-            resolver.openOutputStream(uri).use { out ->
-                requireNotNull(out) { "no output stream for $uri" }
-                copyReporting(body, out, total, onProgress)
+            try {
+                resolver.openOutputStream(uri).use { out ->
+                    requireNotNull(out) { "no output stream for $uri" }
+                    sourceFile.inputStream().use { input -> input.copyTo(out, CHUNK_SIZE_BYTES) }
+                    out.flush()
+                }
+                resolver.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+            } catch (t: Throwable) {
+                runCatching { resolver.delete(uri, null, null) }
+                throw t
             }
-            resolver.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
             Log.i(TAG, "saved update to $uri ($safeName)")
             return Download.Saved(uri.toString())
         }
         val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
             ?: throw IllegalStateException("no external files directory")
-        val file = java.io.File(dir, safeName)
-        file.outputStream().use { out -> copyReporting(body, out, total, onProgress) }
-        Log.i(TAG, "saved update to ${file.absolutePath}")
-        return Download.Saved(android.net.Uri.fromFile(file).toString())
-    }
-
-    /**
-     * Copy the body through, reporting whole percents as they change. The
-     * percentage is what the version footer shows while a download runs — an
-     * update that only says "downloading…" is indistinguishable from one that
-     * has stalled.
-     */
-    private fun copyReporting(
-        body: java.io.InputStream,
-        out: java.io.OutputStream,
-        total: Long,
-        onProgress: (Int) -> Unit,
-    ) {
-        val buffer = ByteArray(64 * 1024)
-        var copied = 0L
-        var lastPercent = -1
-        while (true) {
-            val read = body.read(buffer)
-            if (read < 0) break
-            out.write(buffer, 0, read)
-            copied += read
-            if (total > 0) {
-                val percent = ((copied * 100) / total).toInt().coerceIn(0, 100)
-                if (percent != lastPercent) {
-                    lastPercent = percent
-                    onProgress(percent)
+        val file = File(dir, safeName)
+        val tmpDest = File(dir, "$safeName.part")
+        try {
+            sourceFile.inputStream().use { input ->
+                tmpDest.outputStream().use { out ->
+                    input.copyTo(out, CHUNK_SIZE_BYTES)
+                    out.flush()
                 }
             }
+            if (file.exists()) file.delete()
+            if (!tmpDest.renameTo(file)) {
+                throw IllegalStateException("failed to rename ${tmpDest.absolutePath} to ${file.absolutePath}")
+            }
+        } catch (t: Throwable) {
+            tmpDest.delete()
+            throw t
         }
-        out.flush()
+        Log.i(TAG, "saved update to ${file.absolutePath}")
+        return Download.Saved(android.net.Uri.fromFile(file).toString())
     }
 
     /**
@@ -323,13 +573,35 @@ object UpdateChecker {
         return null
     }
 
-    private fun get(url: String): String {
+    private fun getWithRetry(
+        url: String,
+        maxAttempts: Int = 3,
+        acceptJson: Boolean = true,
+    ): String {
+        var lastError: Throwable? = null
+        for (attempt in 1..maxAttempts) {
+            try {
+                return get(url, acceptJson = acceptJson)
+            } catch (t: Throwable) {
+                lastError = t
+                if (attempt < maxAttempts) {
+                    Thread.sleep(500L * attempt)
+                }
+            }
+        }
+        throw lastError ?: IllegalStateException("GET failed")
+    }
+
+    private fun get(url: String, acceptJson: Boolean = true): String {
         var connection: HttpURLConnection? = null
         try {
             connection = (URL(url).openConnection() as HttpURLConnection).apply {
                 connectTimeout = CONNECT_TIMEOUT_MS
                 readTimeout = READ_TIMEOUT_MS
-                setRequestProperty("Accept", "application/vnd.github+json")
+                instanceFollowRedirects = true
+                if (acceptJson) {
+                    setRequestProperty("Accept", "application/vnd.github+json")
+                }
             }
             val code = connection.responseCode
             if (code != HttpURLConnection.HTTP_OK) throw IllegalStateException("HTTP $code")
