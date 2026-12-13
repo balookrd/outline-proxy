@@ -73,10 +73,15 @@ pub(super) async fn handle_create(
     let result = mutate_config_file(&path, |doc| {
         ensure_group_exists(doc, &body.group)?;
         let arr = get_or_init_outline_uplinks(doc)?;
-        if find_outline_uplink_index(arr, &body.group, &name).is_some() {
+        if let Some(dup_tbl) = arr
+            .iter()
+            .enumerate()
+            .find(|(idx, t)| effective_table_uplink_name(t, *idx) == name)
+            .map(|(_, t)| t)
+        {
+            let dup_group = dup_tbl.get("group").and_then(|v| v.as_str()).unwrap_or("default");
             return Err(format!(
-                "uplink \"{name}\" already exists in group \"{}\" on disk",
-                body.group
+                "uplink \"{name}\" already exists in group \"{dup_group}\" on disk"
             ));
         }
         let mut tbl = payload_to_table(&body.uplink);
@@ -352,9 +357,11 @@ fn percent_decode_fragment(raw: &str) -> Option<String> {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            let hi = (bytes[i + 1] as char).to_digit(16)?;
-            let lo = (bytes[i + 2] as char).to_digit(16)?;
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) =
+                ((bytes[i + 1] as char).to_digit(16), (bytes[i + 2] as char).to_digit(16))
+        {
             out.push(((hi << 4) | lo) as u8);
             i += 3;
         } else {
@@ -362,10 +369,10 @@ fn percent_decode_fragment(raw: &str) -> Option<String> {
             i += 1;
         }
     }
-    String::from_utf8(out).ok()
+    Some(String::from_utf8_lossy(&out).into_owned())
 }
 
-fn effective_table_uplink_name(t: &Table, idx: usize) -> String {
+pub(super) fn effective_table_uplink_name(t: &Table, idx: usize) -> String {
     if let Some(explicit) = t.get("name").and_then(|v| v.as_str()) {
         return explicit.to_string();
     }

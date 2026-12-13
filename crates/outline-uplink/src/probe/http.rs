@@ -93,7 +93,8 @@ pub(super) async fn run_http_probe(
         probe: "http",
     };
 
-    let warm_taken = warm_slot.and_then(|slot| warm_tcp::take_if_matches(slot, effective_tcp_mode));
+    let warm_taken =
+        warm_slot.and_then(|slot| warm_tcp::take_if_matches(slot, effective_tcp_mode, host, port));
     let (mut writer, mut reader, mut downgraded_from, mut dialed_fresh) = match warm_taken {
         Some(WarmTcpProbe::Vless { writer, reader, .. })
         | Some(WarmTcpProbe::Ws { writer, reader, .. })
@@ -216,15 +217,25 @@ pub(super) async fn run_http_probe(
         };
     if keep_warm {
         if let Some(slot) = warm_slot {
+            let target_key = (host.to_string(), port);
             let warm = match uplink.transport {
-                UplinkTransport::Vless => {
-                    WarmTcpProbe::Vless { writer, reader, mode: effective_tcp_mode }
+                UplinkTransport::Vless => WarmTcpProbe::Vless {
+                    writer,
+                    reader,
+                    mode: effective_tcp_mode,
+                    target: target_key,
                 },
-                UplinkTransport::Ss => {
-                    WarmTcpProbe::Ws { writer, reader, mode: effective_tcp_mode }
+                UplinkTransport::Ss => WarmTcpProbe::Ws {
+                    writer,
+                    reader,
+                    mode: effective_tcp_mode,
+                    target: target_key,
                 },
-                UplinkTransport::Owf => {
-                    WarmTcpProbe::Owf { writer, reader, mode: effective_tcp_mode }
+                UplinkTransport::Owf => WarmTcpProbe::Owf {
+                    writer,
+                    reader,
+                    mode: effective_tcp_mode,
+                    target: target_key,
                 },
             };
             warm_tcp::put_back(slot, warm);

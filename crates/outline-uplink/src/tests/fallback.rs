@@ -1985,6 +1985,50 @@ fn xhttp_recovery_cooldown_cleared_by_clear_mode_downgrade() {
     );
 }
 
+#[tokio::test]
+async fn clear_mode_downgrade_and_shutdown_clear_warm_probe_slots() {
+    use crate::config::TransportMode;
+    use crate::manager::probe::warm_tcp::{self, WarmTcpProbe};
+
+    let mut cfg = vless_xhttp_primary();
+    cfg.fallbacks = vec![ws_fallback(false)];
+    let manager = manager_with_uplink(cfg, 3);
+
+    let (writer, reader, _server) = crate::probe::tests::spawn_vless_loopback(b"");
+    let slot = manager.inner.warm_tcp_probe_slot(0);
+    warm_tcp::put_back(
+        slot,
+        WarmTcpProbe::Owf {
+            writer,
+            reader,
+            mode: TransportMode::XhttpH2,
+            target: ("example.com".to_string(), 80),
+        },
+    );
+    assert!(slot.lock().is_some());
+
+    manager.clear_mode_downgrade(0, TransportKind::Tcp);
+    assert!(
+        slot.lock().is_none(),
+        "clear_mode_downgrade(Tcp) must clear the warm TCP probe slot"
+    );
+
+    let (w2, r2, _server2) = crate::probe::tests::spawn_vless_loopback(b"");
+    warm_tcp::put_back(
+        slot,
+        WarmTcpProbe::Owf {
+            writer: w2,
+            reader: r2,
+            mode: TransportMode::XhttpH2,
+            target: ("example.com".to_string(), 80),
+        },
+    );
+    assert!(slot.lock().is_some());
+
+    manager.shutdown();
+    assert!(slot.lock().is_none(), "UplinkManager::shutdown must clear all warm probe slots");
+}
+
 // ── Per-wire RTT EWMA ───────────────────────────────────────────────────────
 //
 // Each wire on a multi-wire uplink keeps its own RTT EWMA. The cross-uplink

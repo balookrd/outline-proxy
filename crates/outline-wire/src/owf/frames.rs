@@ -822,6 +822,8 @@ impl OwfStreamDecoder {
                 DecoderPhase::AfterOpen => {},
                 DecoderPhase::Poisoned => unreachable!("checked in decode()"),
             }
+        } else {
+            self.validate_non_pad_header(frame_type, body_len)?;
         }
 
         if buf.len() < header_len + body_len {
@@ -961,6 +963,122 @@ impl OwfStreamDecoder {
             },
             _ => unreachable!("checked frame_type <= FRAME_UDP"),
         }
+    }
+
+    /// Rejects malformed or out-of-phase non-PAD TLV headers immediately on the
+    /// length/type prefix, before buffering up to `MAX_FRAME_LEN` bytes.
+    fn validate_non_pad_header(
+        &self,
+        frame_type: u8,
+        body_len: usize,
+    ) -> Result<(), OwfDecodeError> {
+        match frame_type {
+            FRAME_OPEN => {
+                if self.role != DecoderRole::Request {
+                    return Err(OwfDecodeError::ProtocolViolation(
+                        "OPEN not allowed for this decoder role",
+                    ));
+                }
+                match self.phase {
+                    DecoderPhase::BeforeOpen { .. } => {},
+                    DecoderPhase::AfterOpen => {
+                        return Err(OwfDecodeError::ProtocolViolation("duplicate OPEN frame"));
+                    },
+                    DecoderPhase::AfterFin { .. } => {
+                        return Err(OwfDecodeError::ProtocolViolation(
+                            "frame not allowed after FIN",
+                        ));
+                    },
+                    DecoderPhase::Poisoned => unreachable!("checked in decode()"),
+                }
+                if body_len == 0 {
+                    return Err(OwfDecodeError::ProtocolViolation("truncated OPEN"));
+                }
+            },
+            FRAME_OPEN_OK => {
+                if self.role != DecoderRole::Response {
+                    return Err(OwfDecodeError::ProtocolViolation(
+                        "OPEN_OK not allowed for this decoder role",
+                    ));
+                }
+                match self.phase {
+                    DecoderPhase::BeforeOpen { .. } => {},
+                    DecoderPhase::AfterOpen => {
+                        return Err(OwfDecodeError::ProtocolViolation("duplicate OPEN_OK frame"));
+                    },
+                    DecoderPhase::AfterFin { .. } => {
+                        return Err(OwfDecodeError::ProtocolViolation(
+                            "frame not allowed after FIN",
+                        ));
+                    },
+                    DecoderPhase::Poisoned => unreachable!("checked in decode()"),
+                }
+                if body_len == 0 {
+                    return Err(OwfDecodeError::ProtocolViolation("truncated OPEN_OK"));
+                }
+            },
+            FRAME_RESET => {
+                if body_len != 1 {
+                    return Err(OwfDecodeError::ProtocolViolation("invalid RESET length"));
+                }
+            },
+            FRAME_DATA => {
+                match self.phase {
+                    DecoderPhase::BeforeOpen { .. } => {
+                        return Err(OwfDecodeError::ProtocolViolation("DATA before OPEN"));
+                    },
+                    DecoderPhase::AfterOpen => {},
+                    DecoderPhase::AfterFin { .. } => {
+                        return Err(OwfDecodeError::ProtocolViolation(
+                            "frame not allowed after FIN",
+                        ));
+                    },
+                    DecoderPhase::Poisoned => unreachable!("checked in decode()"),
+                }
+                if self.stream_is_udp == Some(true) {
+                    return Err(OwfDecodeError::ProtocolViolation("DATA frame on UDP stream"));
+                }
+            },
+            FRAME_FIN => {
+                match self.phase {
+                    DecoderPhase::BeforeOpen { .. } => {
+                        return Err(OwfDecodeError::ProtocolViolation("FIN before OPEN"));
+                    },
+                    DecoderPhase::AfterOpen => {},
+                    DecoderPhase::AfterFin { .. } => {
+                        return Err(OwfDecodeError::ProtocolViolation(
+                            "frame not allowed after FIN",
+                        ));
+                    },
+                    DecoderPhase::Poisoned => unreachable!("checked in decode()"),
+                }
+                if body_len != 0 {
+                    return Err(OwfDecodeError::ProtocolViolation("non-empty FIN frame"));
+                }
+            },
+            FRAME_UDP => {
+                match self.phase {
+                    DecoderPhase::BeforeOpen { .. } => {
+                        return Err(OwfDecodeError::ProtocolViolation("UDP before OPEN"));
+                    },
+                    DecoderPhase::AfterOpen => {},
+                    DecoderPhase::AfterFin { .. } => {
+                        return Err(OwfDecodeError::ProtocolViolation(
+                            "frame not allowed after FIN",
+                        ));
+                    },
+                    DecoderPhase::Poisoned => unreachable!("checked in decode()"),
+                }
+                if self.stream_is_udp == Some(false) {
+                    return Err(OwfDecodeError::ProtocolViolation("UDP frame on TCP stream"));
+                }
+                if body_len == 0 {
+                    return Err(OwfDecodeError::ProtocolViolation("truncated UDP frame"));
+                }
+            },
+            _ => unreachable!("checked frame_type <= FRAME_UDP"),
+        }
+        Ok(())
     }
 }
 

@@ -1437,3 +1437,49 @@ fn vless_and_ss_share_links_reject_explicit_owf_fields() {
     ss_with_secret.owf_secret = Some(OWF_SECRET_B64.to_string());
     assert!(format!("{:#}", resolve(ss_with_secret).unwrap_err()).contains("owf_secret"));
 }
+
+#[test]
+fn owf_fallback_rejects_padding_false() {
+    let mut fb = empty_fallback();
+    fb.transport = Some(UplinkTransport::Owf);
+    fb.owf_url = Some(Url::parse("https://fb.example.com:443/api/v1/sync").unwrap());
+    fb.owf_secret = Some(OWF_SECRET_B64.to_string());
+
+    let mut section = ws_uplink_section("owf-fb-pad", "wss://primary.example.com:443/ws", vec![fb]);
+    section.padding = Some(false);
+
+    let err = resolve(section).unwrap_err();
+    assert!(
+        format!("{err:#}").contains("padding"),
+        "OWF fallback with parent padding = false must be rejected: {err:#}"
+    );
+}
+
+#[test]
+fn validate_owf_dial_url_rejects_encoded_controls_and_invalid_fp() {
+    for bad_url in [
+        "https://example.com:443/api/v1/sync%09",
+        "https://example.com:443/api/v1/sync%0a",
+        "https://example.com:443/api/v1/sync%0d",
+        "https://example.com:443/api/v1/sync%00",
+        "https://example.com:443/api/v1/sync%7f",
+        "https://example.com:443/api/v1/sync?fp=",
+        "https://example.com:443/api/v1/sync?fp=chrome&fp=firefox",
+    ] {
+        let mut section =
+            ws_uplink_section("owf-bad-url", "wss://primary.example.com:443/ws", Vec::new());
+        section.tcp_ws_url = None;
+        section.tcp_mode = None;
+        section.udp_ws_url = None;
+        section.udp_mode = None;
+        section.method = None;
+        section.password = None;
+        section.transport = Some(UplinkTransport::Owf);
+        section.owf_url = Some(Url::parse(bad_url).unwrap());
+        section.owf_secret = Some(OWF_SECRET_B64.to_string());
+        assert!(
+            resolve(section).is_err(),
+            "owf_url {bad_url:?} must be rejected by validate_owf_dial_url"
+        );
+    }
+}

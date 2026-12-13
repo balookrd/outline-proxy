@@ -21,12 +21,35 @@ pub(super) fn validate_owf_dial_url(url: &Url, context: &str) -> Result<()> {
     if url.fragment().is_some() {
         bail!("{context}: `owf_url` must not contain a #fragment");
     }
-    if url.as_str().contains("%20") || url.as_str().bytes().any(|b| b <= 0x20 || b == 0x7f) {
+    let raw_bytes = url.as_str().as_bytes();
+    if raw_bytes.iter().any(|&b| b <= 0x20 || b == 0x7f) {
         bail!("{context}: `owf_url` must not contain whitespace or control characters");
+    }
+    let mut i = 0;
+    while i < raw_bytes.len() {
+        if raw_bytes[i] == b'%' {
+            if i + 2 >= raw_bytes.len()
+                || !raw_bytes[i + 1].is_ascii_hexdigit()
+                || !raw_bytes[i + 2].is_ascii_hexdigit()
+            {
+                bail!("{context}: `owf_url` contains malformed percent-encoding");
+            }
+            let hex = std::str::from_utf8(&raw_bytes[i + 1..i + 3]).expect("ascii hex");
+            let decoded = u8::from_str_radix(hex, 16).expect("valid hex");
+            if decoded <= 0x20 || decoded == 0x7f {
+                bail!(
+                    "{context}: `owf_url` must not contain percent-encoded whitespace or control characters"
+                );
+            }
+            i += 3;
+        } else {
+            i += 1;
+        }
     }
     if url.path().trim_end_matches('/').is_empty() {
         bail!("{context}: `owf_url` must have a non-empty normalized path (e.g. /api/v1/sync)");
     }
+    let mut seen_fp = false;
     for (k, v) in url.query_pairs() {
         if k.eq_ignore_ascii_case("pad") || k.eq_ignore_ascii_case("padding") {
             bail!(
@@ -36,11 +59,19 @@ pub(super) fn validate_owf_dial_url(url: &Url, context: &str) -> Result<()> {
         if !k.eq_ignore_ascii_case("fp") {
             bail!("{context}: unsupported OWF query parameter ?{k}=; only ?fp= is allowed");
         }
-        if !v.is_empty() {
-            let lower = v.to_ascii_lowercase();
-            if !matches!(lower.as_str(), "chrome" | "firefox" | "safari") {
-                bail!("{context}: unsupported OWF ?fp={v:?}; expected chrome, firefox, or safari");
-            }
+        if seen_fp {
+            bail!("{context}: duplicate ?fp= query parameter in `owf_url`");
+        }
+        seen_fp = true;
+        let trimmed = v.trim();
+        if trimmed.is_empty() {
+            bail!(
+                "{context}: `owf_url` ?fp= must not be empty; expected chrome, firefox, or safari"
+            );
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if !matches!(lower.as_str(), "chrome" | "firefox" | "safari") {
+            bail!("{context}: unsupported OWF ?fp={v:?}; expected chrome, firefox, or safari");
         }
     }
     Ok(())

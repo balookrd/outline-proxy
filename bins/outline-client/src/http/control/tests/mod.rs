@@ -1443,3 +1443,43 @@ password = "secret-password-1"
         .unwrap();
     assert!(u3.get("dscp").is_none(), "null patch must remove dscp: {rendered}");
 }
+
+#[test]
+fn topology_xhttp_h1_effective_mode_reports_packet_up_submode() {
+    let mut snapshots = snapshot_fixture();
+    let uplink = &mut snapshots[0].uplinks[0];
+    uplink.transport = "owf".to_string();
+    uplink.tcp_mode = Some("xhttp_h2".to_string());
+    uplink.h3_tcp_downgrade_until_ms = Some(10_000);
+    uplink.tcp_mode_capped_to = Some("xhttp_h1".to_string());
+    uplink.tcp_xhttp_submode = Some("stream-one".to_string());
+    uplink.tcp_xhttp_submode_block_remaining_ms = None;
+    uplink.configured_wire_chain = vec![outline_metrics::WireSnapshot {
+        transport: "owf".to_string(),
+        tcp_mode: Some("xhttp_h1".to_string()),
+        tcp_mode_effective: Some("xhttp_h1".to_string()),
+        tcp_downgrade_active: false,
+        tcp_xhttp_submode: Some("stream-one".to_string()),
+        tcp_xhttp_submode_block_remaining_ms: None,
+        udp_mode: Some("xhttp_h1".to_string()),
+        udp_mode_effective: Some("xhttp_h1".to_string()),
+        udp_downgrade_active: false,
+        udp_xhttp_submode: Some("stream-one".to_string()),
+        udp_xhttp_submode_block_remaining_ms: None,
+    }];
+
+    let topo = super::topology::build_instance_topology(&snapshots);
+    let json = serde_json::to_value(&topo).unwrap();
+    let u = &json["groups"][0]["uplinks"][0];
+    assert_eq!(
+        u["tcp_xhttp_submode_effective"].as_str(),
+        Some("packet-up"),
+        "primary uplink degraded to xhttp_h1 must report effective submode packet-up: {u}"
+    );
+    let wire = &u["configured_wire_chain"][0];
+    assert_eq!(
+        wire["tcp_xhttp_submode_effective"].as_str(),
+        Some("packet-up"),
+        "wire_chain entry with effective mode xhttp_h1 must report packet-up: {wire}"
+    );
+}

@@ -242,3 +242,20 @@ fn owf_share_link_rejects_unencoded_question_or_hash_in_path_param() {
         );
     }
 }
+
+#[test]
+fn owf_share_link_rejects_dot_segments_in_path_and_query() {
+    for bad in [
+        format!("owf://{SECRET_A}@example.com:443/a/../b"),
+        format!("owf://{SECRET_A}@example.com:443/."),
+        format!("owf://{SECRET_A}@example.com:443/a/%2e%2e/b"),
+        format!("owf://{SECRET_A}@example.com:443/a/%2E/b"),
+        format!("owf://{SECRET_A}@example.com:443/?path=/a/../b"),
+        format!("owf://{SECRET_A}@example.com:443/?path=/a/%2e%2e/b"),
+    ] {
+        assert!(
+            OwfShareLink::parse(&bad).is_err(),
+            "dot-segment in path or ?path= must be rejected: {bad}"
+        );
+    }
+}
