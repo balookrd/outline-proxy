@@ -276,3 +276,46 @@ async fn owf_h2_pool_burst_spreads_across_min_slots_without_exceeding_cap() {
         assert!(cnt <= 32, "carrier {id} exceeded cap 32 with {cnt} sessions");
     }
 }
+
+#[cfg(feature = "h3")]
+#[tokio::test]
+async fn owf_h3_pool_timeout_is_tagged_as_l4_connect_error() {
+    use std::net::Ipv4Addr;
+    use std::time::Duration;
+
+    use crate::guards::AbortOnDrop;
+
+    struct ResetDialTimeout;
+    impl Drop for ResetDialTimeout {
+        fn drop(&mut self) {
+            crate::dial_timeouts::set_dial_timeout(None);
+        }
+    }
+
+    crate::dial_timeouts::set_dial_timeout(Some(Duration::from_secs(2)));
+    let _reset = ResetDialTimeout;
+
+    let udp = tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .expect("udp bind");
+    let addr = udp.local_addr().expect("addr");
+    // Reply with a 1-byte non-QUIC datagram so rx_datagrams > 0 bypasses L4Watchdog
+    // and exercises the outer fresh_connect_timeout() in h3_session_pool::dial.
+    let _srv = AbortOnDrop::new(tokio::spawn(async move {
+        let mut buf = [0u8; 2048];
+        while let Ok((_, peer)) = udp.recv_from(&mut buf).await {
+            let _ = udp.send_to(&[0u8; 1], peer).await;
+        }
+    }));
+
+    let host = format!("h3-timeout-{}", addr.port());
+    let err =
+        match super::acquire(addr, &host, addr.port(), crate::SocketMark::default(), false).await {
+            Ok(_) => panic!("expected h3 pool acquire to time out"),
+            Err(err) => err,
+        };
+    assert!(
+        crate::find_typed::<crate::L4ConnectError>(&err).is_some(),
+        "expected L4ConnectError in error chain, got: {err:#}"
+    );
+}

@@ -390,6 +390,7 @@ impl H3SessionPool {
                     self.policy.conn_life_mode,
                     fresh_connect_timeout().as_secs()
                 )
+                .context(crate::L4ConnectError)
             })??;
 
         let path_transport = self.policy.endpoint_kind;
