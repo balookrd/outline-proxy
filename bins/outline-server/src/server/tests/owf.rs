@@ -6084,3 +6084,123 @@ async fn owf_udp_open_domain_and_fin_in_same_chunk_delivers_packet() -> Result<(
         .unwrap();
     Ok(())
 }
+
+#[tokio::test]
+async fn read_initial_open_enforces_pre_open_buffer_cap_with_resource_limit() -> Result<()> {
+    use super::super::transport::{OwfDownlinkSink, OwfUplinkSource, OwfUser, run_owf_session};
+    use outline_wire::owf::{OwfFrame, OwfOpenMode, OwfResetCode};
+
+    let secret = test_owf_secret();
+    let mut cfg = sample_config("127.0.0.1:0".parse().unwrap());
+    cfg.endpoints.push(owf_endpoint(OWF_PATH));
+    cfg.users = vec![owf_user("alice", &secret)];
+    let (_routes, services, _auth) = build_test_state(
+        &cfg,
+        Metrics::new(&cfg),
+        NatTable::new(Duration::from_secs(300)),
+        DnsCache::new(Duration::from_secs(30)),
+        false,
+        cfg.http_root_realm.clone(),
+    );
+    let user = OwfUser::from_entry(&cfg.users[0])?.expect("owf user");
+
+    let (up_tx, mut up_rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(16);
+    let uplink = OwfUplinkSource::H2(
+        axum::body::Body::from_stream(futures_util::stream::poll_fn(move |cx| up_rx.poll_recv(cx)))
+            .into_data_stream(),
+    );
+    let (dn_tx, mut dn_rx) = mpsc::channel::<Bytes>(16);
+    let task = tokio::spawn(run_owf_session(
+        uplink,
+        OwfDownlinkSink::H2(dn_tx),
+        services,
+        user,
+        "127.0.0.1:40015".parse().unwrap(),
+        crate::metrics::Protocol::XhttpH2,
+        None,
+    ));
+
+    let mut pkt = BytesMut::new();
+    encode_frame_into(
+        &OwfFrame::Open(OwfOpenMode::Fresh {
+            is_udp: false,
+            resume_capable: false,
+            dgram_capable: false,
+            target: TargetAddr::Domain("nonexistent.invalid".to_string(), 80),
+            home_affinity: None,
+            device_id: None,
+        }),
+        &mut pkt,
+    );
+    let chunk = Bytes::from(vec![0x42u8; 8 * 1024]);
+    for _ in 0..36 {
+        encode_frame_into(&OwfFrame::Data(chunk.clone()), &mut pkt);
+    }
+    up_tx.send(Ok(pkt.freeze())).await.unwrap();
+
+    let mut dn_buf = BytesMut::new();
+    while let Ok(Some(bytes)) = tokio::time::timeout(Duration::from_secs(2), dn_rx.recv()).await {
+        dn_buf.extend_from_slice(&bytes);
+    }
+    let mut dec = OwfStreamDecoder::new_for_response(false);
+    let mut saw_resource_limit = false;
+    while let Ok(Some(frame)) = dec.decode(&mut dn_buf) {
+        if matches!(frame, OwfFrame::Reset(OwfResetCode::ResourceLimit)) {
+            saw_resource_limit = true;
+        }
+    }
+    assert!(
+        saw_resource_limit,
+        "initial open with > MAX_PRE_OPEN_BUFFERED_BYTES must fail with Reset(ResourceLimit)"
+    );
+    let _ = tokio::time::timeout(Duration::from_secs(2), task).await.unwrap();
+    Ok(())
+}
+
+#[tokio::test]
+async fn await_with_pre_open_uplink_continues_reading_after_client_fin() -> Result<()> {
+    use super::super::transport::OwfUplinkSource;
+    use outline_wire::owf::{OwfFrame, OwfResetCode};
+
+    use crate::server::transport::owf::relay_tcp::{PreOpenAwaitError, await_with_pre_open_uplink};
+
+    let (up_tx, mut up_rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(16);
+    let mut uplink = OwfUplinkSource::H2(
+        axum::body::Body::from_stream(futures_util::stream::poll_fn(move |cx| up_rx.poll_recv(cx)))
+            .into_data_stream(),
+    );
+    let mut decoder = OwfStreamDecoder::new_after_open(false);
+    let mut uplink_buf = BytesMut::new();
+    let mut client_fin = false;
+    let mut shutdown = crate::server::shutdown::ShutdownSignal::never();
+
+    let mut fin_pkt = BytesMut::new();
+    encode_frame_into(&OwfFrame::Fin, &mut fin_pkt);
+    up_tx.send(Ok(fin_pkt.freeze())).await.unwrap();
+
+    let mut reset_pkt = BytesMut::new();
+    encode_frame_into(&OwfFrame::Reset(OwfResetCode::Abort), &mut reset_pkt);
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        let _ = up_tx.send(Ok(reset_pkt.freeze())).await;
+    });
+
+    let res = tokio::time::timeout(
+        Duration::from_millis(500),
+        await_with_pre_open_uplink(
+            std::future::pending::<()>(),
+            &mut shutdown,
+            &mut uplink,
+            &mut decoder,
+            &mut uplink_buf,
+            &mut client_fin,
+            |_| true,
+        ),
+    )
+    .await
+    .expect("await_with_pre_open_uplink must not stall after client FIN when Reset arrives");
+
+    assert!(res.is_err(), "Reset arriving after Fin must cancel pre-open wait");
+    let _ = PreOpenAwaitError::Aborted;
+    Ok(())
+}

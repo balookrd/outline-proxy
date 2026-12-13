@@ -40,6 +40,8 @@ pub(super) fn persist_user_mutation(path: &Path, mutation: &UserMutation) -> Res
         // file's mtime alone so config watchers stay quiet.
         return Ok(());
     }
+    crate::config::parse_and_validate(&new_contents)
+        .context("user mutation produced invalid config")?;
     atomic_write(path, new_contents.as_bytes())
 }
 
