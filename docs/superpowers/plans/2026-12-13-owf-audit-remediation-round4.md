@@ -38,7 +38,7 @@
 
 ## Волна 5: `outline-ui`, `access-keys`, санитизация, документация и финальный гейт
 
-- [ ] **R4-23:** `outline-ui`: текст `AccessKeysModal.svelte` про VLESS/Xray, блокировка `padding = false` для OWF в `UplinkDrawer.svelte` и валидация `path`/`cookie_name` в `serverConfigForm.ts`.
-- [ ] **R4-24:** `access-keys`: проверка `server.alpn_has_h3`, разбор `host:port` / IPv6 в `xray_json.py` и `uri.host_short_label` вместо `split(".", 1)[0]`.
-- [ ] **R4-25:** Полная санитизация публичного репо (`nuxt.beerloga.su` в `cookie.rs`, `tauri.conf.json` → `org.outline.proxy.windows`, `%APPDATA%\OutlineProxy`, парковые имена в тестах/фикстурах).
-- [ ] **R4-26:** Синхронизация EN/RU документации (`device_id`, `GET /control/devices`, `outline_ss_device_*`, `CHANGELOG`, `access-keys/README.ru.md`) + финальный сквозной CI/E2E-гейт.
+- [x] **R4-23:** `outline-ui`: текст `AccessKeysModal.svelte` про VLESS/Xray, блокировка `padding = false` для OWF в `UplinkDrawer.svelte` и валидация `path`/`cookie_name` в `serverConfigForm.ts`.
+- [x] **R4-24:** `access-keys`: проверка `server.alpn_has_h3`, разбор `host:port` / IPv6 в `xray_json.py` и `uri.host_short_label` вместо `split(".", 1)[0]`.
+- [x] **R4-25:** Полная санитизация публичного репо (`nuxt.beerloga.su` в `cookie.rs`, `tauri.conf.json` → `org.outline.proxy.windows`, `%APPDATA%\OutlineProxy`, парковые имена в тестах/фикстурах).
+- [x] **R4-26:** Синхронизация EN/RU документации (`device_id`, `GET /control/devices`, `outline_ss_device_*`, `CHANGELOG`, `access-keys/README.ru.md`) + финальный сквозной CI/E2E-гейт.

@@ -131,7 +131,7 @@ listen = "0.0.0.0:9000"
 token_file = "__UI_TOKEN_FILE__"
 
 [[ws.instances]]
-name = "beelink102"
+name = "gw-a"
 control_url = "http://198.51.100.12:9191"
 token_file = "__INST_TOKEN_FILE__"
 
@@ -146,7 +146,7 @@ token_file = "__INST_TOKEN_FILE__"
 
     assert_eq!(config.token, "s3cr3t");
     assert_eq!(config.ws.len(), 1);
-    assert_eq!(config.ws[0].name, "beelink102");
+    assert_eq!(config.ws[0].name, "gw-a");
     assert_eq!(config.ws[0].token, "inst-tok");
     assert_eq!(config.ss.len(), 1);
     assert_eq!(config.ss[0].control_url, "https://relay-a.fleet.example/rust-ss-exporter");
@@ -163,7 +163,7 @@ fn missing_token_is_rejected() {
 listen = "0.0.0.0:9000"
 
 [[ws.instances]]
-name = "beelink102"
+name = "gw-a"
 control_url = "http://198.51.100.12:9191"
 token_file = "__INST_TOKEN_FILE__"
 "#,
@@ -1866,14 +1866,14 @@ data:
     allowed_hosts = ["ui.k3s.fleet.example"]
 
     [[ws.instances]]
-    name = "beelink102"
+    name = "gw-a"
     control_url = "http://198.51.100.12:9191"
-    token_file = "/etc/outline-ui/secrets/ws-beelink102"
+    token_file = "/etc/outline-ui/secrets/ws-gw-a"
 
     [[ws.instances]]
-    name = "nanopi104"
+    name = "gw-b"
     control_url = "http://198.51.100.11:9191"
-    token_file = "/etc/outline-ui/secrets/ws-nanopi104"
+    token_file = "/etc/outline-ui/secrets/ws-gw-b"
 
     [[ws.instances]]
     name = "relay-a"
@@ -1999,8 +1999,8 @@ spec:
 ```bash
 kubectl -n monitoring create secret generic outline-ui-tokens \
   --from-literal=ui-token='<generated>' \
-  --from-literal=ws-beelink102='<token>' \
-  --from-literal=ws-nanopi104='<token>' \
+  --from-literal=ws-gw-a='<token>' \
+  --from-literal=ws-gw-b='<token>' \
   --from-literal=ws-relay-a='<token>' \
   --from-literal=ws-relay-b='<token>' \
   --from-literal=ss-fleet-1='<token>' \

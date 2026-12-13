@@ -247,12 +247,30 @@ export function validateDscp(dscp: number | null): string | null {
   return null;
 }
 
-export function validateUplinkForm(fields: UplinkFormFields, editing: boolean): string | null {
+export function isOwfUplink(fields: UplinkFormFields, fallbacks: FallbackFormFields[] = []): boolean {
+  if (fields.useShareLink) {
+    if (fields.link.trim().toLowerCase().startsWith('owf://')) return true;
+  } else if (fields.transport === 'owf') {
+    return true;
+  }
+  return fallbacks.some((fb) =>
+    fb.useShareLink ? fb.link.trim().toLowerCase().startsWith('owf://') : fb.transport === 'owf',
+  );
+}
+
+export function validateUplinkForm(
+  fields: UplinkFormFields,
+  editing: boolean,
+  fallbacks: FallbackFormFields[] = [],
+): string | null {
   if (!editing && !fields.name.trim()) {
     return 'name is required';
   }
   if (!editing && fields.useShareLink && !fields.link.trim()) {
     return 'link is required in share-link mode';
+  }
+  if (fields.padding === 'false' && isOwfUplink(fields, fallbacks)) {
+    return 'Carrier padding cannot be disabled when OWF is used';
   }
   const dscpErr = validateDscp(fields.dscp);
   if (dscpErr) return dscpErr;

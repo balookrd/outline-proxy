@@ -241,7 +241,7 @@ fn cookie_mac_uses_u16_lengths_compatible_with_owf_v25() {
     let key = OwfAuthKey::derive(&OwfSecret::from_bytes([0x11; 32]));
     let nonce = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08];
     let ts_sec: u32 = 1_750_000_080;
-    let authority = "nuxt.beerloga.su";
+    let authority = "edge1.example.com";
     let base_path = "/api/v1/sync";
 
     let mut hasher = blake3::Hasher::new_keyed(key.as_bytes());

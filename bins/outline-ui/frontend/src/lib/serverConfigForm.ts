@@ -704,13 +704,31 @@ export function validateNodeHostEntry(raw: string): string | null {
   return null;
 }
 
+const RFC6265_COOKIE_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const MAX_MESH_REPLAY_BYTES = 2 * 1024 * 1024;
+
 export function validateEndpoints(eps: EditableEndpoint[]): string | null {
   const seen = new Set<string>();
   for (let i = 0; i < eps.length; i++) {
-    const p = eps[i].path.trim();
+    const ep = eps[i];
+    const p = ep.path.trim();
     if (!p) return `Endpoint #${i + 1}: path cannot be empty.`;
     if (!p.startsWith('/')) return `Endpoint #${i + 1}: path "${p}" must start with '/'.`;
     if (/\s/.test(p)) return `Endpoint #${i + 1}: path "${p}" cannot contain spaces.`;
+    if (/[{}*]/.test(p)) return `Endpoint #${i + 1}: path "${p}" cannot contain matchit characters ({, }, *).`;
+    if (ep.kind === 'owf') {
+      if (p === '/') return `Endpoint #${i + 1}: OWF endpoint path cannot be '/'.`;
+      if (p.endsWith('/')) return `Endpoint #${i + 1}: OWF endpoint path "${p}" cannot have a trailing '/'.`;
+      const cookie = (ep.cookie_name ?? '').trim();
+      if (cookie) {
+        if (!RFC6265_COOKIE_NAME_RE.test(cookie)) {
+          return `Endpoint #${i + 1}: invalid OWF cookie_name "${cookie}" (must be an RFC 6265 token).`;
+        }
+        if (cookie === 'auth_attempts') {
+          return `Endpoint #${i + 1}: OWF cookie_name cannot be reserved "auth_attempts".`;
+        }
+      }
+    }
     if (seen.has(p)) return `Duplicate endpoint path "${p}".`;
     seen.add(p);
   }
@@ -742,6 +760,13 @@ export function validateSharedSettings(m: SharedSettingsModel): string | null {
 
   if (m.httpFallback.backend.trim() && !m.httpFallback.backend.trim().startsWith('http://')) {
     return 'http_fallback.backend must start with http://.';
+  }
+
+  if (
+    m.sessionResumption.downlink_buffer_bytes != null &&
+    m.sessionResumption.downlink_buffer_bytes > MAX_MESH_REPLAY_BYTES
+  ) {
+    return `session_resumption.downlink_buffer_bytes cannot exceed ${MAX_MESH_REPLAY_BYTES} bytes (2 MiB).`;
   }
 
   const schemeErr = validatePublicScheme(m.accessKeys.public_scheme);

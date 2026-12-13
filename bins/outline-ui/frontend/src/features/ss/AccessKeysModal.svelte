@@ -324,7 +324,7 @@
               </div>
             {:else}
               <div class="empty">
-                Happ / Xray JSON subscription is unavailable for this user (requires Shadowsocks password and url_base).
+                Happ / Xray JSON subscription is unavailable for this user (requires VLESS UUID, a non-padded xhttp_vless endpoint, and url_base).
               </div>
             {/if}
           </div>

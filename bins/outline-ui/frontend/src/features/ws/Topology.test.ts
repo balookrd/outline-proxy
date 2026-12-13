@@ -16,8 +16,8 @@ describe('Topology view (WS)', () => {
     ]);
     render(Topology);
 
-    expect(await screen.findByText('beelink102-primary')).toBeInTheDocument();
-    expect(screen.getByText('beelink102-backup')).toBeInTheDocument();
+    expect(await screen.findByText('gw-a-primary')).toBeInTheDocument();
+    expect(screen.getByText('gw-a-backup')).toBeInTheDocument();
     expect(screen.getByText('24ms')).toBeInTheDocument();
     expect(screen.getByText('1 active')).toBeInTheDocument();
     expect(screen.getByText('connection refused')).toBeInTheDocument();
@@ -28,43 +28,43 @@ describe('Topology view (WS)', () => {
     const user = userEvent.setup();
     render(Topology);
 
-    await screen.findByText('beelink102-backup');
+    await screen.findByText('gw-a-backup');
 
-    // Activate backup uplink on beelink102
-    const activateBtns = screen.getAllByRole('button', { name: 'Activate beelink102-backup' });
+    // Activate backup uplink on gw-a
+    const activateBtns = screen.getAllByRole('button', { name: 'Activate gw-a-backup' });
     await user.click(activateBtns[0]);
     await waitFor(() => expect(mock.callsFor('POST', '/ws/dashboard/api/activate')).toHaveLength(1));
     const actCall = mock.callsFor('POST', '/ws/dashboard/api/activate')[0];
     expect(actCall.headers['content-type']).toBe('application/json');
     expect(actCall.body).toEqual({
-      targets: [{ instance: 'beelink102', group: 'main', uplink: 'beelink102-backup' }],
+      targets: [{ instance: 'gw-a', group: 'main', uplink: 'gw-a-backup' }],
       soft: false,
     });
 
-    // Reselect main group on beelink102
+    // Reselect main group on gw-a
     const reselectBtns = screen.getAllByRole('button', { name: 'Reselect the active uplink for main' });
     await user.click(reselectBtns[0]);
     await waitFor(() => expect(mock.callsFor('POST', '/ws/dashboard/api/reselect')).toHaveLength(1));
     expect(mock.callsFor('POST', '/ws/dashboard/api/reselect')[0].body).toEqual({
-      instance: 'beelink102',
+      instance: 'gw-a',
       group: 'main',
       soft: true,
     });
 
-    // Disable backup uplink on beelink102
-    const disableBtns = screen.getAllByRole('button', { name: 'Disable beelink102-backup' });
+    // Disable backup uplink on gw-a
+    const disableBtns = screen.getAllByRole('button', { name: 'Disable gw-a-backup' });
     await user.click(disableBtns[0]);
     await waitFor(() => expect(mock.callsFor('POST', '/ws/dashboard/api/set_enabled')).toHaveLength(1));
     expect(mock.callsFor('POST', '/ws/dashboard/api/set_enabled')[0].body).toEqual({
-      instance: 'beelink102',
+      instance: 'gw-a',
       group: 'main',
-      uplink: 'beelink102-backup',
+      uplink: 'gw-a-backup',
       enabled: false,
     });
   });
 
   it('renders up/down loss trend arrows when backend annotates loss_trend', async () => {
-    const resp = makeTopologyResponse('beelink102', true);
+    const resp = makeTopologyResponse('gw-a', true);
     const uplinks = resp.topology!.instance!.groups![0].uplinks!;
     uplinks[0].loss_trend = 'up';
     uplinks[0].loss_trend_delta = 0.014;
@@ -75,7 +75,7 @@ describe('Topology view (WS)', () => {
     installFetchMock([
       {
         method: 'GET',
-        match: (c) => c.pathname === '/ws/dashboard/api/topology' && c.searchParams.get('instance') === 'beelink102',
+        match: (c) => c.pathname === '/ws/dashboard/api/topology' && c.searchParams.get('instance') === 'gw-a',
         handler: () => resp,
       },
     ]);
@@ -86,7 +86,7 @@ describe('Topology view (WS)', () => {
   });
 
   it('renders .wcombo-owf.wcarrier-h3 chip with owf/h3 and OWF over HTTP/3 · active title', async () => {
-    const resp = makeTopologyResponse('beelink102', true);
+    const resp = makeTopologyResponse('gw-a', true);
     const u0 = resp.topology!.instance!.groups![0].uplinks![0];
     u0.transport = 'owf';
     u0.tcp_mode = 'xhttp_h3';
@@ -106,7 +106,7 @@ describe('Topology view (WS)', () => {
     installFetchMock([
       {
         method: 'GET',
-        match: (c) => c.pathname === '/ws/dashboard/api/topology' && c.searchParams.get('instance') === 'beelink102',
+        match: (c) => c.pathname === '/ws/dashboard/api/topology' && c.searchParams.get('instance') === 'gw-a',
         handler: () => resp,
       },
     ]);

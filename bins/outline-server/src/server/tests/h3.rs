@@ -1479,7 +1479,7 @@ async fn xhttp_h3_route_lookup_follows_control_plane_updates() -> Result<()> {
     Ok(())
 }
 
-/// UDP relay standing in for a path narrower than both hosts (nuxt2 sits behind a
+/// UDP relay standing in for a path narrower than both hosts (exit-b sits behind a
 /// provider tunnel that carries at most 1448-byte UDP payloads): it forwards
 /// datagrams both ways and drops every server→client datagram larger than `limit`.
 async fn spawn_narrow_downlink(

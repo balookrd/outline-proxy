@@ -4,11 +4,11 @@
 //!
 //! Two uplinks are configured so a regression that treats "primary wire dead"
 //! as "uplink dead" is caught: `nuxt`'s primary points at a closed port and
-//! its only fallback is a live Shadowsocks-over-WS endpoint, while `senko`'s
+//! its only fallback is a live Shadowsocks-over-WS endpoint, while `exit-c`'s
 //! primary is live on its own. `nuxt` is declared first, so with no runtime
 //! history yet it is tried first — if `connect_tcp_uplink_inner` still only
-//! ever dials wire 0, `nuxt` fails outright and the flow lands on `senko`
-//! instead; the test would then see `senko`'s upstream receive the target
+//! ever dials wire 0, `nuxt` fails outright and the flow lands on `exit-c`
+//! instead; the test would then see `exit-c`'s upstream receive the target
 //! rather than `nuxt`'s fallback.
 
 use std::net::Ipv4Addr;
@@ -105,30 +105,30 @@ fn ss_uplink(name: &str, primary_url: Url, fallbacks: Vec<FallbackTransport>) ->
     }
 }
 
-/// `nuxt` (dead primary + one live fallback wire) declared before `senko` (a
+/// `nuxt` (dead primary + one live fallback wire) declared before `exit-c` (a
 /// fully healthy sibling uplink), with `tun_wire_dial` on. Everything else
 /// mirrors `super::test_probe_config()` / `super::test_load_balancing_config()`
 /// so this fixture differs from the rest of the module only in what the test
 /// needs: two uplinks and the wire-dial gate.
 async fn build_manager_with_dead_primary_wire(
     nuxt_fallback_url: Url,
-    senko_primary_url: Url,
+    exit_c_primary_url: Url,
 ) -> UplinkManager {
-    build_manager_with_dead_primary_wire_gated(nuxt_fallback_url, senko_primary_url, true).await
+    build_manager_with_dead_primary_wire_gated(nuxt_fallback_url, exit_c_primary_url, true).await
 }
 
 /// Same fixture as `build_manager_with_dead_primary_wire`, with the gate
 /// exposed so the gate-off counterpart test can flip it off.
 async fn build_manager_with_dead_primary_wire_gated(
     nuxt_fallback_url: Url,
-    senko_primary_url: Url,
+    exit_c_primary_url: Url,
     tun_wire_dial: bool,
 ) -> UplinkManager {
     let nuxt = ss_uplink("nuxt", dead_url(), vec![ss_fallback(nuxt_fallback_url)]);
-    let senko = ss_uplink("senko", senko_primary_url, Vec::new());
+    let exit_c = ss_uplink("exit-c", exit_c_primary_url, Vec::new());
     UplinkManager::new_for_test(
         "test",
-        vec![nuxt, senko],
+        vec![nuxt, exit_c],
         super::test_probe_config(),
         LoadBalancingConfig {
             tun_wire_dial,
@@ -141,9 +141,9 @@ async fn build_manager_with_dead_primary_wire_gated(
 #[tokio::test]
 async fn tun_tcp_falls_back_to_a_sibling_wire_before_leaving_the_uplink() {
     let nuxt_fallback = TestTcpUpstream::start().await;
-    let senko_primary = TestTcpUpstream::start().await;
+    let exit_c_primary = TestTcpUpstream::start().await;
     let manager =
-        build_manager_with_dead_primary_wire(nuxt_fallback.url(), senko_primary.url()).await;
+        build_manager_with_dead_primary_wire(nuxt_fallback.url(), exit_c_primary.url()).await;
     let (writer, mut capture) = TunCapture::new().await;
     let engine = TunTcpEngine::new(
         writer,
@@ -205,10 +205,10 @@ async fn tun_tcp_falls_back_to_a_sibling_wire_before_leaving_the_uplink() {
     let (target, _) = TargetAddr::from_wire_bytes(&target).unwrap();
     assert_eq!(target, TargetAddr::IpV4(remote_ip, remote_port));
 
-    // `senko` must never have been dialed: a dead carrier on one wire is not
+    // `exit-c` must never have been dialed: a dead carrier on one wire is not
     // a dead uplink, so failover must not have reached past `nuxt`.
     assert!(
-        senko_primary.try_target().await.is_none(),
+        exit_c_primary.try_target().await.is_none(),
         "a dead primary wire must not fail the whole uplink over to a sibling"
     );
 
@@ -219,17 +219,20 @@ async fn tun_tcp_falls_back_to_a_sibling_wire_before_leaving_the_uplink() {
 /// dead primary carrier costs the flow the whole uplink instead of falling
 /// back within it. Same topology, same dead `nuxt` primary — but with the
 /// gate off, `dial_over_wires` only ever tries wire 0, so `nuxt` must fail
-/// outright and the flow must land on `senko`, never on `nuxt`'s fallback
+/// outright and the flow must land on `exit-c`, never on `nuxt`'s fallback
 /// wire. That is the observable difference between gated and ungated; without
 /// this test the claim that a gate-off node never touches a fallback wire
 /// rested only on the gate-on test still passing.
 #[tokio::test]
 async fn tun_tcp_gate_off_leaves_the_uplink_instead_of_using_a_sibling_wire() {
     let nuxt_fallback = TestTcpUpstream::start().await;
-    let senko_primary = TestTcpUpstream::start().await;
-    let manager =
-        build_manager_with_dead_primary_wire_gated(nuxt_fallback.url(), senko_primary.url(), false)
-            .await;
+    let exit_c_primary = TestTcpUpstream::start().await;
+    let manager = build_manager_with_dead_primary_wire_gated(
+        nuxt_fallback.url(),
+        exit_c_primary.url(),
+        false,
+    )
+    .await;
     let (writer, mut capture) = TunCapture::new().await;
     let engine = TunTcpEngine::new(
         writer,
@@ -285,10 +288,10 @@ async fn tun_tcp_gate_off_leaves_the_uplink_instead_of_using_a_sibling_wire() {
         .await
         .unwrap();
 
-    // With the gate off the flow must reach `senko` — the *second uplink* —
+    // With the gate off the flow must reach `exit-c` — the *second uplink* —
     // rather than `nuxt`'s fallback wire, because a gate-off node never dials
     // anything but wire 0.
-    let target = senko_primary.expect_target().await;
+    let target = exit_c_primary.expect_target().await;
     let (target, _) = TargetAddr::from_wire_bytes(&target).unwrap();
     assert_eq!(target, TargetAddr::IpV4(remote_ip, remote_port));
 

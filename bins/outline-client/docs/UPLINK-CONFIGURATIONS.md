@@ -598,7 +598,7 @@ concerns (`[socks5]`, `[metrics]`, `[control]`, `[tcp_timeouts]`,
 Writing `transport`, `tcp_ws_url`,
 `udp_ws_url`, `vless_ws_url`, `vless_xhttp_url`, `tcp_mode` / `udp_mode` /
 `vless_mode`, `link`, `method`, `password`,
-`fwmark`, `ipv6_first`, `ipv4_only` directly under `[outline]` (or — for backward
+`fwmark`, `ipv6_first`, `ipv4_only`, `device_id` directly under `[outline]` (or — for backward
 compatibility — at the top level) declares a single implicit uplink. CLI
 flags (`--tcp-ws-url`, `--password`, …) target this shape. It is not used
 together with `[[outline.uplinks]]` / `[[uplink_group]]`.

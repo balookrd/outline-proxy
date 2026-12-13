@@ -110,8 +110,8 @@ export function makeSsInstances(): InstancesResponse {
     instances: [
       { name: 'cloud1', public_host: 'cloud1.fleet.example', mesh_addr: '10.0.0.1:9443', cluster: 'cloud' },
       { name: 'cloud2', public_host: 'cloud2.fleet.example', mesh_addr: '10.0.0.2:9443', cluster: 'cloud' },
-      { name: 'nuxt', public_host: 'nuxt.fleet.example', mesh_addr: '10.0.0.3:9443', cluster: 'nuxt+nuxt2' },
-      { name: 'nuxt2', public_host: 'nuxt2.fleet.example', mesh_addr: '10.0.0.4:9443', cluster: 'nuxt+nuxt2' },
+      { name: 'nuxt', public_host: 'nuxt.fleet.example', mesh_addr: '10.0.0.3:9443', cluster: 'exit-a+exit-b' },
+      { name: 'exit-b', public_host: 'exit-b.fleet.example', mesh_addr: '10.0.0.4:9443', cluster: 'exit-a+exit-b' },
     ],
     clusters: [
       {
@@ -121,10 +121,10 @@ export function makeSsInstances(): InstancesResponse {
         subscription_nodes: ['cloud1.fleet.example', 'cloud2.fleet.example'],
       },
       {
-        name: 'nuxt+nuxt2',
+        name: 'exit-a+exit-b',
         source: 'discovered',
-        members: ['nuxt', 'nuxt2'],
-        subscription_nodes: ['nuxt.fleet.example', 'nuxt2.fleet.example'],
+        members: ['nuxt', 'exit-b'],
+        subscription_nodes: ['nuxt.fleet.example', 'exit-b.fleet.example'],
       },
     ],
     refresh_interval_secs: 5,
@@ -134,7 +134,7 @@ export function makeSsInstances(): InstancesResponse {
 export function makeWsInstances(): InstancesResponse {
   return clone({
     instances: [
-      { name: 'beelink102' },
+      { name: 'gw-a' },
       { name: 'router104' },
     ],
     refresh_interval_secs: 5,
@@ -168,7 +168,7 @@ export function makeSingleUsers(): User[] {
 }
 
 export function makeClusterUsersResponse(cluster = 'cloud'): ClusterUsersResponse {
-  const members = cluster === 'nuxt+nuxt2' ? ['nuxt', 'nuxt2'] : ['cloud1', 'cloud2'];
+  const members = cluster === 'exit-a+exit-b' ? ['nuxt', 'exit-b'] : ['cloud1', 'cloud2'];
   const alice: ClusterUser = {
     id: 'alice',
     enabled: true,
@@ -244,7 +244,7 @@ export function makeClusterUsersResponse(cluster = 'cloud'): ClusterUsersRespons
   };
   return clone({
     cluster,
-    source: cluster === 'nuxt+nuxt2' ? 'discovered' : 'config',
+    source: cluster === 'exit-a+exit-b' ? 'discovered' : 'config',
     members,
     total_nodes: members.length,
     reachable_nodes: members.length,
@@ -436,7 +436,7 @@ export function makeClusterConfigResponse(
   cluster = 'cloud',
   overrides: Partial<ClusterConfigResponse> = {},
 ): ClusterConfigResponse {
-  const members = cluster === 'nuxt+nuxt2' ? ['nuxt', 'nuxt2'] : ['cloud1', 'cloud2'];
+  const members = cluster === 'exit-a+exit-b' ? ['nuxt', 'exit-b'] : ['cloud1', 'cloud2'];
   const c1 = makeServerConfig({
     cluster: {
       enabled: true,
@@ -470,7 +470,7 @@ export function makeClusterConfigResponse(
 
   const base: ClusterConfigResponse = {
     cluster,
-    source: cluster === 'nuxt+nuxt2' ? 'discovered' : 'config',
+    source: cluster === 'exit-a+exit-b' ? 'discovered' : 'config',
     members,
     subscription_nodes: members.map((m) => `${m}.fleet.example`),
     nodes: [
@@ -510,7 +510,7 @@ export function makeRegenerateReport(): RegenerateReport {
 }
 
 export function makeClusterRegenerateResponse(cluster = 'cloud'): ClusterRegenerateResponse {
-  const members = cluster === 'nuxt+nuxt2' ? ['nuxt', 'nuxt2'] : ['cloud1', 'cloud2'];
+  const members = cluster === 'exit-a+exit-b' ? ['nuxt', 'exit-b'] : ['cloud1', 'cloud2'];
   return clone({
     ok: true,
     cluster,
@@ -558,7 +558,7 @@ export function makeUplink(overrides: Partial<Uplink> = {}): Uplink {
   });
 }
 
-export function makeTopologyResponse(name = 'beelink102', ok = true): TopologyResponse {
+export function makeTopologyResponse(name = 'gw-a', ok = true): TopologyResponse {
   if (!ok) {
     return clone({ name, ok: false, error: 'connection refused' });
   }

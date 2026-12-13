@@ -251,12 +251,12 @@ beforeEach(() => {
 
 describe('api urls', () => {
   it('listUsers passes instance in query', async () => {
-    await api.listUsers('beelink102');
-    expect((fetch as any).mock.calls[0][0]).toBe('/ss/dashboard/api/users?instance=beelink102');
+    await api.listUsers('gw-a');
+    expect((fetch as any).mock.calls[0][0]).toBe('/ss/dashboard/api/users?instance=gw-a');
   });
   it('updateUser encodes id in path', async () => {
-    await api.updateUser('beelink102', 'a/b', { enabled: false });
-    expect((fetch as any).mock.calls[0][0]).toBe('/ss/dashboard/api/users/a%2Fb?instance=beelink102');
+    await api.updateUser('gw-a', 'a/b', { enabled: false });
+    expect((fetch as any).mock.calls[0][0]).toBe('/ss/dashboard/api/users/a%2Fb?instance=gw-a');
   });
 });
 ```

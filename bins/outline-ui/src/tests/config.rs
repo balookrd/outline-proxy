@@ -27,7 +27,7 @@ listen = "0.0.0.0:9000"
 token_file = "__UI_TOKEN_FILE__"
 
 [[ws.instances]]
-name = "beelink102"
+name = "gw-a"
 control_url = "http://198.51.100.102:9191"
 token_file = "__INST_TOKEN_FILE__"
 
@@ -42,7 +42,7 @@ token_file = "__INST_TOKEN_FILE__"
 
     assert_eq!(config.token, "s3cr3t");
     assert_eq!(config.ws.len(), 1);
-    assert_eq!(config.ws[0].name, "beelink102");
+    assert_eq!(config.ws[0].name, "gw-a");
     assert_eq!(config.ws[0].token, "inst-tok");
     assert_eq!(config.ss.len(), 1);
     assert_eq!(config.ss[0].control_url, "https://cloud1.example.com/rust-ss-exporter");
@@ -59,7 +59,7 @@ fn missing_token_is_rejected() {
 listen = "0.0.0.0:9000"
 
 [[ws.instances]]
-name = "beelink102"
+name = "gw-a"
 control_url = "http://198.51.100.102:9191"
 token_file = "__INST_TOKEN_FILE__"
 "#,

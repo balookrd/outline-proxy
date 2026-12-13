@@ -70,7 +70,7 @@ describe('UplinkGroups view (WS)', () => {
     );
     const delCall = mock.callsFor('DELETE', '/ws/dashboard/api/groups')[0];
     expect(delCall.headers['content-type']).toBe('application/json');
-    expect(delCall.body).toEqual({ instance: 'beelink102', body: { name: 'empty-backup' } });
+    expect(delCall.body).toEqual({ instance: 'gw-a', body: { name: 'empty-backup' } });
     await waitFor(() => expect(screen.queryByText('empty-backup')).not.toBeInTheDocument());
   });
 });

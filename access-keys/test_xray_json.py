@@ -234,6 +234,49 @@ class BuildConfigTest(unittest.TestCase):
         }
         self.assertEqual(paths, {"/OWN/xhttp"})
 
+    def test_skips_h3_legs_when_server_has_no_h3(self):
+        server = ServerConfig(
+            access_keys=AK,
+            users=(),
+            alpn_has_h3=False,
+            endpoints=(Endpoint("/OWN/xhttp", "xhttp_vless", False),),
+        )
+        doc = gen.build_config(make_user(), NODES, server)
+        tags = [o["tag"] for o in doc["outbounds"]]
+        self.assertFalse(any(t.endswith("-xhttp-h3") for t in tags), tags)
+        self.assertEqual(tags[0], "cloud1-xhttp-h2")
+
+    def test_parses_host_port_and_ipv6_nodes(self):
+        doc = gen.build_config(
+            make_user(),
+            ("cloud1.example.com:8443", "[2001:db8::1]:9443"),
+            make_server(),
+        )
+        first = doc["outbounds"][0]
+        vnext0 = first["settings"]["vnext"][0]
+        self.assertEqual(vnext0["address"], "cloud1.example.com")
+        self.assertEqual(vnext0["port"], 8443)
+        self.assertEqual(first["streamSettings"]["tlsSettings"]["serverName"], "cloud1.example.com")
+        self.assertEqual(first["streamSettings"]["xhttpSettings"]["host"], "cloud1.example.com")
+
+        second = doc["outbounds"][1]
+        vnext1 = second["settings"]["vnext"][0]
+        self.assertEqual(vnext1["address"], "2001:db8::1")
+        self.assertEqual(vnext1["port"], 9443)
+        self.assertEqual(second["streamSettings"]["tlsSettings"]["serverName"], "2001:db8::1")
+        self.assertEqual(second["streamSettings"]["xhttpSettings"]["host"], "2001:db8::1")
+
+    def test_ipv4_nodes_produce_distinct_tags(self):
+        doc = gen.build_config(
+            make_user(),
+            ("198.51.100.10", "198.51.100.11"),
+            make_server(),
+        )
+        proxy_tags = [o["tag"] for o in doc["outbounds"] if o["protocol"] == "vless"]
+        self.assertEqual(len(proxy_tags), len(set(proxy_tags)))
+        self.assertTrue(any(t.startswith("198.51.100.10-") for t in proxy_tags))
+        self.assertTrue(any(t.startswith("198.51.100.11-") for t in proxy_tags))
+
 
 class GoldenJsonTest(unittest.TestCase):
     """Every `.json` subscription in the golden corpus is reproducible.

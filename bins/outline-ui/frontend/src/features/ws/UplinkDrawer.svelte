@@ -5,6 +5,7 @@
     emptyUplinkFields,
     fieldsFromConfig,
     validateUplinkForm,
+    isOwfUplink,
     buildUplinkPayload,
     emptyFallbackFields,
     fallbacksFromConfig,
@@ -191,7 +192,8 @@
 
   async function handleSubmit(e: SubmitEvent) {
     e.preventDefault();
-    const error = validateUplinkForm(fields, editing);
+    const fallbacks = fallbackRows.map((row) => row.fields);
+    const error = validateUplinkForm(fields, editing, fallbacks);
     if (error) {
       toast(error, 'error');
       return;
@@ -454,7 +456,7 @@
       <select id="uplink-padding" class="field-mono" bind:value={fields.padding}>
         <option value="">— (inherit global)</option>
         <option value="true">true</option>
-        <option value="false">false</option>
+        <option value="false" disabled={isOwfUplink(fields, fallbackRows.map((row) => row.fields))}>false</option>
       </select>
     </div>
     <div class="fieldrow">

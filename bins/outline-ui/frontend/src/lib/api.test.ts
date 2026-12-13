@@ -7,12 +7,12 @@ beforeEach(() => {
 
 describe('api urls', () => {
   it('listUsers passes instance in query', async () => {
-    await api.listUsers('beelink102');
-    expect((fetch as any).mock.calls[0][0]).toBe('/ss/dashboard/api/users?instance=beelink102');
+    await api.listUsers('gw-a');
+    expect((fetch as any).mock.calls[0][0]).toBe('/ss/dashboard/api/users?instance=gw-a');
   });
   it('updateUser encodes id in path', async () => {
-    await api.updateUser('beelink102', 'a/b', { enabled: false });
-    expect((fetch as any).mock.calls[0][0]).toBe('/ss/dashboard/api/users/a%2Fb?instance=beelink102');
+    await api.updateUser('gw-a', 'a/b', { enabled: false });
+    expect((fetch as any).mock.calls[0][0]).toBe('/ss/dashboard/api/users/a%2Fb?instance=gw-a');
   });
   it('getServerConfig passes instance in query', async () => {
     await api.getServerConfig('cloud1');
@@ -27,13 +27,13 @@ describe('api urls', () => {
     expect(JSON.parse(init.body)).toEqual({ cluster: { enabled: true, shard_id: 1 } });
   });
   it('getWsConfig passes instance in query', async () => {
-    await api.getWsConfig('beelink102');
-    expect((fetch as any).mock.calls[0][0]).toBe('/ws/dashboard/api/config?instance=beelink102');
+    await api.getWsConfig('gw-a');
+    expect((fetch as any).mock.calls[0][0]).toBe('/ws/dashboard/api/config?instance=gw-a');
   });
   it('patchWsConfig sends PATCH with content-type and body', async () => {
-    await api.patchWsConfig('beelink102', { probe: { interval_secs: 15 } });
+    await api.patchWsConfig('gw-a', { probe: { interval_secs: 15 } });
     const [url, init] = (fetch as any).mock.calls[0];
-    expect(url).toBe('/ws/dashboard/api/config?instance=beelink102');
+    expect(url).toBe('/ws/dashboard/api/config?instance=gw-a');
     expect(init.method).toBe('PATCH');
     expect(init.headers['content-type']).toBe('application/json');
     expect(JSON.parse(init.body)).toEqual({ probe: { interval_secs: 15 } });
@@ -50,20 +50,20 @@ describe('mutating calls always carry a JSON content-type', () => {
   // mutate() helper now, so this class of bug can't recur one export at a
   // time.
   it('deleteUser sends DELETE with a JSON content-type', async () => {
-    await api.deleteUser('beelink102', 'user-1');
+    await api.deleteUser('gw-a', 'user-1');
     const init = (fetch as any).mock.calls[0][1];
     expect(init.method).toBe('DELETE');
     expect(init.headers['content-type']).toBe('application/json');
   });
 
   it('createUser, blockUser and unblockUser also carry the header', async () => {
-    await api.createUser('beelink102', { id: 'u1', enabled: true });
+    await api.createUser('gw-a', { id: 'u1', enabled: true });
     expect((fetch as any).mock.calls[0][1].headers['content-type']).toBe('application/json');
 
-    await api.blockUser('beelink102', 'u1');
+    await api.blockUser('gw-a', 'u1');
     expect((fetch as any).mock.calls[1][1].headers['content-type']).toBe('application/json');
 
-    await api.unblockUser('beelink102', 'u1');
+    await api.unblockUser('gw-a', 'u1');
     expect((fetch as any).mock.calls[2][1].headers['content-type']).toBe('application/json');
   });
 

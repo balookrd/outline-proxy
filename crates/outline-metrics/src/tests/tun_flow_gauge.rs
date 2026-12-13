@@ -5,7 +5,7 @@
 //! (soft switch, runtime failover), and until the move was accounted for, the
 //! `+1` stayed on the uplink the flow started on while the `-1` landed on the
 //! one it ended on — the series drifted apart by one per migration and the
-//! destination went negative. Production showed exactly that: `nuxt2 = +177`
+//! destination went negative. Production showed exactly that: `exit-b = +177`
 //! against `sebek = -177` on one node, and a minimum of -491 over 14 days on
 //! another. Direct flows never drifted, because they never migrate.
 

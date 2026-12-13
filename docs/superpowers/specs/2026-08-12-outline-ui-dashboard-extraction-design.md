@@ -166,9 +166,9 @@ listen = "0.0.0.0:9000"
 token_file = "/etc/outline-ui/secrets/ui-token"
 
 [[ws.instances]]
-name = "beelink102"
+name = "gw-a"
 control_url = "http://198.51.100.12:9191"
-token_file = "/etc/outline-ui/secrets/ws-beelink102"
+token_file = "/etc/outline-ui/secrets/ws-gw-a"
 
 [[ss.instances]]
 name = "relay-a"

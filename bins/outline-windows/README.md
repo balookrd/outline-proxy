@@ -22,11 +22,14 @@ The application is structured as a modular system:
   - `process_controller.rs` — lifecycle management, child process monitoring, and
     graceful shutdown of `outline-client.exe`.
   - `profile_store.rs` — persistent storage for server profiles, settings, and
-    subscriptions in `%APPDATA%\example.fleet.outline.windows` (JSON manifest).
+    subscriptions in `%APPDATA%\OutlineProxy` (`profiles.json` and `device_id`).
     Supports `owf://`, `vless://`, and `ss://` share links (including
     `outline://` wrappers), as well as `https://` `.toml` and `.txt`
     subscriptions; `owf://` profiles automatically keep
     `[padding] enabled = true`.
+  - `device_id.rs` — deterministic, non-portable 16-hex OWF `device_id`
+    derivation (`SHA-256("outline-owf-device-id-v1:" || MachineGuid)[0..8]`,
+    with `%APPDATA%\OutlineProxy\device_id` fallback) and TOML injection.
   - `config_generator.rs` — renders `active_config.toml` and applies **TCP
     only** (**Только TCP**, per-profile or global) by rewriting `xhttp_h3` /
     `ws_h3` in `owf_mode`, `vless_mode`, `ss_mode`, `tcp_mode`, `udp_mode` to

@@ -150,7 +150,7 @@ function defaultResponse(call: RecordedCall): MockHandlerResult {
 
     if (pathname === '/ws/dashboard/api/instances') return makeWsInstances();
     if (pathname === '/ws/dashboard/api/topology') {
-      return makeTopologyResponse(searchParams.get('instance') ?? 'beelink102');
+      return makeTopologyResponse(searchParams.get('instance') ?? 'gw-a');
     }
     if (pathname === '/ws/dashboard/api/uplinks') return makeUplinksResponse();
     if (pathname === '/ws/dashboard/api/routes') return makeRoutesResponse();
@@ -190,12 +190,12 @@ function defaultResponse(call: RecordedCall): MockHandlerResult {
   let m = /^\/ss\/dashboard\/api\/clusters\/([^/]+)\/users/.exec(pathname);
   if (m && MUTATING_METHODS.has(method)) {
     const cluster = decodeURIComponent(m[1]);
-    return makeClusterMutationResponse(cluster === 'nuxt+nuxt2' ? ['nuxt', 'nuxt2'] : ['cloud1', 'cloud2']);
+    return makeClusterMutationResponse(cluster === 'exit-a+exit-b' ? ['nuxt', 'exit-b'] : ['cloud1', 'cloud2']);
   }
   m = /^\/ss\/dashboard\/api\/clusters\/([^/]+)\/config$/.exec(pathname);
   if (m && method === 'PATCH') {
     const cluster = decodeURIComponent(m[1]);
-    return makeClusterMutationResponse(cluster === 'nuxt+nuxt2' ? ['nuxt', 'nuxt2'] : ['cloud1', 'cloud2']);
+    return makeClusterMutationResponse(cluster === 'exit-a+exit-b' ? ['nuxt', 'exit-b'] : ['cloud1', 'cloud2']);
   }
   m = /^\/ss\/dashboard\/api\/clusters\/([^/]+)\/access-keys\/regenerate$/.exec(pathname);
   if (m && method === 'POST') {
@@ -204,7 +204,7 @@ function defaultResponse(call: RecordedCall): MockHandlerResult {
 
   if (pathname === '/ws/dashboard/api/activate' && method === 'POST') {
     return {
-      results: [{ target: { instance: 'beelink102', group: 'main', uplink: 'beelink102-backup' }, ok: true, status: 200, body: { ok: true }, error: null }],
+      results: [{ target: { instance: 'gw-a', group: 'main', uplink: 'gw-a-backup' }, ok: true, status: 200, body: { ok: true }, error: null }],
     };
   }
   if ((pathname === '/ws/dashboard/api/reselect' || pathname === '/ws/dashboard/api/set_enabled') && method === 'POST') {

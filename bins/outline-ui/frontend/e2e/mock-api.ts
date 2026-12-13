@@ -92,11 +92,11 @@ export async function mockOutlineApi(page: Page, overrides: E2EMockOverride[] = 
 
   const ssClusterUsers: Record<string, ReturnType<typeof makeClusterUsersResponse>> = {
     cloud: makeClusterUsersResponse('cloud'),
-    'nuxt+nuxt2': makeClusterUsersResponse('nuxt+nuxt2'),
+    'exit-a+exit-b': makeClusterUsersResponse('exit-a+exit-b'),
   };
   const ssClusterConfigs: Record<string, ReturnType<typeof makeClusterConfigResponse>> = {
     cloud: makeClusterConfigResponse('cloud'),
-    'nuxt+nuxt2': makeClusterConfigResponse('nuxt+nuxt2'),
+    'exit-a+exit-b': makeClusterConfigResponse('exit-a+exit-b'),
   };
   const singleUsers = makeSingleUsers();
   const singleServerConfig = makeServerConfig();
@@ -183,7 +183,7 @@ export async function mockOutlineApi(page: Page, overrides: E2EMockOverride[] = 
 
       if (p === '/ws/dashboard/api/instances') return fulfillJson(route, 200, makeWsInstances());
       if (p === '/ws/dashboard/api/topology') {
-        return fulfillJson(route, 200, makeTopologyResponse(parsed.searchParams.get('instance') ?? 'beelink102'));
+        return fulfillJson(route, 200, makeTopologyResponse(parsed.searchParams.get('instance') ?? 'gw-a'));
       }
       if (p === '/ws/dashboard/api/uplinks') return fulfillJson(route, 200, uplinksState);
       if (p === '/ws/dashboard/api/groups') return fulfillJson(route, 200, groupsState);
@@ -242,7 +242,7 @@ export async function mockOutlineApi(page: Page, overrides: E2EMockOverride[] = 
     // Stateful WS operations
     if (p === '/ws/dashboard/api/activate' && method === 'POST') {
       return fulfillJson(route, 200, {
-        results: [{ target: { instance: 'beelink102', group: 'main', uplink: 'beelink102-backup' }, ok: true, status: 200, body: { ok: true }, error: null }],
+        results: [{ target: { instance: 'gw-a', group: 'main', uplink: 'gw-a-backup' }, ok: true, status: 200, body: { ok: true }, error: null }],
       });
     }
     if ((p === '/ws/dashboard/api/reselect' || p === '/ws/dashboard/api/set_enabled') && method === 'POST') {

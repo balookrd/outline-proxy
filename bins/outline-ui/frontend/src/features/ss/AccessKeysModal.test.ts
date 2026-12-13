@@ -167,5 +167,9 @@ describe('AccessKeysModal', () => {
 
     expect(await screen.findByRole('img', { name: 'App Config subscription QR code' })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'App Config' })).toHaveAttribute('aria-selected', 'true');
+
+    await userEvent.setup().click(screen.getByRole('tab', { name: 'Happ / Xray' }));
+    expect(screen.getByText(/VLESS UUID/)).toBeInTheDocument();
+    expect(screen.getByText(/xhttp_vless/)).toBeInTheDocument();
   });
 });

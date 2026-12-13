@@ -223,7 +223,7 @@ fn liveness_zero_disables_override() {
 //
 // The pre-check is an accelerator, not a judge. It may only speed up a verdict
 // the regular probe independently reached; on its own it cannot condemn.
-// cloud4 proved why on 2026-07-22: 463 bare-connect failures against `senko`
+// cloud4 proved why on 2026-07-22: 463 bare-connect failures against `exit-c`
 // while the TLS probe through the very same uplink logged 4879 successes and
 // zero errors — new TCP to that `host:port` was being refused while traffic
 // kept flowing over an already-established QUIC carrier.
@@ -251,7 +251,7 @@ fn outcome(tcp_ok: bool, udp_applicable: bool, udp_ok: bool) -> ProbeOutcome {
 
 #[test]
 fn a_probe_that_got_through_on_tcp_refuses_to_confirm_a_failure() {
-    // The senko shape: bare connect refused, tunnel demonstrably working.
+    // The exit-c shape: bare connect refused, tunnel demonstrably working.
     assert!(!probe_confirms_failure(&Ok(outcome(true, true, false))));
 }
 

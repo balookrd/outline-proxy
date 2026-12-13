@@ -331,7 +331,7 @@
         <div><h1>Users</h1><p>Shadowsocks access keys on the selected server.</p></div>
         <div class="toolbar">
           <select id="ssInstance" aria-label="Server instance" class="field-mono">
-            <option>beelink102</option><option>cloud1</option>
+            <option>gw-a</option><option>cloud1</option>
           </select>
           <input type="search" placeholder="Search id / method…" style="width:180px">
           <button class="btn primary" id="newUserBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg> New user</button>
@@ -364,7 +364,7 @@
       <div class="page-head">
         <div><h1>Uplinks</h1><p>Edit uplink definitions, then hot-apply to the running instance.</p></div>
         <div class="toolbar">
-          <select class="field-mono" aria-label="Client instance"><option>nanopi104</option><option>beelink102</option></select>
+          <select class="field-mono" aria-label="Client instance"><option>gw-b</option><option>gw-a</option></select>
           <button class="btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg> Add uplink</button>
         </div>
       </div>
@@ -407,22 +407,22 @@
 <script>
 /* ---------- Mock data (realistic to the fleet) ---------- */
 const users = [
-  { id: "max",        enabled: true,  method: "2022-blake3-aes-256-gcm", access: "ss://…@beelink102:443", created: "2025-11-02" },
-  { id: "iphone",     enabled: true,  method: "2022-blake3-aes-256-gcm", access: "ss://…@beelink102:443", created: "2026-04-18" },
-  { id: "nuxt-relay", enabled: true,  method: "chacha20-ietf-poly1305",  access: "ss://…@beelink102:443", created: "2026-06-01" },
-  { id: "test",       enabled: false, method: "aes-128-gcm",             access: "ss://…@beelink102:443", created: "2026-08-09" },
+  { id: "max",        enabled: true,  method: "2022-blake3-aes-256-gcm", access: "ss://…@gw-a:443", created: "2025-11-02" },
+  { id: "iphone",     enabled: true,  method: "2022-blake3-aes-256-gcm", access: "ss://…@gw-a:443", created: "2026-04-18" },
+  { id: "exit-relay", enabled: true,  method: "chacha20-ietf-poly1305",  access: "ss://…@gw-a:443", created: "2026-06-01" },
+  { id: "test",       enabled: false, method: "aes-128-gcm",             access: "ss://…@gw-a:443", created: "2026-08-09" },
 ];
 
 /* uplink: name, endpoint, role, state(active/ready/down/disabled), tcp[], udp[], activeTcpIdx, activeUdpIdx, rtt, loss, weight */
 const topology = [
-  { name: "nanopi104", ok: true, updated: "11:32:07", groups: [
+  { name: "gw-b", ok: true, updated: "11:32:07", groups: [
     { name: "main", cfg: ["cluster", "padding"], uplinks: [
       { name: "cloud1", endpoint: "cloud1.fleet.example", role: "active",  state: "active", tcp: ["h3","h2","ws"], udp: ["h3"], atcp: 0, audp: 0, rtt: 42, loss: 0,   weight: 12 },
       { name: "cloud2", endpoint: "cloud2.fleet.example", role: "standby", state: "ready",  tcp: ["h3","h2","ws"], udp: ["h3"], atcp: 1, audp: 0, rtt: 78, loss: 2.4, weight: 10 },
       { name: "direct", endpoint: "—",                  role: "bypass",  state: "disabled", tcp: ["dim"], udp: ["dim"], atcp: 0, audp: 0, rtt: null, loss: null, weight: 0 },
     ]},
   ]},
-  { name: "beelink102", ok: true, updated: "11:32:06", groups: [
+  { name: "gw-a", ok: true, updated: "11:32:06", groups: [
     { name: "main", cfg: ["padding"], uplinks: [
       { name: "cloud1", endpoint: "cloud1.fleet.example", role: "active", state: "active", tcp: ["h3","h2"], udp: ["h3"], atcp: 0, audp: 0, rtt: 39, loss: 0, weight: 1 },
     ]},

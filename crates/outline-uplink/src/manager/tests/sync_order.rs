@@ -56,20 +56,23 @@ fn previous_slot_key_walks_back_across_the_day_boundary() {
 #[test]
 fn sync_seed_is_stable_for_the_same_inputs() {
     let key = SlotKey { day_key: 100, slot: 0 };
-    let a = sync_seed("main", &["nuxt", "nuxt2", "senko"], key);
-    let b = sync_seed("main", &["nuxt", "nuxt2", "senko"], key);
+    let a = sync_seed("main", &["nuxt", "exit-b", "exit-c"], key);
+    let b = sync_seed("main", &["nuxt", "exit-b", "exit-c"], key);
     assert_eq!(a, b, "same inputs must produce the same seed on every node");
 }
 
 #[test]
 fn sync_seed_separates_days_slots_groups_and_uplink_sets() {
-    let base = sync_seed("main", &["nuxt", "nuxt2"], SlotKey { day_key: 100, slot: 0 });
-    assert_ne!(base, sync_seed("main", &["nuxt", "nuxt2"], SlotKey { day_key: 101, slot: 0 }));
-    assert_ne!(base, sync_seed("main", &["nuxt", "nuxt2"], SlotKey { day_key: 100, slot: 1 }));
-    assert_ne!(base, sync_seed("russia", &["nuxt", "nuxt2"], SlotKey { day_key: 100, slot: 0 }));
+    let base = sync_seed("main", &["nuxt", "exit-b"], SlotKey { day_key: 100, slot: 0 });
+    assert_ne!(base, sync_seed("main", &["nuxt", "exit-b"], SlotKey { day_key: 101, slot: 0 }));
+    assert_ne!(base, sync_seed("main", &["nuxt", "exit-b"], SlotKey { day_key: 100, slot: 1 }));
     assert_ne!(
         base,
-        sync_seed("main", &["nuxt", "nuxt2", "senko"], SlotKey { day_key: 100, slot: 0 })
+        sync_seed("russia", &["nuxt", "exit-b"], SlotKey { day_key: 100, slot: 0 })
+    );
+    assert_ne!(
+        base,
+        sync_seed("main", &["nuxt", "exit-b", "exit-c"], SlotKey { day_key: 100, slot: 0 })
     );
 }
 

@@ -8,6 +8,10 @@
 
 ## Unreleased
 
+### Добавлено
+
+- **По-устройственная телеметрия OWF (`device_id`, `GET /control/devices`, `outline_ss_device_*`).** Добавлен эндпоинт `GET /control/devices` в Control API, очистка `DeviceTracker` при `DELETE /control/users/{id}`, а также Prometheus-метрики `outline_ss_device_payload_bytes_total` и `outline_ss_user_active_devices` (наряду с полями `owf_secret` / `owf_secret_fp` / `has_owf_secret` в `/control/users` и валидацией `cookie_name` / `kind = "owf"` в `/control/config`).
+
 ### Исправлено
 
 - **Цикл accept HTTP/3 больше не сбрасывает активные QUIC-соединения через 60 секунд.** Защита от slowloris, добавленная в коммите `b6a40c75`, применяла искусственный 60-секундный таймаут на `h3_conn.accept()` для всех запросов после первого. В HTTP/3 метод `accept()` ожидает *новые* стримы запросов; долгоживущие туннели (такие как WebSocket-over-H3, XHTTP stream-one или UDP поверх H3 DATAGRAM) непрерывно гоняют трафик по уже открытым стримам и не открывают новые запросы. Этот таймаут приводил к тому, что сервер выходил из цикла соединения и закрывал всё QUIC-соединение с кодом `ApplicationClose: H3_NO_ERROR` прямо во время активной передачи данных. Теперь таймаут 15 с строго ограничен только первым запросом соединения (`is_first_request`); последующие стримы ожидаются без искусственного 60-секундного ограничения, опираясь на протокольный idle timeout самого QUIC и активность открытых стримов.

@@ -15,7 +15,7 @@
 Область действия изменений охватывает:
 1. **Дерево монорепозитория:** директории `bins/`, корневой `Cargo.toml`, алиасы `.cargo/config.toml`, манифесты и внутренний код крейтов, интеграционные и e2e-тесты, клиентские платформы (`android/`, `macos/`, `bins/outline-windows/` + `windows/`), веб-дашборд `bins/outline-ui/`.
 2. **CI/CD и релизы:** гейт `.github/workflows/ci.yml`, единые релизные воркфлоу (`release.yml`, `tag-release.yml`), переименованные rolling nightly- и reusable-воркфлоу (`server-nightly-release.yml`, `client-nightly-release.yml`, `_server-release-build.yml`, `_client-release-build.yml`), скрипты `.github/scripts/`.
-3. **Эксплуатационные скрипты:** `install-server.sh`, `install-client.sh`, `ops/deploy/deploy-binary.sh`, `ops/watchdog/`, `ops/access-keys/`, `ops/provision-node/`, `ops/memory-tuning/`, `ops/nanopi104-backup/`, `ops/heartbeat/`, `scripts/package-windows.sh`, `scripts/quic-initial-sink.py`.
+3. **Эксплуатационные скрипты:** `install-server.sh`, `install-client.sh`, `ops/deploy/deploy-binary.sh`, `ops/watchdog/`, `ops/access-keys/`, `ops/provision-node/`, `ops/memory-tuning/`, `ops/gw-b-backup/`, `ops/heartbeat/`, `scripts/package-windows.sh`, `scripts/quic-initial-sink.py`.
 4. **Боевой парк серверов:** автоматизированный скрипт чистой миграции `ops/deploy/migrate-node-rename.sh` и поузловой регламент выкатки на все узлы (`exit-a`, `exit-b`, `relay-a`, `relay-b`, `198.51.100.11`, `198.51.100.12`; маппинг реальных имён см. в локальном `<fleet-inventory>`).
 5. **Смежная инфраструктура и документация:** синхронизация репозитория `<infra-repo>` (деплой дашбордов Grafana, тексты алертов и k3s-скелеты) и двуязычное обновление документации (`AGENTS.md`, `CLAUDE.md`, `README*`, `PATCHES*`, `CHANGELOG*`, `docs/*`).
 
@@ -46,7 +46,7 @@
 - **Переписывание сопутствующих артефактов на хостах:** чистый перенос без симлинков требует, чтобы при миграции узла также обновлялись:
   1. Абсолютные пути внутри `/etc/outline-client/config.toml` (например, `domains-main.list`, `domains-russia.list` с `/etc/outline-ws-rust/` на `/etc/outline-client/`) и в `STATE_PATH`/drop-in-файлах `*.service.d/*.conf`.
   2. Ссылка `Before=outline-ws-rust.service` / `Before=outline-ss-rust.service` внутри `/etc/systemd/system/post-up.service`.
-  3. Скрипты генерации ключей на узлах (`/opt/outline/outline-ss-rust/save-keys.sh` и установленный рядом `generate_keys.py` или переход на пути `/etc/outline-server/config.toml` и группу `outline-server`), скрипты прав на сертификаты (`/opt/ddns/*/permission-certs.sh`, если ссылаются на старого юзера) и `/etc/default/nanopi104-backup` на `home-b`.
+  3. Скрипты генерации ключей на узлах (`/opt/outline/outline-ss-rust/save-keys.sh` и установленный рядом `generate_keys.py` или переход на пути `/etc/outline-server/config.toml` и группу `outline-server`), скрипты прав на сертификаты (`/opt/ddns/*/permission-certs.sh`, если ссылаются на старого юзера) и `/etc/default/gw-b-backup` на `home-b`.
   4. Старые юниты, старые watchdog-таймеры и старые бинари в `/usr/local/bin/` удаляются только после успешного запуска новых служб и прохождения проверки `/metrics` HTTP 200.
 
 ### 2.4. Схема релизов CalVer `vYY.M.PATCH` и алиасы Cargo
@@ -93,7 +93,7 @@
 - **`ops/watchdog/outline-watchdog` и `install.sh`:** маршрутизация `outline-client*` → `:9091/metrics`, `outline-server*` → `:9090/metrics`; цикл установки по `outline-client outline-server`.
 - **`ops/access-keys/`:** `DEFAULT_CONFIG = "/etc/outline-server/config.toml"` в `generate_keys.py`, заголовки `# outline-client client config for the Android app.` в `ws_toml.py`, обновление `golden/` и комментариев в `config_model.py`, `xray_json.py`, `nginx-subscription-headers.conf`, `README.md`.
 - **`ops/provision-node/`:** обновление `collect-from-reference.sh`, `install.sh` (пользователи `outline-server`, `outline-client`, каталоги `/etc/outline-{server,client}`, `/var/lib/outline-{server,client}`, `/var/log/outline-client`, drop-in `20-memory.conf`, `Before=`), `register-uplink-user.sh`, профилей `profiles/relay-a.conf` и `profiles/exit-a.conf`.
-- **Прочие скрипты:** `ops/memory-tuning/apply.sh` (строки `apply_unit` на `outline-client` и `outline-server`), `ops/nanopi104-backup/{backup-p9.sh,nanopi104-backup.default}`, `ops/heartbeat/{heartbeat-watch,install.sh,nginx-heartbeat.conf}`, `scripts/quic-initial-sink.py`.
+- **Прочие скрипты:** `ops/memory-tuning/apply.sh` (строки `apply_unit` на `outline-client` и `outline-server`), `ops/gw-b-backup/{backup-p9.sh,gw-b-backup.default}`, `ops/heartbeat/{heartbeat-watch,install.sh,nginx-heartbeat.conf}`, `scripts/quic-initial-sink.py`.
 
 ### 3.4. CI/CD (GitHub Actions)
 - `.github/workflows/ci.yml`: пакеты `rustfmt`, `cargo test -p outline-client --features test-tls --test 'e2e_*'`, `cargo check -p outline-server` / `outline-client`, пути `^bins/outline-server/src/server/h3/vendored\.rs:` в обоих vendored-гейтах.
@@ -123,7 +123,7 @@
 
 1. **SSH и аудит (`--audit`, `--dry-run`):**
    - Используется единое SSH-соединение через `ControlMaster=auto` + `ControlPersist=60`, чтобы не спровоцировать `sshguard` серией подключений.
-   - В режиме `--audit` скрипт в read-only режиме выводит наличие старых/новых юнитов, инстансов `@*.service`, drop-in `*.service.d/`, пользователей/групп (включая доп. группы, такие как `certs`), содержимое `post-up.service`, ссылки внутри `/etc/outline-*/config.toml`, пути `/opt/outline/.../save-keys.sh` и `/etc/default/nanopi104-backup`.
+   - В режиме `--audit` скрипт в read-only режиме выводит наличие старых/новых юнитов, инстансов `@*.service`, drop-in `*.service.d/`, пользователей/групп (включая доп. группы, такие как `certs`), содержимое `post-up.service`, ссылки внутри `/etc/outline-*/config.toml`, пути `/opt/outline/.../save-keys.sh` и `/etc/default/gw-b-backup`.
    - В режиме `--dry-run` проверяется совместимость архитектуры и наличие локальных бинарей, а на удалённом хосте печатается план действий без изменений.
 2. **Локальная подготовка и перенос файлов:**
    - Проверка `file -b` против `uname -m` на узле, подсчёт SHA-256 бинарей `outline-server` / `outline-client`, передача новых бинарей, systemd-юнитов и `ops/watchdog/outline-watchdog` во временную staging-директорию `/tmp/outline-rename-stage.$$` через `scp` с проверкой контрольной суммы.
@@ -139,7 +139,7 @@
    - `/etc/outline-ws-rust` → `/etc/outline-client`, `/var/lib/outline-ws-rust` → `/var/lib/outline-client`, `/var/log/outline-ws-rust` → `/var/log/outline-client` (при наличии).
    - Drop-in каталоги `/etc/systemd/system/outline-ss-rust.service.d` → `outline-server.service.d`, `outline-ws-rust.service.d` → `outline-client.service.d`, обновление ссылок внутри drop-in (если встречаются `outline-ws-rust`/`outline-ss-rust`).
    - Обновление путей внутри `/etc/outline-client/config.toml` (`/etc/outline-ws-rust/` → `/etc/outline-client/`) и `/etc/outline-server/config.toml` (`/etc/outline-ss-rust/` → `/etc/outline-server/`), строго сохраняя права `0750` на директории и `0640` на конфиги с владельцами `outline-server:outline-server` и `outline-client:outline-client`.
-   - Обновление сопутствующих хостовых файлов (если присутствуют): `Before=` в `/etc/systemd/system/post-up.service`, конфиг-путь/владелец в `/opt/outline/outline-ss-rust/save-keys.sh` и локальном `generate_keys.py` (если скопирован на узел), упоминания юзера в `/opt/ddns/*/permission-certs.sh`, `SERVICE=` в `/etc/default/nanopi104-backup`.
+   - Обновление сопутствующих хостовых файлов (если присутствуют): `Before=` в `/etc/systemd/system/post-up.service`, конфиг-путь/владелец в `/opt/outline/outline-ss-rust/save-keys.sh` и локальном `generate_keys.py` (если скопирован на узел), упоминания юзера в `/opt/ddns/*/permission-certs.sh`, `SERVICE=` в `/etc/default/gw-b-backup`.
 7. **Установка новых бинарников и юнитов, удаление старых:**
    - Установка `/usr/local/bin/outline-server`, `/usr/local/bin/outline-client`, `/usr/local/sbin/outline-watchdog`, юнитов `outline-server.service`, `outline-client.service`, `outline-client@.service`.
    - Удаление старых юнитов `/etc/systemd/system/outline-{ss,ws}-rust*.service` и старых бинарей `/usr/local/bin/outline-{ss,ws}-rust` (+ ротация/очистка по явному флагу или сохранение снимка отката отдельно).
@@ -175,7 +175,7 @@
 
 [Фаза 5: Домашние входные узлы (Ingress, оба сервиса)]
   ├── 5. 198.51.100.11 (aarch64) -> migrate-node-rename.sh <host> all --audit -> apply
-  │      └── Проверка TUN/VRF, 4 KiB jemalloc page и nanopi104-backup
+  │      └── Проверка TUN/VRF, 4 KiB jemalloc page и gw-b-backup
   └── 6. 198.51.100.12 (x86_64)  -> migrate-node-rename.sh <host> all --audit -> apply
          └── Проверка SOCKS5/TUN и VRF
 

@@ -14,13 +14,13 @@ test.describe('SS dashboard workflows', () => {
     await expect(selector).toBeEnabled();
     await expect(selector.locator('option', { hasText: 'cluster · cloud (2)' })).toBeAttached();
     await expect(
-      selector.locator('option', { hasText: 'cluster · nuxt+nuxt2 (2) · auto' }),
+      selector.locator('option', { hasText: 'cluster · exit-a+exit-b (2) · auto' }),
     ).toBeAttached();
 
     // Switching to auto-discovered cluster encodes + as %2B
-    await selector.selectOption('cluster:nuxt+nuxt2');
+    await selector.selectOption('cluster:exit-a+exit-b');
     await expect
-      .poll(() => api.callsFor('GET', '/ss/dashboard/api/clusters/nuxt%2Bnuxt2/users').length)
+      .poll(() => api.callsFor('GET', '/ss/dashboard/api/clusters/exit-a%2Bexit-b/users').length)
       .toBeGreaterThan(0);
 
     await selector.selectOption('cluster:cloud');

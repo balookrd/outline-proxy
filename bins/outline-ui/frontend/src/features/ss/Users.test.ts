@@ -40,7 +40,7 @@ describe('Users view (SS)', () => {
     expect(userHeader).toHaveAttribute('aria-sort', 'descending');
   });
 
-  it('encodes + as %2B when switching to auto-discovered cluster nuxt+nuxt2', async () => {
+  it('encodes + as %2B when switching to auto-discovered cluster exit-a+exit-b', async () => {
     const mock = installFetchMock();
     const user = userEvent.setup();
     render(Users);
@@ -48,12 +48,12 @@ describe('Users view (SS)', () => {
     const select = await screen.findByLabelText('Target cluster or server');
     await waitFor(() => expect(select).not.toBeDisabled());
 
-    await user.selectOptions(select, 'cluster:nuxt+nuxt2');
+    await user.selectOptions(select, 'cluster:exit-a+exit-b');
 
     await waitFor(() =>
-      expect(mock.callsFor('GET', '/ss/dashboard/api/clusters/nuxt%2Bnuxt2/users').length).toBeGreaterThan(0),
+      expect(mock.callsFor('GET', '/ss/dashboard/api/clusters/exit-a%2Bexit-b/users').length).toBeGreaterThan(0),
     );
-    expect(ssTargetState.target).toEqual({ kind: 'cluster', name: 'nuxt+nuxt2' });
+    expect(ssTargetState.target).toEqual({ kind: 'cluster', name: 'exit-a+exit-b' });
   });
 
   it('validates UserDrawer and creates a user across the cluster with JSON content-type', async () => {

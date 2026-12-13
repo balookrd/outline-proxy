@@ -638,7 +638,7 @@ Expected: все три JSON валидны, `uid` дашбордов остал
 
 ---
 
-### Task 7: Инсталляторы и операционные скрипты (`install-*.sh`, `deploy-binary.sh`, `watchdog`, `memory-tuning`, `nanopi104-backup`, `heartbeat`, `quic-initial-sink.py`)
+### Task 7: Инсталляторы и операционные скрипты (`install-*.sh`, `deploy-binary.sh`, `watchdog`, `memory-tuning`, `gw-b-backup`, `heartbeat`, `quic-initial-sink.py`)
 
 **Files:**
 - Modify: `install-server.sh`
@@ -649,7 +649,7 @@ Expected: все три JSON валидны, `uid` дашбордов остал
 - Modify: `ops/watchdog/README.md`
 - Modify: `ops/memory-tuning/apply.sh:150-151`
 - Modify: `ops/memory-tuning/{README.md,README.ru.md}`
-- Modify: `ops/nanopi104-backup/{backup-p9.sh,nanopi104-backup.default,README.md}`
+- Modify: `ops/gw-b-backup/{backup-p9.sh,gw-b-backup.default,README.md}`
 - Modify: `ops/heartbeat/{heartbeat-watch,install.sh,nginx-heartbeat.conf,README.md}`
 - Modify: `scripts/quic-initial-sink.py:14`
 
@@ -683,7 +683,7 @@ Expected: все три JSON валидны, `uid` дашбордов остал
 - в `collect_active_units()` и `list_known_units()`: `grep -E '^outline-client(\.service|@.+\.service)$'`
 - обновить `TMP_DIR` префикс и help/лог-сообщения с `outline-ws-rust` на `outline-client`.
 
-- [ ] **Step 2: Обновить `deploy-binary.sh`, `watchdog`, `memory-tuning`, `nanopi104-backup`, `heartbeat`, `quic-initial-sink.py`**
+- [ ] **Step 2: Обновить `deploy-binary.sh`, `watchdog`, `memory-tuning`, `gw-b-backup`, `heartbeat`, `quic-initial-sink.py`**
 
 1. В `ops/deploy/deploy-binary.sh` (строки 9, 35–39):
 ```bash
@@ -709,18 +709,18 @@ esac
 	apply_unit "$host" outline-server "$ss_high" "$ss_max" 0
 ```
    Обновить `ops/memory-tuning/{README.md,README.ru.md}`.
-4. В `ops/nanopi104-backup/backup-p9.sh:27,42,45`, `nanopi104-backup.default:13`, `README.md`: заменить `outline-ws-rust` на `outline-client` (`SERVICE="${SERVICE:-outline-client.service}"`).
+4. В `ops/gw-b-backup/backup-p9.sh:27,42,45`, `gw-b-backup.default:13`, `README.md`: заменить `outline-ws-rust` на `outline-client` (`SERVICE="${SERVICE:-outline-client.service}"`).
 5. Обновить комментарии/доки в `ops/heartbeat/{heartbeat-watch,install.sh,nginx-heartbeat.conf,README.md}` и `scripts/quic-initial-sink.py:14`.
 
 - [ ] **Step 3: Прогнать гейт инсталляторов, `shellcheck`, компиляцию Python-скриптов и закоммитить**
 
 ```bash
 .github/scripts/check-install-scripts.sh
-bash -n ops/deploy/deploy-binary.sh ops/watchdog/outline-watchdog ops/watchdog/install.sh ops/memory-tuning/apply.sh ops/nanopi104-backup/backup-p9.sh ops/heartbeat/install.sh
-shellcheck ops/deploy/deploy-binary.sh ops/watchdog/outline-watchdog ops/watchdog/install.sh ops/memory-tuning/apply.sh ops/nanopi104-backup/backup-p9.sh ops/heartbeat/install.sh
+bash -n ops/deploy/deploy-binary.sh ops/watchdog/outline-watchdog ops/watchdog/install.sh ops/memory-tuning/apply.sh ops/gw-b-backup/backup-p9.sh ops/heartbeat/install.sh
+shellcheck ops/deploy/deploy-binary.sh ops/watchdog/outline-watchdog ops/watchdog/install.sh ops/memory-tuning/apply.sh ops/gw-b-backup/backup-p9.sh ops/heartbeat/install.sh
 PYTHONDONTWRITEBYTECODE=1 python3 -B -m py_compile ops/heartbeat/heartbeat-watch scripts/quic-initial-sink.py
-git add install-server.sh install-client.sh ops/deploy/deploy-binary.sh ops/watchdog/ ops/memory-tuning/ ops/nanopi104-backup/ ops/heartbeat/ scripts/quic-initial-sink.py
-git commit -- install-server.sh install-client.sh ops/deploy/deploy-binary.sh ops/watchdog/ ops/memory-tuning/ ops/nanopi104-backup/ ops/heartbeat/ scripts/quic-initial-sink.py -m "refactor(ops): update installers, deploy-binary, watchdog and ops scripts to outline-server/outline-client"
+git add install-server.sh install-client.sh ops/deploy/deploy-binary.sh ops/watchdog/ ops/memory-tuning/ ops/gw-b-backup/ ops/heartbeat/ scripts/quic-initial-sink.py
+git commit -- install-server.sh install-client.sh ops/deploy/deploy-binary.sh ops/watchdog/ ops/memory-tuning/ ops/gw-b-backup/ ops/heartbeat/ scripts/quic-initial-sink.py -m "refactor(ops): update installers, deploy-binary, watchdog and ops scripts to outline-server/outline-client"
 ```
 
 Expected: `.github/scripts/check-install-scripts.sh` выводит `install scripts OK: syntax, shellcheck, 9 shared helpers identical`, `shellcheck` без предупреждений.
@@ -1055,8 +1055,8 @@ echo "--- /usr/local/bin & /etc & /var/lib & /var/log ---"
 ls -ld /usr/local/bin/outline-* /etc/outline-* /var/lib/outline-* /var/log/outline-* 2>/dev/null || true
 echo "--- config.toml path references ---"
 grep -n 'outline-[sw]s-rust' /etc/outline-ws-rust/config.toml /etc/outline-ss-rust/config.toml 2>/dev/null || echo "(none)"
-echo "--- helper scripts (/opt/outline, /opt/ddns, /etc/default/nanopi104-backup) ---"
-grep -rn 'outline-[sw]s-rust\|outline-ws\b' /opt/outline/ /opt/ddns/*/permission-certs.sh /etc/default/nanopi104-backup 2>/dev/null || echo "(none)"
+echo "--- helper scripts (/opt/outline, /opt/ddns, /etc/default/gw-b-backup) ---"
+grep -rn 'outline-[sw]s-rust\|outline-ws\b' /opt/outline/ /opt/ddns/*/permission-certs.sh /etc/default/gw-b-backup 2>/dev/null || echo "(none)"
 AUDIT
 	exit 0
 fi
@@ -1120,7 +1120,7 @@ save_state() {
 		/usr/local/bin/outline-ws-rust \
 		/usr/local/sbin/outline-watchdog \
 		/etc/systemd/system/post-up.service \
-		/etc/default/nanopi104-backup; do
+		/etc/default/gw-b-backup; do
 		if [ -e "$p" ]; then
 			mkdir -p "$ROLLBACK/$(dirname "$p")"
 			cp -a "$p" "$ROLLBACK/$p"
@@ -1198,7 +1198,7 @@ rollback() {
 	fi
 	[ -f "$ROLLBACK/usr/local/sbin/outline-watchdog" ] && cp -a "$ROLLBACK/usr/local/sbin/outline-watchdog" /usr/local/sbin/outline-watchdog
 	[ -f "$ROLLBACK/etc/systemd/system/post-up.service" ] && cp -a "$ROLLBACK/etc/systemd/system/post-up.service" /etc/systemd/system/post-up.service
-	[ -f "$ROLLBACK/etc/default/nanopi104-backup" ] && cp -a "$ROLLBACK/etc/default/nanopi104-backup" /etc/default/nanopi104-backup
+	[ -f "$ROLLBACK/etc/default/gw-b-backup" ] && cp -a "$ROLLBACK/etc/default/gw-b-backup" /etc/default/gw-b-backup
 	[ -d "$ROLLBACK/opt/outline/outline-ss-rust" ] && cp -a "$ROLLBACK/opt/outline/outline-ss-rust/." /opt/outline/outline-ss-rust/
 	systemctl daemon-reload
 	[ "$DO_SERVER" = 1 ] && systemctl enable --now outline-ss-rust.service outline-watchdog@outline-ss-rust.timer 2>/dev/null
@@ -1329,8 +1329,8 @@ if [ "$DO_CLIENT" = 1 ]; then
 			-exec sed -i 's/outline-ws-rust/outline-client/g; s/outline-ws\b/outline-client/g; s/outline_ws_rust/outline_client/g' {} +
 	fi
 
-	if [ -f /etc/default/nanopi104-backup ]; then
-		sed -i 's/outline-ws-rust/outline-client/g' /etc/default/nanopi104-backup
+	if [ -f /etc/default/gw-b-backup ]; then
+		sed -i 's/outline-ws-rust/outline-client/g' /etc/default/gw-b-backup
 	fi
 fi
 
@@ -1546,7 +1546,7 @@ Expected: 4 статических ELF-бинарника в `target/{x86_64,aar
 2. `exit-b` (x86_64, роль `server`): `--audit` $\to$ `--dry-run` $\to$ боевой запуск `migrate-node-rename.sh <exit-b-ssh> server`. Проверить cluster mesh и `:9090/metrics`.
 3. `relay-a` (x86_64, роль `all`): `--audit` $\to$ `--dry-run` $\to$ боевой запуск `migrate-node-rename.sh <relay-a-ssh> all`. Проверить mesh cluster `9443/udp`, `reselect_sync`, `save-keys.sh` и `heartbeat-watch`.
 4. `relay-b` (x86_64, роль `all`): `--audit` $\to$ `--dry-run` $\to$ боевой запуск `migrate-node-rename.sh <relay-b-ssh> all`. Проверить парный кластер `relay-a` $\leftrightarrow$ `relay-b` и `/metrics` 9090/9091.
-5. `198.51.100.11` (aarch64, роль `all`): `--audit` $\to$ `--dry-run` $\to$ боевой запуск `migrate-node-rename.sh <104-ssh> all`. Проверить TUN, VRF, 4 KiB страницу `jemalloc` через `GET /control/alloc` и `/etc/default/nanopi104-backup`.
+5. `198.51.100.11` (aarch64, роль `all`): `--audit` $\to$ `--dry-run` $\to$ боевой запуск `migrate-node-rename.sh <104-ssh> all`. Проверить TUN, VRF, 4 KiB страницу `jemalloc` через `GET /control/alloc` и `/etc/default/gw-b-backup`.
 6. `198.51.100.12` (x86_64, роль `all`): `--audit` $\to$ `--dry-run` $\to$ боевой запуск `migrate-node-rename.sh <102-ssh> all`. Проверить SOCKS5/TUN, VRF и `/metrics` 9090/9091.
 
 - [ ] **Step 3: Выкладка дашбордов и проверка мониторинга**
