@@ -29,11 +29,13 @@ class UpdateStore(context: Context) {
             prefs.getString(KEY_AVAIL_ASSET_NAME, null)?.takeIf { it.isNotBlank() } ?: return null
         val url = prefs.getString(KEY_AVAIL_URL, null)?.takeIf { it.isNotBlank() } ?: return null
         val notes = prefs.getString(KEY_AVAIL_NOTES, "") ?: ""
+        val checksumsUrl = prefs.getString(KEY_AVAIL_CHECKSUMS_URL, null)?.takeIf { it.isNotBlank() }
         return UpdateChecker.Result.Available(
             label = label,
             assetName = assetName,
             url = url,
             notes = notes,
+            checksumsUrl = checksumsUrl,
         )
     }
 
@@ -44,6 +46,7 @@ class UpdateStore(context: Context) {
             .putString(KEY_AVAIL_ASSET_NAME, update.assetName)
             .putString(KEY_AVAIL_URL, update.url)
             .putString(KEY_AVAIL_NOTES, update.notes)
+            .putString(KEY_AVAIL_CHECKSUMS_URL, update.checksumsUrl)
             .apply()
     }
 
@@ -54,6 +57,7 @@ class UpdateStore(context: Context) {
             .remove(KEY_AVAIL_ASSET_NAME)
             .remove(KEY_AVAIL_URL)
             .remove(KEY_AVAIL_NOTES)
+            .remove(KEY_AVAIL_CHECKSUMS_URL)
             .remove(KEY_LAST_NOTIFIED_LABEL)
             .apply()
     }
@@ -85,6 +89,7 @@ class UpdateStore(context: Context) {
         const val KEY_AVAIL_ASSET_NAME = "avail_asset_name"
         const val KEY_AVAIL_URL = "avail_url"
         const val KEY_AVAIL_NOTES = "avail_notes"
+        const val KEY_AVAIL_CHECKSUMS_URL = "avail_checksums_url"
         const val KEY_LAST_NOTIFIED_LABEL = "last_notified_label"
     }
 }

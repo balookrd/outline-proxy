@@ -35,22 +35,78 @@ public enum UpdateInstaller {
         guard let checksumsURL = update.checksumsURL else {
             throw failure("в релизе нет \(UpdateChecker.checksumsAsset) — непроверенную сборку не ставим")
         }
-        let (sums, response) = try await UpdateNetwork.session.data(from: checksumsURL)
-        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-        guard code == 200, let text = String(data: sums, encoding: .utf8) else {
-            throw failure("не удалось получить контрольные суммы (HTTP \(code))")
-        }
+        let text = try await fetchChecksumsWithRetry(from: checksumsURL)
         guard let expected = UpdateChecker.expectedDigest(in: text, for: update.assetName) else {
             throw failure("в \(UpdateChecker.checksumsAsset) нет суммы для \(update.assetName)")
         }
 
-        let dmg = try await DownloadDelegate.fetch(update.assetURL, onProgress: onProgress)
+        let dmg = try await downloadFile(update.assetURL, onProgress: onProgress)
         let digest = try sha256Hex(of: dmg)
         guard digest == expected else {
             try? FileManager.default.removeItem(at: dmg)
             throw failure("контрольная сумма DMG не совпала")
         }
         return dmg
+    }
+
+    private static func fetchChecksumsWithRetry(from url: URL, maxAttempts: Int = 3) async throws -> String {
+        var lastError: Error?
+        for attempt in 1...maxAttempts {
+            do {
+                let (sums, response) = try await UpdateNetwork.session.data(from: url)
+                let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+                if code == 200, let text = String(data: sums, encoding: .utf8) {
+                    return text
+                }
+                let err = failure("не удалось получить контрольные суммы (HTTP \(code))")
+                if (400...499).contains(code) && code != 408 && code != 429 {
+                    throw err
+                }
+                lastError = err
+            } catch {
+                lastError = error
+            }
+            if attempt < maxAttempts {
+                try await Task.sleep(nanoseconds: UInt64(attempt) * 500_000_000)
+            }
+        }
+        throw lastError ?? failure("не удалось получить контрольные суммы")
+    }
+
+    public static func parseContentRange(_ header: String?) -> (start: Int64, end: Int64, total: Int64)? {
+        guard let raw = header?.trimmingCharacters(in: .whitespacesAndNewlines),
+              raw.lowercased().hasPrefix("bytes ") else {
+            return nil
+        }
+        let spec = raw.dropFirst(6).trimmingCharacters(in: .whitespaces)
+        let slashParts = spec.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
+        guard slashParts.count == 2 else { return nil }
+        let totalStr = slashParts[1].trimmingCharacters(in: .whitespaces)
+        guard totalStr != "*", let total = Int64(totalStr), total > 0 else { return nil }
+        let rangeParts = slashParts[0].split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
+        guard rangeParts.count == 2,
+              let start = Int64(rangeParts[0].trimmingCharacters(in: .whitespaces)),
+              let end = Int64(rangeParts[1].trimmingCharacters(in: .whitespaces)),
+              start >= 0, end >= start, end < total else {
+            return nil
+        }
+        return (start, end, total)
+    }
+
+    public static func downloadFile(
+        _ url: URL,
+        maxConsecutiveStalls: Int = 6,
+        maxTotalAttempts: Int = 24,
+        sleepNanoseconds: (@Sendable (UInt64) async throws -> Void)? = nil,
+        onProgress: @escaping @Sendable (Int) -> Void
+    ) async throws -> URL {
+        try await ResumableDownloader.fetch(
+            url,
+            maxConsecutiveStalls: maxConsecutiveStalls,
+            maxTotalAttempts: maxTotalAttempts,
+            sleepNanoseconds: sleepNanoseconds,
+            onProgress: onProgress
+        )
     }
 
     // MARK: - In-place install
@@ -263,70 +319,339 @@ public enum UpdateInstaller {
     }
 }
 
-/// Download with whole-percent progress. The async `URLSession.download` API
-/// reports none, and a footer that only says "downloading…" is
-/// indistinguishable from a stalled fetch.
-private final class DownloadDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+/// Resumable chunked downloader using `URLSessionDataDelegate` + `FileHandle`
+/// with HTTP `Range` continuation and exponential backoff on transient failures.
+private final class ResumableDownloader: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private enum AttemptOutcome {
+        case completed(bytesWritten: Int64, expectedTotal: Int64?)
+        case retryableFailure(Error, bytesWritten: Int64, expectedTotal: Int64?, resetPartial: Bool)
+        case fatalFailure(Error)
+    }
+
+    private let partURL: URL
     private let onProgress: @Sendable (Int) -> Void
     private let lock = NSLock()
-    private var continuation: CheckedContinuation<URL, Error>?
-    private var lastPercent = -1
+    private var continuation: CheckedContinuation<AttemptOutcome, Never>?
 
-    private init(onProgress: @escaping @Sendable (Int) -> Void) {
+    private var fileHandle: FileHandle?
+    private var currentOffset: Int64
+    private var expectedTotal: Int64?
+    private var bytesThisAttempt: Int64 = 0
+    private var lastPercent: Int
+    private var statusCode: Int = 0
+    private var rejectBody = false
+    private var resetPartialOnRetry = false
+    private var earlyOutcome: AttemptOutcome?
+
+    private init(
+        partURL: URL,
+        currentOffset: Int64,
+        expectedTotal: Int64?,
+        lastPercent: Int,
+        onProgress: @escaping @Sendable (Int) -> Void
+    ) {
+        self.partURL = partURL
+        self.currentOffset = currentOffset
+        self.expectedTotal = expectedTotal
+        self.lastPercent = lastPercent
         self.onProgress = onProgress
     }
 
-    static func fetch(_ url: URL, onProgress: @escaping @Sendable (Int) -> Void) async throws -> URL {
-        let delegate = DownloadDelegate(onProgress: onProgress)
-        let session = URLSession(configuration: UpdateNetwork.configuration(), delegate: delegate, delegateQueue: nil)
-        defer { session.finishTasksAndInvalidate() }
-        return try await withCheckedThrowingContinuation { continuation in
-            delegate.continuation = continuation
-            session.downloadTask(with: url).resume()
+    static func fetch(
+        _ url: URL,
+        maxConsecutiveStalls: Int,
+        maxTotalAttempts: Int,
+        sleepNanoseconds: (@Sendable (UInt64) async throws -> Void)?,
+        onProgress: @escaping @Sendable (Int) -> Void
+    ) async throws -> URL {
+        let fm = FileManager.default
+        let baseName = "outline-proxy-update-\(UUID().uuidString)"
+        let partURL = fm.temporaryDirectory.appendingPathComponent(baseName + ".dmg.part")
+        let finalURL = fm.temporaryDirectory.appendingPathComponent(baseName + ".dmg")
+        fm.createFile(atPath: partURL.path, contents: nil)
+
+        var downloaded: Int64 = 0
+        var expectedTotal: Int64?
+        var consecutiveStalls = 0
+        var totalAttempts = 0
+        var lastPercent = -1
+        var lastError: Error = UpdateInstaller.failure("не удалось скачать обновление")
+
+        let sleeper: @Sendable (UInt64) async throws -> Void = sleepNanoseconds ?? { ns in
+            try await Task.sleep(nanoseconds: ns)
+        }
+
+        do {
+            while true {
+                totalAttempts += 1
+                if totalAttempts > maxTotalAttempts {
+                    throw UpdateInstaller.failure("загрузка превысила лимит попыток (\(maxTotalAttempts)): \(lastError.localizedDescription)")
+                }
+
+                let attempt = ResumableDownloader(
+                    partURL: partURL,
+                    currentOffset: downloaded,
+                    expectedTotal: expectedTotal,
+                    lastPercent: lastPercent,
+                    onProgress: onProgress
+                )
+                let outcome = await attempt.runOnce(url: url)
+
+                switch outcome {
+                case .fatalFailure(let error):
+                    throw error
+
+                case .completed(let bytesWritten, let newExpectedTotal):
+                    downloaded += bytesWritten
+                    if let newExpectedTotal { expectedTotal = newExpectedTotal }
+                    if attempt.lastPercent > lastPercent { lastPercent = attempt.lastPercent }
+
+                    if let total = expectedTotal, total > 0 {
+                        if downloaded == total {
+                            try? fm.removeItem(at: finalURL)
+                            try fm.moveItem(at: partURL, to: finalURL)
+                            return finalURL
+                        } else if downloaded > total {
+                            try? truncatePart(partURL)
+                            downloaded = 0
+                            expectedTotal = nil
+                            lastPercent = -1
+                            lastError = UpdateInstaller.failure("размер загруженного файла превысил ожидаемый")
+                        } else {
+                            // Premature EOF: continue via Range
+                            lastError = UpdateInstaller.failure("обрыв загрузки (\(downloaded)/\(total))")
+                        }
+                    } else if downloaded > 0 {
+                        try? fm.removeItem(at: finalURL)
+                        try fm.moveItem(at: partURL, to: finalURL)
+                        return finalURL
+                    } else {
+                        lastError = UpdateInstaller.failure("сервер вернул пустой ответ")
+                    }
+
+                    if bytesWritten > 0 {
+                        consecutiveStalls = 0
+                        if totalAttempts < maxTotalAttempts {
+                            try await sleeper(500_000_000)
+                        }
+                    } else {
+                        consecutiveStalls += 1
+                        if consecutiveStalls >= maxConsecutiveStalls {
+                            throw lastError
+                        }
+                        let shift = min(consecutiveStalls - 1, 3)
+                        let delayNs = UInt64(1_000_000_000) << UInt64(shift)
+                        if totalAttempts < maxTotalAttempts {
+                            try await sleeper(min(delayNs, 8_000_000_000))
+                        }
+                    }
+
+                case .retryableFailure(let error, let bytesWritten, let newExpectedTotal, let resetPartial):
+                    lastError = error
+                    if resetPartial {
+                        try? truncatePart(partURL)
+                        downloaded = 0
+                        expectedTotal = nil
+                        lastPercent = -1
+                    } else {
+                        downloaded += bytesWritten
+                        if let newExpectedTotal { expectedTotal = newExpectedTotal }
+                        if attempt.lastPercent > lastPercent { lastPercent = attempt.lastPercent }
+                    }
+
+                    if bytesWritten > 0 && !resetPartial {
+                        consecutiveStalls = 0
+                        if totalAttempts < maxTotalAttempts {
+                            try await sleeper(500_000_000)
+                        }
+                    } else {
+                        consecutiveStalls += 1
+                        if consecutiveStalls >= maxConsecutiveStalls {
+                            throw error
+                        }
+                        let shift = min(consecutiveStalls - 1, 3)
+                        let delayNs = UInt64(1_000_000_000) << UInt64(shift)
+                        if totalAttempts < maxTotalAttempts {
+                            try await sleeper(min(delayNs, 8_000_000_000))
+                        }
+                    }
+                }
+            }
+        } catch {
+            try? fm.removeItem(at: partURL)
+            throw error
         }
     }
 
-    private func finish(_ result: Swift.Result<URL, Error>) {
+    private static func truncatePart(_ url: URL) throws {
+        let handle = try FileHandle(forWritingTo: url)
+        defer { try? handle.close() }
+        try handle.truncate(atOffset: 0)
+    }
+
+    private func runOnce(url: URL) async -> AttemptOutcome {
+        let session = URLSession(configuration: UpdateNetwork.configuration(), delegate: self, delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        return await withCheckedContinuation { continuation in
+            self.continuation = continuation
+            var request = URLRequest(url: url)
+            request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+            if currentOffset > 0 {
+                request.setValue("bytes=\(currentOffset)-", forHTTPHeaderField: "Range")
+            }
+            session.dataTask(with: request).resume()
+        }
+    }
+
+    private func finish(_ outcome: AttemptOutcome) {
         lock.lock()
+        try? fileHandle?.close()
+        fileHandle = nil
         let continuation = self.continuation
         self.continuation = nil
         lock.unlock()
-        continuation?.resume(with: result)
+        continuation?.resume(returning: outcome)
     }
 
     func urlSession(
         _ session: URLSession,
-        downloadTask: URLSessionDownloadTask,
-        didWriteData bytesWritten: Int64,
-        totalBytesWritten: Int64,
-        totalBytesExpectedToWrite: Int64
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
     ) {
-        guard totalBytesExpectedToWrite > 0 else { return }
-        let percent = Int(min(100, max(0, totalBytesWritten * 100 / totalBytesExpectedToWrite)))
-        if percent != lastPercent {
-            lastPercent = percent
-            onProgress(percent)
+        guard let http = response as? HTTPURLResponse else {
+            earlyOutcome = .retryableFailure(
+                UpdateInstaller.failure("некорректный ответ сервера"),
+                bytesWritten: 0,
+                expectedTotal: expectedTotal,
+                resetPartial: false
+            )
+            rejectBody = true
+            completionHandler(.cancel)
+            return
+        }
+        statusCode = http.statusCode
+
+        switch http.statusCode {
+        case 206:
+            let header = http.value(forHTTPHeaderField: "Content-Range")
+            guard let cr = UpdateInstaller.parseContentRange(header),
+                  cr.start == currentOffset,
+                  (expectedTotal == nil || expectedTotal == cr.total) else {
+                resetPartialOnRetry = true
+                rejectBody = true
+                earlyOutcome = .retryableFailure(
+                    UpdateInstaller.failure("несовпадение Content-Range при докачке"),
+                    bytesWritten: 0,
+                    expectedTotal: nil,
+                    resetPartial: true
+                )
+                completionHandler(.cancel)
+                return
+            }
+            expectedTotal = cr.total
+            do {
+                let handle = try FileHandle(forWritingTo: partURL)
+                try handle.seekToEnd()
+                fileHandle = handle
+                completionHandler(.allow)
+            } catch {
+                earlyOutcome = .fatalFailure(error)
+                rejectBody = true
+                completionHandler(.cancel)
+            }
+
+        case 200:
+            do {
+                let handle = try FileHandle(forWritingTo: partURL)
+                if currentOffset > 0 {
+                    try handle.truncate(atOffset: 0)
+                    currentOffset = 0
+                    lastPercent = -1
+                }
+                expectedTotal = http.expectedContentLength > 0 ? http.expectedContentLength : nil
+                fileHandle = handle
+                completionHandler(.allow)
+            } catch {
+                earlyOutcome = .fatalFailure(error)
+                rejectBody = true
+                completionHandler(.cancel)
+            }
+
+        case 416:
+            rejectBody = true
+            if let total = expectedTotal, total > 0, currentOffset == total {
+                earlyOutcome = .completed(bytesWritten: 0, expectedTotal: total)
+            } else {
+                earlyOutcome = .retryableFailure(
+                    UpdateInstaller.failure("HTTP 416"),
+                    bytesWritten: 0,
+                    expectedTotal: nil,
+                    resetPartial: true
+                )
+            }
+            completionHandler(.cancel)
+
+        case 408, 429, 500...599:
+            rejectBody = true
+            earlyOutcome = .retryableFailure(
+                UpdateInstaller.failure("HTTP \(http.statusCode)"),
+                bytesWritten: 0,
+                expectedTotal: expectedTotal,
+                resetPartial: false
+            )
+            completionHandler(.cancel)
+
+        case 400...499:
+            rejectBody = true
+            earlyOutcome = .fatalFailure(UpdateInstaller.failure("HTTP \(http.statusCode)"))
+            completionHandler(.cancel)
+
+        default:
+            rejectBody = true
+            earlyOutcome = .retryableFailure(
+                UpdateInstaller.failure("HTTP \(http.statusCode)"),
+                bytesWritten: 0,
+                expectedTotal: expectedTotal,
+                resetPartial: false
+            )
+            completionHandler(.cancel)
         }
     }
 
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
-        let code = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 0
-        guard code == 200 else {
-            finish(.failure(UpdateInstaller.failure("HTTP \(code)")))
-            return
-        }
-        // `location` is deleted as soon as this callback returns.
-        let kept = FileManager.default.temporaryDirectory
-            .appendingPathComponent("outline-proxy-update-\(UUID().uuidString).dmg")
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        if rejectBody || data.isEmpty { return }
         do {
-            try FileManager.default.moveItem(at: location, to: kept)
-            finish(.success(kept))
+            try fileHandle?.write(contentsOf: data)
+            bytesThisAttempt += Int64(data.count)
+            let totalWritten = currentOffset + bytesThisAttempt
+            if let total = expectedTotal, total > 0 {
+                let percent = Int(min(100, max(0, totalWritten * 100 / total)))
+                if percent != lastPercent {
+                    lastPercent = percent
+                    onProgress(percent)
+                }
+            }
         } catch {
-            finish(.failure(error))
+            earlyOutcome = .fatalFailure(error)
+            dataTask.cancel()
         }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        if let error { finish(.failure(error)) }
+        if let early = earlyOutcome {
+            finish(early)
+            return
+        }
+        if let error {
+            finish(.retryableFailure(
+                error,
+                bytesWritten: bytesThisAttempt,
+                expectedTotal: expectedTotal,
+                resetPartial: resetPartialOnRetry
+            ))
+            return
+        }
+        finish(.completed(bytesWritten: bytesThisAttempt, expectedTotal: expectedTotal))
     }
 }

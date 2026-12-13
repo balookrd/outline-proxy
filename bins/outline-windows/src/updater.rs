@@ -242,6 +242,8 @@ impl UpdateChecker {
     ) -> Result<UpdateCheckResult, String> {
         let client = reqwest::Client::builder()
             .user_agent(format!("OutlineProxy-Windows/{current_version}"))
+            .connect_timeout(std::time::Duration::from_secs(15))
+            .read_timeout(std::time::Duration::from_secs(30))
             .build()
             .map_err(|e| format!("Failed to create HTTP client: {e}"))?;
 
@@ -383,6 +385,311 @@ impl UpdateChecker {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DownloadRetryConfig {
+    pub max_consecutive_stalls: usize,
+    pub max_total_attempts: usize,
+    pub progress_retry_delay_ms: u64,
+    pub base_backoff_ms: u64,
+    pub max_backoff_ms: u64,
+}
+
+impl Default for DownloadRetryConfig {
+    fn default() -> Self {
+        Self {
+            max_consecutive_stalls: 6,
+            max_total_attempts: 24,
+            progress_retry_delay_ms: 500,
+            base_backoff_ms: 1_000,
+            max_backoff_ms: 8_000,
+        }
+    }
+}
+
+pub fn parse_content_range(header: &str) -> Option<(u64, u64, u64)> {
+    let raw = header.trim();
+    let prefix = raw.get(..6)?;
+    if !prefix.eq_ignore_ascii_case("bytes ") {
+        return None;
+    }
+    let spec = raw[6..].trim();
+    let (range_part, total_part) = spec.split_once('/')?;
+    let total_str = total_part.trim();
+    if total_str == "*" {
+        return None;
+    }
+    let total: u64 = total_str.parse().ok()?;
+    if total == 0 {
+        return None;
+    }
+    let (start_part, end_part) = range_part.split_once('-')?;
+    let start: u64 = start_part.trim().parse().ok()?;
+    let end: u64 = end_part.trim().parse().ok()?;
+    if end < start || end >= total {
+        return None;
+    }
+    Some((start, end, total))
+}
+
+async fn fetch_checksums_with_retry(
+    client: &reqwest::Client,
+    checksums_url: &str,
+    max_attempts: usize,
+) -> Result<String, String> {
+    let mut last_err = "Не удалось скачать SHA256SUMS.txt".to_string();
+    for attempt in 1..=max_attempts {
+        match client.get(checksums_url).send().await {
+            Ok(resp) => {
+                let status = resp.status();
+                if status.is_success() {
+                    match resp.text().await {
+                        Ok(text) => return Ok(text),
+                        Err(e) => last_err = format!("Не удалось прочитать SHA256SUMS.txt: {e}"),
+                    }
+                } else {
+                    let msg = format!("Ошибка загрузки SHA256SUMS.txt (HTTP {status})");
+                    let code = status.as_u16();
+                    if (400..500).contains(&code) && code != 408 && code != 429 {
+                        return Err(msg);
+                    }
+                    last_err = msg;
+                }
+            },
+            Err(e) => {
+                last_err = format!("Не удалось скачать SHA256SUMS.txt: {e}");
+            },
+        }
+        if attempt < max_attempts {
+            tokio::time::sleep(std::time::Duration::from_millis(500 * attempt as u64)).await;
+        }
+    }
+    Err(last_err)
+}
+
+pub(crate) async fn download_resumable_to_path<F>(
+    client: &reqwest::Client,
+    url: &str,
+    tmp_path: &Path,
+    config: DownloadRetryConfig,
+    on_progress: F,
+) -> Result<u64, String>
+where
+    F: Fn(u64, u64) + Send + 'static,
+{
+    use std::io::Write;
+
+    let mut downloaded: u64 = 0;
+    let mut expected_total: Option<u64> = None;
+    let mut consecutive_stalls: usize = 0;
+    let mut total_attempts: usize = 0;
+    let mut last_error = String::from("Failed to download update");
+
+    let reset_partial = |downloaded: &mut u64, expected_total: &mut Option<u64>| {
+        *downloaded = 0;
+        *expected_total = None;
+        if let Ok(f) = std::fs::OpenOptions::new().write(true).open(tmp_path) {
+            let _ = f.set_len(0);
+        }
+    };
+
+    loop {
+        total_attempts += 1;
+        if total_attempts > config.max_total_attempts {
+            let _ = std::fs::remove_file(tmp_path);
+            return Err(format!(
+                "Download exceeded {} attempts: {last_error}",
+                config.max_total_attempts
+            ));
+        }
+
+        let mut req = client.get(url).header(reqwest::header::ACCEPT_ENCODING, "identity");
+        if downloaded > 0 {
+            req = req.header(reqwest::header::RANGE, format!("bytes={downloaded}-"));
+        }
+
+        let mut bytes_this_attempt: u64 = 0;
+        let mut attempt_error: Option<String> = None;
+        let mut clean_eof = false;
+
+        match req.send().await {
+            Ok(mut resp) => {
+                let status = resp.status();
+                let code = status.as_u16();
+                if code == 206 {
+                    let cr = resp
+                        .headers()
+                        .get(reqwest::header::CONTENT_RANGE)
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(parse_content_range);
+                    match cr {
+                        Some((start, _end, total))
+                            if start == downloaded
+                                && expected_total.is_none_or(|prev| prev == total) =>
+                        {
+                            expected_total = Some(total);
+                            match std::fs::OpenOptions::new()
+                                .create(true)
+                                .append(true)
+                                .open(tmp_path)
+                            {
+                                Ok(file) => {
+                                    let mut writer = std::io::BufWriter::new(file);
+                                    loop {
+                                        match resp.chunk().await {
+                                            Ok(Some(chunk)) => {
+                                                if let Err(e) = writer.write_all(&chunk) {
+                                                    let _ = std::fs::remove_file(tmp_path);
+                                                    return Err(format!(
+                                                        "Failed to write to file: {e}"
+                                                    ));
+                                                }
+                                                downloaded += chunk.len() as u64;
+                                                bytes_this_attempt += chunk.len() as u64;
+                                                on_progress(
+                                                    downloaded,
+                                                    expected_total.unwrap_or(0),
+                                                );
+                                            },
+                                            Ok(None) => {
+                                                clean_eof = true;
+                                                break;
+                                            },
+                                            Err(e) => {
+                                                attempt_error =
+                                                    Some(format!("Download stream error: {e}"));
+                                                break;
+                                            },
+                                        }
+                                    }
+                                    if let Err(e) = writer.flush() {
+                                        let _ = std::fs::remove_file(tmp_path);
+                                        return Err(format!(
+                                            "Failed to flush downloaded file: {e}"
+                                        ));
+                                    }
+                                },
+                                Err(e) => {
+                                    let _ = std::fs::remove_file(tmp_path);
+                                    return Err(format!(
+                                        "Failed to open temporary file {}: {e}",
+                                        tmp_path.display()
+                                    ));
+                                },
+                            }
+                        },
+                        _ => {
+                            reset_partial(&mut downloaded, &mut expected_total);
+                            attempt_error =
+                                Some("Server returned mismatched Content-Range".to_string());
+                        },
+                    }
+                } else if code == 200 {
+                    if downloaded > 0 {
+                        reset_partial(&mut downloaded, &mut expected_total);
+                    }
+                    expected_total = resp.content_length().filter(|&n| n > 0);
+                    match std::fs::File::create(tmp_path) {
+                        Ok(file) => {
+                            let mut writer = std::io::BufWriter::new(file);
+                            loop {
+                                match resp.chunk().await {
+                                    Ok(Some(chunk)) => {
+                                        if let Err(e) = writer.write_all(&chunk) {
+                                            let _ = std::fs::remove_file(tmp_path);
+                                            return Err(format!("Failed to write to file: {e}"));
+                                        }
+                                        downloaded += chunk.len() as u64;
+                                        bytes_this_attempt += chunk.len() as u64;
+                                        on_progress(downloaded, expected_total.unwrap_or(0));
+                                    },
+                                    Ok(None) => {
+                                        clean_eof = true;
+                                        break;
+                                    },
+                                    Err(e) => {
+                                        attempt_error = Some(format!("Download stream error: {e}"));
+                                        break;
+                                    },
+                                }
+                            }
+                            if let Err(e) = writer.flush() {
+                                let _ = std::fs::remove_file(tmp_path);
+                                return Err(format!("Failed to flush downloaded file: {e}"));
+                            }
+                        },
+                        Err(e) => {
+                            let _ = std::fs::remove_file(tmp_path);
+                            return Err(format!(
+                                "Failed to create temporary file {}: {e}",
+                                tmp_path.display()
+                            ));
+                        },
+                    }
+                } else if code == 416 {
+                    if expected_total.is_some_and(|t| t > 0 && downloaded == t) {
+                        on_progress(downloaded, expected_total.unwrap_or(0));
+                        return Ok(downloaded);
+                    }
+                    reset_partial(&mut downloaded, &mut expected_total);
+                    attempt_error = Some("HTTP 416".to_string());
+                } else if code == 408 || code == 429 || (500..=599).contains(&code) {
+                    attempt_error = Some(format!("Failed to download update: HTTP {status}"));
+                } else if (400..=499).contains(&code) {
+                    let _ = std::fs::remove_file(tmp_path);
+                    return Err(format!("Failed to download update: HTTP {status}"));
+                } else {
+                    attempt_error = Some(format!("Failed to download update: HTTP {status}"));
+                }
+            },
+            Err(e) => {
+                attempt_error = Some(format!("Failed to download update: {e}"));
+            },
+        }
+
+        if attempt_error.is_none() && clean_eof {
+            if let Some(total) = expected_total.filter(|&t| t > 0) {
+                if downloaded == total {
+                    on_progress(downloaded, total);
+                    return Ok(downloaded);
+                } else if downloaded > total {
+                    reset_partial(&mut downloaded, &mut expected_total);
+                    attempt_error = Some("Downloaded bytes exceeded Content-Length".to_string());
+                } else {
+                    attempt_error = Some(format!("Premature EOF ({downloaded}/{total})"));
+                }
+            } else if downloaded > 0 {
+                return Ok(downloaded);
+            } else {
+                attempt_error = Some("Empty response body".to_string());
+            }
+        }
+
+        last_error = attempt_error.unwrap_or_else(|| "Incomplete download".to_string());
+        if bytes_this_attempt > 0 {
+            consecutive_stalls = 0;
+            if total_attempts < config.max_total_attempts && config.progress_retry_delay_ms > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(
+                    config.progress_retry_delay_ms,
+                ))
+                .await;
+            }
+        } else {
+            consecutive_stalls += 1;
+            if consecutive_stalls >= config.max_consecutive_stalls {
+                let _ = std::fs::remove_file(tmp_path);
+                return Err(format!(
+                    "Download stalled after {consecutive_stalls} attempts: {last_error}"
+                ));
+            }
+            if total_attempts < config.max_total_attempts && config.base_backoff_ms > 0 {
+                let shift = (consecutive_stalls - 1).min(3) as u32;
+                let delay = (config.base_backoff_ms << shift).min(config.max_backoff_ms);
+                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+            }
+        }
+    }
+}
+
 pub struct UpdateInstaller;
 
 impl UpdateInstaller {
@@ -395,6 +702,8 @@ impl UpdateInstaller {
     {
         let client = reqwest::Client::builder()
             .user_agent("OutlineProxy-Windows-Updater")
+            .connect_timeout(std::time::Duration::from_secs(15))
+            .read_timeout(std::time::Duration::from_secs(30))
             .build()
             .map_err(|e| format!("Failed to create HTTP client: {e}"))?;
 
@@ -404,71 +713,46 @@ impl UpdateInstaller {
                 .to_string()
         })?;
 
-        let resp = client
-            .get(checksums_url)
-            .send()
-            .await
-            .map_err(|e| format!("Не удалось скачать SHA256SUMS.txt: {e}"))?;
-        if !resp.status().is_success() {
-            return Err(format!("Ошибка загрузки SHA256SUMS.txt (HTTP {})", resp.status()));
-        }
-        let text = resp
-            .text()
-            .await
-            .map_err(|e| format!("Не удалось прочитать SHA256SUMS.txt: {e}"))?;
+        let text = fetch_checksums_with_retry(&client, checksums_url, 3).await?;
         let expected_sha256 = parse_checksums(&text, &update.asset_name).ok_or_else(|| {
             format!("В SHA256SUMS.txt не найдена контрольная сумма для {}", update.asset_name)
         })?;
 
-        let mut resp = client
-            .get(&update.download_url)
-            .send()
-            .await
-            .map_err(|e| format!("Failed to download update: {e}"))?;
-        if !resp.status().is_success() {
-            return Err(format!("Failed to download update: HTTP {}", resp.status()));
-        }
-
-        let total_bytes = resp.content_length().unwrap_or(0);
         let tmp_path = std::env::temp_dir().join(format!(
             "outline-update-{}-{}.zip",
             std::process::id(),
             rand::random::<u32>()
         ));
 
-        let file = std::fs::File::create(&tmp_path)
-            .map_err(|e| format!("Failed to create temporary file {}: {e}", tmp_path.display()))?;
-        let mut writer = std::io::BufWriter::new(file);
+        download_resumable_to_path(
+            &client,
+            &update.download_url,
+            &tmp_path,
+            DownloadRetryConfig::default(),
+            on_progress,
+        )
+        .await?;
 
         use sha2::{Digest as _, Sha256};
+        use std::io::Read;
+        let file = std::fs::File::open(&tmp_path).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp_path);
+            format!("Failed to open downloaded file for verification: {e}")
+        })?;
+        let mut reader = std::io::BufReader::new(file);
         let mut hasher = Sha256::new();
-        let mut downloaded_bytes = 0u64;
-
-        use std::io::Write;
+        let mut buf = [0u8; 64 * 1024];
         loop {
-            match resp.chunk().await {
-                Ok(Some(chunk)) => {
-                    hasher.update(&chunk);
-                    if let Err(e) = writer.write_all(&chunk) {
-                        let _ = std::fs::remove_file(&tmp_path);
-                        return Err(format!("Failed to write to file: {e}"));
-                    }
-                    downloaded_bytes += chunk.len() as u64;
-                    on_progress(downloaded_bytes, total_bytes);
-                },
-                Ok(None) => break,
+            match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => hasher.update(&buf[..n]),
                 Err(e) => {
                     let _ = std::fs::remove_file(&tmp_path);
-                    return Err(format!("Download stream error: {e}"));
+                    return Err(format!("Failed to read downloaded file for verification: {e}"));
                 },
             }
         }
-
-        if let Err(e) = writer.flush() {
-            let _ = std::fs::remove_file(&tmp_path);
-            return Err(format!("Failed to flush downloaded file: {e}"));
-        }
-        drop(writer);
+        drop(reader);
 
         let digest = hasher.finalize();
         let calculated_hash = to_hex(&digest);
