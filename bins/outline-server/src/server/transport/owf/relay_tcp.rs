@@ -345,6 +345,12 @@ pub(in crate::server) enum PreOpenAwaitError {
     ProtocolError,
 }
 
+pub(crate) fn maybe_shrink_buf(buf: &mut BytesMut) {
+    if buf.is_empty() && buf.capacity() > 64 * 1024 {
+        *buf = BytesMut::new();
+    }
+}
+
 pub(in crate::server) fn push_pre_open_tcp_frame(
     initial_data: &mut Vec<Bytes>,
     frame: OwfFrame,
@@ -937,6 +943,7 @@ async fn run_owf_tcp_fresh(
                                 Ok(None) => break,
                             }
                         }
+                        maybe_shrink_buf(&mut uplink_buf);
                     },
                     Some(Err(())) | None => {
                         // Carrier ended before OPEN_OK; never park because the client
@@ -1326,7 +1333,10 @@ pub(in crate::server::transport) async fn drain_owf_tcp_uplink_frames(
                 target.send_reset(OwfResetCode::ProtocolError).await;
                 return OwfUplinkDecodeStep::AbortedOrReset;
             },
-            Ok(None) => return OwfUplinkDecodeStep::Continue,
+            Ok(None) => {
+                maybe_shrink_buf(uplink_buf);
+                return OwfUplinkDecodeStep::Continue;
+            },
         }
     }
 }

@@ -33,7 +33,7 @@ use crate::server::state::Services;
 use crate::server::transport::h3_datagram::{H3DatagramRoute, XHTTP_H3_CARRIER};
 use crate::server::transport::owf::relay_tcp::{
     OwfDownlinkSink, OwfUplinkSource, await_with_pre_open_uplink, draw_owf_pad_len,
-    finish_pre_open_await_error, push_pre_open_udp_frame, send_fin_and_finish,
+    finish_pre_open_await_error, maybe_shrink_buf, push_pre_open_udp_frame, send_fin_and_finish,
     send_open_error_and_finish, send_reset_and_finish, send_reset_bytes,
 };
 use crate::server::transport::owf::relay_udp::{
@@ -348,6 +348,7 @@ pub(super) async fn splice_owf_udp_home(
                                 },
                             }
                         }
+                        maybe_shrink_buf(&mut mesh_buf);
                         if let Some(ex) = loop_exit {
                             break ex;
                         }
@@ -708,6 +709,7 @@ pub(in crate::server) async fn relay_owf_udp_via_mesh(
                 Ok(None) => break,
             }
         }
+        maybe_shrink_buf(&mut mesh_buf);
         if let Some(ex) = pre_exit {
             break ex;
         }
@@ -838,6 +840,7 @@ pub(in crate::server) async fn relay_owf_udp_via_mesh(
                                 Ok(None) => break,
                             }
                         }
+                        maybe_shrink_buf(&mut uplink_buf);
                         if let Some(ex) = loop_exit {
                             break ex;
                         }
