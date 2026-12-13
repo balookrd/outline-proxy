@@ -11,7 +11,8 @@ object TcpOnlyConfig {
 
     private val XHTTP_H3_REGEX = Regex("""(?m)^(\s*(?:vless_mode|ss_mode|owf_mode|tcp_mode|udp_mode|transport)\s*=\s*["'])xhttp_h3(["'])""")
     private val WS_H3_REGEX = Regex("""(?m)^(\s*(?:vless_mode|ss_mode|tcp_mode|udp_mode|transport)\s*=\s*["'])ws_h3(["'])""")
-    private val LINK_LINE_REGEX = Regex("""(?m)^(\s*link\s*=\s*["'])([^"']+)(["'])""")
+    private val LINK_LINE_DOUBLE_REGEX = Regex("""(?m)^(\s*link\s*=\s*")((?:[^"\\]|\\.)*)(")""")
+    private val LINK_LINE_SINGLE_REGEX = Regex("""(?m)^(\s*link\s*=\s*')([^']*)(')""")
     private val ALPN_PARAM_REGEX = Regex("""([?&]alpn=)([^&#]*)""", RegexOption.IGNORE_CASE)
 
     /**
@@ -66,12 +67,14 @@ object TcpOnlyConfig {
         var result = XHTTP_H3_REGEX.replace(toml, "$1xhttp_h2$2")
         result = WS_H3_REGEX.replace(result, "$1ws_h2$2")
 
-        result = LINK_LINE_REGEX.replace(result) { mr ->
-            val prefix = mr.groupValues[1]
-            val linkUrl = mr.groupValues[2]
-            val suffix = mr.groupValues[3]
-            val rewritten = enforceLink(linkUrl)
-            "$prefix$rewritten$suffix"
+        for (regex in listOf(LINK_LINE_DOUBLE_REGEX, LINK_LINE_SINGLE_REGEX)) {
+            result = regex.replace(result) { mr ->
+                val prefix = mr.groupValues[1]
+                val linkUrl = mr.groupValues[2]
+                val suffix = mr.groupValues[3]
+                val rewritten = enforceLink(linkUrl)
+                "$prefix$rewritten$suffix"
+            }
         }
 
         return injectImplicitOwfModeH2(result)
@@ -97,9 +100,9 @@ object TcpOnlyConfig {
             for (k in i until end) {
                 val t = lines[k].trimStart()
                 if (t.startsWith("#")) continue
-                if (t.startsWith("owf_url=") || t.startsWith("owf_url =")) hasOwfUrl = true
-                if (t.startsWith("owf_mode=") || t.startsWith("owf_mode =")) hasOwfMode = true
-                if (t.startsWith("link=") || t.startsWith("link =")) hasLink = true
+                if (lineHasTomlKey(t, "owf_url")) hasOwfUrl = true
+                if (lineHasTomlKey(t, "owf_mode")) hasOwfMode = true
+                if (lineHasTomlKey(t, "link")) hasLink = true
             }
             var injected = false
             for (k in i until end) {
@@ -107,7 +110,7 @@ object TcpOnlyConfig {
                 out.add(line)
                 if (hasOwfUrl && !hasOwfMode && !hasLink && !injected) {
                     val t = line.trimStart()
-                    if (!t.startsWith("#") && (t.startsWith("owf_url=") || t.startsWith("owf_url ="))) {
+                    if (!t.startsWith("#") && lineHasTomlKey(t, "owf_url")) {
                         val indent = line.takeWhile { it == ' ' || it == '\t' }
                         out.add("${indent}owf_mode = \"xhttp_h2\"")
                         injected = true
@@ -117,5 +120,15 @@ object TcpOnlyConfig {
             i = end
         }
         return out.joinToString("\n")
+    }
+
+    private fun lineHasTomlKey(trimmed: String, key: String): Boolean {
+        for (candidate in listOf(key, "\"$key\"", "'$key'")) {
+            if (trimmed.startsWith(candidate)) {
+                val rest = trimmed.removePrefix(candidate).trimStart { it == ' ' || it == '\t' }
+                if (rest.startsWith("=")) return true
+            }
+        }
+        return false
     }
 }

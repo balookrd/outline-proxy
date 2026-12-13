@@ -31,10 +31,10 @@
 
 ## Волна 4: Клиентские приложения (`macOS`, `Windows`, `Android`)
 
-- [ ] **R4-19:** `UpdateInstaller.swift`: `resetFromZero: self.resetFromZero` при повторном `didReceive response` и безусловный `truncate(atOffset: 0)` в `case 200:` + `UpdateChecker.swift` + `ServersWindowController.swift`.
-- [ ] **R4-20:** Стрип UTF-8 BOM `\u{FEFF}` в `DeviceIdStore` на всех 3 платформах + `TcpOnlyConfig` (пробелы вокруг `=`, кавычки/апострофы/комментарии, полное экранирование `escape_toml` на Windows).
-- [ ] **R4-21:** Валидация `owf://` (`?cookie=`, dot-segments, `?path=/`, `sni`/`host` vs authority, каноничный 43-символьный base64url) на всех 3 платформах + локализация ошибки на Android.
-- [ ] **R4-22:** Windows (`profile_store.rs` `https://` + `512 KiB`, очистка `%TEMP%` в `commands.rs`, вынос inline `mod tests` из `updater.rs`); Android (`UpdateChecker.kt` `CancellationException`/`Locale.ROOT`/`ETag`, `ConfigFetcher.kt` отсечение HTML).
+- [x] **R4-19:** `UpdateInstaller.swift`: `resetFromZero: self.resetFromZero` при повторном `didReceive response` и безусловный `truncate(atOffset: 0)` в `case 200:` + `UpdateChecker.swift` + `ServersWindowController.swift`.
+- [x] **R4-20:** Стрип UTF-8 BOM `\u{FEFF}` в `DeviceIdStore` на всех 3 платформах + `TcpOnlyConfig` (пробелы вокруг `=`, кавычки/апострофы/комментарии, полное экранирование `escape_toml` на Windows).
+- [x] **R4-21:** Валидация `owf://` (`?cookie=`, dot-segments, `?path=/`, `sni`/`host` vs authority, каноничный 43-символьный base64url) на всех 3 платформах + локализация ошибки на Android.
+- [x] **R4-22:** Windows (`profile_store.rs` `https://` + `512 KiB`, очистка `%TEMP%` в `commands.rs`, вынос inline `mod tests` из `updater.rs`); Android (`UpdateChecker.kt` `CancellationException`/`Locale.ROOT`/`ETag`, `ConfigFetcher.kt` отсечение HTML).
 
 ## Волна 5: `outline-ui`, `access-keys`, санитизация, документация и финальный гейт
 

@@ -122,6 +122,17 @@ public struct ServerProfile: Identifiable, Codable, Equatable, Sendable {
 
     private static func isValidOwfShareLink(_ link: String) -> Bool {
         let base = link.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? link
+        // Validate raw path before URLComponents normalizes dot-segments.
+        if base.lowercased().hasPrefix("owf://") {
+            let afterScheme = String(base.dropFirst("owf://".count))
+            let beforeQ = afterScheme.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""
+            if let slashIdx = beforeQ.firstIndex(of: "/") {
+                let rawPath = String(beforeQ[slashIdx...])
+                if !isValidRawOwfPath(rawPath) {
+                    return false
+                }
+            }
+        }
         guard let components = URLComponents(string: base),
               components.scheme?.lowercased() == "owf",
               components.password == nil,
@@ -134,12 +145,13 @@ public struct ServerProfile: Identifiable, Codable, Equatable, Sendable {
             return false
         }
 
+        let bareHost = trimBrackets(host)
         let queryItems = components.queryItems ?? []
         let allowedKeys: Set<String> = ["sni", "fp", "alpn", "path", "host", "security", "cookie"]
         var seenKeys = Set<String>()
         var securityNone = false
         var alpnRaw: String? = nil
-        var hasExplicitPathParam = false
+        var queryPathRaw: String? = nil
         for item in queryItems {
             let name = item.name.lowercased()
             if name == "pad" || name == "padding" {
@@ -152,9 +164,21 @@ public struct ServerProfile: Identifiable, Codable, Equatable, Sendable {
             switch name {
             case "sni":
                 if !val.isEmpty {
-                    if val.contains("[") || val.contains("]") || isIpLiteral(val) {
+                    if val.contains("[") || val.contains("]") || isIpLiteral(val) || val.lowercased() != bareHost.lowercased() {
                         return false
                     }
+                }
+            case "host":
+                if !val.isEmpty {
+                    guard let (paramHost, paramPort) = parseHostParam(val),
+                          paramHost.lowercased() == bareHost.lowercased(),
+                          paramPort == nil || paramPort == port else {
+                        return false
+                    }
+                }
+            case "cookie":
+                if !isValidCookieName(val) || val == "auth_attempts" {
+                    return false
                 }
             case "fp":
                 if !val.isEmpty {
@@ -172,9 +196,7 @@ public struct ServerProfile: Identifiable, Codable, Equatable, Sendable {
             case "alpn":
                 alpnRaw = val.lowercased()
             case "path":
-                if !val.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    hasExplicitPathParam = true
-                }
+                queryPathRaw = val
             default:
                 break
             }
@@ -195,7 +217,97 @@ public struct ServerProfile: Identifiable, Codable, Equatable, Sendable {
                 }
             }
         }
-        return (!components.path.isEmpty && components.path != "/") || hasExplicitPathParam
+        return resolveBasePath(urlPath: components.path, queryPath: queryPathRaw) != nil
+    }
+
+    private static func trimBrackets(_ host: String) -> String {
+        var s = host
+        if s.hasPrefix("[") { s.removeFirst() }
+        if s.hasSuffix("]") { s.removeLast() }
+        return s
+    }
+
+    private static func parseHostParam(_ raw: String) -> (String, Int?)? {
+        if raw.hasPrefix("[") {
+            guard let closeIdx = raw.firstIndex(of: "]") else { return nil }
+            let inner = String(raw[raw.index(after: raw.startIndex)..<closeIdx])
+            let rest = String(raw[raw.index(after: closeIdx)...])
+            if rest.isEmpty { return (inner, nil) }
+            guard rest.hasPrefix(":"), let p = Int(rest.dropFirst()), (1...65535).contains(p) else { return nil }
+            return (inner, p)
+        }
+        if isIpLiteral(raw) {
+            return (raw, nil)
+        }
+        if let colonIdx = raw.lastIndex(of: ":") {
+            let h = String(raw[..<colonIdx])
+            if !h.contains(":") {
+                guard let p = Int(raw[raw.index(after: colonIdx)...]), (1...65535).contains(p) else { return nil }
+                return (h, p)
+            }
+        }
+        return (raw, nil)
+    }
+
+    private static func isValidCookieName(_ name: String) -> Bool {
+        guard !name.isEmpty else { return false }
+        let forbidden: Set<UInt8> = Set("()<>@,;:\\\"/[]?={}".utf8)
+        return name.utf8.allSatisfy { b in
+            b >= 0x21 && b <= 0x7e && !forbidden.contains(b)
+        }
+    }
+
+    private static func isValidRawOwfPath(_ raw: String) -> Bool {
+        let bytes = Array(raw.utf8)
+        var i = 0
+        while i < bytes.count {
+            let b = bytes[i]
+            if b <= 0x20 || b == 0x7f || b == UInt8(ascii: "?") || b == UInt8(ascii: "#") {
+                return false
+            }
+            if b == UInt8(ascii: "%") {
+                guard i + 2 < bytes.count,
+                      let hex = String(bytes: bytes[(i + 1)...(i + 2)], encoding: .ascii),
+                      let decoded = UInt8(hex, radix: 16),
+                      decoded > 0x20 && decoded != 0x7f else {
+                    return false
+                }
+                i += 3
+                continue
+            }
+            i += 1
+        }
+        for seg in raw.split(separator: "/", omittingEmptySubsequences: false) {
+            guard let decoded = String(seg).removingPercentEncoding else { return false }
+            if decoded == "." || decoded == ".." || decoded.contains("/") || decoded.contains("\\") {
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func normalizeBasePath(_ raw: String) -> String {
+        var trimmed = raw
+        while trimmed.hasSuffix("/") { trimmed.removeLast() }
+        if trimmed.isEmpty { return "" }
+        return trimmed.hasPrefix("/") ? trimmed : "/" + trimmed
+    }
+
+    private static func resolveBasePath(urlPath: String, queryPath: String?) -> String? {
+        guard isValidRawOwfPath(urlPath) else { return nil }
+        let fromUrl = normalizeBasePath(urlPath)
+        let resolved: String
+        if let q = queryPath {
+            guard isValidRawOwfPath(q) else { return nil }
+            let fromQuery = normalizeBasePath(q)
+            if !fromUrl.isEmpty && fromQuery != fromUrl {
+                return nil
+            }
+            resolved = fromUrl.isEmpty ? fromQuery : fromUrl
+        } else {
+            resolved = fromUrl
+        }
+        return resolved.isEmpty ? nil : resolved
     }
 
     private static func isIpLiteral(_ value: String) -> Bool {
@@ -206,7 +318,9 @@ public struct ServerProfile: Identifiable, Codable, Equatable, Sendable {
 
     private static func isValidOwfSecret(_ secret: String) -> Bool {
         guard secret.count == 43,
-              secret.range(of: "^[A-Za-z0-9_-]{43}$", options: .regularExpression) != nil else {
+              secret.range(of: "^[A-Za-z0-9_-]{43}$", options: .regularExpression) != nil,
+              let lastChar = secret.last,
+              "AEIMQUYcgkosw048".contains(lastChar) else {
             return false
         }
         let standard = secret

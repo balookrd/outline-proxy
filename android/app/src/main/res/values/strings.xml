@@ -85,6 +85,7 @@
     <string name="dlg_transport_vless">VLESS</string>
     <string name="dlg_transport_ss">Shadowsocks</string>
     <string name="dlg_owf_link">owf:// share link</string>
+    <string name="dlg_owf_invalid">Invalid owf:// share link</string>
     <string name="dlg_vless_link">vless:// share link</string>
     <string name="dlg_ss_link">ss:// share link</string>
     <string name="dlg_padding">Padding</string>

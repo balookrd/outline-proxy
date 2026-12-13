@@ -19,9 +19,23 @@ object ConfigValidation {
      * `[[outline.uplinks]]` table. A stray `[padding]` or plain text is not
      * enough.
      */
+    private val SECTION_HEADERS = setOf(
+        "[tun]",
+        "[socks5]",
+        "[outline]",
+        "[[outline.uplinks]]",
+        "[[uplinks]]",
+    )
+
+    private fun isHtmlOrXml(trimmed: String): Boolean {
+        val lower = trimmed.lowercase(java.util.Locale.ROOT)
+        return lower.contains("<!doctype html") || lower.contains("<html") || lower.startsWith("<?xml")
+    }
+
     fun looksLikeConfig(text: String): Boolean {
-        if (text.isBlank()) return false
-        return text.contains("[tun]") || text.contains("[[outline.uplinks]]")
+        val clean = text.removePrefix("\uFEFF").trim()
+        if (clean.isEmpty() || isHtmlOrXml(clean)) return false
+        return clean.lineSequence().any { it.trim() in SECTION_HEADERS }
     }
 
     /**
@@ -34,11 +48,13 @@ object ConfigValidation {
      * - HTML error pages and arbitrary non-config bodies return `null`.
      */
     fun normalizeSubscriptionBody(text: String): String? {
-        if (text.isBlank()) return null
-        if (looksLikeConfig(text)) return text
+        val clean = text.removePrefix("\uFEFF")
+        val trimmed = clean.trim()
+        if (trimmed.isEmpty() || isHtmlOrXml(trimmed)) return null
+        if (looksLikeConfig(clean)) return clean
 
-        val links = extractShareLinks(text)
-            ?: decodeBase64(text)?.let(::extractShareLinks)
+        val links = extractShareLinks(clean)
+            ?: decodeBase64(clean)?.removePrefix("\uFEFF")?.let(::extractShareLinks)
             ?: return null
 
         return buildTomlFromLinks(links)

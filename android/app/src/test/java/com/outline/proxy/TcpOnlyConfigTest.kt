@@ -249,4 +249,34 @@ class TcpOnlyConfigTest {
             result.contains("link = \"owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/api/v1/sync?sni=edge.example.com&fp=chrome&alpn=h2#Edge\""),
         )
     }
+
+    @Test
+    fun `apply handles aligned equals, apostrophes inside link, and trailing quoted comments`() {
+        val alignedOwf = """
+            [[outline.uplinks]]
+            name = "aligned"
+            transport = "owf"
+            owf_url   = "https://owf.example.com:443/api/v1/sync"
+        """.trimIndent()
+        val alignedOut = TcpOnlyConfig.apply(alignedOwf)
+        assertTrue("must inject owf_mode when owf_url has 2+ spaces:\n$alignedOut", alignedOut.contains("owf_mode = \"xhttp_h2\""))
+
+        val alignedExplicit = """
+            [[outline.uplinks]]
+            name = "explicit"
+            transport = "owf"
+            owf_url = "https://owf.example.com:443/api/v1/sync"
+            owf_mode   = "xhttp_h1"
+        """.trimIndent()
+        val explicitOut = TcpOnlyConfig.apply(alignedExplicit)
+        assertFalse("must not duplicate aligned owf_mode:\n$explicitOut", explicitOut.contains("owf_mode = \"xhttp_h2\""))
+
+        val apostropheLink = """link = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/sync?cookie=a'b#tag""""
+        val apostropheOut = TcpOnlyConfig.apply(apostropheLink)
+        assertTrue("must preserve apostrophe inside double-quoted link:\n$apostropheOut", apostropheOut.contains("cookie=a'b&alpn=h2#tag\""))
+
+        val commentQuoteLink = """link = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/sync" # "primary""""
+        val commentOut = TcpOnlyConfig.apply(commentQuoteLink)
+        assertTrue("must not leak into trailing # comment:\n$commentOut", commentOut.contains("sync?alpn=h2\" # \"primary\""))
+    }
 }

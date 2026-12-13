@@ -55,21 +55,24 @@ object DeviceIdStore {
      * `[section]`) unless a `device_id = ...` assignment is already present.
      */
     fun injectIntoToml(toml: String, deviceId: String): String {
-        if (toml.isBlank()) return toml
+        val clean = toml.removePrefix("\uFEFF")
+        if (clean.isBlank()) return clean
         val normalized = deviceId.trim().lowercase()
-        if (!hexRegex.matches(normalized)) return toml
-        if (containsDeviceIdAssignment(toml)) return toml
-        return "device_id = \"$normalized\"\n$toml"
+        if (!hexRegex.matches(normalized)) return clean
+        if (containsDeviceIdAssignment(clean)) return clean
+        return "device_id = \"$normalized\"\n$clean"
     }
 
     private fun containsDeviceIdAssignment(toml: String): Boolean {
         for (line in toml.lineSequence()) {
             val trimmed = line.trimStart()
             if (trimmed.startsWith("#")) continue
-            if (trimmed.startsWith("device_id")) {
-                val rest = trimmed.removePrefix("device_id").trimStart()
-                if (rest.startsWith("=")) {
-                    return true
+            for (key in listOf("device_id", "\"device_id\"", "'device_id'")) {
+                if (trimmed.startsWith(key)) {
+                    val rest = trimmed.removePrefix(key).trimStart()
+                    if (rest.startsWith("=")) {
+                        return true
+                    }
                 }
             }
         }

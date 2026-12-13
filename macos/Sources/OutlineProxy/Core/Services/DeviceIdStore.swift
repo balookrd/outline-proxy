@@ -24,27 +24,30 @@ public enum DeviceIdStore {
     /// Prepends `device_id = "<16hex>"` at the top of `toml` (before the first `[section]`)
     /// unless a `device_id = ...` assignment is already present.
     public static func injectIntoToml(_ toml: String, deviceId: String) -> String {
-        if toml.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return toml
+        let clean = toml.hasPrefix("\u{FEFF}") ? String(toml.dropFirst()) : toml
+        if clean.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return clean
         }
         let normalized = deviceId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard isValidHex16(normalized) else {
-            return toml
+            return clean
         }
-        if containsDeviceIdAssignment(toml) {
-            return toml
+        if containsDeviceIdAssignment(clean) {
+            return clean
         }
-        return "device_id = \"\(normalized)\"\n\(toml)"
+        return "device_id = \"\(normalized)\"\n\(clean)"
     }
 
     private static func containsDeviceIdAssignment(_ toml: String) -> Bool {
         for line in toml.components(separatedBy: .newlines) {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.hasPrefix("#") { continue }
-            if trimmed.hasPrefix("device_id") {
-                let rest = trimmed.dropFirst("device_id".count).trimmingCharacters(in: .whitespaces)
-                if rest.hasPrefix("=") {
-                    return true
+            for key in ["device_id", "\"device_id\"", "'device_id'"] {
+                if trimmed.hasPrefix(key) {
+                    let rest = trimmed.dropFirst(key.count).trimmingCharacters(in: .whitespaces)
+                    if rest.hasPrefix("=") {
+                        return true
+                    }
                 }
             }
         }

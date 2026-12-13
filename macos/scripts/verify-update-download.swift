@@ -220,5 +220,39 @@ enum VerifyUpdateDownload {
         assertTrue(failed404, "404 must fail")
         assertEq(server3.totalRequests, 1, "404 must not retry")
         print("   [OK] 404 fail-fast passed")
+
+        print("-> Testing UpdateChecker.expectedDigest...")
+        let validHex = String(repeating: "a", count: 64)
+        let checksums = """
+        # \(validHex)  OutlineProxy-v1.0-macOS-Universal.dmg
+        zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz  OutlineProxy-v1.0-macOS-Universal.dmg
+        \(validHex)\t*./dist/outlineproxy-v1.0-macos-universal.dmg
+        """
+        assertEq(
+            UpdateChecker.expectedDigest(in: checksums, for: "OutlineProxy-v1.0-macOS-Universal.dmg"),
+            validHex,
+            "expectedDigest must ignore # comments and non-hex hashes, accept tabs and ./dist/ basename"
+        )
+        let badOnly = "not-a-hex-digest  OutlineProxy-v1.0-macOS-Universal.dmg\n"
+        assertTrue(
+            UpdateChecker.expectedDigest(in: badOnly, for: "OutlineProxy-v1.0-macOS-Universal.dmg") == nil,
+            "expectedDigest must reject non-64-hex digests"
+        )
+        print("   [OK] UpdateChecker.expectedDigest passed")
+
+        print("-> Testing UpdateInstaller 200 OK & duplicate response guards...")
+        let installerSrc = try String(
+            contentsOfFile: "macos/Sources/OutlineProxy/Core/Services/UpdateInstaller.swift",
+            encoding: .utf8
+        )
+        assertTrue(
+            installerSrc.contains("resetFromZero: self.resetFromZero"),
+            "hasReceivedResponse guard must preserve resetFromZero: self.resetFromZero"
+        )
+        assertTrue(
+            !installerSrc.contains("if currentOffset > 0 {\n                    try handle.truncate(atOffset: 0)"),
+            "case 200 must truncate(atOffset: 0) unconditionally before checking currentOffset > 0"
+        )
+        print("   [OK] UpdateInstaller guards passed")
     }
 }

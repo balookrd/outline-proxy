@@ -263,6 +263,13 @@ public final class ServersWindowController: NSWindowController, NSTableViewDataS
         }
 
         if lower.hasPrefix("https://") {
+            guard let parsed = URL(string: text), let host = parsed.host, !host.isEmpty else {
+                showWarningAlert(
+                    title: "Некорректный URL подписки",
+                    message: "Проверьте адрес подписки https:// — не удалось распознать домен или IP-адрес сервера."
+                )
+                return
+            }
             let profile = ServerProfile(
                 name: "Подписка",
                 transport: "vless",

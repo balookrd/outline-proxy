@@ -223,6 +223,19 @@ fn test_from_link_rejects_invalid_owf_links() {
         format!("owf://{OWF_SECRET_A}@edge.example.com:443/"),
         format!("owf://{OWF_SECRET_A}@edge.example.com:443/api/v1/sync?pad=1"),
         format!("owf://{OWF_SECRET_A}@edge.example.com:443/api/v1/sync?padding=false"),
+        "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB@edge.example.com:443/api/v1/sync"
+            .to_string(),
+        format!("owf://{OWF_SECRET_A}@edge.example.com:443/api/v1/sync?cookie=auth_attempts"),
+        format!("owf://{OWF_SECRET_A}@edge.example.com:443/api/v1/sync?cookie=bad;name"),
+        format!("owf://{OWF_SECRET_A}@edge.example.com:443/api/v1/sync?cookie="),
+        format!("owf://{OWF_SECRET_A}@edge.example.com:443/.."),
+        format!("owf://{OWF_SECRET_A}@edge.example.com:443/."),
+        format!("owf://{OWF_SECRET_A}@edge.example.com:443/%2e%2e/sync"),
+        format!("owf://{OWF_SECRET_A}@edge.example.com:443/?path=/"),
+        format!("owf://{OWF_SECRET_A}@edge.example.com:443/a?path=/b"),
+        format!("owf://{OWF_SECRET_A}@edge.example.com:443/sync?sni=other.example.com"),
+        format!("owf://{OWF_SECRET_A}@edge.example.com:443/sync?host=other.example.com:8443"),
+        format!("owf://{OWF_SECRET_A}@edge.example.com:443/sync?host=edge.example.com:8443"),
     ];
 
     for link in &invalid {
@@ -323,4 +336,52 @@ fn test_normalize_subscription_payload_txt_base64_toml_and_html() {
             "invalid subscription body must be rejected: {bad}"
         );
     }
+}
+
+#[test]
+fn test_subscription_rejects_http_and_oversized_payload() {
+    assert!(
+        ServerProfile::from_link("http://sub.example.com/sub.toml").is_err(),
+        "plaintext http:// subscription URL must be rejected"
+    );
+
+    let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+    let fetch_err = rt
+        .block_on(crate::profile_store::SubscriptionFetcher::fetch_subscription_content(
+            "http://127.0.0.1:1/sub.toml",
+        ))
+        .expect_err("fetch_subscription_content must reject http:// before connecting");
+    assert!(
+        fetch_err.to_string().contains("https://"),
+        "expected https:// error, got: {fetch_err}"
+    );
+
+    let mut oversized = String::from("[tun]\npath = \"wintun\"\n# ");
+    oversized.push_str(&"x".repeat(512 * 1024 + 64));
+    assert!(
+        normalize_subscription_payload(&oversized).is_err(),
+        "subscription payload exceeding 512 KiB must be rejected"
+    );
+}
+
+#[test]
+fn test_settings_reconnect_after_update_serialization() {
+    let settings = crate::profile_store::AppSettings::default();
+    assert!(!settings.reconnect_after_update);
+
+    let json_without_flag = r#"{"proxyMode":"socks5","tcpOnly":false,"socksPort":1080,"autostart":false,"startMinimized":false}"#;
+    let parsed: crate::profile_store::AppSettings =
+        serde_json::from_str(json_without_flag).expect("deserialize without flag");
+    assert!(!parsed.reconnect_after_update);
+
+    let custom = crate::profile_store::AppSettings {
+        reconnect_after_update: true,
+        ..Default::default()
+    };
+    let serialized = serde_json::to_string(&custom).expect("serialize settings");
+    assert!(serialized.contains("reconnectAfterUpdate"));
+
+    let deserialized: crate::profile_store::AppSettings =
+        serde_json::from_str(&serialized).expect("deserialize with flag");
+    assert!(deserialized.reconnect_after_update);
 }
