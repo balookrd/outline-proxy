@@ -829,7 +829,7 @@ fn patch_toml_config(original: &str, patch: &ServerConfigPatch) -> Result<String
                 if let Some(aot) = item.as_array_of_tables_mut() {
                     for ep in endpoints {
                         for tbl in aot.iter_mut() {
-                            if tbl.get("path").and_then(Item::as_str) == Some(&ep.path) {
+                            if tbl.get("path").and_then(Item::as_str) == Some(ep.path.trim()) {
                                 let is_owf = tbl.get("kind").and_then(Item::as_str) == Some("owf");
                                 tbl.remove("padding");
                                 if !is_owf {
@@ -853,7 +853,8 @@ fn patch_toml_config(original: &str, patch: &ServerConfigPatch) -> Result<String
                     for ep in endpoints {
                         for val in arr.iter_mut() {
                             if let Some(inline) = val.as_inline_table_mut()
-                                && inline.get("path").and_then(Value::as_str) == Some(&ep.path)
+                                && inline.get("path").and_then(Value::as_str)
+                                    == Some(ep.path.trim())
                             {
                                 let is_owf =
                                     inline.get("kind").and_then(Value::as_str) == Some("owf");

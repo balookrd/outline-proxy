@@ -268,7 +268,7 @@ impl OwfH1UplinkState {
 }
 
 #[derive(Debug)]
-enum OwfH1IngestError {
+pub(in crate::server) enum OwfH1IngestError {
     Closed,
     GapTooLarge,
     BufferFull,
@@ -305,6 +305,7 @@ pub(in crate::server) struct OwfH1Session {
     uplink: Mutex<OwfH1UplinkState>,
     uplink_notify: Notify,
     uplink_room_notify: Notify,
+    downlink_close_tx: tokio::sync::watch::Sender<bool>,
     closed: AtomicBool,
     last_progress_nanos: AtomicI64,
     created_at: Instant,
@@ -333,6 +334,7 @@ impl OwfH1Session {
             }),
             uplink_notify: Notify::new(),
             uplink_room_notify: Notify::new(),
+            downlink_close_tx: tokio::sync::watch::channel(false).0,
             closed: AtomicBool::new(false),
             last_progress_nanos: AtomicI64::new(0),
             created_at: Instant::now(),
@@ -352,9 +354,14 @@ impl OwfH1Session {
         progress < cutoff
     }
 
+    pub(in crate::server) fn subscribe_close(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.downlink_close_tx.subscribe()
+    }
+
     pub(in crate::server) fn close(&self) {
         if !self.closed.swap(true, Ordering::AcqRel) {
             self.uplink.lock().closed = true;
+            let _ = self.downlink_close_tx.send(true);
             self.uplink_notify.notify_waiters();
             self.uplink_room_notify.notify_waiters();
         }
@@ -408,7 +415,7 @@ impl OwfH1Session {
         Ok(())
     }
 
-    async fn ingest_uplink_waiting(
+    pub(in crate::server) async fn ingest_uplink_waiting(
         &self,
         seq: u64,
         data: Bytes,
@@ -548,11 +555,21 @@ pub(in crate::server) async fn owf_h1_get_handler(
         session: Arc::clone(&session),
         registry: Arc::clone(&state.registry),
     };
-    let rx_stream = futures_util::stream::unfold((rx, get_guard), |(mut rx, guard)| async move {
-        rx.recv()
-            .await
-            .map(|chunk| (Ok::<_, Infallible>(Frame::data(chunk)), (rx, guard)))
-    });
+    let close_rx = session.subscribe_close();
+    let rx_stream = futures_util::stream::unfold(
+        (rx, close_rx, get_guard),
+        |(mut rx, mut close_rx, guard)| async move {
+            if *close_rx.borrow() {
+                return None;
+            }
+            let chunk = tokio::select! {
+                biased;
+                _ = close_rx.wait_for(|&closed| closed) => None,
+                chunk = rx.recv() => chunk,
+            };
+            chunk.map(|chunk| (Ok::<_, Infallible>(Frame::data(chunk)), (rx, close_rx, guard)))
+        },
+    );
     let body_stream =
         futures_util::stream::once(std::future::ready(Ok::<_, Infallible>(Frame::data(marker))))
             .chain(rx_stream);
@@ -612,7 +629,7 @@ pub(in crate::server) async fn owf_h1_post_handler(
         return unmatched_route_response(&state.parent, peer_addr, uri, request).await;
     }
 
-    let (parts, body) = request.into_parts();
+    let (mut parts, body) = request.into_parts();
     let bytes = match tokio::time::timeout(
         POST_BODY_READ_TIMEOUT,
         axum::body::to_bytes(body, MAX_POST_BYTES),
@@ -623,6 +640,8 @@ pub(in crate::server) async fn owf_h1_post_handler(
         Ok(Err(_)) | Err(_) => {
             session.close();
             state.registry.remove_session_if_same(&session);
+            parts.headers.remove(header::CONTENT_LENGTH);
+            parts.headers.remove(header::TRANSFER_ENCODING);
             let rebuilt = Request::from_parts(parts, Body::empty());
             return unmatched_route_response(&state.parent, peer_addr, uri, rebuilt).await;
         },
@@ -633,6 +652,8 @@ pub(in crate::server) async fn owf_h1_post_handler(
             session.close();
             state.registry.remove_session_if_same(&session);
         }
+        parts.headers.remove(header::CONTENT_LENGTH);
+        parts.headers.remove(header::TRANSFER_ENCODING);
         let rebuilt = Request::from_parts(parts, Body::empty());
         return unmatched_route_response(&state.parent, peer_addr, uri, rebuilt).await;
     }

@@ -491,3 +491,73 @@ owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 
     let _ = std::fs::remove_dir_all(tmp_dir);
 }
+
+#[tokio::test]
+async fn patch_config_legacy_endpoints_rejects_invalid_owf_padded_and_non_owf_cookie() {
+    use axum::{Json, extract::State, http::StatusCode};
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "outline-handlers-legacy-ep-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let cfg_path = tmp_dir.join("config.toml");
+    let initial = r#"
+[server]
+listen = "127.0.0.1:443"
+cert_path = "cert.pem"
+key_path = "key.pem"
+
+[server.h3]
+listen = "127.0.0.1:443"
+
+[[endpoint]]
+path = "/api/v1/sync"
+kind = "owf"
+
+[[endpoint]]
+path = "/ws"
+kind = "ws_ss"
+
+[[users]]
+id = "alice"
+password = "secret"
+owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+"#;
+    std::fs::write(&cfg_path, initial).unwrap();
+
+    let mut cfg = crate::config::parse_and_validate(initial).unwrap();
+    cfg.config_path = Some(cfg_path);
+    let cfg = Arc::new(cfg);
+    let manager = Arc::new(crate::server::control::manager::manager_for((*cfg).clone()));
+    let state = ControlState {
+        manager,
+        config: cfg,
+        token: Arc::from("tok"),
+        access_keys: None,
+    };
+
+    let owf_padded_false: ServerConfigPatch = serde_json::from_value(serde_json::json!({
+        "endpoints": [
+            { "path": " /api/v1/sync ", "padded": false }
+        ]
+    }))
+    .unwrap();
+    let resp1 = patch_config(State(state.clone()), Json(owf_padded_false)).await;
+    assert_eq!(resp1.status(), StatusCode::BAD_REQUEST);
+
+    let non_owf_cookie: ServerConfigPatch = serde_json::from_value(serde_json::json!({
+        "endpoints": [
+            { "path": "/ws", "cookie_name": "custom" }
+        ]
+    }))
+    .unwrap();
+    let resp2 = patch_config(State(state), Json(non_owf_cookie)).await;
+    assert_eq!(resp2.status(), StatusCode::BAD_REQUEST);
+
+    let _ = std::fs::remove_dir_all(tmp_dir);
+}

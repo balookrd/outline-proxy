@@ -5790,3 +5790,106 @@ async fn owf_udp_initial_domain_packets_do_not_stall_loop_beyond_timeout() -> Re
     let _ = tokio::time::timeout(Duration::from_secs(2), task).await;
     Ok(())
 }
+
+#[tokio::test]
+async fn owf_h1_slow_get_consumer_evicted_and_releases_relay_permit() -> Result<()> {
+    use super::super::transport::owf::h1_packet_up::{
+        OwfH1CreateOutcome, OwfH1Registry, OwfH1RelayPermit,
+    };
+    use super::super::transport::{OwfDownlinkSink, OwfUplinkSource, OwfUser, run_owf_session};
+
+    let blaster = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let blaster_addr = blaster.local_addr()?;
+    let _blaster_task = tokio::spawn(async move {
+        if let Ok((mut sock, _)) = blaster.accept().await {
+            let chunk = vec![0xABu8; 32 * 1024];
+            for _ in 0..32 {
+                if sock.write_all(&chunk).await.is_err() {
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
+    });
+
+    let secret = test_owf_secret();
+    let mut cfg = sample_config("127.0.0.1:0".parse().unwrap());
+    cfg.endpoints.push(owf_endpoint(OWF_PATH));
+    cfg.users = vec![owf_user("alice", &secret)];
+    let (_routes, services, _auth) = build_test_state(
+        &cfg,
+        Metrics::new(&cfg),
+        NatTable::new(Duration::from_secs(300)),
+        DnsCache::new(Duration::from_secs(30)),
+        false,
+        cfg.http_root_realm.clone(),
+    );
+    let user = OwfUser::from_entry(&cfg.users[0])?.expect("owf user");
+
+    let registry = OwfH1Registry::with_limits(XhttpRegistryLimits {
+        max_relay_tasks: 1,
+        ..XhttpRegistryLimits::unbounded()
+    });
+    let permit = match registry.try_acquire_relay_permit() {
+        OwfH1RelayPermit::Acquired(p) => p,
+        OwfH1RelayPermit::AtCapacity => panic!("expected initial permit"),
+    };
+    let session = match registry.create_session(
+        OWF_PATH,
+        "slowGetStream01",
+        Ipv4Addr::LOCALHOST.into(),
+        Arc::clone(&user.id),
+    ) {
+        OwfH1CreateOutcome::Created(s) => s,
+        OwfH1CreateOutcome::Rejected(r) => panic!("session rejected: {r}"),
+    };
+
+    let (tx, _rx_held_by_slow_consumer) = mpsc::channel::<Bytes>(8);
+    let uplink = OwfUplinkSource::H1(Arc::clone(&session));
+    let sink = OwfDownlinkSink::H1 { tx, session: Arc::clone(&session) };
+    let task = tokio::spawn(async move {
+        let _permit = permit;
+        run_owf_session(
+            uplink,
+            sink,
+            services,
+            user,
+            "127.0.0.1:40099".parse().unwrap(),
+            crate::metrics::Protocol::XhttpH1,
+            None,
+        )
+        .await;
+    });
+
+    let mut open_buf = BytesMut::new();
+    encode_frame_into(
+        &OwfFrame::Open(OwfOpenMode::Fresh {
+            is_udp: false,
+            resume_capable: false,
+            dgram_capable: false,
+            target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, blaster_addr.port()),
+            home_affinity: None,
+        }),
+        &mut open_buf,
+    );
+    session
+        .ingest_uplink_waiting(0, open_buf.freeze(), Duration::from_secs(1))
+        .await
+        .unwrap();
+
+    // Let blaster fill the mpsc(8) channel so send_bytes blocks on tx.send(data).await.
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert!(matches!(registry.try_acquire_relay_permit(), OwfH1RelayPermit::AtCapacity));
+
+    session.close();
+    tokio::time::timeout(Duration::from_secs(1), task)
+        .await
+        .expect("run_owf_session must exit promptly when OwfH1Session::close() is called")
+        .unwrap();
+
+    assert!(
+        matches!(registry.try_acquire_relay_permit(), OwfH1RelayPermit::Acquired(_)),
+        "relay permit must be released after OwfH1Session::close()"
+    );
+    Ok(())
+}

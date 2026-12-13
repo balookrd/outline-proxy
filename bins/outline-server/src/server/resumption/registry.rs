@@ -711,8 +711,15 @@ impl OrphanRegistry {
     }
 
     fn detach_from_per_user(&self, owner: &Arc<str>, id: &SessionId) {
-        if let Some(per_user) = self.per_user.get(owner) {
-            per_user.lock().retain(|x| x != id);
+        let empty = if let Some(per_user) = self.per_user.get(owner) {
+            let mut ids = per_user.lock();
+            ids.retain(|x| x != id);
+            ids.is_empty()
+        } else {
+            false
+        };
+        if empty {
+            self.per_user.remove_if(owner, |_, v| v.lock().is_empty());
         }
     }
 

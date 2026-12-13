@@ -40,7 +40,7 @@ use crate::server::transport::owf::{
     FIRST_RESPONSE_HOLD_WITH_DATA, OWF_CONNECT_BUDGET, OwfUser, SERVER_FIRST_HOLD,
 };
 
-const MAX_MESH_REPLAY_BYTES: usize = 2 * 1024 * 1024;
+pub(in crate::server) const MAX_MESH_REPLAY_BYTES: usize = 2 * 1024 * 1024;
 const OWF_MIN_PARK_RING_BYTES: usize = 65_536;
 
 pub(super) async fn write_owf_mesh_frame(
@@ -454,6 +454,9 @@ pub(in crate::server) async fn relay_owf_tcp_fresh_via_mesh(
     {
         Ok(res) => res,
         Err(err) => {
+            let _ =
+                write_owf_mesh_frame(&mut mesh_send, &OwfFrame::Reset(OwfResetCode::Abort), budget)
+                    .await;
             let _ = mesh_send.finish();
             finish_pre_open_await_error(sink, err).await;
             return;
