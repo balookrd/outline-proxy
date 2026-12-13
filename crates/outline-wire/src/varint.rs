@@ -16,16 +16,27 @@ pub const fn varint_len(v: u64) -> usize {
     }
 }
 
-/// Appends `v` encoded as an RFC 9000 §16 variable-length integer to `out`.
+/// Appends `v` encoded as an RFC 9000 §16 variable-length integer to `out`,
+/// returning `false` if `v > MAX_VARINT`.
 #[inline]
-pub fn encode_varint(v: u64, out: &mut BytesMut) {
-    debug_assert!(v <= MAX_VARINT, "varint range");
+pub fn try_encode_varint(v: u64, out: &mut BytesMut) -> bool {
+    if v > MAX_VARINT {
+        return false;
+    }
     match varint_len(v) {
         1 => out.put_u8(v as u8),
         2 => out.put_u16(0x4000 | v as u16),
         4 => out.put_u32(0x8000_0000 | v as u32),
         _ => out.put_u64(0xc000_0000_0000_0000 | v),
     }
+    true
+}
+
+/// Appends `v` encoded as an RFC 9000 §16 variable-length integer to `out`.
+#[inline]
+pub fn encode_varint(v: u64, out: &mut BytesMut) {
+    let ok = try_encode_varint(v, out);
+    debug_assert!(ok, "varint range");
 }
 
 /// Decodes an RFC 9000 §16 variable-length integer from the start of `buf`.

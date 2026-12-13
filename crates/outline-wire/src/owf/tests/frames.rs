@@ -805,3 +805,104 @@ fn pack_h2_record_preallocates_single_buffer_for_typical_chunk() {
     // Capacity should fit the packed record without huge slack or multi-chunk split.
     assert!(recs[0].capacity() >= recs[0].len());
 }
+
+#[test]
+fn try_encode_frame_into_rejects_dgram_capable_without_udp_and_varint_overflow() {
+    let mut out = BytesMut::new();
+    let bad_fresh = OwfFrame::Open(OwfOpenMode::Fresh {
+        is_udp: false,
+        resume_capable: true,
+        dgram_capable: true,
+        target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, 80),
+        home_affinity: None,
+    });
+    assert!(try_encode_frame_into(&bad_fresh, &mut out).is_err());
+
+    let bad_resume = OwfFrame::Open(OwfOpenMode::Resume {
+        is_udp: false,
+        dgram_capable: true,
+        session_id: SessionId::from_bytes([1; 16]),
+        down_acked: 0,
+    });
+    assert!(try_encode_frame_into(&bad_resume, &mut out).is_err());
+
+    let over_varint = OwfFrame::Open(OwfOpenMode::Resume {
+        is_udp: false,
+        dgram_capable: false,
+        session_id: SessionId::from_bytes([1; 16]),
+        down_acked: crate::varint::MAX_VARINT + 1,
+    });
+    assert!(try_encode_frame_into(&over_varint, &mut out).is_err());
+
+    let over_open_ok = OwfFrame::OpenOk(OwfOpenOk {
+        status: OwfOpenStatus::Ok,
+        issued_session: None,
+        resume_hit: Some(OwfResumeHit::Tcp {
+            up_acked: crate::varint::MAX_VARINT + 1,
+            replay_len: 0,
+        }),
+        dgram_ok: false,
+    });
+    assert!(try_encode_frame_into(&over_open_ok, &mut out).is_err());
+}
+
+#[test]
+fn decoder_enforces_max_after_fin_pad_frames_and_mesh_after_open_and_non_canonical_open_varints() {
+    // 1. More than MAX_AFTER_FIN_PAD_FRAMES (4) PAD frames after FIN must fail.
+    let mut dec = OwfStreamDecoder::new_for_request();
+    let mut buf = BytesMut::new();
+    try_encode_frame_into(
+        &OwfFrame::Open(OwfOpenMode::Fresh {
+            is_udp: false,
+            resume_capable: false,
+            dgram_capable: false,
+            target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, 80),
+            home_affinity: None,
+        }),
+        &mut buf,
+    )
+    .unwrap();
+    try_encode_frame_into(&OwfFrame::Fin, &mut buf).unwrap();
+    for _ in 0..(super::super::MAX_AFTER_FIN_PAD_FRAMES + 1) {
+        try_encode_frame_into(&OwfFrame::Pad(1), &mut buf).unwrap();
+    }
+    assert!(matches!(dec.decode(&mut buf).unwrap(), Some(OwfFrame::Open(_))));
+    assert_eq!(dec.decode(&mut buf).unwrap(), Some(OwfFrame::Fin));
+    for _ in 0..super::super::MAX_AFTER_FIN_PAD_FRAMES {
+        assert_eq!(dec.decode(&mut buf).unwrap(), Some(OwfFrame::Pad(1)));
+    }
+    assert!(matches!(dec.decode(&mut buf), Err(OwfDecodeError::ProtocolViolation(_))));
+
+    // 2. MeshAfterOpen rejects duplicate OPEN and allows Data/Fin.
+    let mut mesh_dec = OwfStreamDecoder::new_after_open(false);
+    let mut mbuf = BytesMut::new();
+    try_encode_frame_into(&OwfFrame::Data(Bytes::from_static(b"ok")), &mut mbuf).unwrap();
+    assert_eq!(
+        mesh_dec.decode(&mut mbuf).unwrap(),
+        Some(OwfFrame::Data(Bytes::from_static(b"ok")))
+    );
+    try_encode_frame_into(
+        &OwfFrame::Open(OwfOpenMode::Fresh {
+            is_udp: false,
+            resume_capable: false,
+            dgram_capable: false,
+            target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, 80),
+            home_affinity: None,
+        }),
+        &mut mbuf,
+    )
+    .unwrap();
+    assert!(matches!(mesh_dec.decode(&mut mbuf), Err(OwfDecodeError::ProtocolViolation(_))));
+
+    // 3. Non-canonical varint in OPEN(Resume down_acked) must be rejected.
+    let mut req_dec = OwfStreamDecoder::new_for_request();
+    let mut noncanon_open = BytesMut::new();
+    // FRAME_OPEN (0x02), body_len = 20 (1 byte version + 1 byte flags + 16 bytes sid + 2 byte non-canonical varint 0x4001)
+    noncanon_open.extend_from_slice(&[0x02, 20, super::super::OWF_VERSION, 0x04]);
+    noncanon_open.extend_from_slice(&[0x11; 16]);
+    noncanon_open.extend_from_slice(&[0x40, 0x01]);
+    assert!(matches!(
+        req_dec.decode(&mut noncanon_open),
+        Err(OwfDecodeError::ProtocolViolation(_))
+    ));
+}

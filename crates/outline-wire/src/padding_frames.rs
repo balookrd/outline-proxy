@@ -401,6 +401,9 @@ pub fn try_frame_datagram_into<R: Rng + ?Sized>(
     rng: &mut R,
     out: &mut Vec<u8>,
 ) -> bool {
+    if data.len() > MAX_PADDING_SEGMENT {
+        return false;
+    }
     let Some(budget) = datagram_pad_budget(room, data.len()) else {
         return false;
     };

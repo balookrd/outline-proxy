@@ -4,7 +4,7 @@ use thiserror::Error;
 use crate::padding_frames::even_piece_lens;
 use crate::resume::SessionId;
 use crate::target::{TargetAddr, TargetAddrError};
-use crate::varint::{decode_canonical_varint, encode_varint, varint_len};
+use crate::varint::{decode_canonical_varint, encode_varint, try_encode_varint, varint_len};
 
 use super::{
     H2_DATA_PAYLOAD_MAX, MAX_AFTER_FIN_PAD_FRAMES, MAX_FRAME_LEN, MAX_PRE_OPEN_PAD_BYTES,
@@ -144,6 +144,12 @@ pub enum OwfDecodeError {
     ProtocolViolation(&'static str),
     #[error("invalid target address: {0}")]
     TargetAddr(#[from] TargetAddrError),
+    #[error("DGRAM_CAPABLE requires IS_UDP")]
+    DgramCapableRequiresUdp,
+    #[error("varint value {0} exceeds MAX_VARINT")]
+    VarintOutOfRange(u64),
+    #[error("packed H2 record exceeds H2_DATA_PAYLOAD_MAX ({0} > {H2_DATA_PAYLOAD_MAX})")]
+    H2RecordTooLarge(usize),
 }
 
 /// Errors produced by [`try_encode_frame_into`] and [`OwfFrameEncoder`].
@@ -168,6 +174,12 @@ pub enum OwfEncodeError {
     AcceptMarkerPadTooLong(usize),
     #[error("invalid target address: {0}")]
     TargetAddr(#[from] TargetAddrError),
+    #[error("DGRAM_CAPABLE requires IS_UDP")]
+    DgramCapableRequiresUdp,
+    #[error("varint value {0} exceeds MAX_VARINT")]
+    VarintOutOfRange(u64),
+    #[error("packed H2 record exceeds H2_DATA_PAYLOAD_MAX ({0} > {H2_DATA_PAYLOAD_MAX})")]
+    H2RecordTooLarge(usize),
 }
 
 fn encode_tlv(frame_type: u8, body: &[u8], out: &mut BytesMut) {
@@ -223,14 +235,7 @@ pub fn encode_udp_frame_into(
 ) -> Result<(), OwfEncodeError> {
     let addr_len = match target {
         None => 0,
-        Some(TargetAddr::IpV4(..)) => 7,
-        Some(TargetAddr::IpV6(..)) => 19,
-        Some(addr @ TargetAddr::Domain(d, _)) => {
-            if d.is_empty() || d.len() > 255 {
-                let _ = addr.to_wire_bytes()?;
-            }
-            1 + 1 + d.len() + 2
-        },
+        Some(addr) => addr.wire_len()?,
     };
     let body_len = 1usize.saturating_add(addr_len).saturating_add(payload.len());
     if body_len > MAX_FRAME_LEN {
@@ -297,12 +302,13 @@ pub fn try_encode_frame_into(frame: &OwfFrame, out: &mut BytesMut) -> Result<(),
                         flags |= OPEN_FLAG_HAS_HOME_AFFINITY;
                     }
                     if *dgram_capable {
-                        debug_assert!(*is_udp, "DGRAM_CAPABLE requires IS_UDP");
+                        if !*is_udp {
+                            return Err(OwfEncodeError::DgramCapableRequiresUdp);
+                        }
                         flags |= OPEN_FLAG_DGRAM_CAPABLE;
                     }
                     body.put_u8(flags);
-                    let addr_bytes = target.to_wire_bytes()?;
-                    body.put_slice(&addr_bytes);
+                    target.encode_wire_into(&mut body)?;
                     if let Some(affinity) = home_affinity {
                         body.put_slice(affinity.as_bytes());
                     }
@@ -318,13 +324,15 @@ pub fn try_encode_frame_into(frame: &OwfFrame, out: &mut BytesMut) -> Result<(),
                         flags |= OPEN_FLAG_IS_UDP;
                     }
                     if *dgram_capable {
-                        debug_assert!(*is_udp, "DGRAM_CAPABLE requires IS_UDP");
+                        if !*is_udp {
+                            return Err(OwfEncodeError::DgramCapableRequiresUdp);
+                        }
                         flags |= OPEN_FLAG_DGRAM_CAPABLE;
                     }
                     body.put_u8(flags);
                     body.put_slice(session_id.as_bytes());
-                    if !*is_udp {
-                        encode_varint(*down_acked, &mut body);
+                    if !*is_udp && !try_encode_varint(*down_acked, &mut body) {
+                        return Err(OwfEncodeError::VarintOutOfRange(*down_acked));
                     }
                 },
             }
@@ -356,8 +364,12 @@ pub fn try_encode_frame_into(frame: &OwfFrame, out: &mut BytesMut) -> Result<(),
                 if let Some(hit) = &ok.resume_hit {
                     match hit {
                         OwfResumeHit::Tcp { up_acked, replay_len } => {
-                            encode_varint(*up_acked, &mut body);
-                            encode_varint(*replay_len, &mut body);
+                            if !try_encode_varint(*up_acked, &mut body) {
+                                return Err(OwfEncodeError::VarintOutOfRange(*up_acked));
+                            }
+                            if !try_encode_varint(*replay_len, &mut body) {
+                                return Err(OwfEncodeError::VarintOutOfRange(*replay_len));
+                            }
                         },
                         OwfResumeHit::Udp => {},
                     }
@@ -447,6 +459,9 @@ impl OwfFrameEncoder {
 
         if let Some(p) = prefix {
             try_encode_frame_into(p, &mut cur)?;
+            if cur.len() > H2_DATA_PAYLOAD_MAX {
+                return Err(OwfEncodeError::H2RecordTooLarge(cur.len()));
+            }
         }
 
         if !data.is_empty() {
@@ -725,24 +740,26 @@ impl OwfStreamDecoder {
         if buf.len() < header_len + body_len {
             return Ok(None);
         }
+        if frame_type == FRAME_PAD {
+            buf.advance(header_len + body_len);
+            match &mut self.phase {
+                DecoderPhase::BeforeOpen { pre_open_pad_bytes, pre_open_pad_frames } => {
+                    *pre_open_pad_bytes += header_len + body_len;
+                    *pre_open_pad_frames += 1;
+                },
+                DecoderPhase::AfterFin { pad_frames } => {
+                    *pad_frames += 1;
+                },
+                DecoderPhase::AfterOpen => {},
+                DecoderPhase::Poisoned => unreachable!("checked in decode()"),
+            }
+            return Ok(Some(OwfFrame::Pad(body_len)));
+        }
         buf.advance(header_len);
         let body = buf.split_to(body_len).freeze();
 
         match frame_type {
-            FRAME_PAD => {
-                match &mut self.phase {
-                    DecoderPhase::BeforeOpen { pre_open_pad_bytes, pre_open_pad_frames } => {
-                        *pre_open_pad_bytes += header_len + body_len;
-                        *pre_open_pad_frames += 1;
-                    },
-                    DecoderPhase::AfterFin { pad_frames } => {
-                        *pad_frames += 1;
-                    },
-                    DecoderPhase::AfterOpen => {},
-                    DecoderPhase::Poisoned => unreachable!("checked in decode()"),
-                }
-                Ok(Some(OwfFrame::Pad(body_len)))
-            },
+            FRAME_PAD => unreachable!("handled above"),
             FRAME_OPEN => {
                 if self.role != DecoderRole::Request {
                     return Err(OwfDecodeError::ProtocolViolation(
