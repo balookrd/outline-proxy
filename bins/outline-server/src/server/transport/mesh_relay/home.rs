@@ -731,6 +731,7 @@ async fn serve_owf_resume(
             let reply = OwfMeshReply::ResumeTcpHit {
                 up_acked: parked.up_acked,
                 replay_len: replay_bytes.len() as u64,
+                client_fin_received: parked.client_fin_received,
             };
             if write_owf_mesh_reply(&mut stream.send, &reply).await.is_err()
                 || (!replay_bytes.is_empty() && stream.send.write_all(&replay_bytes).await.is_err())
@@ -796,7 +797,7 @@ async fn serve_owf_resume(
                 sockets,
                 nat_slot_guard,
                 default_resolved,
-                device_entry: _,
+                device_entry,
             } = parked.into_active().await;
             if write_owf_mesh_reply(&mut stream.send, &OwfMeshReply::ResumeUdpHit)
                 .await
@@ -812,7 +813,8 @@ async fn serve_owf_resume(
                             default_resolved,
                             Arc::clone(&services.udp_server.metrics),
                             queued_packets,
-                        );
+                        )
+                        .with_device_entry(device_entry);
                     registry.park(session_id, Parked::OwfUdp(reparked));
                 }
                 let _ = stream.send.finish();

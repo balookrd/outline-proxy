@@ -156,8 +156,10 @@ impl DeviceTracker {
             );
         }
 
-        if self.users.len() >= self.max_users {
-            self.evict_oldest_user();
+        while self.users.len() >= self.max_users {
+            if !self.evict_oldest_user() {
+                break;
+            }
         }
 
         let bucket = self
@@ -167,7 +169,7 @@ impl DeviceTracker {
         upsert_in_bucket(&bucket, device_id, protocol, now_unix, self.max_devices_per_user)
     }
 
-    fn evict_oldest_user(&self) {
+    fn evict_oldest_user(&self) -> bool {
         let mut oldest_key: Option<Arc<str>> = None;
         let mut oldest_seen = u64::MAX;
 
@@ -186,8 +188,16 @@ impl DeviceTracker {
         }
 
         if let Some(key) = oldest_key {
-            self.users.remove(&key);
+            self.users.remove(&key).is_some()
+        } else {
+            false
         }
+    }
+
+    /// Removes all tracked devices for `user_id` (e.g. when the user is deleted via Control API).
+    #[cfg(any(feature = "control", test))]
+    pub fn remove_user(&self, user_id: &str) {
+        self.users.remove(user_id);
     }
 
     /// Returns a sorted snapshot of all tracked users and their devices.

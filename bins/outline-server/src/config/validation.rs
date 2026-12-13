@@ -81,10 +81,27 @@ impl Config {
             .users
             .iter()
             .any(|user| user.is_enabled() && user.owf_secret.is_some());
+        if self.session_resumption.downlink_buffer_bytes > crate::server::MAX_MESH_REPLAY_BYTES {
+            bail!(
+                "session_resumption.downlink_buffer_bytes ({}) exceeds MAX_MESH_REPLAY_BYTES ({})",
+                self.session_resumption.downlink_buffer_bytes,
+                crate::server::MAX_MESH_REPLAY_BYTES
+            );
+        }
         let mut claimed_paths: HashMap<String, EndpointKind> = HashMap::new();
         for ep in &self.endpoints {
             if !ep.path.starts_with('/') {
                 bail!("endpoint path {:?} must start with '/'", ep.path);
+            }
+            if ep
+                .path
+                .bytes()
+                .any(|b| b <= 0x20 || b == 0x7f || matches!(b, b'{' | b'}' | b'*' | b'?' | b'#'))
+            {
+                bail!(
+                    "endpoint path {:?} contains forbidden characters (whitespace, control, '{{', '}}', '*', '?', '#')",
+                    ep.path
+                );
             }
             if ep.kind.is_owf() {
                 if ep.path == "/" || ep.path.ends_with('/') {

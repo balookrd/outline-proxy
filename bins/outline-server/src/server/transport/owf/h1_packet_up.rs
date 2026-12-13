@@ -348,7 +348,7 @@ impl OwfH1Session {
         self.last_progress_nanos.store(stamp, Ordering::Relaxed);
     }
 
-    fn is_evictable(&self, cutoff: Instant) -> bool {
+    pub(in crate::server) fn is_evictable(&self, cutoff: Instant) -> bool {
         let elapsed = self.last_progress_nanos.load(Ordering::Relaxed).max(0) as u64;
         let progress = self.created_at + Duration::from_nanos(elapsed);
         progress < cutoff
@@ -367,6 +367,18 @@ impl OwfH1Session {
         }
     }
 
+    pub(in crate::server) fn close_uplink(&self) {
+        let mut state = self.uplink.lock();
+        state.closed = true;
+        state.ready.clear();
+        state.ready_bytes = 0;
+        state.reorder.clear();
+        state.reorder_bytes = 0;
+        drop(state);
+        self.uplink_notify.notify_waiters();
+        self.uplink_room_notify.notify_waiters();
+    }
+
     pub(in crate::server) fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Acquire)
     }
@@ -380,8 +392,9 @@ impl OwfH1Session {
             return Ok(());
         }
         if seq == state.expected_seq {
+            let was_empty = state.ready.is_empty();
             if !data.is_empty()
-                && !state.ready.is_empty()
+                && !was_empty
                 && state.ready_bytes.saturating_add(data.len()) > UPLINK_READY_BYTES_CAP
             {
                 return Err(OwfH1IngestError::ReadyFull);
@@ -395,7 +408,9 @@ impl OwfH1Session {
             drop(state);
             self.uplink_notify.notify_waiters();
             self.uplink_room_notify.notify_waiters();
-            self.touch_progress();
+            if was_empty {
+                self.touch_progress();
+            }
             return Ok(());
         }
         let gap = seq - state.expected_seq;
@@ -410,8 +425,6 @@ impl OwfH1Session {
         }
         state.reorder.insert(seq, data);
         state.reorder_bytes = new_reorder_bytes;
-        drop(state);
-        self.touch_progress();
         Ok(())
     }
 
@@ -448,6 +461,7 @@ impl OwfH1Session {
         state.promote_parked();
         drop(state);
         self.uplink_room_notify.notify_waiters();
+        self.touch_progress();
         Some(chunk)
     }
 
@@ -580,11 +594,13 @@ pub(in crate::server) async fn owf_h1_get_handler(
     apply_owf_response_headers(response.headers_mut());
 
     let uplink = OwfUplinkSource::H1(Arc::clone(&session));
+    let session_uplink = Arc::clone(&session);
     let sink = OwfDownlinkSink::H1 { tx, session };
     let services = Arc::clone(&state.parent.services);
     tokio::spawn(async move {
         let _permit = relay_permit;
         run_owf_session(uplink, sink, services, user, peer_addr, Protocol::XhttpH1, None).await;
+        session_uplink.close_uplink();
     });
 
     response

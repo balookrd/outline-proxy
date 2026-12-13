@@ -492,6 +492,7 @@ pub(super) async fn run_owf_udp_session(
     uplink_buf: BytesMut,
     initial_udps: Vec<(Option<TargetAddr>, Bytes)>,
     client_fin: bool,
+    mut pre_open_budget: super::relay_tcp::PreOpenBudget,
 ) {
     let device_id = match &mode {
         OwfUdpMode::Fresh { device_id, .. } | OwfUdpMode::Resume { device_id, .. } => *device_id,
@@ -573,6 +574,7 @@ pub(super) async fn run_owf_udp_session(
                         uplink_buf,
                         initial_udps,
                         client_fin,
+                        pre_open_budget,
                     },
                 )
                 .await;
@@ -591,7 +593,8 @@ pub(super) async fn run_owf_udp_session(
         }
     }
 
-    let (mut uplink, mut sink, mut decoder, mut uplink_buf) = (uplink, sink, decoder, uplink_buf);
+    let (mut uplink, mut sink, mut decoder, mut uplink_buf, mut initial_udps, mut client_fin) =
+        (uplink, sink, decoder, uplink_buf, initial_udps, client_fin);
     let udp_ctx = &services.udp_server;
     let tcp_ctx = &services.tcp_server;
 
@@ -622,17 +625,35 @@ pub(super) async fn run_owf_udp_session(
                 return;
             };
 
-            let default_resolved = match tokio::time::timeout(
-                OWF_CONNECT_BUDGET,
-                resolve_udp_target(
-                    &udp_ctx.dns_cache,
-                    &default_target,
-                    udp_ctx.prefer_ipv4_upstream,
-                    &udp_ctx.outbound_filter,
+            let mut shutdown = services.shutdown_signal();
+            let resolve_res = match super::relay_tcp::await_with_pre_open_uplink(
+                tokio::time::timeout(
+                    OWF_CONNECT_BUDGET,
+                    resolve_udp_target(
+                        &udp_ctx.dns_cache,
+                        &default_target,
+                        udp_ctx.prefer_ipv4_upstream,
+                        &udp_ctx.outbound_filter,
+                    ),
                 ),
+                &mut shutdown,
+                &mut uplink,
+                &sink,
+                &mut decoder,
+                &mut uplink_buf,
+                &mut client_fin,
+                &mut pre_open_budget,
+                |frame| super::relay_tcp::push_pre_open_udp_frame(&mut initial_udps, frame),
             )
             .await
             {
+                Ok(res) => res,
+                Err(err) => {
+                    super::relay_tcp::finish_pre_open_await_error(sink, err).await;
+                    return;
+                },
+            };
+            let default_resolved = match resolve_res {
                 Ok(Ok(addr)) => addr,
                 Ok(Err(err)) => {
                     let status = map_connect_error(&err);
@@ -1060,7 +1081,14 @@ pub(super) async fn run_owf_udp_session(
                                     while !uplink_buf.is_empty() {
                                         match decoder.decode(&mut uplink_buf) {
                                             Ok(Some(OwfFrame::Pad(_))) => continue,
-                                            Ok(None) => break,
+                                            Ok(None) => {
+                                                if !uplink_buf.is_empty() {
+                                                    loop_exit = Some(UdpRelayExit::AbortedOrReset {
+                                                        send_protocol_error: true,
+                                                    });
+                                                }
+                                                break;
+                                            },
                                             Ok(Some(OwfFrame::Reset(_))) => {
                                                 loop_exit = Some(UdpRelayExit::AbortedOrReset {
                                                     send_protocol_error: false,

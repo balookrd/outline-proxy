@@ -198,7 +198,10 @@ pub(super) async fn delete_user(
     Path(id): Path<String>,
 ) -> axum::response::Response {
     match state.manager.delete(&id).await {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Ok(()) => {
+            state.device_tracker.remove_user(&id);
+            StatusCode::NO_CONTENT.into_response()
+        },
         Err(error) => {
             warn!(error = %format!("{error:#}"), "control delete_user failed");
             let status = if error.to_string().contains("not found") {

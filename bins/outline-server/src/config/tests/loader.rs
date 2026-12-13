@@ -181,3 +181,59 @@ password = "pw"
         "expected cookie_name validation error on non-owf endpoint, got: {err}"
     );
 }
+
+#[test]
+fn config_validate_rejects_oversized_downlink_buffer_and_matchit_wildcards() {
+    let oversized = r#"[server]
+listen = "127.0.0.1:443"
+cert_path = "cert.pem"
+key_path = "key.pem"
+
+[server.h3]
+listen = "127.0.0.1:443"
+
+[session_resumption]
+enabled = true
+downlink_buffer_bytes = 3145728
+
+[[endpoint]]
+path = "/ws"
+kind = "ws_ss"
+
+[[users]]
+id = "alice"
+method = "chacha20-ietf-poly1305"
+password = "pw"
+"#;
+    let err = crate::config::parse_and_validate(oversized).unwrap_err().to_string();
+    assert!(
+        err.contains("downlink_buffer_bytes"),
+        "expected downlink_buffer_bytes validation error, got: {err}"
+    );
+
+    for bad_path in ["/owf/{bad}", "/owf/*wild", "/owf?q=1", "/owf#frag", "/owf space"] {
+        let raw = format!(
+            r#"[server]
+listen = "127.0.0.1:443"
+cert_path = "cert.pem"
+key_path = "key.pem"
+
+[server.h3]
+listen = "127.0.0.1:443"
+
+[[endpoint]]
+path = "{bad_path}"
+kind = "ws_ss"
+
+[[users]]
+id = "alice"
+method = "chacha20-ietf-poly1305"
+password = "pw"
+"#
+        );
+        let err = crate::config::parse_and_validate(&raw)
+            .expect_err(&format!("expected path {bad_path:?} to be rejected"));
+        let msg = err.to_string();
+        assert!(msg.contains("path"), "unexpected error for {bad_path:?}: {msg}");
+    }
+}

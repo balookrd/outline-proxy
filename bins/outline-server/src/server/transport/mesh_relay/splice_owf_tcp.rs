@@ -31,16 +31,16 @@ use crate::server::resumption::{
 };
 use crate::server::state::Services;
 use crate::server::transport::owf::relay_tcp::{
-    OwfDownlinkSink, OwfUplinkSource, await_with_pre_open_uplink, draw_owf_pad_len,
-    finish_pre_open_await_error, maybe_shrink_buf, new_server_shaper, push_pre_open_tcp_frame,
-    send_downlink_data, send_open_error_and_finish, send_open_ok_with_optional_data,
-    send_reset_and_finish, send_reset_bytes,
+    OwfDownlinkSink, OwfUplinkSource, PreOpenAwaitError, await_with_pre_open_uplink,
+    draw_owf_pad_len, finish_pre_open_await_error, maybe_shrink_buf, new_server_shaper,
+    push_pre_open_tcp_frame, send_downlink_data, send_open_error_and_finish,
+    send_open_ok_with_optional_data, send_reset_and_finish, send_reset_bytes,
 };
 use crate::server::transport::owf::{
     FIRST_RESPONSE_HOLD_WITH_DATA, OWF_CONNECT_BUDGET, OwfUser, SERVER_FIRST_HOLD,
 };
 
-pub(in crate::server) const MAX_MESH_REPLAY_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const MAX_MESH_REPLAY_BYTES: usize = 2 * 1024 * 1024;
 const OWF_MIN_PARK_RING_BYTES: usize = 65_536;
 
 pub(super) async fn write_owf_mesh_frame(
@@ -405,6 +405,7 @@ pub(in crate::server) struct OwfTcpEdgeFreshArgs {
     pub(in crate::server) uplink_buf: BytesMut,
     pub(in crate::server) initial_data: Vec<Bytes>,
     pub(in crate::server) client_fin: bool,
+    pub(in crate::server) pre_open_budget: crate::server::transport::owf::relay_tcp::PreOpenBudget,
 }
 
 pub(in crate::server) async fn relay_owf_tcp_fresh_via_mesh(
@@ -426,6 +427,7 @@ pub(in crate::server) async fn relay_owf_tcp_fresh_via_mesh(
         mut uplink_buf,
         mut initial_data,
         mut client_fin,
+        mut pre_open_budget,
     } = args;
 
     let budget = cluster.relay_budget;
@@ -448,9 +450,11 @@ pub(in crate::server) async fn relay_owf_tcp_fresh_via_mesh(
         tokio::time::timeout(reply_wait, read_owf_mesh_reply(&mut mesh_recv)),
         &mut shutdown,
         &mut uplink,
+        &sink,
         &mut decoder,
         &mut uplink_buf,
         &mut client_fin,
+        &mut pre_open_budget,
         |frame| push_pre_open_tcp_frame(&mut initial_data, frame),
     )
     .await
@@ -731,30 +735,44 @@ pub(in crate::server) async fn relay_owf_tcp_resume_via_mesh(
 
     let ack_wait = open_ack_wait(budget);
     let mut shutdown = services.shutdown_signal();
+    let mut pre_open_budget = crate::server::transport::owf::relay_tcp::PreOpenBudget::default();
     let reply_res = match await_with_pre_open_uplink(
         tokio::time::timeout(ack_wait, read_owf_mesh_reply(&mut mesh_recv)),
         &mut shutdown,
         &mut uplink,
+        &sink,
         &mut decoder,
         &mut uplink_buf,
         &mut client_fin,
+        &mut pre_open_budget,
         |_frame| false,
     )
     .await
     {
         Ok(res) => res,
         Err(err) => {
-            let _ = mesh_send.write_all(&[0u8]).await;
+            let ack = if matches!(
+                err,
+                PreOpenAwaitError::ClientReset
+                    | PreOpenAwaitError::ProtocolError
+                    | PreOpenAwaitError::ResourceLimit
+            ) {
+                2u8
+            } else {
+                0u8
+            };
+            let _ = mesh_send.write_all(&[ack]).await;
             let _ = mesh_send.finish();
             finish_pre_open_await_error(sink, err).await;
             return;
         },
     };
-    let (up_acked, replay_len) = match reply_res {
+    let (up_acked, replay_len, home_client_fin) = match reply_res {
         Ok(Ok(crate::server::cluster::mesh::OwfMeshReply::ResumeTcpHit {
             up_acked,
             replay_len,
-        })) => (up_acked, replay_len),
+            client_fin_received,
+        })) => (up_acked, replay_len, client_fin_received),
         Ok(Ok(crate::server::cluster::mesh::OwfMeshReply::OpenStatus(status))) => {
             let _ = mesh_send.finish();
             send_open_error_and_finish(sink, status).await;
@@ -826,6 +844,7 @@ pub(in crate::server) async fn relay_owf_tcp_resume_via_mesh(
         device_id.map(|id| services.tcp_server.metrics.record_device(&user.id, id, protocol));
 
     if client_fin
+        && !home_client_fin
         && write_owf_mesh_frame(&mut mesh_send, &OwfFrame::Fin, budget)
             .await
             .is_err()
@@ -845,7 +864,7 @@ pub(in crate::server) async fn relay_owf_tcp_resume_via_mesh(
         mesh_decoder: OwfStreamDecoder::new_after_open(false),
         decoder,
         uplink_buf,
-        client_fin_received: client_fin,
+        client_fin_received: client_fin || home_client_fin,
         tcp_eof: false,
         user_counters,
         device_entry,
@@ -1067,6 +1086,16 @@ async fn run_owf_tcp_edge_loop(args: OwfTcpEdgeLoopArgs) {
                     },
                     None => {
                         if client_fin_received {
+                            if !uplink_buf.is_empty() {
+                                let _ = write_owf_mesh_frame(
+                                    &mut mesh_send,
+                                    &OwfFrame::Reset(OwfResetCode::ProtocolError),
+                                    budget,
+                                )
+                                .await;
+                                let _ = send_reset_bytes(&mut sink, OwfResetCode::ProtocolError).await;
+                                break EdgeTcpExit::Aborted;
+                            }
                             uplink_closed = true;
                         } else {
                             break EdgeTcpExit::CarrierBroken;

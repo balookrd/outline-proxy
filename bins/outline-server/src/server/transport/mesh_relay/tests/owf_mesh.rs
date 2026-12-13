@@ -276,7 +276,16 @@ async fn owf_mesh_header_and_reply_roundtrip() {
 
     let replies = [
         OwfMeshReply::FreshOk,
-        OwfMeshReply::ResumeTcpHit { up_acked: 1234, replay_len: 5678 },
+        OwfMeshReply::ResumeTcpHit {
+            up_acked: 1234,
+            replay_len: 5678,
+            client_fin_received: false,
+        },
+        OwfMeshReply::ResumeTcpHit {
+            up_acked: 4321,
+            replay_len: 8765,
+            client_fin_received: true,
+        },
         OwfMeshReply::ResumeUdpHit,
         OwfMeshReply::OpenStatus(OwfOpenStatus::ConnectRefused),
         OwfMeshReply::OpenStatus(OwfOpenStatus::ResumeMiss),
@@ -1475,6 +1484,7 @@ async fn owf_mesh_udp_resume_pre_open_abort_sends_single_byte_nack() {
                 uplink_buf: BytesMut::new(),
                 initial_udps: Vec::new(),
                 client_fin: false,
+                pre_open_budget: Default::default(),
             },
         )
         .await;
@@ -1583,6 +1593,7 @@ async fn owf_mesh_udp_initial_packet_mesh_write_failure_after_open_ok_omits_rese
                 uplink_buf: BytesMut::new(),
                 initial_udps: vec![(None, Bytes::from_static(b"initial-udp-payload"))],
                 client_fin: false,
+                pre_open_budget: Default::default(),
             },
         )
         .await;
@@ -1806,6 +1817,7 @@ async fn owf_mesh_udp_fresh_pre_open_abort_sends_reset_control_frame() {
                 uplink_buf: BytesMut::new(),
                 initial_udps: Vec::new(),
                 client_fin: false,
+                pre_open_budget: Default::default(),
             },
         )
         .await;
@@ -1831,5 +1843,300 @@ async fn owf_mesh_udp_fresh_pre_open_abort_sends_reset_control_frame() {
         trailing,
         vec![0u8, 0, 0, 0, 0x05],
         "Fresh UDP pre-open abort must send 5-byte OWF_MESH_UDP_TAG_RESET"
+    );
+}
+
+#[tokio::test]
+async fn owf_mesh_tcp_resume_preserves_client_fin_for_half_closed_download() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let psk = b"owf-cluster-half-close-resume-psk";
+    let home = OwfClusterNode::new(psk, 1, HashMap::new(), false);
+    let mut edge_peers = HashMap::new();
+    edge_peers.insert(home.shard, home.mesh_addr());
+    let edge = OwfClusterNode::new(psk, 2, edge_peers, false);
+
+    let target_listener = tokio::net::TcpListener::bind(loopback()).await.unwrap();
+    let target_addr = target_listener.local_addr().unwrap();
+    let (eof_seen_tx, eof_seen_rx) = tokio::sync::oneshot::channel::<()>();
+    let (send_data_tx, send_data_rx) = tokio::sync::oneshot::channel::<()>();
+    let _target_task = tokio::spawn(async move {
+        let (mut sock, _) = target_listener.accept().await.unwrap();
+        let mut req_buf = Vec::new();
+        sock.read_to_end(&mut req_buf).await.unwrap();
+        let _ = eof_seen_tx.send(());
+        let _ = send_data_rx.await;
+        let _ = sock.write_all(b"hello-after-resume").await;
+        let _ = sock.shutdown().await;
+    });
+
+    let alice = owf_test_user("alice", 0x67);
+    let mut client1 = OwfClientHandle::spawn(&home.services, alice.clone(), 49060, false);
+    client1
+        .send_frame(&OwfFrame::Open(OwfOpenMode::Fresh {
+            is_udp: false,
+            resume_capable: true,
+            dgram_capable: false,
+            target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, target_addr.port()),
+            home_affinity: None,
+            device_id: None,
+        }))
+        .await;
+    client1.send_frame(&OwfFrame::Fin).await;
+    let ok1 = client1.expect_open_ok().await;
+    assert_eq!(ok1.status, OwfOpenStatus::Ok);
+    let sid1 = ok1.issued_session.expect("issued session id");
+
+    tokio::time::timeout(Duration::from_secs(2), eof_seen_rx)
+        .await
+        .expect("target must observe client FIN before parking")
+        .unwrap();
+
+    client1.abort_carrier();
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert_eq!(home.registry.len(), 1, "home must park the half-closed TCP session");
+
+    let mut client2 = OwfClientHandle::spawn(&edge.services, alice, 49061, false);
+    client2
+        .send_frame(&OwfFrame::Open(OwfOpenMode::Resume {
+            is_udp: false,
+            dgram_capable: false,
+            session_id: sid1,
+            down_acked: 0,
+            device_id: None,
+        }))
+        .await;
+    let ok2 = client2.expect_open_ok().await;
+    assert_eq!(ok2.status, OwfOpenStatus::Ok);
+    let (dummy_tx, _dummy_rx) = mpsc::channel(1);
+    drop(std::mem::replace(&mut client2.up_tx, dummy_tx));
+    let _ = send_data_tx.send(());
+
+    let mut received = Vec::new();
+    let mut saw_fin = false;
+    for _ in 0..8 {
+        match tokio::time::timeout(Duration::from_secs(2), client2.next_frame()).await {
+            Ok(Some(OwfFrame::Data(d))) => received.extend_from_slice(&d),
+            Ok(Some(OwfFrame::Fin)) => {
+                saw_fin = true;
+                break;
+            },
+            Ok(Some(OwfFrame::Pad(_))) => continue,
+            other => {
+                panic!("unexpected downlink frame during half-closed cluster resume: {other:?}")
+            },
+        }
+    }
+    assert!(saw_fin, "edge must deliver server FIN instead of aborting as CarrierBroken");
+    assert_eq!(received, b"hello-after-resume");
+}
+
+#[tokio::test]
+async fn owf_mesh_tcp_resume_client_reset_drops_parked_session_on_home() {
+    use super::super::home::read_user_frame;
+    use super::super::splice_owf_tcp::{OwfTcpEdgeResumeArgs, relay_owf_tcp_resume_via_mesh};
+    use crate::server::cluster::mesh::{OpenHeader, read_optional_session_id};
+
+    let psk = b"owf-tcp-resume-client-reset-psk";
+    let home_shard = ShardId::new(1).unwrap();
+    let home_endpoint =
+        MeshEndpoint::bind(loopback(), &MeshIdentity::derive(psk).unwrap()).unwrap();
+    let home_addr = home_endpoint.local_addr().unwrap();
+
+    let mut edge_peers = HashMap::new();
+    edge_peers.insert(home_shard, home_addr);
+    let edge = OwfClusterNode::new(psk, 2, edge_peers, false);
+
+    let (home_bytes_tx, home_bytes_rx) = tokio::sync::oneshot::channel::<Vec<u8>>();
+    let (headers_read_tx, headers_read_rx) = tokio::sync::oneshot::channel::<()>();
+    let _home_task = tokio::spawn(async move {
+        let conn = home_endpoint.accept().await.unwrap().unwrap();
+        let (_send, mut recv) = conn.accept_bi().await.unwrap();
+        let mut len_buf = [0u8; 4];
+        recv.read_exact(&mut len_buf).await.unwrap();
+        let hdr_len = u32::from_be_bytes(len_buf) as usize;
+        let mut hdr_buf = vec![0u8; hdr_len];
+        recv.read_exact(&mut hdr_buf).await.unwrap();
+        let _header = OpenHeader::parse(&hdr_buf).unwrap();
+        let _user = read_user_frame(&mut recv).await.unwrap();
+        let _next_sid = read_optional_session_id(&mut recv).await.unwrap();
+        let _ = headers_read_tx.send(());
+        let trailing = recv.read_to_end(64).await.unwrap();
+        let _ = home_bytes_tx.send(trailing);
+    });
+
+    let orig_sid = SessionId::random_with_shard(&mut rand::rng(), &edge.key, home_shard);
+    let next_sid = SessionId::random_with_shard(&mut rand::rng(), &edge.key, home_shard);
+    let header = OpenHeader {
+        framing: MeshFraming::Tcp,
+        protocol: MeshProtocol::Owf,
+        session_id: *orig_sid.as_bytes(),
+        resume_capable: true,
+        ack_prefix: false,
+        symmetric_replay: false,
+        client_down_acked: 0,
+        peer_addr: Some(SocketAddr::from((Ipv4Addr::LOCALHOST, 49101))),
+        home_affinity: false,
+    };
+    let pooled = edge.cluster.pool.open_relay(home_shard, &header).await.unwrap();
+
+    let (up_tx, mut up_rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(8);
+    let up_stream = futures_util::stream::poll_fn(move |cx| up_rx.poll_recv(cx));
+    let uplink = OwfUplinkSource::H2(Body::from_stream(up_stream).into_data_stream());
+    let (dn_tx, _dn_rx) = mpsc::channel::<Bytes>(8);
+    let sink = OwfDownlinkSink::H2(dn_tx);
+
+    let edge_cluster = Arc::clone(&edge.cluster);
+    let edge_services = Arc::clone(&edge.services);
+    let edge_task = tokio::spawn(async move {
+        relay_owf_tcp_resume_via_mesh(
+            pooled,
+            &edge_cluster,
+            OwfTcpEdgeResumeArgs {
+                uplink,
+                sink,
+                services: edge_services,
+                user: owf_test_user("alice", 0x68),
+                protocol: Protocol::XhttpH2,
+                next_session_id: Some(next_sid),
+                device_id: None,
+                decoder: OwfStreamDecoder::new_after_open(false),
+                uplink_buf: BytesMut::new(),
+                client_fin: false,
+            },
+        )
+        .await;
+    });
+
+    tokio::time::timeout(Duration::from_secs(5), headers_read_rx)
+        .await
+        .expect("home must read resume headers")
+        .unwrap();
+
+    let mut reset_pkt = BytesMut::new();
+    encode_frame_into(&OwfFrame::Reset(OwfResetCode::Abort), &mut reset_pkt);
+    up_tx.send(Ok(reset_pkt.freeze())).await.unwrap();
+
+    tokio::time::timeout(Duration::from_secs(5), edge_task)
+        .await
+        .expect("edge task must exit on client reset")
+        .unwrap();
+
+    let trailing = tokio::time::timeout(Duration::from_secs(5), home_bytes_rx)
+        .await
+        .expect("home must observe EOF on recv")
+        .unwrap();
+    assert_eq!(
+        trailing,
+        vec![2u8],
+        "ClientReset during TCP resume pre-open await must send 2u8 (drop parked) to home"
+    );
+}
+
+#[tokio::test]
+async fn owf_mesh_udp_resume_client_reset_drops_parked_session_on_home() {
+    use super::super::home::read_user_frame;
+    use super::super::splice_owf_udp::{OwfUdpEdgeArgs, OwfUdpEdgeMode, relay_owf_udp_via_mesh};
+    use crate::server::cluster::mesh::{OpenHeader, read_optional_session_id};
+
+    let psk = b"owf-udp-resume-client-reset-psk";
+    let home_shard = ShardId::new(1).unwrap();
+    let home_endpoint =
+        MeshEndpoint::bind(loopback(), &MeshIdentity::derive(psk).unwrap()).unwrap();
+    let home_addr = home_endpoint.local_addr().unwrap();
+
+    let mut edge_peers = HashMap::new();
+    edge_peers.insert(home_shard, home_addr);
+    let edge = OwfClusterNode::new(psk, 2, edge_peers, false);
+
+    let (home_bytes_tx, home_bytes_rx) = tokio::sync::oneshot::channel::<Vec<u8>>();
+    let (headers_read_tx, headers_read_rx) = tokio::sync::oneshot::channel::<()>();
+    let _home_task = tokio::spawn(async move {
+        let conn = home_endpoint.accept().await.unwrap().unwrap();
+        let (_send, mut recv) = conn.accept_bi().await.unwrap();
+        let mut len_buf = [0u8; 4];
+        recv.read_exact(&mut len_buf).await.unwrap();
+        let hdr_len = u32::from_be_bytes(len_buf) as usize;
+        let mut hdr_buf = vec![0u8; hdr_len];
+        recv.read_exact(&mut hdr_buf).await.unwrap();
+        let _header = OpenHeader::parse(&hdr_buf).unwrap();
+        let _user = read_user_frame(&mut recv).await.unwrap();
+        let _next_sid = read_optional_session_id(&mut recv).await.unwrap();
+        let _ = headers_read_tx.send(());
+        let trailing = recv.read_to_end(64).await.unwrap();
+        let _ = home_bytes_tx.send(trailing);
+    });
+
+    let orig_sid = SessionId::random_with_shard(&mut rand::rng(), &edge.key, home_shard);
+    let next_sid = SessionId::random_with_shard(&mut rand::rng(), &edge.key, home_shard);
+    let header = OpenHeader {
+        framing: MeshFraming::Udp,
+        protocol: MeshProtocol::Owf,
+        session_id: *orig_sid.as_bytes(),
+        resume_capable: true,
+        ack_prefix: false,
+        symmetric_replay: false,
+        client_down_acked: 0,
+        peer_addr: Some(SocketAddr::from((Ipv4Addr::LOCALHOST, 49102))),
+        home_affinity: false,
+    };
+    let pooled = edge.cluster.pool.open_relay(home_shard, &header).await.unwrap();
+
+    let (up_tx, mut up_rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(8);
+    let up_stream = futures_util::stream::poll_fn(move |cx| up_rx.poll_recv(cx));
+    let uplink = OwfUplinkSource::H2(Body::from_stream(up_stream).into_data_stream());
+    let (dn_tx, _dn_rx) = mpsc::channel::<Bytes>(8);
+    let sink = OwfDownlinkSink::H2(dn_tx);
+
+    let edge_cluster = Arc::clone(&edge.cluster);
+    let edge_services = Arc::clone(&edge.services);
+    let edge_task = tokio::spawn(async move {
+        relay_owf_udp_via_mesh(
+            pooled,
+            &edge_cluster,
+            OwfUdpEdgeArgs {
+                uplink,
+                sink,
+                services: edge_services,
+                user: owf_test_user("alice", 0x69),
+                protocol: Protocol::XhttpH2,
+                mode: OwfUdpEdgeMode::Resume {
+                    next_session_id: Some(next_sid),
+                    dgram_capable: false,
+                },
+                device_id: None,
+                datagram_route: None,
+                decoder: OwfStreamDecoder::new_after_open(true),
+                uplink_buf: BytesMut::new(),
+                initial_udps: Vec::new(),
+                client_fin: false,
+                pre_open_budget: Default::default(),
+            },
+        )
+        .await;
+    });
+
+    tokio::time::timeout(Duration::from_secs(5), headers_read_rx)
+        .await
+        .expect("home must read resume headers")
+        .unwrap();
+
+    let mut reset_pkt = BytesMut::new();
+    encode_frame_into(&OwfFrame::Reset(OwfResetCode::Abort), &mut reset_pkt);
+    up_tx.send(Ok(reset_pkt.freeze())).await.unwrap();
+
+    tokio::time::timeout(Duration::from_secs(5), edge_task)
+        .await
+        .expect("edge task must exit on client reset")
+        .unwrap();
+
+    let trailing = tokio::time::timeout(Duration::from_secs(5), home_bytes_rx)
+        .await
+        .expect("home must observe EOF on recv")
+        .unwrap();
+    assert_eq!(
+        trailing,
+        vec![2u8],
+        "ClientReset during UDP resume pre-open await must send 2u8 (drop parked) to home"
     );
 }
