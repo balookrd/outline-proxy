@@ -7,6 +7,7 @@
 
 #[cfg(unix)]
 use std::io::IoSlice;
+#[cfg(any(unix, test))]
 use std::io::Write as _;
 use std::sync::Arc;
 
@@ -38,9 +39,11 @@ pub(crate) struct SharedTunWriter {
     /// When `true` the TUN fd was opened with `IFF_VNET_HDR`, so every write
     /// must be prefixed with a `virtio_net_hdr`: `GSO_NONE` for a single packet,
     /// or a real GSO descriptor for a downlink TSO super-segment.
+    #[cfg(unix)]
     gso_enabled: bool,
     /// When `true` the device is a macOS `utun` interface, where the kernel
     /// expects each write to be prefixed with a 4-byte address family header.
+    #[cfg(unix)]
     af_hdr: bool,
 }
 
@@ -72,8 +75,6 @@ impl SharedTunWriter {
     pub(crate) fn from_wintun_session(session: Arc<wintun::Session>) -> Self {
         Self {
             inner: SharedTunWriterInner::Wintun(session),
-            gso_enabled: false,
-            af_hdr: false,
         }
     }
 
@@ -81,7 +82,9 @@ impl SharedTunWriter {
     pub(crate) fn new(file: std::fs::File) -> Self {
         Self {
             inner: SharedTunWriterInner::Blocking(Arc::new(parking_lot::Mutex::new(file))),
+            #[cfg(unix)]
             gso_enabled: false,
+            #[cfg(unix)]
             af_hdr: false,
         }
     }

@@ -7,23 +7,32 @@
 #[cfg(windows)]
 pub mod windows;
 #[cfg(windows)]
-pub use windows::{TunDevice, WintunDevice, open_tun_device, open_wintun_device};
+pub(crate) use windows::open_wintun_device;
+#[cfg(windows)]
+pub use windows::{TunDevice, WintunDevice};
 
 #[cfg(all(unix, not(target_os = "macos")))]
 use std::fs::OpenOptions;
 #[cfg(unix)]
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
+#[cfg(unix)]
 use std::time::Duration;
 
 #[cfg(target_os = "linux")]
 use anyhow::anyhow;
+#[cfg(unix)]
 use anyhow::{Context, Result, bail};
+#[cfg(unix)]
 use tracing::warn;
 
+#[cfg(unix)]
 use crate::config::TunConfig;
 
+#[cfg(any(unix, test))]
 pub(crate) const EBUSY_OS_ERROR: i32 = 16;
+#[cfg(unix)]
 const TUN_OPEN_BUSY_RETRIES: usize = 20;
+#[cfg(unix)]
 const TUN_OPEN_BUSY_RETRY_DELAY: Duration = Duration::from_millis(250);
 
 /// Which offload framing the TUN attach negotiated.
@@ -98,6 +107,7 @@ pub(crate) async fn open_tun_device_with_retry(
     unreachable!("retry loop always returns");
 }
 
+#[cfg(any(unix, test))]
 pub(crate) fn is_tun_device_busy_error(error: &anyhow::Error) -> bool {
     error
         .chain()

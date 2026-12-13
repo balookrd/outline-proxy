@@ -109,6 +109,7 @@ fn parse_ipv6_udp_packet(packet: &[u8]) -> Result<ParsedUdpPacket> {
 /// Defensive ceiling on datagrams produced from one UDP GRO super-packet. The
 /// kernel caps a USO aggregate near 64 datagrams; this bound stops a single
 /// malformed read from spawning an unbounded fan-out of `handle_packet`.
+#[cfg(any(unix, test))]
 const MAX_UDP_GSO_SEGMENTS: usize = 128;
 
 /// Re-segment a UDP GRO super-packet (`gso_type` `GSO_UDP_L4`) back into the
@@ -123,6 +124,7 @@ const MAX_UDP_GSO_SEGMENTS: usize = 128;
 /// preserved front-to-back (per-flow NAT state depends on it). No checksum is
 /// recomputed — the engine reads the payload directly and never validates the
 /// UDP sum, so the output is byte-identical to the per-packet parse path.
+#[cfg(any(unix, test))]
 pub(crate) fn resegment_udp_gso(packet: &[u8], gso_size: u16) -> Result<Vec<ParsedUdpPacket>> {
     if gso_size == 0 {
         bail!("UDP GSO super-packet with zero gso_size");
