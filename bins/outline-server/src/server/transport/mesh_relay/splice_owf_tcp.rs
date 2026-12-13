@@ -731,7 +731,6 @@ pub(in crate::server) async fn relay_owf_tcp_resume_via_mesh(
 
     let ack_wait = open_ack_wait(budget);
     let mut shutdown = services.shutdown_signal();
-    let mut initial_data: Vec<Bytes> = Vec::new();
     let reply_res = match await_with_pre_open_uplink(
         tokio::time::timeout(ack_wait, read_owf_mesh_reply(&mut mesh_recv)),
         &mut shutdown,
@@ -739,7 +738,7 @@ pub(in crate::server) async fn relay_owf_tcp_resume_via_mesh(
         &mut decoder,
         &mut uplink_buf,
         &mut client_fin,
-        |frame| push_pre_open_tcp_frame(&mut initial_data, frame),
+        |_frame| false,
     )
     .await
     {
@@ -825,22 +824,6 @@ pub(in crate::server) async fn relay_owf_tcp_resume_via_mesh(
     let user_counters = services.tcp_server.metrics.user_counters(&user.id);
     let device_entry =
         device_id.map(|id| services.tcp_server.metrics.record_device(&user.id, id, protocol));
-    let tcp_in_counter = user_counters.tcp_in(AppProtocol::Owf, protocol);
-    for chunk in initial_data {
-        let len = chunk.len() as u64;
-        if write_owf_mesh_frame(&mut mesh_send, &OwfFrame::Data(chunk), budget)
-            .await
-            .is_err()
-        {
-            let _ = mesh_send.finish();
-            sink.finish().await;
-            return;
-        }
-        tcp_in_counter.increment(len);
-        if let Some(d) = device_entry.as_deref() {
-            d.record_up(len);
-        }
-    }
 
     if client_fin
         && write_owf_mesh_frame(&mut mesh_send, &OwfFrame::Fin, budget)
@@ -1021,8 +1004,7 @@ async fn run_owf_tcp_edge_loop(args: OwfTcpEdgeLoopArgs) {
                         break EdgeTcpExit::CarrierBroken;
                     },
                     Err(_) => {
-                        let _ = send_reset_bytes(&mut sink, OwfResetCode::UpstreamReset).await;
-                        break EdgeTcpExit::RemoteReset;
+                        break EdgeTcpExit::CarrierBroken;
                     },
                 }
             }
@@ -1043,8 +1025,7 @@ async fn run_owf_tcp_edge_loop(args: OwfTcpEdgeLoopArgs) {
                                     }
                                     let len = d.len() as u64;
                                     if write_owf_mesh_frame(&mut mesh_send, &OwfFrame::Data(d), budget).await.is_err() {
-                                        let _ = send_reset_bytes(&mut sink, OwfResetCode::UpstreamReset).await;
-                                        loop_exit = Some(EdgeTcpExit::RemoteReset);
+                                        loop_exit = Some(EdgeTcpExit::CarrierBroken);
                                         break;
                                     }
                                     idle_deadline = Instant::now() + idle_timeout;
@@ -1055,8 +1036,7 @@ async fn run_owf_tcp_edge_loop(args: OwfTcpEdgeLoopArgs) {
                                 },
                                 Ok(Some(OwfFrame::Fin)) => {
                                     if write_owf_mesh_frame(&mut mesh_send, &OwfFrame::Fin, budget).await.is_err() {
-                                        let _ = send_reset_bytes(&mut sink, OwfResetCode::UpstreamReset).await;
-                                        loop_exit = Some(EdgeTcpExit::RemoteReset);
+                                        loop_exit = Some(EdgeTcpExit::CarrierBroken);
                                         break;
                                     }
                                     client_fin_received = true;

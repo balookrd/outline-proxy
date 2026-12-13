@@ -68,8 +68,10 @@ fn atomic_counters_and_snapshot_active_window() {
     let d1 = tracker.record_or_get_at(&user, dev(1), Protocol::Http2, 1000);
     d1.record_up(128);
     d1.record_down(256);
+    d1.last_seen_unix.store(1000, Ordering::Relaxed);
     let d2 = tracker.record_or_get_at(&user, dev(2), Protocol::Http3, 1250);
     d2.record_up(64);
+    d2.last_seen_unix.store(1250, Ordering::Relaxed);
 
     // At t=1300 both are within 300s window.
     let snap_both = tracker.snapshot(1300);
@@ -118,4 +120,21 @@ fn prometheus_render_escapes_user_and_does_not_leak_into_recorder() {
     assert!(full.contains("# HELP outline_ss_user_active_devices"));
     assert!(full.contains("# TYPE outline_ss_user_active_devices gauge"));
     assert!(full.contains("outline_ss_user_active_devices{user=\"alice\\\"\\\\test\\nline\"} 1"));
+}
+
+#[test]
+fn record_up_and_down_refresh_last_seen_unix() {
+    let tracker = DeviceTracker::new();
+    let user: Arc<str> = Arc::from("bob");
+    let entry = tracker.record_or_get_at(&user, dev(7), Protocol::Http3, 100);
+    assert_eq!(entry.last_seen_unix.load(Ordering::Relaxed), 100);
+
+    entry.record_up(64);
+    let after_up = entry.last_seen_unix.load(Ordering::Relaxed);
+    assert!(after_up > 100, "record_up must refresh last_seen_unix");
+
+    entry.last_seen_unix.store(100, Ordering::Relaxed);
+    entry.record_down(128);
+    let after_down = entry.last_seen_unix.load(Ordering::Relaxed);
+    assert!(after_down > 100, "record_down must refresh last_seen_unix");
 }

@@ -5596,6 +5596,72 @@ async fn owf_tcp_trailing_invalid_frame_after_fin_during_connect_cancels_immedia
 }
 
 #[tokio::test]
+async fn await_with_pre_open_uplink_enforces_buffer_cap_with_resource_limit() -> Result<()> {
+    use super::super::shutdown::ShutdownSignal;
+    use super::super::transport::owf::relay_tcp::{
+        MAX_PRE_OPEN_BUFFERED_BYTES, PreOpenAwaitError, await_with_pre_open_uplink,
+        finish_pre_open_await_error, push_pre_open_tcp_frame,
+    };
+    use super::super::transport::{OwfDownlinkSink, OwfUplinkSource};
+
+    let (up_tx, mut up_rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(32);
+    let (dn_tx, mut dn_rx) = mpsc::channel(8);
+    let mut uplink = OwfUplinkSource::H2(
+        axum::body::Body::from_stream(futures_util::stream::poll_fn(move |cx| up_rx.poll_recv(cx)))
+            .into_data_stream(),
+    );
+    let mut shutdown = ShutdownSignal::never();
+
+    let mut decoder = OwfStreamDecoder::new_after_open(false);
+    let mut uplink_buf = BytesMut::new();
+    let mut client_fin = false;
+    let mut initial_data = Vec::new();
+
+    // Send enough DATA frames to exceed MAX_PRE_OPEN_BUFFERED_BYTES (256 KiB).
+    let chunk_payload = Bytes::from(vec![0x5a; 8 * 1024]);
+    let mut over_buf = BytesMut::new();
+    for _ in 0..((MAX_PRE_OPEN_BUFFERED_BYTES / chunk_payload.len()) + 1) {
+        encode_frame_into(&OwfFrame::Data(chunk_payload.clone()), &mut over_buf);
+    }
+    up_tx.send(Ok(over_buf.freeze())).await.unwrap();
+
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(1),
+        await_with_pre_open_uplink(
+            std::future::pending::<()>(),
+            &mut shutdown,
+            &mut uplink,
+            &mut decoder,
+            &mut uplink_buf,
+            &mut client_fin,
+            |frame| push_pre_open_tcp_frame(&mut initial_data, frame),
+        ),
+    )
+    .await
+    .expect("must abort on pre-open buffer cap");
+    let err = match outcome {
+        Err(err) => err,
+        Ok(()) => panic!("expected ResourceLimit"),
+    };
+    assert!(matches!(err, PreOpenAwaitError::ResourceLimit));
+    finish_pre_open_await_error(OwfDownlinkSink::H2(dn_tx), err).await;
+
+    let mut dn_buf = BytesMut::new();
+    while let Some(chunk) = dn_rx.recv().await {
+        dn_buf.extend_from_slice(&chunk);
+    }
+    let mut resp_dec = OwfStreamDecoder::new_for_response(false);
+    let first = loop {
+        match resp_dec.decode(&mut dn_buf)? {
+            Some(OwfFrame::Pad(_)) => continue,
+            other => break other,
+        }
+    };
+    assert_eq!(first, Some(OwfFrame::Reset(OwfResetCode::ResourceLimit)));
+    Ok(())
+}
+
+#[tokio::test]
 async fn owf_udp_multi_target_literal_ip_respects_outbound_filter_and_prefer_ipv4() -> Result<()> {
     use super::super::transport::{OwfDownlinkSink, OwfUplinkSource, OwfUser, run_owf_session};
 

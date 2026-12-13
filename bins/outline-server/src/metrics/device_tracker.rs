@@ -58,6 +58,7 @@ impl DeviceEntry {
     pub fn record_up(&self, bytes: u64) {
         if bytes > 0 {
             self.bytes_up.fetch_add(bytes, Ordering::Relaxed);
+            self.last_seen_unix.store(unix_now_secs(), Ordering::Relaxed);
         }
     }
 
@@ -66,6 +67,7 @@ impl DeviceEntry {
     pub fn record_down(&self, bytes: u64) {
         if bytes > 0 {
             self.bytes_down.fetch_add(bytes, Ordering::Relaxed);
+            self.last_seen_unix.store(unix_now_secs(), Ordering::Relaxed);
         }
     }
 
