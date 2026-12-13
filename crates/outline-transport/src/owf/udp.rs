@@ -499,9 +499,11 @@ impl OwfUdpTransport {
 
     #[cfg(test)]
     pub(crate) async fn test_set_terminal_and_stop_reader(&self) {
-        if let Some(active) = self.session.lock().clone() {
+        let active = self.session.lock().clone();
+        if let Some(active) = active {
             active.terminal.set(super::error::OwfTerminalCause::CleanFin);
-            if let Some(task) = active.reader_task.lock().take() {
+            let task = active.reader_task.lock().take();
+            if let Some(task) = task {
                 let handle = task.into_inner();
                 handle.abort();
                 let _ = handle.await;

@@ -213,9 +213,7 @@ impl UdpResolveQueue {
                 {
                     resolved
                 } else {
-                    let Some(tx) = self.tx.clone() else {
-                        return None;
-                    };
+                    let tx = self.tx.clone()?;
                     let Ok(permit) = Arc::clone(&self.sem).try_acquire_owned() else {
                         debug!(%addr, "dropping OWF UDP domain packet: resolve concurrency cap reached");
                         return None;
