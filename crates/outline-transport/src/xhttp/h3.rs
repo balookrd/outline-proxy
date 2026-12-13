@@ -125,6 +125,7 @@ pub(super) async fn connect_xhttp_h3(
         let host = host.as_str();
         async move {
             let super::h3_pool::PooledCarrier {
+                carrier_id: _,
                 send_request,
                 loss_probe,
                 carrier: quic_carrier,

@@ -147,9 +147,10 @@ async fn connect_owf_with_kind(
             let effective_mode = match options.source {
                 DialSource::Probe => requested_mode,
                 DialSource::Traffic => {
-                    xhttp_mode_cache::effective_mode_for(
+                    xhttp_mode_cache::effective_mode_for_mark(
                         ModeNamespace::Owf,
                         options.url,
+                        options.network.socket_mark(),
                         requested_mode,
                     )
                     .await
@@ -165,9 +166,10 @@ async fn connect_owf_with_kind(
                 TransportMode::XhttpH1 => {
                     let c =
                         super::h1::connect_owf_h1_with_kind(&options, cookie_name, is_udp).await?;
-                    xhttp_mode_cache::record_success_for(
+                    xhttp_mode_cache::record_success_for_mark(
                         ModeNamespace::Owf,
                         options.url,
+                        options.network.socket_mark(),
                         TransportMode::XhttpH1,
                     )
                     .await;

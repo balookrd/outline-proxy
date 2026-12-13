@@ -109,14 +109,18 @@ pub(crate) enum ModeNamespace {
     Owf,
 }
 
-fn host_key(ns: ModeNamespace, url: &Url) -> Option<String> {
+fn host_key_with_mark(ns: ModeNamespace, url: &Url, mark: crate::SocketMark) -> Option<String> {
     let host = url.host_str()?;
     let port = url.port_or_known_default().unwrap_or(0);
     let prefix = match ns {
         ModeNamespace::Xhttp => "xhttp",
         ModeNamespace::Owf => "owf",
     };
-    Some(format!("{prefix}:{host}:{port}"))
+    if mark.fwmark.is_none() && mark.dscp.is_none() {
+        Some(format!("{prefix}:{host}:{port}"))
+    } else {
+        Some(format!("{prefix}:{host}:{port}:m={:?}:d={:?}", mark.fwmark, mark.dscp))
+    }
 }
 
 fn cache() -> &'static RwLock<HashMap<String, Entry>> {
@@ -136,15 +140,24 @@ pub(crate) async fn effective_mode_for(
     url: &Url,
     requested: TransportMode,
 ) -> TransportMode {
+    effective_mode_for_mark(ns, url, crate::SocketMark::default(), requested).await
+}
+
+pub(crate) async fn effective_mode_for_mark(
+    ns: ModeNamespace,
+    url: &Url,
+    mark: crate::SocketMark,
+    requested: TransportMode,
+) -> TransportMode {
     if !is_xhttp(requested) {
         return requested;
     }
     let params = mode_health::weighting();
     if !params.enabled {
-        return effective_mode_legacy(ns, url, requested).await;
+        return effective_mode_legacy_for_mark(ns, url, mark, requested).await;
     }
     let req_rank = rank(requested);
-    let Some(key) = host_key(ns, url) else { return requested };
+    let Some(key) = host_key_with_mark(ns, url, mark) else { return requested };
     let now = Instant::now();
     let penalties = {
         let map = cache().read().await;
@@ -165,16 +178,25 @@ pub(crate) async fn record_failure(url: &Url, failed: TransportMode) {
 }
 
 pub(crate) async fn record_failure_for(ns: ModeNamespace, url: &Url, failed: TransportMode) {
+    record_failure_for_mark(ns, url, crate::SocketMark::default(), failed).await;
+}
+
+pub(crate) async fn record_failure_for_mark(
+    ns: ModeNamespace,
+    url: &Url,
+    mark: crate::SocketMark,
+    failed: TransportMode,
+) {
     let params = mode_health::weighting();
     if !params.enabled {
-        return record_failure_legacy(ns, url, failed).await;
+        return record_failure_legacy_for_mark(ns, url, mark, failed).await;
     }
     let r = rank(failed);
     // Only H2 / H3 failures matter: H1 is the floor rank, non-XHTTP rank > 2.
     if !(1..=2).contains(&r) {
         return;
     }
-    let Some(key) = host_key(ns, url) else { return };
+    let Some(key) = host_key_with_mark(ns, url, mark) else { return };
     let now = Instant::now();
     let mut map = cache().write().await;
     let expires_at = now + downgrade_ttl();
@@ -194,15 +216,24 @@ pub(crate) async fn record_success(url: &Url, succeeded: TransportMode) {
 }
 
 pub(crate) async fn record_success_for(ns: ModeNamespace, url: &Url, succeeded: TransportMode) {
+    record_success_for_mark(ns, url, crate::SocketMark::default(), succeeded).await;
+}
+
+pub(crate) async fn record_success_for_mark(
+    ns: ModeNamespace,
+    url: &Url,
+    mark: crate::SocketMark,
+    succeeded: TransportMode,
+) {
     if !is_xhttp(succeeded) {
         return;
     }
     let params = mode_health::weighting();
     if !params.enabled {
-        return record_success_legacy(ns, url, succeeded).await;
+        return record_success_legacy_for_mark(ns, url, mark, succeeded).await;
     }
     let r = rank(succeeded);
-    let Some(key) = host_key(ns, url) else { return };
+    let Some(key) = host_key_with_mark(ns, url, mark) else { return };
     let mut map = cache().write().await;
     if let Some(entry) = map.get_mut(&key) {
         // Clear only the succeeded rank — a working H2 must not re-arm a broken
@@ -212,12 +243,13 @@ pub(crate) async fn record_success_for(ns: ModeNamespace, url: &Url, succeeded: 
 }
 
 /// Legacy binary-cap clamp for the XHTTP chain.
-async fn effective_mode_legacy(
+async fn effective_mode_legacy_for_mark(
     ns: ModeNamespace,
     url: &Url,
+    mark: crate::SocketMark,
     requested: TransportMode,
 ) -> TransportMode {
-    let Some(key) = host_key(ns, url) else { return requested };
+    let Some(key) = host_key_with_mark(ns, url, mark) else { return requested };
     let map = cache().read().await;
     let Some(entry) = map.get(&key) else { return requested };
     if Instant::now() >= entry.expires_at {
@@ -232,13 +264,18 @@ async fn effective_mode_legacy(
 
 /// Legacy `record_failure`: clamp future dials to the next-lower XHTTP mode for
 /// `DOWNGRADE_TTL`.
-async fn record_failure_legacy(ns: ModeNamespace, url: &Url, failed: TransportMode) {
+async fn record_failure_legacy_for_mark(
+    ns: ModeNamespace,
+    url: &Url,
+    mark: crate::SocketMark,
+    failed: TransportMode,
+) {
     let new_max = match failed {
         TransportMode::XhttpH3 => TransportMode::XhttpH2,
         TransportMode::XhttpH2 => TransportMode::XhttpH1,
         _ => return,
     };
-    let Some(key) = host_key(ns, url) else { return };
+    let Some(key) = host_key_with_mark(ns, url, mark) else { return };
     let now = Instant::now();
     let mut map = cache().write().await;
     let expires_at = now + downgrade_ttl();
@@ -266,8 +303,13 @@ async fn record_failure_legacy(ns: ModeNamespace, url: &Url, failed: TransportMo
 
 /// Legacy `record_success`: drop the per-host XHTTP cap once a dial succeeded at
 /// a mode strictly higher than the cached cap.
-async fn record_success_legacy(ns: ModeNamespace, url: &Url, succeeded: TransportMode) {
-    let Some(key) = host_key(ns, url) else { return };
+async fn record_success_legacy_for_mark(
+    ns: ModeNamespace,
+    url: &Url,
+    mark: crate::SocketMark,
+    succeeded: TransportMode,
+) {
+    let Some(key) = host_key_with_mark(ns, url, mark) else { return };
     let mut map = cache().write().await;
     if let Some(entry) = map.get(&key)
         && rank(succeeded) > rank(entry.max_mode)

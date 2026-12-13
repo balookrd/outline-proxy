@@ -285,6 +285,9 @@ impl OwfTcpWriter {
         self.pending_open = None;
         self.finished = true;
         match self.sink.take() {
+            Some(WriterSink::H1 { h1_guard }) => {
+                h1_guard.abort_for_migration();
+            },
             #[cfg(feature = "h3")]
             Some(WriterSink::H3 { h3_guard }) => {
                 if let Some(mut send_half) = h3_guard.send_half.lock().await.take() {
@@ -313,7 +316,7 @@ impl OwfTcpWriter {
     /// Writes `payload` (coalescing any pending `OPEN` frame on the first call).
     pub async fn send_chunk(&mut self, payload: &[u8]) -> Result<()> {
         if self.finished {
-            bail!("OWF writer already closed");
+            return Err(self.terminal.writer_error("OWF writer already closed", None));
         }
         if matches!(self.pending_open, Some(OwfFrame::Open(OwfOpenMode::Resume { .. })))
             && !payload.is_empty()
@@ -326,6 +329,10 @@ impl OwfTcpWriter {
         }
         let had_open = open_frame.is_some();
 
+        if had_open {
+            self.finished = true;
+        }
+
         let res = match self.kind {
             WriterKind::H1 => self.send_h1_chunk(open_frame.as_ref(), payload).await,
             WriterKind::H2 => self.send_h2_chunk(open_frame.as_ref(), payload).await,
@@ -334,9 +341,12 @@ impl OwfTcpWriter {
         };
         if had_open {
             self.terminal.mark_open_sent();
-            if res.is_err() {
-                self.finished = true;
+            if res.is_ok() {
+                self.finished = false;
             }
+        }
+        if res.is_err() {
+            self.finished = true;
         }
         res
     }
@@ -523,7 +533,7 @@ impl OwfTcpWriter {
         payload: Bytes,
     ) -> Result<()> {
         if self.finished {
-            bail!("OWF writer already closed");
+            return Err(self.terminal.writer_error("OWF writer already closed", None));
         }
         if udp_frame_body_len(target.as_ref(), payload.len()) > MAX_FRAME_LEN {
             bail!(crate::OversizedUdpDatagram {
@@ -537,6 +547,10 @@ impl OwfTcpWriter {
         let had_open = open_frame.is_some();
         let udp_frame = OwfFrame::Udp { target, payload };
         let pad_len = rand::rng().random_range(0..=OWF_PAD_MAX);
+
+        if had_open {
+            self.finished = true;
+        }
 
         let res = match self.kind {
             WriterKind::H1 => {
@@ -613,9 +627,12 @@ impl OwfTcpWriter {
         };
         if had_open {
             self.terminal.mark_open_sent();
-            if res.is_err() {
-                self.finished = true;
+            if res.is_ok() {
+                self.finished = false;
             }
+        }
+        if res.is_err() {
+            self.finished = true;
         }
         res
     }
@@ -741,6 +758,8 @@ pub struct OwfTcpReader {
     pending_data: VecDeque<Bytes>,
     open_ok_received: bool,
     eof: bool,
+    draining_after_fin: bool,
+    pending_terminal_err: Option<anyhow::Error>,
     pub(in crate::owf) is_udp: bool,
     issued_session: Arc<OnceLock<SessionId>>,
     pub(in crate::owf) on_session_id: Option<Arc<dyn Fn(SessionId) + Send + Sync>>,
@@ -812,6 +831,8 @@ impl OwfTcpReader {
             pending_data: VecDeque::new(),
             open_ok_received: false,
             eof: false,
+            draining_after_fin: false,
+            pending_terminal_err: None,
             is_udp,
             issued_session: resume.issued_session,
             on_session_id: resume.on_session_id,
@@ -952,6 +973,12 @@ impl OwfTcpReader {
     }
 
     async fn recv_raw_chunk(&mut self) -> Result<Option<Bytes>> {
+        let label = match &self.source {
+            ReaderSource::H1 { .. } => "OWF H1 response body failed",
+            ReaderSource::H2 { .. } => "OWF H2 response body failed",
+            #[cfg(feature = "h3")]
+            ReaderSource::H3 { .. } => "OWF H3 response recv_data failed",
+        };
         match &mut self.source {
             ReaderSource::H1 { body, .. } | ReaderSource::H2 { body, .. } => loop {
                 match body.frame().await {
@@ -963,9 +990,7 @@ impl OwfTcpReader {
                         }
                     },
                     Some(Err(err)) => {
-                        return Err(anyhow!(err))
-                            .context("OWF H2 response body failed")
-                            .context(OwfCarrierBroken);
+                        return Err(anyhow!(err)).context(label).context(OwfCarrierBroken);
                     },
                     None => return Ok(None),
                 }
@@ -981,9 +1006,7 @@ impl OwfTcpReader {
                     },
                     Ok(None) => return Ok(None),
                     Err(err) => {
-                        return Err(anyhow!(err))
-                            .context("OWF H3 response recv_data failed")
-                            .context(OwfCarrierBroken);
+                        return Err(anyhow!(err)).context(label).context(OwfCarrierBroken);
                     },
                 }
             },
@@ -997,6 +1020,9 @@ impl OwfTcpReader {
     }
 
     async fn wait_for_open_ok_with_deadline(&mut self, deadline: Instant) -> Result<OwfOpenOk> {
+        if let Some(err) = self.pending_terminal_err.take() {
+            return Err(err);
+        }
         loop {
             match self.decoder.decode(&mut self.read_buf) {
                 Ok(Some(OwfFrame::Pad(_))) => continue,
@@ -1007,19 +1033,27 @@ impl OwfTcpReader {
                             if self.expect_resume_hit {
                                 if self.is_udp {
                                     let Some(OwfResumeHit::Udp) = open_ok.resume_hit else {
-                                        self.abort_stream_no_reset().await;
-                                        bail!(
+                                        self.pending_terminal_err = Some(anyhow!(
                                             "OWF server returned OPEN_OK without UDP RESUME_HIT on a resume dial"
-                                        );
+                                        ));
+                                        self.abort_stream_no_reset().await;
+                                        return Err(self
+                                            .pending_terminal_err
+                                            .take()
+                                            .unwrap_or_else(|| anyhow!("OWF stream aborted")));
                                     };
                                 } else {
                                     let Some(OwfResumeHit::Tcp { up_acked, replay_len }) =
                                         open_ok.resume_hit
                                     else {
-                                        self.abort_stream_no_reset().await;
-                                        bail!(
+                                        self.pending_terminal_err = Some(anyhow!(
                                             "OWF server returned OPEN_OK without TCP RESUME_HIT on a resume dial"
-                                        );
+                                        ));
+                                        self.abort_stream_no_reset().await;
+                                        return Err(self
+                                            .pending_terminal_err
+                                            .take()
+                                            .unwrap_or_else(|| anyhow!("OWF stream aborted")));
                                     };
                                     let remaining_replay = usize::try_from(replay_len)
                                         .context("OWF replay_len exceeds usize")?;
@@ -1045,48 +1079,88 @@ impl OwfTcpReader {
                         },
                         other => {
                             self.terminal.set(OwfTerminalCause::TargetRejected(other));
+                            self.pending_terminal_err = Some(
+                                anyhow!("OWF OPEN_OK rejected: {:?}", other)
+                                    .context(TargetConnectRejected(other)),
+                            );
                             self.abort_stream_no_reset().await;
-                            return Err(anyhow!("OWF OPEN_OK rejected: {:?}", other)
-                                .context(TargetConnectRejected(other)));
+                            return Err(self
+                                .pending_terminal_err
+                                .take()
+                                .unwrap_or_else(|| anyhow!("OWF stream aborted")));
                         },
                     }
                 },
                 Ok(Some(OwfFrame::Reset(code))) => {
                     self.record_reset(code);
+                    self.pending_terminal_err =
+                        Some(peer_reset_error("OWF stream reset before OPEN_OK", code));
                     self.abort_stream_no_reset().await;
-                    return Err(peer_reset_error("OWF stream reset before OPEN_OK", code));
+                    return Err(self
+                        .pending_terminal_err
+                        .take()
+                        .unwrap_or_else(|| anyhow!("OWF stream aborted")));
                 },
                 Ok(Some(OwfFrame::Fin)) => {
+                    self.pending_terminal_err =
+                        Some(anyhow!("OWF stream received FIN before OPEN_OK"));
                     self.abort_stream_with_reset(OwfResetCode::ProtocolError).await;
-                    bail!("OWF stream received FIN before OPEN_OK");
+                    return Err(self
+                        .pending_terminal_err
+                        .take()
+                        .unwrap_or_else(|| anyhow!("OWF stream aborted")));
                 },
                 Ok(Some(_other)) => {
+                    self.pending_terminal_err =
+                        Some(anyhow!("OWF protocol violation: unexpected frame before OPEN_OK"));
                     self.abort_stream_with_reset(OwfResetCode::ProtocolError).await;
-                    bail!("OWF protocol violation: unexpected frame before OPEN_OK");
+                    return Err(self
+                        .pending_terminal_err
+                        .take()
+                        .unwrap_or_else(|| anyhow!("OWF stream aborted")));
                 },
                 Ok(None) => match timeout_at(deadline, self.recv_raw_chunk()).await {
                     Ok(Ok(Some(chunk))) => {
                         self.read_buf.extend_from_slice(&chunk);
                     },
                     Ok(Ok(None)) => {
+                        self.pending_terminal_err = Some(
+                            anyhow::Error::new(OwfCarrierBroken)
+                                .context("OWF response ended before OPEN_OK"),
+                        );
                         self.abort_stream_no_reset().await;
-                        return Err(anyhow::Error::new(OwfCarrierBroken)
-                            .context("OWF response ended before OPEN_OK"));
+                        return Err(self
+                            .pending_terminal_err
+                            .take()
+                            .unwrap_or_else(|| anyhow!("OWF stream aborted")));
                     },
                     Ok(Err(err)) => {
+                        self.pending_terminal_err = Some(err.context(OwfCarrierBroken));
                         self.abort_stream_no_reset().await;
-                        return Err(err.context(OwfCarrierBroken));
+                        return Err(self
+                            .pending_terminal_err
+                            .take()
+                            .unwrap_or_else(|| anyhow!("OWF stream aborted")));
                     },
                     Err(_elapsed) => {
-                        self.abort_stream_with_reset(OwfResetCode::Abort).await;
-                        return Err(
-                            anyhow::Error::new(OwfCarrierBroken).context("OWF OPEN_OK timed out")
+                        self.pending_terminal_err = Some(
+                            anyhow::Error::new(OwfCarrierBroken).context("OWF OPEN_OK timed out"),
                         );
+                        self.abort_stream_with_reset(OwfResetCode::Abort).await;
+                        return Err(self
+                            .pending_terminal_err
+                            .take()
+                            .unwrap_or_else(|| anyhow!("OWF stream aborted")));
                     },
                 },
                 Err(err) => {
+                    self.pending_terminal_err =
+                        Some(anyhow!(err).context("OWF decode failed before OPEN_OK"));
                     self.abort_stream_with_reset(OwfResetCode::ProtocolError).await;
-                    return Err(anyhow!(err)).context("OWF decode failed before OPEN_OK");
+                    return Err(self
+                        .pending_terminal_err
+                        .take()
+                        .unwrap_or_else(|| anyhow!("OWF stream aborted")));
                 },
             }
         }
@@ -1193,12 +1267,16 @@ impl OwfTcpReader {
                         self.read_buf.extend_from_slice(&chunk);
                     },
                     Ok(Ok(None)) => {
+                        self.abort_stream_no_reset().await;
                         return Err(anyhow!(
                             "OWF downlink replay ended with EOF ({remaining} bytes remaining)"
                         )
                         .context(OwfCarrierBroken));
                     },
-                    Ok(Err(err)) => return Err(err.context(OwfCarrierBroken)),
+                    Ok(Err(err)) => {
+                        self.abort_stream_no_reset().await;
+                        return Err(err.context(OwfCarrierBroken));
+                    },
                     Err(_elapsed) => {
                         self.abort_stream_with_reset(OwfResetCode::Abort).await;
                         return Err(anyhow!(
@@ -1281,7 +1359,16 @@ impl OwfTcpReader {
     pub(super) async fn read_next_udp_frame_no_abort(
         &mut self,
     ) -> std::result::Result<Option<(Option<TargetAddr>, Bytes)>, OwfUdpReadError> {
+        if let Some(err) = self.pending_terminal_err.take() {
+            return Err(OwfUdpReadError::Plain(err));
+        }
         if self.eof {
+            return Ok(None);
+        }
+        if self.draining_after_fin {
+            self.drain_post_fin("UDP", true).await?;
+            self.draining_after_fin = false;
+            self.record_clean_fin();
             return Ok(None);
         }
         loop {
@@ -1295,8 +1382,10 @@ impl OwfTcpReader {
                     return Ok(Some((target, payload)));
                 },
                 Ok(Some(OwfFrame::Fin)) => {
-                    self.record_clean_fin();
+                    self.draining_after_fin = true;
                     self.drain_post_fin("UDP", true).await?;
+                    self.draining_after_fin = false;
+                    self.record_clean_fin();
                     return Ok(None);
                 },
                 Ok(Some(OwfFrame::Reset(code))) => {
@@ -1361,10 +1450,21 @@ impl OwfTcpReader {
     /// On timeout or transport break before `OPEN_OK`, aborts/resets the stream
     /// without resending client data.
     pub async fn read_chunk(&mut self) -> Result<Option<Bytes>> {
+        if let Some(err) = self.pending_terminal_err.take() {
+            return Err(err);
+        }
         if let Some(data) = self.pending_data.pop_front() {
             return Ok(Some(data));
         }
         if self.eof {
+            return Ok(None);
+        }
+        if self.draining_after_fin {
+            if let Err(err) = self.drain_post_fin("TCP", false).await {
+                return Err(self.finish_udp_read_error(err).await);
+            }
+            self.draining_after_fin = false;
+            self.record_clean_fin();
             return Ok(None);
         }
 
@@ -1383,20 +1483,32 @@ impl OwfTcpReader {
                     return Ok(Some(data));
                 },
                 Ok(Some(OwfFrame::Fin)) => {
-                    self.record_clean_fin();
+                    self.draining_after_fin = true;
                     if let Err(err) = self.drain_post_fin("TCP", false).await {
                         return Err(self.finish_udp_read_error(err).await);
                     }
+                    self.draining_after_fin = false;
+                    self.record_clean_fin();
                     return Ok(None);
                 },
                 Ok(Some(OwfFrame::Reset(code))) => {
                     self.record_reset(code);
+                    self.pending_terminal_err =
+                        Some(peer_reset_error("OWF stream reset by peer", code));
                     self.abort_stream_no_reset().await;
-                    return Err(peer_reset_error("OWF stream reset by peer", code));
+                    return Err(self
+                        .pending_terminal_err
+                        .take()
+                        .unwrap_or_else(|| anyhow!("OWF stream aborted")));
                 },
                 Ok(Some(_other)) => {
+                    self.pending_terminal_err =
+                        Some(anyhow!("OWF protocol violation: unexpected frame on TCP stream"));
                     self.abort_stream_with_reset(OwfResetCode::ProtocolError).await;
-                    bail!("OWF protocol violation: unexpected frame on TCP stream");
+                    return Err(self
+                        .pending_terminal_err
+                        .take()
+                        .unwrap_or_else(|| anyhow!("OWF stream aborted")));
                 },
                 Ok(None) => match self.recv_raw_chunk().await? {
                     Some(chunk) => {
@@ -1408,8 +1520,12 @@ impl OwfTcpReader {
                     },
                 },
                 Err(err) => {
+                    self.pending_terminal_err = Some(anyhow!(err).context("OWF decode failed"));
                     self.abort_stream_with_reset(OwfResetCode::ProtocolError).await;
-                    return Err(anyhow!(err)).context("OWF decode failed");
+                    return Err(self
+                        .pending_terminal_err
+                        .take()
+                        .unwrap_or_else(|| anyhow!("OWF stream aborted")));
                 },
             }
         }

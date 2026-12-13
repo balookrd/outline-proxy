@@ -196,3 +196,26 @@ async fn legacy_record_success_at_h2_preserves_h2_downgrade_cap_until_ttl() {
         "H3 success must clear the H2 cap"
     );
 }
+
+#[tokio::test]
+async fn socket_mark_isolates_owf_mode_cache_entries_for_same_host() {
+    use crate::SocketMark;
+    use crate::xhttp_mode_cache::{
+        ModeNamespace, effective_mode_for_mark, record_failure_for_mark,
+    };
+
+    let url: Url = "https://dual-isp-owf.test:443/api".parse().unwrap();
+    let isp1 = SocketMark { fwmark: Some(11), dscp: None };
+    let isp2 = SocketMark { fwmark: Some(18), dscp: None };
+
+    record_failure_for_mark(ModeNamespace::Owf, &url, isp1, TransportMode::XhttpH3).await;
+    assert_eq!(
+        effective_mode_for_mark(ModeNamespace::Owf, &url, isp1, TransportMode::XhttpH3).await,
+        TransportMode::XhttpH2
+    );
+    assert_eq!(
+        effective_mode_for_mark(ModeNamespace::Owf, &url, isp2, TransportMode::XhttpH3).await,
+        TransportMode::XhttpH3,
+        "H3 failure on fwmark=11 must not downgrade fwmark=18 for the same host:port"
+    );
+}

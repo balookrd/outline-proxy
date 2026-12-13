@@ -445,12 +445,7 @@ pub(super) async fn connect_owf_h1_with_kind(
     let connected =
         timeout(super::dual_stack_outer_budget(fresh_connect_timeout(), addr_count), dial_fut)
             .await
-            .unwrap_or_else(|_| {
-                Err(tag_endpoint_unreachable_if_l4(
-                    anyhow!("OWF h1 dial to {} timed out", options.url)
-                        .context(crate::L4ConnectError),
-                ))
-            })?;
+            .unwrap_or_else(|_| Err(anyhow!("OWF h1 dial to {} timed out", options.url)))?;
     connect_guard.finish("success");
     Ok(connected)
 }

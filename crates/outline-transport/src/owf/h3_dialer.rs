@@ -97,9 +97,10 @@ pub(in crate::owf) async fn connect_owf_h3_or_fallback(
     match Box::pin(connect_owf_h3(&options, cookie_name, is_udp)).await {
         Ok(connected) => {
             connect_guard.finish("success");
-            xhttp_mode_cache::record_success_for(
+            xhttp_mode_cache::record_success_for_mark(
                 ModeNamespace::Owf,
                 options.url,
+                options.network.socket_mark(),
                 TransportMode::XhttpH3,
             )
             .await;
@@ -116,9 +117,10 @@ pub(in crate::owf) async fn connect_owf_h3_or_fallback(
                 fallback = "xhttp_h2",
                 "OWF h3 dial failed, falling back to h2"
             );
-            xhttp_mode_cache::record_failure_for(
+            xhttp_mode_cache::record_failure_for_mark(
                 ModeNamespace::Owf,
                 options.url,
+                options.network.socket_mark(),
                 TransportMode::XhttpH3,
             )
             .await;
@@ -287,15 +289,19 @@ pub(in crate::owf) async fn connect_owf_h3(
         Redial(super::h3_pool::ReusedCarrier, std::sync::Arc<[SocketAddr]>, usize),
     }
 
-    let addrs = resolve_host_with_preference(
-        options.cache,
-        &parsed.host,
-        parsed.port,
-        "failed to resolve OWF h3 host",
-        options.network.ipv6_first,
-        options.network.ipv4_only,
+    let addrs = timeout(
+        fresh_connect_timeout(),
+        resolve_host_with_preference(
+            options.cache,
+            &parsed.host,
+            parsed.port,
+            "failed to resolve OWF h3 host",
+            options.network.ipv6_first,
+            options.network.ipv4_only,
+        ),
     )
-    .await?;
+    .await
+    .with_context(|| format!("OWF h3 DNS resolve for {} timed out", options.url))??;
     if addrs.is_empty() {
         return Err(anyhow::Error::new(TransportOperation::DnsResolveNoAddresses {
             host: parsed.host.clone(),
@@ -367,11 +373,7 @@ pub(in crate::owf) async fn connect_owf_h3(
 
     let step = timeout(super::dual_stack_outer_budget(fresh_connect_timeout(), addr_count), first)
         .await
-        .unwrap_or_else(|_| {
-            Err(tag_endpoint_unreachable_if_l4(
-                anyhow!("OWF h3 dial to {} timed out", options.url).context(crate::L4ConnectError),
-            ))
-        })?;
+        .unwrap_or_else(|_| Err(anyhow!("OWF h3 dial to {} timed out", options.url)))?;
 
     let (stale, addrs, idx) = match step {
         Step::Opened(pair) => return Ok(*pair),
@@ -421,8 +423,50 @@ pub(in crate::owf) async fn connect_owf_h3(
                 },
                 Err(err) => return Err(err),
             };
+            let carrier = if let Some(reused) = acquired.reused {
+                let budget = crate::dial_timeouts::reused_h3_open_budget(reused.rtt());
+                match timeout(
+                    budget,
+                    open_on(
+                        acquired.carrier,
+                        options.target.clone(),
+                        options.resume_capable,
+                        options.home_affinity,
+                    ),
+                )
+                .await
+                {
+                    Ok(Ok(opened)) => return Ok(opened),
+                    Ok(Err(err)) if find_typed::<OwfConfigRejected>(&err).is_some() => {
+                        return Err(err);
+                    },
+                    Ok(Err(err)) if reused.connection_alive() && !is_h3_goaway_or_closing(&err) => {
+                        return Err(err);
+                    },
+                    Ok(Err(_)) | Err(_) => {
+                        match super::h3_pool::redial(
+                            reused,
+                            server_addr,
+                            &parsed.host,
+                            options.network.socket_mark(),
+                            options.network.disable_udp_gso,
+                        )
+                        .await
+                        {
+                            Ok(fresh) => fresh,
+                            Err(err) if find_typed::<crate::L4ConnectError>(&err).is_some() => {
+                                last_err = Some(err);
+                                continue;
+                            },
+                            Err(err) => return Err(err),
+                        }
+                    },
+                }
+            } else {
+                acquired.carrier
+            };
             return open_on(
-                acquired.carrier,
+                carrier,
                 options.target.clone(),
                 options.resume_capable,
                 options.home_affinity,
@@ -433,10 +477,5 @@ pub(in crate::owf) async fn connect_owf_h3(
     };
     timeout(super::dual_stack_outer_budget(fresh_connect_timeout(), addr_count), retry)
         .await
-        .unwrap_or_else(|_| {
-            Err(tag_endpoint_unreachable_if_l4(
-                anyhow!("OWF h3 redial to {} timed out", options.url)
-                    .context(crate::L4ConnectError),
-            ))
-        })
+        .unwrap_or_else(|_| Err(anyhow!("OWF h3 redial to {} timed out", options.url)))
 }

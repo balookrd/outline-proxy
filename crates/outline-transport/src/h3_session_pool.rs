@@ -162,6 +162,7 @@ impl crate::CarrierLossCounters for PooledSession {
 /// What one session needs from the pooled H3 carrier it rides.
 pub(crate) struct PooledCarrier {
     pub(crate) send_request: SendRequest<h3_quinn::OpenStreams, Bytes>,
+    pub(crate) carrier_id: u64,
     pub(crate) loss_probe: Option<crate::CarrierLossProbe>,
     pub(crate) carrier: Option<Arc<dyn crate::CarrierLossCounters>>,
     pub(crate) connection: quinn::Connection,
@@ -170,11 +171,12 @@ pub(crate) struct PooledCarrier {
 
 impl PooledCarrier {
     pub(crate) fn id(&self) -> u64 {
-        self.connection.stable_id() as u64
+        self.carrier_id
     }
 }
 
 fn session_on(carrier: Arc<SharedH3SessionConnection>) -> PooledCarrier {
+    let carrier_id = carrier.id;
     let send_request = carrier.send_request.clone();
     let connection = carrier.connection.clone();
     let datagrams = carrier.datagrams.clone();
@@ -182,6 +184,7 @@ fn session_on(carrier: Arc<SharedH3SessionConnection>) -> PooledCarrier {
     let session: Arc<dyn crate::CarrierLossCounters> = Arc::new(PooledSession::new(carrier));
     let counters: Weak<dyn crate::CarrierLossCounters> = Arc::downgrade(&session);
     PooledCarrier {
+        carrier_id,
         send_request,
         loss_probe: Some(crate::CarrierLossProbe::Quic { counters, identity }),
         carrier: Some(session),
@@ -206,7 +209,8 @@ impl ReusedCarrier {
     }
 
     pub(crate) fn connection_alive(&self) -> bool {
-        self.carrier.connection.close_reason().is_none()
+        !self.carrier.closed.load(Ordering::Acquire)
+            && self.carrier.connection.close_reason().is_none()
     }
 }
 
