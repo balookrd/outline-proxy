@@ -739,6 +739,12 @@ private fun ProfileEditorDialog(
     }
 
     fun save() {
+        if (transport == "owf" && !isSubscription && rawOverride.isBlank() &&
+            !ServerProfile.isValidOwfShareLink(owfLink)
+        ) {
+            error = "Invalid owf:// share link"
+            return
+        }
         // Blank Name → derive from the link the user pasted: its #remark, else host.
         val derivedName = name.ifBlank {
             val src = when {

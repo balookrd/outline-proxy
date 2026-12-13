@@ -1211,7 +1211,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             let owfScope = owfLines.joined(separator: "\n")
             if owfScope.contains("alpn=h1") || owfScope.contains("alpn=http%2f1.1") || owfScope.contains("alpn=http/1.1") || owfScope.contains("xhttp_h1") {
                 carrierMode = "H1"
-            } else if isTcpOnly || owfScope.contains("alpn=h2") || owfScope.contains("xhttp_h2") {
+            } else if isTcpOnly || owfScope.contains("alpn=h2") || owfScope.contains("xhttp_h2") || owfScope.contains("security=none") {
                 carrierMode = "H2"
             } else {
                 carrierMode = "H3"

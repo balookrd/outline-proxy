@@ -147,6 +147,31 @@ data class ServerProfile(
             }.getOrDefault(emptyList())
         }
 
+        /** Basic structural validation for `owf://` share links on import. */
+        fun isValidOwfShareLink(link: String): Boolean {
+            val base = link.trim().substringBefore('#')
+            val uri = runCatching { java.net.URI(base) }.getOrNull() ?: return false
+            if (!uri.scheme.equals("owf", ignoreCase = true)) return false
+            val userInfo = uri.rawUserInfo ?: return false
+            if (userInfo.isEmpty() || userInfo.contains(':')) return false
+            val host = uri.host ?: return false
+            if (host.isBlank() || uri.port !in 1..65535) return false
+            val query = uri.rawQuery ?: ""
+            var hasQueryPath = false
+            if (query.isNotEmpty()) {
+                for (pair in query.split('&')) {
+                    val kv = pair.split('=', limit = 2)
+                    val k = kv[0].lowercase()
+                    if (k == "pad" || k == "padding") return false
+                    if (k == "path" && kv.size == 2 && kv[1].isNotBlank()) {
+                        hasQueryPath = true
+                    }
+                }
+            }
+            val path = uri.rawPath ?: ""
+            return (path.isNotEmpty() && path != "/") || hasQueryPath
+        }
+
         /** The `#remark` label of a share link, percent-decoded and sanitized; null when absent/blank. */
         fun remarkOf(link: String): String? {
             val hash = link.lastIndexOf('#')

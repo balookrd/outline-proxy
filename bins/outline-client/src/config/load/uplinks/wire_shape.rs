@@ -5,6 +5,27 @@ use outline_transport::TransportMode;
 use outline_uplink::{OwfShareLink, SsShareLink, UplinkTransport, VlessShareLink};
 use shadowsocks_crypto::CipherKind;
 
+pub(super) fn validate_owf_dial_url(url: &Url, context: &str) -> Result<()> {
+    if !matches!(url.scheme(), "http" | "https") {
+        bail!("{context}: `owf_url` scheme must be http or https, got {:?}", url.scheme());
+    }
+    if url.host_str().is_none_or(str::is_empty) {
+        bail!("{context}: `owf_url` is missing a host");
+    }
+    if url.path().trim_end_matches('/').is_empty() {
+        bail!("{context}: `owf_url` must have a non-empty normalized path (e.g. /api/v1/sync)");
+    }
+    for (k, v) in url.query_pairs() {
+        if k.eq_ignore_ascii_case("fp") && !v.is_empty() {
+            let lower = v.to_ascii_lowercase();
+            if !matches!(lower.as_str(), "chrome" | "firefox" | "safari") {
+                bail!("{context}: unsupported OWF ?fp={v:?}; expected chrome, firefox, or safari");
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) struct PrimaryWireInput<'a> {
     pub(super) name: &'a str,
     pub(super) transport: Option<UplinkTransport>,
@@ -607,10 +628,11 @@ pub(super) fn resolve_primary_wire_shape(input: PrimaryWireInput<'_>) -> Result<
                     "uplink {name}: `tcp_*`/`udp_*`/`vless_*` fields are not valid for transport=owf; use `owf_url`/`owf_mode`/`owf_secret`"
                 );
             }
-            if owf_url.is_none() {
+            let Some(ref u) = owf_url else {
                 bail!("uplink {name}: transport=owf requires `owf_url`");
-            }
-            let is_cleartext = owf_url.as_ref().is_some_and(|u| u.scheme() == "http");
+            };
+            validate_owf_dial_url(u, &format!("uplink {name}"))?;
+            let is_cleartext = u.scheme() == "http";
             let default_owf_mode = if is_cleartext {
                 TransportMode::XhttpH2
             } else {

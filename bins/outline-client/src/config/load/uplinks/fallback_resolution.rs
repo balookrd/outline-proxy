@@ -407,10 +407,14 @@ fn resolve_fallback(
                     "uplink {parent_name}: fallbacks[{idx}] (transport=owf) must not set ss/vless fields"
                 );
             }
-            if owf_url.is_none() {
+            let Some(ref u) = owf_url else {
                 bail!("uplink {parent_name}: fallbacks[{idx}] (transport=owf) requires `owf_url`");
-            }
-            let is_cleartext = owf_url.as_ref().is_some_and(|u| u.scheme() == "http");
+            };
+            super::wire_shape::validate_owf_dial_url(
+                u,
+                &format!("uplink {parent_name}: fallbacks[{idx}]"),
+            )?;
+            let is_cleartext = u.scheme() == "http";
             let default_owf_mode = if is_cleartext {
                 TransportMode::XhttpH2
             } else {

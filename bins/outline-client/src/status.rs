@@ -35,11 +35,11 @@ pub fn clear_active_registry() {
 
 /// The active carrier on one transport: the transport family and the effective
 /// carrier mode of the wire currently carrying it. These are independent axes — either family
-/// (`ss` / `vless`) can ride either carrier (`ws_*` / `xhttp_*`), so both are
+/// (`ss` / `vless` / `owf`) can ride `ws_*` / `xhttp_*` carriers, so both are
 /// needed to name the carrier.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Carrier {
-    /// Transport family: `"ss"` or `"vless"`.
+    /// Transport family: `"ss"`, `"vless"`, or `"owf"`.
     pub family: String,
     /// Effective transport mode: `ws_h1`/`ws_h2`/`ws_h3`/`xhttp_h1`/`xhttp_h2`/
     /// `xhttp_h3`.

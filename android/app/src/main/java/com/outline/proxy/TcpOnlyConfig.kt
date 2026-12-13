@@ -9,8 +9,8 @@ package com.outline.proxy
  */
 object TcpOnlyConfig {
 
-    private val XHTTP_H3_REGEX = Regex("""(?m)^(\s*(?:vless_mode|ss_mode|owf_mode|tcp_mode|udp_mode)\s*=\s*["'])xhttp_h3(["'])""")
-    private val WS_H3_REGEX = Regex("""(?m)^(\s*(?:vless_mode|ss_mode|tcp_mode|udp_mode)\s*=\s*["'])ws_h3(["'])""")
+    private val XHTTP_H3_REGEX = Regex("""(?m)^(\s*(?:vless_mode|ss_mode|owf_mode|tcp_mode|udp_mode|transport)\s*=\s*["'])xhttp_h3(["'])""")
+    private val WS_H3_REGEX = Regex("""(?m)^(\s*(?:vless_mode|ss_mode|tcp_mode|udp_mode|transport)\s*=\s*["'])ws_h3(["'])""")
     private val LINK_LINE_REGEX = Regex("""(?m)^(\s*link\s*=\s*["'])([^"']+)(["'])""")
     private val ALPN_PARAM_REGEX = Regex("""([?&]alpn=)([^&#]*)""", RegexOption.IGNORE_CASE)
 
@@ -40,9 +40,14 @@ object TcpOnlyConfig {
         }
         val rewrittenBase = ALPN_PARAM_REGEX.replace(base) { mr ->
             val prefix = mr.groupValues[1]
-            val value = mr.groupValues[2].lowercase()
-            if (value.isEmpty() || value.contains("h3")) {
+            val raw = mr.groupValues[2]
+            val decoded = raw.replace("%2C", ",", ignoreCase = true)
+            val tokens = decoded.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+            if tokens.isEmpty() {
                 prefix + "h2"
+            } else if tokens.any { it.equals("h3", ignoreCase = true) } {
+                val filtered = tokens.filterNot { it.equals("h3", ignoreCase = true) }
+                prefix + if (filtered.isEmpty()) "h2" else filtered.joinToString(",")
             } else {
                 mr.value
             }

@@ -51,7 +51,10 @@ object ConfigValidation {
             if (line.isEmpty() || line.startsWith("#")) continue
             if (line.startsWith("ssconf://", ignoreCase = true)) continue
             val transport = when {
-                line.startsWith("owf://", ignoreCase = true) -> "owf"
+                line.startsWith("owf://", ignoreCase = true) -> {
+                    if (!ServerProfile.isValidOwfShareLink(line)) return null
+                    "owf"
+                }
                 line.startsWith("vless://", ignoreCase = true) -> "vless"
                 line.startsWith("ss://", ignoreCase = true) -> "ss"
                 else -> return null
