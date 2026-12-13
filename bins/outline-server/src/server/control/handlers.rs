@@ -1196,6 +1196,19 @@ pub(super) async fn patch_config(
         }
     }
 
+    if let FieldPatch::Set(Some(sr)) = &req.session_resumption
+        && let FieldPatch::Set(Some(bytes)) = sr.downlink_buffer_bytes
+        && bytes > crate::server::transport::mesh_relay::MAX_MESH_REPLAY_BYTES
+    {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "session_resumption.downlink_buffer_bytes ({bytes}) exceeds max ({})",
+                crate::server::transport::mesh_relay::MAX_MESH_REPLAY_BYTES
+            ),
+        );
+    }
+
     if let FieldPatch::Set(Some(endpoints)) = &req.endpoints {
         let all_with_kind = endpoints.iter().all(|ep| ep.kind.is_some());
         let all_without_kind = endpoints.iter().all(|ep| ep.kind.is_none());
@@ -1213,6 +1226,27 @@ pub(super) async fn patch_config(
                     StatusCode::BAD_REQUEST,
                     format!("endpoints[{i}].path cannot be empty"),
                 );
+            }
+            if all_without_kind
+                && let Some(existing) = state.config.endpoints.iter().find(|c| c.path == trimmed)
+            {
+                if existing.kind.is_owf() && ep.padded == Some(false) {
+                    return error_response(
+                        StatusCode::BAD_REQUEST,
+                        format!(
+                            "endpoints[{i}].padded cannot be false for kind = \"owf\" \
+                             (OWF padding is always enabled)"
+                        ),
+                    );
+                }
+                if !existing.kind.is_owf()
+                    && ep.cookie_name.as_deref().is_some_and(|s| !s.trim().is_empty())
+                {
+                    return error_response(
+                        StatusCode::BAD_REQUEST,
+                        format!("endpoints[{i}].cookie_name is only valid for kind = \"owf\""),
+                    );
+                }
             }
             if all_with_kind {
                 if !trimmed.starts_with('/') {

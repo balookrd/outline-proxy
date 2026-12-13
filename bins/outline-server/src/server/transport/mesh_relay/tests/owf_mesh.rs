@@ -1316,3 +1316,58 @@ async fn owf_mesh_udp_home_blocks_literal_private_ip_by_outbound_filter() {
     );
     client.abort_carrier();
 }
+
+#[tokio::test]
+async fn owf_mesh_edge_abort_during_pre_open_await_does_not_park_phantom_session_on_home() {
+    let psk = b"owf-cluster-phantom-park-psk";
+    let home = OwfClusterNode::new(psk, 1, HashMap::new(), false);
+    let mut edge_peers = HashMap::new();
+    edge_peers.insert(home.shard, home.mesh_addr());
+    let edge = OwfClusterNode::new(psk, 2, edge_peers, false);
+
+    let target_listener = tokio::net::TcpListener::bind(loopback()).await.unwrap();
+    let target_addr = target_listener.local_addr().unwrap();
+    let (accepted_tx, accepted_rx) = tokio::sync::oneshot::channel();
+    let _accept_task = tokio::spawn(async move {
+        if let Ok((sock, _)) = target_listener.accept().await {
+            let _ = accepted_tx.send(sock);
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    });
+
+    let alice = owf_test_user("alice", 0x55);
+    let affinity = SessionId::random_with_shard(&mut rand::rng(), &edge.key, home.shard);
+    let client = OwfClientHandle::spawn(&edge.services, alice, 49020, false);
+
+    let mut open_buf = BytesMut::new();
+    encode_frame_into(
+        &OwfFrame::Open(OwfOpenMode::Fresh {
+            is_udp: false,
+            resume_capable: true,
+            dgram_capable: false,
+            target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, target_addr.port()),
+            home_affinity: Some(affinity),
+        }),
+        &mut open_buf,
+    );
+    let _ = client.up_tx.send(Ok(open_buf.freeze())).await;
+
+    // Wait briefly so edge enters `await_with_pre_open_uplink`, then send FIN + illegal DATA.
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let mut bad_buf = BytesMut::new();
+    encode_frame_into(&OwfFrame::Fin, &mut bad_buf);
+    encode_frame_into(&OwfFrame::Data(Bytes::from_static(b"illegal")), &mut bad_buf);
+    let _ = client.up_tx.send(Ok(bad_buf.freeze())).await;
+
+    let _ = tokio::time::timeout(Duration::from_millis(200), accepted_rx).await;
+    tokio::time::timeout(Duration::from_secs(2), client.session_task)
+        .await
+        .expect("edge session must exit")
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert_eq!(
+        home.registry.len(),
+        0,
+        "home must NOT park a phantom session when edge aborts during pre-open await"
+    );
+}

@@ -106,8 +106,20 @@ impl OwfDownlinkSink {
         }
         match self {
             Self::H1 { tx, session } => {
-                session.touch_progress();
-                tx.send(data).await.map_err(|_| ())
+                if session.is_closed() {
+                    return Err(());
+                }
+                let mut close_rx = session.subscribe_close();
+                tokio::select! {
+                    biased;
+                    _ = close_rx.wait_for(|&closed| closed) => Err(()),
+                    res = tx.send(data) => {
+                        if res.is_ok() {
+                            session.touch_progress();
+                        }
+                        res.map_err(|_| ())
+                    }
+                }
             },
             Self::H2(tx) => tx.send(data).await.map_err(|_| ()),
             Self::H3 { send_half, poisoned } => {
@@ -132,7 +144,18 @@ impl OwfDownlinkSink {
 
     pub(in crate::server) async fn wait_closed(&self) {
         match self {
-            Self::H1 { tx, .. } | Self::H2(tx) => tx.closed().await,
+            Self::H1 { tx, session } => {
+                let mut close_rx = session.subscribe_close();
+                if *close_rx.borrow() {
+                    return;
+                }
+                tokio::select! {
+                    biased;
+                    _ = close_rx.wait_for(|&closed| closed) => (),
+                    _ = tx.closed() => (),
+                }
+            },
+            Self::H2(tx) => tx.closed().await,
             Self::H3 { .. } => std::future::pending().await,
         }
     }

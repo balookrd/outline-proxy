@@ -501,6 +501,9 @@ pub(in crate::server) async fn relay_owf_udp_via_mesh(
             {
                 Ok(res) => res,
                 Err(err) => {
+                    let _ =
+                        write_owf_mesh_udp_control(&mut mesh_send, OWF_MESH_UDP_TAG_RESET, budget)
+                            .await;
                     let _ = mesh_send.finish();
                     finish_pre_open_await_error(sink, err).await;
                     return;
@@ -553,6 +556,9 @@ pub(in crate::server) async fn relay_owf_udp_via_mesh(
             {
                 Ok(res) => res,
                 Err(err) => {
+                    let _ =
+                        write_owf_mesh_udp_control(&mut mesh_send, OWF_MESH_UDP_TAG_RESET, budget)
+                            .await;
                     let _ = mesh_send.finish();
                     finish_pre_open_await_error(sink, err).await;
                     return;
