@@ -591,6 +591,25 @@ fn topology_serialises_bypass_fields_when_on() {
 }
 
 #[test]
+fn effective_mode_applies_downgrade_for_owf_and_ss_uplinks() {
+    let mut snapshots = snapshot_fixture();
+    for (idx, tr) in ["owf", "ss"].into_iter().enumerate() {
+        let up = &mut snapshots[0].uplinks[idx];
+        up.transport = tr.to_string();
+        up.tcp_mode = Some("xhttp_h3".to_string());
+        up.h3_tcp_downgrade_until_ms = Some(10_000);
+        up.tcp_mode_capped_to = Some("xhttp_h2".to_string());
+    }
+    let topology = ControlTopologyResponse {
+        instance: build_instance_topology(&snapshots),
+    };
+    let json: Value = serde_json::to_value(topology).unwrap();
+    let uplinks = json["instance"]["groups"][0]["uplinks"].as_array().unwrap();
+    assert_eq!(uplinks[0]["tcp_mode_effective"], "xhttp_h2", "owf must report capped mode");
+    assert_eq!(uplinks[1]["tcp_mode_effective"], "xhttp_h2", "ss must report capped mode");
+}
+
+#[test]
 fn summary_counts_match_fixture() {
     let summary = build_summary(&snapshot_fixture());
     assert_eq!(
