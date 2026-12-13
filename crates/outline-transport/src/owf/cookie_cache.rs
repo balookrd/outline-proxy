@@ -21,12 +21,20 @@ use rand::RngExt;
 
 const COOKIE_CACHE_CAPACITY: usize = 64;
 
+/// Distinguishes carrier families sharing numeric `carrier_id` sequences in [`OwfCookieCache`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum OwfCookieCarrierKind {
+    H2,
+    H3,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct CookieCacheKey {
     auth_key_tag: [u8; 8],
     authority: String,
     base_path: String,
     cookie_name: String,
+    carrier_family: OwfCookieCarrierKind,
     carrier_id: u64,
     ts_bucket_120s: u64,
 }
@@ -121,11 +129,37 @@ impl OwfCookieCache {
             .duration_since(UNIX_EPOCH)
             .context("system clock is before UNIX_EPOCH")?
             .as_secs();
-        self.get_or_insert_with_now_for_carrier(
+        self.get_or_insert_with_now_for_carrier_kind(
             auth_key,
             authority,
             base_path,
             cookie_name,
+            OwfCookieCarrierKind::H3,
+            carrier_id,
+            now_unix_sec,
+        )
+    }
+
+    /// Returns a cached `(Cookie HeaderValue, cookie_nonce)` scoped to `(carrier_family, carrier_id)`.
+    pub fn get_or_insert_for_carrier_kind(
+        &self,
+        auth_key: &OwfAuthKey,
+        authority: &str,
+        base_path: &str,
+        cookie_name: &str,
+        carrier_family: OwfCookieCarrierKind,
+        carrier_id: u64,
+    ) -> Result<(HeaderValue, [u8; 8])> {
+        let now_unix_sec = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .context("system clock is before UNIX_EPOCH")?
+            .as_secs();
+        self.get_or_insert_with_now_for_carrier_kind(
+            auth_key,
+            authority,
+            base_path,
+            cookie_name,
+            carrier_family,
             carrier_id,
             now_unix_sec,
         )
@@ -141,11 +175,12 @@ impl OwfCookieCache {
         cookie_name: &str,
         now_unix_sec: u64,
     ) -> Result<(HeaderValue, [u8; 8])> {
-        self.get_or_insert_with_now_for_carrier(
+        self.get_or_insert_with_now_for_carrier_kind(
             auth_key,
             authority,
             base_path,
             cookie_name,
+            OwfCookieCarrierKind::H3,
             0,
             now_unix_sec,
         )
@@ -162,6 +197,30 @@ impl OwfCookieCache {
         carrier_id: u64,
         now_unix_sec: u64,
     ) -> Result<(HeaderValue, [u8; 8])> {
+        self.get_or_insert_with_now_for_carrier_kind(
+            auth_key,
+            authority,
+            base_path,
+            cookie_name,
+            OwfCookieCarrierKind::H3,
+            carrier_id,
+            now_unix_sec,
+        )
+    }
+
+    /// Deterministic variant of [`Self::get_or_insert_for_carrier_kind`] accepting an explicit
+    /// `now_unix_sec` timestamp.
+    #[allow(clippy::too_many_arguments)]
+    pub fn get_or_insert_with_now_for_carrier_kind(
+        &self,
+        auth_key: &OwfAuthKey,
+        authority: &str,
+        base_path: &str,
+        cookie_name: &str,
+        carrier_family: OwfCookieCarrierKind,
+        carrier_id: u64,
+        now_unix_sec: u64,
+    ) -> Result<(HeaderValue, [u8; 8])> {
         let norm_authority = normalize_authority(authority);
         let ts_bucket_120s = now_unix_sec / COOKIE_ROTATE_BUCKET_SECS;
         let tag = compute_accept_tag(auth_key, &[0u8; 8]);
@@ -173,6 +232,7 @@ impl OwfCookieCache {
             authority: norm_authority,
             base_path: base_path.to_owned(),
             cookie_name: cookie_name.to_owned(),
+            carrier_family,
             carrier_id,
             ts_bucket_120s,
         };

@@ -271,6 +271,7 @@ async fn record_success_legacy(ns: ModeNamespace, url: &Url, succeeded: Transpor
     let mut map = cache().write().await;
     if let Some(entry) = map.get(&key)
         && rank(succeeded) >= rank(entry.max_mode)
+        && !(succeeded == TransportMode::XhttpH1 && entry.max_mode == TransportMode::XhttpH1)
     {
         map.remove(&key);
     }

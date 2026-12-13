@@ -5800,3 +5800,37 @@ async fn owf_send_chunks_coalesces_large_batches_for_h1_without_16k_splitting() 
         "4 x 16 KiB chunks on H1 must coalesce into 1 POST without 16 KiB splitting"
     );
 }
+
+#[test]
+fn owf_cookie_cache_separates_h2_and_h3_carrier_ids() {
+    use super::cookie_cache::{OwfCookieCache, OwfCookieCarrierKind};
+
+    let cache = OwfCookieCache::new();
+    let auth_key = test_auth_key();
+    let (_, nonce_h2) = cache
+        .get_or_insert_with_now_for_carrier_kind(
+            &auth_key,
+            "example.com:443",
+            "/owf",
+            "sid",
+            OwfCookieCarrierKind::H2,
+            1,
+            1_700_000_000,
+        )
+        .unwrap();
+    let (_, nonce_h3) = cache
+        .get_or_insert_with_now_for_carrier_kind(
+            &auth_key,
+            "example.com:443",
+            "/owf",
+            "sid",
+            OwfCookieCarrierKind::H3,
+            1,
+            1_700_000_000,
+        )
+        .unwrap();
+    assert_ne!(
+        nonce_h2, nonce_h3,
+        "H2 and H3 carriers with the same numeric id=1 must not share a cookie_nonce"
+    );
+}

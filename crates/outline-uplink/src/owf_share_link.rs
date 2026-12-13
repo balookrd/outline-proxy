@@ -327,6 +327,9 @@ fn validate_raw_path(raw: &str) -> Result<()> {
         if b.is_ascii_whitespace() || b.is_ascii_control() {
             bail!("owf share link base path must not contain whitespace or control characters");
         }
+        if b == b'?' || b == b'#' {
+            bail!("owf share link base path must not contain unencoded '?' or '#'");
+        }
         if b == b'%' {
             if i + 2 >= bytes.len()
                 || !bytes[i + 1].is_ascii_hexdigit()

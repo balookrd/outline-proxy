@@ -340,6 +340,13 @@ async fn run_tcp_probe(
         carrier_ok = app_ok == Some(true)
             || flag.load(Ordering::Acquire)
             || app_err.as_ref().is_some_and(is_non_carrier_owf_probe_error);
+        if forced_transport_ok.is_none()
+            && app_err
+                .as_ref()
+                .is_some_and(outline_transport::is_owf_h1_flow_cap_reached)
+        {
+            forced_transport_ok = Some(true);
+        }
     }
 
     let any_probe_ran = carrier_probe_ran || app_ok.is_some();
@@ -459,6 +466,7 @@ async fn run_udp_probe(
     let owf_carrier_flag =
         (probe.ws.enabled && uplink.transport == UplinkTransport::Owf && probe.dns.is_some())
             .then(|| Arc::new(AtomicBool::new(false)));
+    let owf_downgraded = std::sync::Mutex::new(None);
     let mut app_err: Option<anyhow::Error> = None;
     let app_ok: Option<bool> = if !carrier_ok {
         Some(false)
@@ -481,6 +489,7 @@ async fn run_udp_probe(
                 // fresh redial (see `run_dns_probe`).
                 probe.timeout,
                 owf_carrier_flag.clone(),
+                Some(&owf_downgraded),
             ),
         );
         match attempt.await {
@@ -496,12 +505,22 @@ async fn run_udp_probe(
     } else {
         None
     };
+    if let Some(marker) = *owf_downgraded.lock().unwrap() {
+        downgraded_from = downgraded_from.or(Some(marker));
+    }
 
     if let Some(flag) = owf_carrier_flag.as_ref() {
         carrier_probe_ran = true;
         carrier_ok = app_ok == Some(true)
             || flag.load(Ordering::Acquire)
             || app_err.as_ref().is_some_and(is_non_carrier_owf_probe_error);
+        if forced_transport_ok.is_none()
+            && app_err
+                .as_ref()
+                .is_some_and(outline_transport::is_owf_h1_flow_cap_reached)
+        {
+            forced_transport_ok = Some(true);
+        }
     }
 
     let any_probe_ran = carrier_probe_ran || app_ok.is_some();

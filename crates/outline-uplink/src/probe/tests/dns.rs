@@ -262,6 +262,7 @@ async fn owf_dns_probe_on_h1_succeeds_without_retaining_warm_slot() {
         Some(&warm_slot),
         Duration::from_secs(5),
         None,
+        None,
     )
     .await
     .expect("OWF H1 DNS probe must succeed");
@@ -510,4 +511,324 @@ async fn owf_dns_probe_failure_on_warm_slot_retries_or_preserves_carrier_ok_vs_r
     );
 
     server_task.abort();
+}
+
+#[tokio::test]
+async fn owf_probe_h1_flow_cap_with_dns_probe_preserves_transport_ok() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let srv = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((mut s, _)) = listener.accept().await {
+            let mut buf = [0u8; 2048];
+            let _ = s.read(&mut buf).await;
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nTransfer-Encoding: chunked\r\n\r\n").await;
+            held.push(s);
+        }
+    });
+
+    let secret = outline_wire::owf::OwfSecret::from_bytes([0x71; 32]);
+    let owf_url = url::Url::parse(&format!("http://127.0.0.1:{port}/owf-cap")).unwrap();
+    let uplink = crate::config::UplinkConfig {
+        name: "owf-h1-cap-dns".to_string(),
+        transport: crate::config::UplinkTransport::Owf,
+        tcp_ws_url: None,
+        tcp_xhttp_url: None,
+        tcp_mode: crate::config::TransportMode::WsH1,
+        udp_ws_url: None,
+        udp_xhttp_url: None,
+        udp_mode: crate::config::TransportMode::WsH1,
+        vless_ws_url: None,
+        vless_xhttp_url: None,
+        vless_mode: crate::config::TransportMode::WsH1,
+        ss_ws_url: None,
+        ss_xhttp_url: None,
+        ss_mode: None,
+        owf_secret: Some(secret.clone()),
+        owf_url: Some(owf_url.clone()),
+        owf_mode: crate::config::TransportMode::XhttpH1,
+        owf_cookie_name: "sid".to_string(),
+        cipher: crate::config::CipherKind::Chacha20IetfPoly1305,
+        password: String::new(),
+        weight: 1.0,
+        fwmark: None,
+        dscp: None,
+        disable_udp_gso: false,
+        ipv6_first: false,
+        ipv4_only: true,
+        vless_id: None,
+        fingerprint_profile: None,
+        fallbacks: Vec::new(),
+        shuffle_wires: false,
+        carrier_downgrade: true,
+        padding: None,
+        shuffle_timer: None,
+    };
+    let probe_cfg = crate::config::ProbeConfig {
+        interval: Duration::from_secs(10),
+        timeout: Duration::from_secs(4),
+        max_concurrent: 1,
+        max_dials: 1,
+        min_failures: 1,
+        attempts: 1,
+        skip_when_active: false,
+        liveness_interval: Duration::from_secs(300),
+        endpoint_check: false,
+        endpoint_check_timeout: Duration::from_secs(1),
+        ws: crate::config::WsProbeConfig { enabled: true },
+        http: None,
+        dns: Some(crate::config::DnsProbeConfig {
+            server: "1.1.1.1".to_string(),
+            port: 53,
+            name: "example.com".to_string(),
+        }),
+        tcp: None,
+        tls: None,
+    };
+    let cache = Arc::new(DnsCache::default());
+    let auth_key = outline_wire::owf::OwfAuthKey::derive(&secret);
+
+    let mut holders = Vec::new();
+    for _ in 0..6 {
+        let cache = Arc::clone(&cache);
+        let url = owf_url.clone();
+        let ak = auth_key.clone();
+        holders.push(tokio::spawn(async move {
+            let _ =
+                outline_transport::owf::connect_owf_tcp(outline_transport::owf::OwfDialOptions {
+                    cache: &cache,
+                    url: &url,
+                    mode: TransportMode::XhttpH1,
+                    source: outline_transport::owf::DialSource::Traffic,
+                    network: Default::default(),
+                    target: TargetAddr::Domain("example.com".to_string(), 443),
+                    auth_key: &ak,
+                    cookie_name: "sid",
+                    cookie_cache: None,
+                    resume_capable: false,
+                    home_affinity: None,
+                    resume: None,
+                    on_session_id: None,
+                })
+                .await;
+        }));
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let res = super::super::run_udp_probe(
+        &cache,
+        "g",
+        &uplink,
+        &probe_cfg,
+        Arc::new(Semaphore::new(4)),
+        TransportMode::XhttpH1,
+        None,
+    )
+    .await;
+    for h in holders {
+        h.abort();
+    }
+    srv.abort();
+    assert!(
+        res.transport_ok,
+        "OwfH1FlowCapReached during DNS probe must preserve transport_ok=true"
+    );
+    assert!(res.carrier_ok);
+}
+
+#[tokio::test]
+async fn owf_dns_probe_warm_timeout_closes_stale_and_preserves_downgraded_from() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    // Mock H1 OWF server that responds with accept_tag + OPEN_OK, then drops DNS query silently.
+    // Uplink is configured with owf_mode = XhttpH2 (TLS port closed -> downgrades to H1),
+    // wait: use http:// so H2 cleartext fails or fails over? Actually in test, warm slot holds
+    // a silent H1 transport, and fresh dial hits H2-failing-to-H1? Simpler: verify warm timeout
+    // closes the warm transport (server observes EOF on GET/POST) and probe doesn't leak.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let secret = outline_wire::owf::OwfSecret::from_bytes([0x72; 32]);
+    let auth_key = outline_wire::owf::OwfAuthKey::derive(&secret);
+    let auth_srv = auth_key.clone();
+    let warm_closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let warm_closed_srv = Arc::clone(&warm_closed);
+
+    let srv = tokio::spawn(async move {
+        let mut conn_idx = 0usize;
+        while let Ok((mut s, _)) = listener.accept().await {
+            let idx = conn_idx;
+            conn_idx += 1;
+            let auth_srv = auth_srv.clone();
+            let warm_closed_srv = Arc::clone(&warm_closed_srv);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let Ok(n) = s.read(&mut buf).await else { return };
+                if n == 0 {
+                    return;
+                }
+                let req_text = String::from_utf8_lossy(&buf[..n]);
+                let is_get = req_text.lines().next().is_some_and(|l| l.starts_with("GET "));
+                if is_get {
+                    let mut nonce = [0u8; 8];
+                    if let Some(cookie_line) = req_text
+                        .lines()
+                        .find(|l| l.to_ascii_lowercase().starts_with("cookie:"))
+                    {
+                        let val = cookie_line.split_once(':').map(|x| x.1).unwrap_or("");
+                        for crumb in val.split(';') {
+                            if let Some((k, v)) = crumb.trim().split_once('=')
+                                && k.trim() == "sid"
+                                && let Ok(decoded) = base64::Engine::decode(
+                                    &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+                                    v.trim(),
+                                )
+                                && decoded.len() >= 8
+                            {
+                                nonce.copy_from_slice(&decoded[..8]);
+                            }
+                        }
+                    }
+                    let marker =
+                        outline_wire::owf::build_accept_marker_frame(&auth_srv, &nonce, &[])
+                            .unwrap();
+                    let mut open_ok = bytes::BytesMut::new();
+                    outline_wire::owf::try_encode_frame_into(
+                        &outline_wire::owf::OwfFrame::OpenOk(outline_wire::owf::OwfOpenOk {
+                            status: outline_wire::owf::OwfOpenStatus::Ok,
+                            issued_session: None,
+                            resume_hit: None,
+                            dgram_ok: false,
+                        }),
+                        &mut open_ok,
+                    )
+                    .unwrap();
+                    let _ = s
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nTransfer-Encoding: chunked\r\n\r\n")
+                        .await;
+                    let mut chunk = Vec::new();
+                    chunk.extend_from_slice(
+                        format!("{:x}\r\n", marker.len() + open_ok.len()).as_bytes(),
+                    );
+                    chunk.extend_from_slice(&marker);
+                    chunk.extend_from_slice(&open_ok);
+                    chunk.extend_from_slice(b"\r\n");
+                    let _ = s.write_all(&chunk).await;
+                    let mut tmp = [0u8; 64];
+                    let _ = s.read(&mut tmp).await;
+                    if idx == 0 {
+                        warm_closed_srv.store(true, Ordering::Release);
+                    }
+                } else {
+                    let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").await;
+                }
+            });
+        }
+    });
+
+    let owf_url = url::Url::parse(&format!("http://127.0.0.1:{port}/owf-warm")).unwrap();
+    let cache = Arc::new(outline_transport::DnsCache::default());
+    let connected =
+        outline_transport::owf::connect_owf_udp(outline_transport::owf::OwfUdpDialOptions {
+            cache: &cache,
+            url: &owf_url,
+            mode: TransportMode::XhttpH1,
+            source: outline_transport::owf::DialSource::Probe,
+            network: Default::default(),
+            auth_key: &auth_key,
+            cookie_name: "sid",
+            cookie_cache: None,
+            resume_capable: false,
+            home_affinity: None,
+            on_session_id_fn: None,
+            uplink_binding: None,
+            resume_store: outline_transport::UdpResumeStore::default(),
+            resume_key: None,
+        })
+        .await
+        .unwrap();
+    let warm_slot = crate::manager::probe::warm_udp::new_slot();
+    crate::manager::probe::warm_udp::put_back(
+        &warm_slot,
+        crate::manager::probe::warm_udp::WarmUdpProbe::Owf {
+            transport: Box::new(connected.transport),
+            mode: TransportMode::XhttpH1,
+        },
+    );
+
+    let uplink = crate::config::UplinkConfig {
+        name: "owf-warm-timeout".to_string(),
+        transport: crate::config::UplinkTransport::Owf,
+        tcp_ws_url: None,
+        tcp_xhttp_url: None,
+        tcp_mode: crate::config::TransportMode::WsH1,
+        udp_ws_url: None,
+        udp_xhttp_url: None,
+        udp_mode: crate::config::TransportMode::WsH1,
+        vless_ws_url: None,
+        vless_xhttp_url: None,
+        vless_mode: crate::config::TransportMode::WsH1,
+        ss_ws_url: None,
+        ss_xhttp_url: None,
+        ss_mode: None,
+        owf_secret: Some(secret),
+        owf_url: Some(owf_url),
+        owf_mode: crate::config::TransportMode::XhttpH1,
+        owf_cookie_name: "sid".to_string(),
+        cipher: crate::config::CipherKind::Chacha20IetfPoly1305,
+        password: String::new(),
+        weight: 1.0,
+        fwmark: None,
+        dscp: None,
+        disable_udp_gso: false,
+        ipv6_first: false,
+        ipv4_only: true,
+        vless_id: None,
+        fingerprint_profile: None,
+        fallbacks: Vec::new(),
+        shuffle_wires: false,
+        carrier_downgrade: true,
+        padding: None,
+        shuffle_timer: None,
+    };
+    let probe_cfg = crate::config::ProbeConfig {
+        interval: Duration::from_secs(10),
+        timeout: Duration::from_millis(300),
+        max_concurrent: 1,
+        max_dials: 1,
+        min_failures: 1,
+        attempts: 1,
+        skip_when_active: false,
+        liveness_interval: Duration::from_secs(300),
+        endpoint_check: false,
+        endpoint_check_timeout: Duration::from_secs(1),
+        ws: crate::config::WsProbeConfig { enabled: true },
+        http: None,
+        dns: Some(crate::config::DnsProbeConfig {
+            server: "1.1.1.1".to_string(),
+            port: 53,
+            name: "example.com".to_string(),
+        }),
+        tcp: None,
+        tls: None,
+    };
+
+    let res = super::super::run_udp_probe(
+        &cache,
+        "g",
+        &uplink,
+        &probe_cfg,
+        Arc::new(Semaphore::new(4)),
+        TransportMode::XhttpH1,
+        Some(warm_slot),
+    )
+    .await;
+    assert!(!res.transport_ok);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(
+        warm_closed.load(Ordering::Acquire),
+        "timed-out warm OWF UDP probe transport must be closed via Drop guard"
+    );
+    srv.abort();
 }

@@ -229,3 +229,16 @@ fn owf_share_link_rejects_port_zero_duplicates_unknown_params_and_ip_sni() {
     assert_eq!(empty_frag.name, None);
     assert_eq!(OwfShareLink::parse(&empty_frag.to_uri()).unwrap(), empty_frag);
 }
+
+#[test]
+fn owf_share_link_rejects_unencoded_question_or_hash_in_path_param() {
+    for bad in [
+        format!("owf://{SECRET_A}@example.com:443/api?path=/a?b"),
+        format!("owf://{SECRET_A}@example.com:443/api?path=/a#b"),
+    ] {
+        assert!(
+            OwfShareLink::parse(&bad).is_err(),
+            "unencoded ? or # inside ?path= must be rejected: {bad}"
+        );
+    }
+}

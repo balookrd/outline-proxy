@@ -37,17 +37,32 @@ pub(super) fn parse_http_date_unix(raw: &str) -> Option<u64> {
     {
         return None;
     }
-    let days = days_from_civil(year, month, day);
-    let total_secs = days * 86_400 + hour * 3600 + min * 60 + sec;
+    let days = days_from_civil(year, month, day)?;
+    let day_secs = days.checked_mul(86_400)?;
+    let time_secs = hour
+        .checked_mul(3600)?
+        .checked_add(min.checked_mul(60)?)?
+        .checked_add(sec)?;
+    let total_secs = day_secs.checked_add(time_secs)?;
     u64::try_from(total_secs).ok()
 }
 
 /// Howard Hinnant's civil-to-days algorithm (days since 1970-01-01).
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let y = year - i64::from(month <= 2);
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let doy = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
+fn days_from_civil(year: i64, month: i64, day: i64) -> Option<i64> {
+    let y = year.checked_sub(i64::from(month <= 2))?;
+    let era = if y >= 0 { y } else { y.checked_sub(399)? }.checked_div(400)?;
+    let yoe = y.checked_sub(era.checked_mul(400)?)?;
+    let m_adj = month.checked_add(if month > 2 { -3 } else { 9 })?;
+    let doy = 153i64
+        .checked_mul(m_adj)?
+        .checked_add(2)?
+        .checked_div(5)?
+        .checked_add(day)?
+        .checked_sub(1)?;
+    let doe = yoe
+        .checked_mul(365)?
+        .checked_add(yoe / 4)?
+        .checked_sub(yoe / 100)?
+        .checked_add(doy)?;
+    era.checked_mul(146_097)?.checked_add(doe)?.checked_sub(719_468)
 }

@@ -143,3 +143,19 @@ async fn gc_is_safe_to_call_with_active_entries() {
         "gc must not evict entries that have not yet expired",
     );
 }
+
+#[tokio::test]
+async fn xhttp_mode_cache_legacy_h1_success_does_not_clear_h1_cap() {
+    let url: Url = "https://legacy-h1-cap.test:443/xhttp".parse().unwrap();
+    record_failure(&url, TransportMode::XhttpH3).await;
+    record_failure(&url, TransportMode::XhttpH2).await;
+    assert_eq!(effective_mode(&url, TransportMode::XhttpH3).await, TransportMode::XhttpH1);
+
+    // An H1 success in legacy mode does not prove H2/H3 recovered; the H1 cap must stay until TTL.
+    record_success(&url, TransportMode::XhttpH1).await;
+    assert_eq!(
+        effective_mode(&url, TransportMode::XhttpH3).await,
+        TransportMode::XhttpH1,
+        "legacy H1 success must not clear an H1 cap"
+    );
+}
