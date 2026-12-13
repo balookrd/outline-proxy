@@ -2868,3 +2868,63 @@ owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
         );
     }
 }
+
+#[tokio::test]
+async fn load_config_validates_explicit_owf_url_scheme_path_and_fp() {
+    let tmp = TempDir::new().unwrap();
+    let bad_cases = [
+        ("ftp scheme", "ftp://example.com/api/v1/sync"),
+        ("root path", "https://example.com/"),
+        ("empty path", "https://example.com"),
+        ("invalid fp", "https://example.com/api/v1/sync?fp=edge"),
+    ];
+    for (label, owf_url) in bad_cases {
+        let p = tmp.path().join(format!("bad_{}.toml", label.replace(' ', "_")));
+        std::fs::write(
+            &p,
+            format!(
+                r#"
+                [socks5]
+                listen = "127.0.0.1:1080"
+
+                [[outline.uplinks]]
+                name = "owf-up"
+                transport = "owf"
+                owf_url = "{owf_url}"
+                owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+                "#
+            ),
+        )
+        .unwrap();
+        let res = load_config(&p, &super::Args::parse_from(["test"])).await;
+        assert!(res.is_err(), "explicit owf_url ({label}) must be rejected: {owf_url}");
+    }
+
+    // Fallback explicit owf_url with root path must also be rejected.
+    let fb_path = tmp.path().join("bad_fb.toml");
+    std::fs::write(
+        &fb_path,
+        r#"
+        [socks5]
+        listen = "127.0.0.1:1080"
+
+        [[outline.uplinks]]
+        name = "owf-up"
+        transport = "owf"
+        owf_url = "https://example.com/api/v1/sync?fp=chrome"
+        owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
+        [[outline.uplinks.fallbacks]]
+        transport = "owf"
+        owf_url = "https://fb.example.com/"
+        owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        "#,
+    )
+    .unwrap();
+    assert!(
+        load_config(&fb_path, &super::Args::parse_from(["test"]))
+            .await
+            .is_err(),
+        "fallback explicit owf_url with root path must be rejected"
+    );
+}

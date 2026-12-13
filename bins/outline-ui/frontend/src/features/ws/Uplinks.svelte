@@ -275,7 +275,15 @@
       add(`schema ${u.protocol.replace(/:$/, '')}`);
       if (u.hostname) add(`host ${u.hostname}`);
       if (u.port) add(`port ${u.port}`);
-      if (u.pathname && u.pathname !== '/') add(`path ${decodeURIComponent(u.pathname)}`);
+      if (u.pathname && u.pathname !== '/') {
+        let decodedPath = u.pathname;
+        try {
+          decodedPath = decodeURIComponent(u.pathname);
+        } catch {
+          // Keep raw pathname if percent-encoding is malformed.
+        }
+        add(`path ${decodedPath}`);
+      }
       for (const [k, v] of u.searchParams) {
         if (v) add(`${k} ${v}`);
       }

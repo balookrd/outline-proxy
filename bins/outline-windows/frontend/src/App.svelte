@@ -180,7 +180,12 @@
         owfScope.includes('xhttp_h1')
       ) {
         version = 'h1';
-      } else if (isTcpOnly || owfScope.includes('alpn=h2') || owfScope.includes('xhttp_h2')) {
+      } else if (
+        isTcpOnly ||
+        owfScope.includes('alpn=h2') ||
+        owfScope.includes('xhttp_h2') ||
+        owfScope.includes('security=none')
+      ) {
         version = 'h2';
       } else {
         version = 'h3';
@@ -260,7 +265,7 @@
             }
             version = isTcpOnly && rawVer === 'h3' ? 'h2' : rawVer;
           }
-          if (line.includes('owf://') || line.includes('owf_h') || line.includes('powf')) {
+          if (line.includes('owf://') || line.includes('owf_h')) {
             family = 'owf';
             subMode = 'owf';
           } else if (line.includes('ss://') || line.includes('shadowsocks') || line.includes(':pss') || line.includes('pss')) {

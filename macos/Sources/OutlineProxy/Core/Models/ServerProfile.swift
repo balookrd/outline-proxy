@@ -135,19 +135,73 @@ public struct ServerProfile: Identifiable, Codable, Equatable, Sendable {
         }
 
         let queryItems = components.queryItems ?? []
-        let hasDisallowedPad = queryItems.contains { item in
+        let allowedKeys: Set<String> = ["sni", "fp", "alpn", "path", "host", "security", "cookie"]
+        var seenKeys = Set<String>()
+        var securityNone = false
+        var alpnRaw: String? = nil
+        var hasExplicitPathParam = false
+        for item in queryItems {
             let name = item.name.lowercased()
-            return name == "pad" || name == "padding"
+            if name == "pad" || name == "padding" {
+                return false
+            }
+            if !allowedKeys.contains(name) || !seenKeys.insert(name) {
+                return false
+            }
+            let val = item.value ?? ""
+            switch name {
+            case "sni":
+                if !val.isEmpty {
+                    if val.contains("[") || val.contains("]") || isIpLiteral(val) {
+                        return false
+                    }
+                }
+            case "fp":
+                if !val.isEmpty {
+                    let lower = val.lowercased()
+                    if lower != "chrome" && lower != "firefox" && lower != "safari" {
+                        return false
+                    }
+                }
+            case "security":
+                let sec = val.lowercased()
+                if !sec.isEmpty && sec != "tls" && sec != "none" {
+                    return false
+                }
+                securityNone = (sec == "none")
+            case "alpn":
+                alpnRaw = val.lowercased()
+            case "path":
+                if !val.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    hasExplicitPathParam = true
+                }
+            default:
+                break
+            }
         }
-        if hasDisallowedPad {
-            return false
-        }
-
-        let hasExplicitPathParam = queryItems.contains { item in
-            item.name.lowercased() == "path" &&
-                !(item.value?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        if let alpn = alpnRaw {
+            let tokens = alpn.split(separator: ",", omittingEmptySubsequences: false).map {
+                $0.trimmingCharacters(in: .whitespaces)
+            }
+            if tokens.isEmpty || tokens.contains(where: { $0.isEmpty }) {
+                return false
+            }
+            for token in tokens {
+                if token == "h3" && securityNone {
+                    return false
+                }
+                if token != "h3" && token != "h2" && token != "h1" && token != "http/1.1" {
+                    return false
+                }
+            }
         }
         return (!components.path.isEmpty && components.path != "/") || hasExplicitPathParam
+    }
+
+    private static func isIpLiteral(_ value: String) -> Bool {
+        var sin = in_addr()
+        var sin6 = in6_addr()
+        return value.withCString { inet_pton(AF_INET, $0, &sin) == 1 || inet_pton(AF_INET6, $0, &sin6) == 1 }
     }
 
     private static func isValidOwfSecret(_ secret: String) -> Bool {

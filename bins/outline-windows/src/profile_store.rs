@@ -359,13 +359,63 @@ fn validate_owf_share_link(link: &str) -> Result<()> {
         bail!("owf:// share link is missing valid :port");
     }
 
+    let mut seen_params = std::collections::HashSet::new();
     let mut has_query_path = false;
+    let mut security_none = false;
+    let mut alpn_value: Option<String> = None;
     for (k, v) in parsed.query_pairs() {
-        if k.eq_ignore_ascii_case("pad") || k.eq_ignore_ascii_case("padding") {
-            bail!("owf:// share link does not support pad or padding parameters");
+        let key = k.to_ascii_lowercase();
+        if !seen_params.insert(key.clone()) {
+            bail!("owf:// share link contains duplicate query parameter `{k}`");
         }
-        if k.eq_ignore_ascii_case("path") && !v.trim().is_empty() {
-            has_query_path = true;
+        match key.as_str() {
+            "pad" | "padding" => bail!("owf:// share link does not support pad or padding parameters"),
+            "sni" => {
+                if !v.is_empty()
+                    && (v.contains('[') || v.contains(']') || v.parse::<std::net::IpAddr>().is_ok())
+                {
+                    bail!("owf:// share link sni={v} must be a hostname, not an IP literal");
+                }
+            },
+            "fp" => {
+                if !v.is_empty()
+                    && !matches!(v.to_ascii_lowercase().as_str(), "chrome" | "firefox" | "safari")
+                {
+                    bail!("unsupported OWF fp={v:?}");
+                }
+            },
+            "security" => {
+                let sec = v.to_ascii_lowercase();
+                if !sec.is_empty() && !matches!(sec.as_str(), "tls" | "none") {
+                    bail!("unsupported OWF security={v:?}");
+                }
+                security_none = sec == "none";
+            },
+            "alpn" => {
+                alpn_value = Some(v.to_ascii_lowercase());
+            },
+            "path" => {
+                if !v.trim().is_empty() {
+                    has_query_path = true;
+                }
+            },
+            "host" | "cookie" => {},
+            other => bail!("unsupported OWF query parameter `{other}`"),
+        }
+    }
+    if let Some(alpn) = alpn_value {
+        let tokens: Vec<&str> = alpn.split(',').map(str::trim).collect();
+        if tokens.is_empty() || tokens.iter().any(|t| t.is_empty()) {
+            bail!("owf:// share link alpn must not contain empty tokens");
+        }
+        for token in tokens {
+            match token {
+                "h3" if security_none => {
+                    bail!("owf:// share link alpn=h3 cannot be combined with security=none")
+                },
+                "h3" | "h2" | "h1" | "http/1.1" => {},
+                other => bail!("unsupported OWF alpn={other:?}"),
+            }
         }
     }
 
