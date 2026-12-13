@@ -13,6 +13,7 @@
 
 /// Size of the legacy `virtio_net_hdr` (no `num_buffers`) as used by TUN with
 /// `IFF_VNET_HDR` and the default header size.
+#[cfg(any(unix, test))]
 pub(crate) const VIRTIO_NET_HDR_LEN: usize = 10;
 
 /// `flags`: the packet needs its L4 checksum completed by the peer, using
@@ -20,6 +21,7 @@ pub(crate) const VIRTIO_NET_HDR_LEN: usize = 10;
 pub(crate) const VIRTIO_NET_HDR_F_NEEDS_CSUM: u8 = 1;
 
 /// `gso_type`: no segmentation — a single, fully formed IP packet follows.
+#[cfg(any(unix, test))]
 pub(crate) const VIRTIO_NET_HDR_GSO_NONE: u8 = 0;
 /// `gso_type`: the payload is a TCP-over-IPv4 super-segment to be split into
 /// `gso_size`-sized MSS segments by the receiver.
@@ -36,6 +38,7 @@ pub(crate) const VIRTIO_NET_HDR_GSO_UDP_L4: u8 = 5;
 /// must be masked off before matching the base type — otherwise an ECN-marked
 /// super-packet (`GSO_TCPV4 | ECN` = `0x81`, etc.) fails every arm and is
 /// silently dropped.
+#[cfg(any(unix, test))]
 pub(crate) const VIRTIO_NET_HDR_GSO_ECN: u8 = 0x80;
 
 /// Parsed / buildable `virtio_net_hdr`.
@@ -53,6 +56,7 @@ impl VirtioNetHdr {
     /// A header describing a single, self-contained IP packet: no checksum
     /// offload and no segmentation. The kernel passes such a packet through
     /// verbatim, so the IP/TCP checksums we compute in `wire.rs` are used as-is.
+    #[cfg(any(unix, test))]
     pub(crate) const NONE: Self = Self {
         flags: 0,
         gso_type: VIRTIO_NET_HDR_GSO_NONE,
@@ -63,6 +67,7 @@ impl VirtioNetHdr {
     };
 
     /// Serialise into the fixed 10-byte on-fd representation (host byte order).
+    #[cfg(any(unix, test))]
     pub(crate) fn encode(&self) -> [u8; VIRTIO_NET_HDR_LEN] {
         let mut bytes = [0u8; VIRTIO_NET_HDR_LEN];
         bytes[0] = self.flags;
@@ -76,6 +81,7 @@ impl VirtioNetHdr {
 
     /// Parse the leading 10 bytes of a vnet-prefixed read. Returns `None` if
     /// the buffer is too short to contain a header.
+    #[cfg(any(unix, test))]
     pub(crate) fn decode(bytes: &[u8]) -> Option<Self> {
         if bytes.len() < VIRTIO_NET_HDR_LEN {
             return None;

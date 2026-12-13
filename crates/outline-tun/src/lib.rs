@@ -43,7 +43,7 @@ pub use sniff::{
 pub use tcp::TunTcpEngine;
 
 #[cfg(windows)]
-pub use device::{TunDevice, WintunDevice, open_tun_device, open_wintun_device};
+pub use device::{TunDevice, WintunDevice};
 #[cfg(windows)]
 pub use routing::windows::{
     RouteEntry, RouteGuard, add_route, default_tunnel_routes_v4, delete_route, get_best_interface,

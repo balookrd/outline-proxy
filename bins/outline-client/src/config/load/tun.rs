@@ -1,7 +1,9 @@
 use std::path::Path;
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow, bail};
+#[cfg(not(windows))]
+use anyhow::anyhow;
+use anyhow::{Context, Result, bail};
 
 use outline_tun::{TunConfig, TunTcpConfig};
 

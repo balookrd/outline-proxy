@@ -145,7 +145,7 @@ public struct ServerProfile: Identifiable, Codable, Equatable, Sendable {
             if name == "pad" || name == "padding" {
                 return false
             }
-            if !allowedKeys.contains(name) || !seenKeys.insert(name) {
+            if !allowedKeys.contains(name) || !seenKeys.insert(name).inserted {
                 return false
             }
             let val = item.value ?? ""

@@ -151,6 +151,7 @@ fn parse_tcp_segment(
         // `F_NEEDS_CSUM`), so validating is a second full pass over the payload
         // that can only ever confirm our own arithmetic. Keep the pass in debug
         // builds as a standing proof that the skip is sound.
+        #[cfg(any(unix, test))]
         L4Checksum::Recomputed => debug_assert!(
             matches!(tcp_checksum_valid(version, source_ip, destination_ip, segment), Ok(true)),
             "a recomputed TCP checksum must validate"

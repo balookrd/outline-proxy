@@ -43,9 +43,9 @@ object TcpOnlyConfig {
             val raw = mr.groupValues[2]
             val decoded = raw.replace("%2C", ",", ignoreCase = true)
             val tokens = decoded.split(',').map { it.trim() }.filter { it.isNotEmpty() }
-            if tokens.isEmpty() {
+            if (tokens.isEmpty()) {
                 prefix + "h2"
-            } else if tokens.any { it.equals("h3", ignoreCase = true) } {
+            } else if (tokens.any { it.equals("h3", ignoreCase = true) }) {
                 val filtered = tokens.filterNot { it.equals("h3", ignoreCase = true) }
                 prefix + if (filtered.isEmpty()) "h2" else filtered.joinToString(",")
             } else {

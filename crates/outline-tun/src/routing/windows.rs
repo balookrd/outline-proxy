@@ -218,7 +218,7 @@ pub fn sockaddr_inet_to_ip(
     }
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 pub fn route_entry_to_forward_row2(
     entry: &RouteEntry,
     metric: u32,
@@ -244,7 +244,7 @@ pub fn route_entry_to_forward_row2(
     row
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 pub fn forward_row2_to_route_entry(
     row: &windows_sys::Win32::NetworkManagement::IpHelper::MIB_IPFORWARD_ROW2,
 ) -> Option<RouteEntry> {

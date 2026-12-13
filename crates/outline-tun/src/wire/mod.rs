@@ -235,6 +235,7 @@ pub(crate) enum L4Checksum {
     /// [`recompute_transport_checksum`] rewrote this packet's checksum in this
     /// very read-loop iteration, over these exact bytes. Re-validating it would
     /// only re-check our own arithmetic.
+    #[cfg(any(unix, test))]
     Recomputed,
 }
 
@@ -254,6 +255,7 @@ pub(crate) enum L4Checksum {
 /// protocol, checksum field beyond the stated length) leaves the sender's
 /// checksum in place, and the parser must still validate it — hence
 /// [`L4Checksum::Unverified`] in those cases.
+#[cfg(any(unix, test))]
 pub(crate) fn recompute_transport_checksum(packet: &mut [u8]) -> L4Checksum {
     let recomputed = match packet.first().map(|b| b >> 4) {
         Some(4) => recompute_ipv4_transport_checksum(packet),
@@ -267,6 +269,7 @@ pub(crate) fn recompute_transport_checksum(packet: &mut [u8]) -> L4Checksum {
     }
 }
 
+#[cfg(any(unix, test))]
 fn transport_checksum_field_offset(protocol: u8) -> Option<usize> {
     match protocol {
         IPV6_NEXT_HEADER_TCP => Some(16),
@@ -275,6 +278,7 @@ fn transport_checksum_field_offset(protocol: u8) -> Option<usize> {
     }
 }
 
+#[cfg(any(unix, test))]
 fn recompute_ipv4_transport_checksum(packet: &mut [u8]) -> bool {
     if packet.len() < IPV4_HEADER_LEN {
         return false;
@@ -309,6 +313,7 @@ fn recompute_ipv4_transport_checksum(packet: &mut [u8]) -> bool {
     true
 }
 
+#[cfg(any(unix, test))]
 fn recompute_ipv6_transport_checksum(packet: &mut [u8]) -> bool {
     let Ok((next_header, l4_offset, total_len)) = locate_ipv6_upper_layer(packet) else {
         return false;

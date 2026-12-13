@@ -85,7 +85,7 @@ impl WintunDevice {
 }
 
 /// Opens or creates a Wintun adapter and starts a session.
-pub fn open_wintun_device(config: &TunConfig) -> Result<(WintunDevice, TunGso)> {
+pub(crate) fn open_wintun_device(config: &TunConfig) -> Result<(WintunDevice, TunGso)> {
     let wintun = unsafe { wintun::load() }.context(
         "failed to load wintun.dll. Ensure wintun.dll is present in the working directory or System32",
     )?;
@@ -191,9 +191,4 @@ pub fn configure_wintun_ip(
     }
 
     Ok(())
-}
-
-/// Alias for `open_wintun_device` conforming to the generic interface.
-pub fn open_tun_device(config: &TunConfig) -> Result<(TunDevice, TunGso)> {
-    open_wintun_device(config)
 }

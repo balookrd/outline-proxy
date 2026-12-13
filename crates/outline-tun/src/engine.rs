@@ -11,7 +11,9 @@ use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Weak};
 use std::time::Instant;
 
-use anyhow::{Context, Result, bail};
+#[cfg(unix)]
+use anyhow::bail;
+use anyhow::{Context, Result};
 use futures_util::FutureExt as _;
 #[cfg(unix)]
 use tokio::io::Interest;
@@ -31,14 +33,17 @@ use crate::device::{attach_preopened_fd, open_tun_device_with_retry, set_nonbloc
 use crate::icmp::{build_icmp_echo_reply_packets, icmp_echo_destination};
 use crate::routing::{TunRoute, TunRouting};
 use crate::tcp::TunTcpEngine;
-use crate::udp::{
-    TunUdpEngine, classify_tun_udp_forward_error, parse_udp_packet, resegment_udp_gso,
-};
+#[cfg(unix)]
+use crate::udp::resegment_udp_gso;
+use crate::udp::{TunUdpEngine, classify_tun_udp_forward_error, parse_udp_packet};
+#[cfg(unix)]
 use crate::vnet::{
     VIRTIO_NET_HDR_GSO_ECN, VIRTIO_NET_HDR_GSO_NONE, VIRTIO_NET_HDR_GSO_TCPV4,
     VIRTIO_NET_HDR_GSO_TCPV6, VIRTIO_NET_HDR_GSO_UDP_L4, VIRTIO_NET_HDR_LEN, VirtioNetHdr,
 };
-use crate::wire::{L4Checksum, ip_to_target, recompute_transport_checksum};
+#[cfg(unix)]
+use crate::wire::recompute_transport_checksum;
+use crate::wire::{L4Checksum, ip_to_target};
 use crate::writer::SharedTunWriter;
 
 #[cfg(unix)]
@@ -778,6 +783,7 @@ fn packet_l4_checksum(read_checksum: L4Checksum, reassembled: bool) -> L4Checksu
 /// engine, in order. Behaviourally identical to the per-packet path — the
 /// kernel merely coalesced several same-flow datagrams into one read. A
 /// malformed aggregate is dropped whole (never partially delivered).
+#[cfg(unix)]
 async fn dispatch_udp_gso_superpacket(udp_engine: &TunUdpEngine, packet: &[u8], gso_size: u16) {
     let version_nibble = packet.first().map_or(0, |b| b >> 4);
     let datagrams = match resegment_udp_gso(packet, gso_size) {
