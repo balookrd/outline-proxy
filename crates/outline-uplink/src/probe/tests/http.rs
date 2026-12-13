@@ -336,3 +336,49 @@ async fn owf_http_probe_stale_warm_slot_retries_fresh_dial_and_does_not_retain_h
 
     server_task.abort();
 }
+
+#[tokio::test]
+async fn owf_warm_tcp_probe_non_2xx_response_still_confirms_carrier() {
+    let (writer, reader, server) =
+        spawn_vless_loopback(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n");
+    let slot = warm_tcp::new_slot();
+    warm_tcp::put_back(
+        &slot,
+        WarmTcpProbe::Owf {
+            writer,
+            reader,
+            mode: TransportMode::XhttpH2,
+        },
+    );
+
+    let uplink = make_test_owf_uplink(1, TransportMode::XhttpH2);
+    let url = Url::parse("http://example.com/").unwrap();
+    let cache = DnsCache::default();
+    let flag = Arc::new(AtomicBool::new(false));
+    let (ok, downgraded) = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        run_http_probe(
+            &cache,
+            "g",
+            &uplink,
+            &url,
+            Arc::new(Semaphore::new(2)),
+            TransportMode::XhttpH2,
+            Some(&slot),
+            Some(Arc::clone(&flag)),
+        ),
+    )
+    .await
+    .expect("run_http_probe timed out")
+    .expect("warm non-2xx HTTP response should return Ok((false, None))");
+
+    assert!(!ok, "HTTP 500 should report status_ok = false");
+    assert!(downgraded.is_none());
+    assert!(
+        flag.load(Ordering::Acquire),
+        "warm OWF pipe receiving a valid HTTP response must confirm carrier even on non-2xx"
+    );
+
+    warm_tcp::clear(&slot);
+    let _ = server.await;
+}
