@@ -8,13 +8,14 @@
 # outline-proxy
 
 `outline-proxy` is a Cargo workspace (monorepo) with an Outline-compatible proxy
-built on Shadowsocks AEAD and VLESS over WebSocket / XHTTP / HTTP/3. It contains
-the server, the client, an aggregating dashboard UI, an Android VPN client and a
-macOS menu-bar client.
+built on Shadowsocks AEAD, VLESS, and OWF over WebSocket / XHTTP / HTTP/3. It
+contains the server, the client, an aggregating dashboard UI, an Android VPN
+client, a macOS menu-bar client, and a Windows system-tray client.
 
 - [`outline-server`](bins/outline-server/) is the server data plane. It
-  accepts Shadowsocks AEAD or VLESS traffic over WebSocket (HTTP/1.1, RFC 8441
-  H2, RFC 9220 H3) and XHTTP and relays it to arbitrary TCP/UDP destinations.
+  accepts Shadowsocks AEAD, VLESS, or OWF traffic over WebSocket (HTTP/1.1,
+  RFC 8441 H2, RFC 9220 H3) and XHTTP and relays it to arbitrary TCP/UDP
+  destinations.
   Users carry their own `method`, `fwmark`, `enabled` flag and IP `aliases`; the
   server exports Prometheus metrics and can run built-in TLS and QUIC/H3
   listeners and a mesh cluster across nodes.
