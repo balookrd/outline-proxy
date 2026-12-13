@@ -216,3 +216,15 @@ fn clamp_pad_len_with_huge_room_does_not_overflow_or_exceed_max_varint() {
     let decoded = decode_owf_h3_datagram(&encoded).unwrap();
     assert_eq!(decoded.payload.as_ref(), b"x");
 }
+
+#[test]
+fn owf_h3_datagram_overhead_handles_inverted_and_huge_ranges() {
+    use crate::owf::owf_h3_datagram_overhead;
+
+    let normal = owf_h3_datagram_overhead(1, None, (0, 16));
+    let inverted = owf_h3_datagram_overhead(1, None, (16, 0));
+    assert_eq!(inverted, normal);
+
+    let huge = owf_h3_datagram_overhead(1, None, (0, usize::MAX));
+    assert_eq!(huge, usize::MAX);
+}

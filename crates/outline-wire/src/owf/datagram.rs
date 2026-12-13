@@ -60,7 +60,7 @@ fn target_wire_len(target: Option<&TargetAddr>) -> Result<usize, OwfDatagramEnco
 }
 
 /// Computes the OWF HTTP/3 datagram encapsulation overhead in bytes (including `quarter_stream_id`,
-/// `dgram_flags`, optional `TargetAddr`, and worst-case `pad_range.1` padding).
+/// `dgram_flags`, optional `TargetAddr`, and worst-case padding from `pad_range`).
 pub fn owf_h3_datagram_overhead(
     quarter_stream_id: u64,
     target: Option<&TargetAddr>,
@@ -72,12 +72,16 @@ pub fn owf_h3_datagram_overhead(
         Some(TargetAddr::IpV6(..)) => 19,
         Some(TargetAddr::Domain(..)) => 0,
     };
-    let pad_overhead = if pad_range.1 > 0 {
-        varint_len(pad_range.1 as u64) + pad_range.1
+    let max_pad = pad_range.0.max(pad_range.1);
+    let pad_overhead = if max_pad > 0 {
+        varint_len(max_pad as u64).saturating_add(max_pad)
     } else {
         0
     };
-    varint_len(quarter_stream_id) + 1 + addr_len + pad_overhead
+    varint_len(quarter_stream_id)
+        .saturating_add(1)
+        .saturating_add(addr_len)
+        .saturating_add(pad_overhead)
 }
 
 fn clamp_pad_len(requested: usize, room: usize) -> usize {
