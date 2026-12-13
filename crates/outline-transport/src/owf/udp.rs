@@ -285,7 +285,19 @@ impl OwfUdpTransport {
             bail!(WsClosed);
         };
         let active = Arc::new(self.dial_lazy(cfg).await?);
-        *self.session.lock() = Some(Arc::clone(&active));
+        let raced_close = {
+            let mut slot = self.session.lock();
+            if self.closed.load(Ordering::Acquire) {
+                true
+            } else {
+                *slot = Some(Arc::clone(&active));
+                false
+            }
+        };
+        if raced_close {
+            active.writer.lock().await.abort_without_open().await;
+            bail!(WsClosed);
+        }
         Ok(active)
     }
 
@@ -308,6 +320,7 @@ impl OwfUdpTransport {
                 .terminal
                 .writer_error("OWF UDP send after stream termination", None);
             self.clear_session_if_same(&active);
+            drop(self.down_tx.lock().take());
             return Err(err);
         }
 
@@ -477,6 +490,23 @@ impl OwfUdpTransport {
         &self,
     ) -> Option<crate::carrier_queue::BudgetedSender<Result<Bytes>>> {
         self.down_tx.lock().clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_has_active_session(&self) -> bool {
+        self.session.lock().is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn test_set_terminal_and_stop_reader(&self) {
+        if let Some(active) = self.session.lock().clone() {
+            active.terminal.set(super::error::OwfTerminalCause::CleanFin);
+            if let Some(task) = active.reader_task.lock().take() {
+                let handle = task.into_inner();
+                handle.abort();
+                let _ = handle.await;
+            }
+        }
     }
 
     /// Closes the OWF UDP session cleanly, sending `OwfFrame::Fin` if `OPEN` was sent
