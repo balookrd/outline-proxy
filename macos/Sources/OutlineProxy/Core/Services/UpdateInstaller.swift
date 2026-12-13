@@ -49,6 +49,10 @@ public enum UpdateInstaller {
         return dmg
     }
 
+    private struct FatalHttpError: Error {
+        let underlying: Error
+    }
+
     private static func fetchChecksumsWithRetry(from url: URL, maxAttempts: Int = 3) async throws -> String {
         var lastError: Error?
         for attempt in 1...maxAttempts {
@@ -60,9 +64,11 @@ public enum UpdateInstaller {
                 }
                 let err = failure("не удалось получить контрольные суммы (HTTP \(code))")
                 if (400...499).contains(code) && code != 408 && code != 429 {
-                    throw err
+                    throw FatalHttpError(underlying: err)
                 }
                 lastError = err
+            } catch let fatal as FatalHttpError {
+                throw fatal.underlying
             } catch {
                 lastError = error
             }
@@ -323,12 +329,13 @@ public enum UpdateInstaller {
 /// with HTTP `Range` continuation and exponential backoff on transient failures.
 private final class ResumableDownloader: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private enum AttemptOutcome {
-        case completed(bytesWritten: Int64, expectedTotal: Int64?)
-        case retryableFailure(Error, bytesWritten: Int64, expectedTotal: Int64?, resetPartial: Bool)
+        case completed(bytesWritten: Int64, expectedTotal: Int64?, resetFromZero: Bool, etag: String?)
+        case retryableFailure(Error, bytesWritten: Int64, expectedTotal: Int64?, resetPartial: Bool, resetFromZero: Bool, etag: String?)
         case fatalFailure(Error)
     }
 
     private let partURL: URL
+    private let expectedETag: String?
     private let onProgress: @Sendable (Int) -> Void
     private let lock = NSLock()
     private var continuation: CheckedContinuation<AttemptOutcome, Never>?
@@ -341,18 +348,22 @@ private final class ResumableDownloader: NSObject, URLSessionDataDelegate, @unch
     private var statusCode: Int = 0
     private var rejectBody = false
     private var resetPartialOnRetry = false
+    private var resetFromZero = false
+    private var responseETag: String?
     private var earlyOutcome: AttemptOutcome?
 
     private init(
         partURL: URL,
         currentOffset: Int64,
         expectedTotal: Int64?,
+        expectedETag: String?,
         lastPercent: Int,
         onProgress: @escaping @Sendable (Int) -> Void
     ) {
         self.partURL = partURL
         self.currentOffset = currentOffset
         self.expectedTotal = expectedTotal
+        self.expectedETag = expectedETag
         self.lastPercent = lastPercent
         self.onProgress = onProgress
     }
@@ -372,6 +383,7 @@ private final class ResumableDownloader: NSObject, URLSessionDataDelegate, @unch
 
         var downloaded: Int64 = 0
         var expectedTotal: Int64?
+        var pinnedETag: String?
         var consecutiveStalls = 0
         var totalAttempts = 0
         var lastPercent = -1
@@ -392,6 +404,7 @@ private final class ResumableDownloader: NSObject, URLSessionDataDelegate, @unch
                     partURL: partURL,
                     currentOffset: downloaded,
                     expectedTotal: expectedTotal,
+                    expectedETag: pinnedETag,
                     lastPercent: lastPercent,
                     onProgress: onProgress
                 )
@@ -401,9 +414,16 @@ private final class ResumableDownloader: NSObject, URLSessionDataDelegate, @unch
                 case .fatalFailure(let error):
                     throw error
 
-                case .completed(let bytesWritten, let newExpectedTotal):
+                case .completed(let bytesWritten, let newExpectedTotal, let didResetFromZero, let etag):
+                    if didResetFromZero {
+                        downloaded = 0
+                        expectedTotal = nil
+                        lastPercent = -1
+                        pinnedETag = nil
+                    }
                     downloaded += bytesWritten
                     if let newExpectedTotal { expectedTotal = newExpectedTotal }
+                    if let etag, pinnedETag == nil { pinnedETag = etag }
                     if attempt.lastPercent > lastPercent { lastPercent = attempt.lastPercent }
 
                     if let total = expectedTotal, total > 0 {
@@ -415,6 +435,7 @@ private final class ResumableDownloader: NSObject, URLSessionDataDelegate, @unch
                             try? truncatePart(partURL)
                             downloaded = 0
                             expectedTotal = nil
+                            pinnedETag = nil
                             lastPercent = -1
                             lastError = UpdateInstaller.failure("размер загруженного файла превысил ожидаемый")
                         } else {
@@ -446,16 +467,24 @@ private final class ResumableDownloader: NSObject, URLSessionDataDelegate, @unch
                         }
                     }
 
-                case .retryableFailure(let error, let bytesWritten, let newExpectedTotal, let resetPartial):
+                case .retryableFailure(let error, let bytesWritten, let newExpectedTotal, let resetPartial, let didResetFromZero, let etag):
                     lastError = error
                     if resetPartial {
                         try? truncatePart(partURL)
                         downloaded = 0
                         expectedTotal = nil
+                        pinnedETag = nil
                         lastPercent = -1
                     } else {
+                        if didResetFromZero {
+                            downloaded = 0
+                            expectedTotal = nil
+                            pinnedETag = nil
+                            lastPercent = -1
+                        }
                         downloaded += bytesWritten
                         if let newExpectedTotal { expectedTotal = newExpectedTotal }
+                        if let etag, pinnedETag == nil { pinnedETag = etag }
                         if attempt.lastPercent > lastPercent { lastPercent = attempt.lastPercent }
                     }
 
@@ -498,6 +527,9 @@ private final class ResumableDownloader: NSObject, URLSessionDataDelegate, @unch
             request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
             if currentOffset > 0 {
                 request.setValue("bytes=\(currentOffset)-", forHTTPHeaderField: "Range")
+                if let expectedETag {
+                    request.setValue(expectedETag, forHTTPHeaderField: "If-Range")
+                }
             }
             session.dataTask(with: request).resume()
         }
@@ -524,13 +556,20 @@ private final class ResumableDownloader: NSObject, URLSessionDataDelegate, @unch
                 UpdateInstaller.failure("некорректный ответ сервера"),
                 bytesWritten: 0,
                 expectedTotal: expectedTotal,
-                resetPartial: false
+                resetPartial: false,
+                resetFromZero: false,
+                etag: nil
             )
             rejectBody = true
             completionHandler(.cancel)
             return
         }
         statusCode = http.statusCode
+
+        let strongETag = http.value(forHTTPHeaderField: "ETag").flatMap { raw -> String? in
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (!trimmed.isEmpty && !trimmed.hasPrefix("W/")) ? trimmed : nil
+        }
 
         switch http.statusCode {
         case 206:
@@ -544,11 +583,14 @@ private final class ResumableDownloader: NSObject, URLSessionDataDelegate, @unch
                     UpdateInstaller.failure("несовпадение Content-Range при докачке"),
                     bytesWritten: 0,
                     expectedTotal: nil,
-                    resetPartial: true
+                    resetPartial: true,
+                    resetFromZero: false,
+                    etag: nil
                 )
                 completionHandler(.cancel)
                 return
             }
+            responseETag = strongETag
             expectedTotal = cr.total
             do {
                 let handle = try FileHandle(forWritingTo: partURL)
@@ -568,7 +610,9 @@ private final class ResumableDownloader: NSObject, URLSessionDataDelegate, @unch
                     try handle.truncate(atOffset: 0)
                     currentOffset = 0
                     lastPercent = -1
+                    resetFromZero = true
                 }
+                responseETag = strongETag
                 expectedTotal = http.expectedContentLength > 0 ? http.expectedContentLength : nil
                 fileHandle = handle
                 completionHandler(.allow)
@@ -581,13 +625,15 @@ private final class ResumableDownloader: NSObject, URLSessionDataDelegate, @unch
         case 416:
             rejectBody = true
             if let total = expectedTotal, total > 0, currentOffset == total {
-                earlyOutcome = .completed(bytesWritten: 0, expectedTotal: total)
+                earlyOutcome = .completed(bytesWritten: 0, expectedTotal: total, resetFromZero: false, etag: nil)
             } else {
                 earlyOutcome = .retryableFailure(
                     UpdateInstaller.failure("HTTP 416"),
                     bytesWritten: 0,
                     expectedTotal: nil,
-                    resetPartial: true
+                    resetPartial: true,
+                    resetFromZero: false,
+                    etag: nil
                 )
             }
             completionHandler(.cancel)
@@ -598,7 +644,9 @@ private final class ResumableDownloader: NSObject, URLSessionDataDelegate, @unch
                 UpdateInstaller.failure("HTTP \(http.statusCode)"),
                 bytesWritten: 0,
                 expectedTotal: expectedTotal,
-                resetPartial: false
+                resetPartial: false,
+                resetFromZero: false,
+                etag: nil
             )
             completionHandler(.cancel)
 
@@ -613,7 +661,9 @@ private final class ResumableDownloader: NSObject, URLSessionDataDelegate, @unch
                 UpdateInstaller.failure("HTTP \(http.statusCode)"),
                 bytesWritten: 0,
                 expectedTotal: expectedTotal,
-                resetPartial: false
+                resetPartial: false,
+                resetFromZero: false,
+                etag: nil
             )
             completionHandler(.cancel)
         }
@@ -648,10 +698,17 @@ private final class ResumableDownloader: NSObject, URLSessionDataDelegate, @unch
                 error,
                 bytesWritten: bytesThisAttempt,
                 expectedTotal: expectedTotal,
-                resetPartial: resetPartialOnRetry
+                resetPartial: resetPartialOnRetry,
+                resetFromZero: resetFromZero,
+                etag: responseETag
             ))
             return
         }
-        finish(.completed(bytesWritten: bytesThisAttempt, expectedTotal: expectedTotal))
+        finish(.completed(
+            bytesWritten: bytesThisAttempt,
+            expectedTotal: expectedTotal,
+            resetFromZero: resetFromZero,
+            etag: responseETag
+        ))
     }
 }

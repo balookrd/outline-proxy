@@ -323,4 +323,59 @@ class UpdateCheckerTest {
             tmp2.delete()
         }
     }
+
+    @Test
+    fun `downloadResumableToFile sends strong ETag in If-Range on resume`() {
+        val payload = ByteArray(100 * 1024) { (it % 233).toByte() }
+        val server = ServerSocket(0)
+        val requests = AtomicInteger(0)
+        val seenIfRange = mutableListOf<String?>()
+        val serverThread = thread {
+            try {
+                while (!server.isClosed) {
+                    val sock = try { server.accept() } catch (_: Exception) { break }
+                    sock.use {
+                        val reader = it.getInputStream().bufferedReader()
+                        var ifRange: String? = null
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isEmpty()) break
+                            if (line.lowercase().startsWith("if-range:")) {
+                                ifRange = line.substringAfter(":").trim()
+                            }
+                        }
+                        seenIfRange.add(ifRange)
+                        val out = it.getOutputStream()
+                        if (requests.incrementAndGet() == 1) {
+                            out.write("HTTP/1.1 200 OK\r\nContent-Length: ${payload.size}\r\nETag: \"abc123\"\r\nConnection: close\r\n\r\n".toByteArray())
+                            out.write(payload, 0, 32 * 1024)
+                            out.flush()
+                        } else {
+                            out.write("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes ${32 * 1024}-${payload.size - 1}/${payload.size}\r\nContent-Length: ${payload.size - 32 * 1024}\r\nETag: \"abc123\"\r\nConnection: close\r\n\r\n".toByteArray())
+                            out.write(payload, 32 * 1024, payload.size - 32 * 1024)
+                            out.flush()
+                        }
+                    }
+                }
+            } finally {
+                runCatching { server.close() }
+            }
+        }
+
+        val tmp = File.createTempFile("upd-etag-", ".apk")
+        try {
+            val total = UpdateChecker.downloadResumableToFile(
+                url = "http://127.0.0.1:${server.localPort}/app.apk",
+                targetFile = tmp,
+                sleepFn = {},
+            )
+            assertEquals(payload.size.toLong(), total)
+            assertArrayEquals(payload, tmp.readBytes())
+            assertEquals(listOf(null, "\"abc123\""), seenIfRange)
+        } finally {
+            runCatching { server.close() }
+            serverThread.join(2000)
+            tmp.delete()
+        }
+    }
 }

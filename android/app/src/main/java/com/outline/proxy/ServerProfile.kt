@@ -147,24 +147,87 @@ data class ServerProfile(
             }.getOrDefault(emptyList())
         }
 
-        /** Basic structural validation for `owf://` share links on import. */
+        private fun isValidOwfSecret(secret: String): Boolean {
+            if (secret.length != 43) return false
+            return secret.all { ch ->
+                ch in 'A'..'Z' || ch in 'a'..'z' || ch in '0'..'9' || ch == '-' || ch == '_'
+            }
+        }
+
+        private fun isIpLiteral(value: String): Boolean {
+            if (value.contains(':')) return true
+            val parts = value.split('.')
+            return parts.size == 4 && parts.all { p ->
+                val n = p.toIntOrNull() ?: return@all false
+                n in 0..255
+            }
+        }
+
+        /** Structural validation for `owf://` share links on import, aligned with macOS/Windows. */
         fun isValidOwfShareLink(link: String): Boolean {
             val base = link.trim().substringBefore('#')
             val uri = runCatching { java.net.URI(base) }.getOrNull() ?: return false
             if (!uri.scheme.equals("owf", ignoreCase = true)) return false
             val userInfo = uri.rawUserInfo ?: return false
-            if (userInfo.isEmpty() || userInfo.contains(':')) return false
+            if (!isValidOwfSecret(userInfo)) return false
             val host = uri.host ?: return false
             if (host.isBlank() || uri.port !in 1..65535) return false
+
             val query = uri.rawQuery ?: ""
+            val allowedKeys = setOf("sni", "fp", "alpn", "path", "host", "security", "cookie")
+            val seenKeys = mutableSetOf<String>()
+            var securityNone = false
+            var alpnRaw: String? = null
             var hasQueryPath = false
             if (query.isNotEmpty()) {
                 for (pair in query.split('&')) {
+                    if (pair.isEmpty()) return false
                     val kv = pair.split('=', limit = 2)
-                    val k = kv[0].lowercase()
+                    val k = runCatching {
+                        java.net.URLDecoder.decode(kv[0].replace("+", "%2B"), "UTF-8")
+                    }.getOrNull()?.lowercase() ?: return false
                     if (k == "pad" || k == "padding") return false
-                    if (k == "path" && kv.size == 2 && kv[1].isNotBlank()) {
-                        hasQueryPath = true
+                    if (k !in allowedKeys || !seenKeys.add(k)) return false
+                    val v = if (kv.size == 2) {
+                        runCatching {
+                            java.net.URLDecoder.decode(kv[1].replace("+", "%2B"), "UTF-8")
+                        }.getOrNull() ?: return false
+                    } else {
+                        ""
+                    }
+                    when (k) {
+                        "sni" -> {
+                            if (v.isNotEmpty() && (v.contains('[') || v.contains(']') || isIpLiteral(v))) {
+                                return false
+                            }
+                        }
+                        "fp" -> {
+                            if (v.isNotEmpty()) {
+                                val lower = v.lowercase()
+                                if (lower != "chrome" && lower != "firefox" && lower != "safari") {
+                                    return false
+                                }
+                            }
+                        }
+                        "security" -> {
+                            val sec = v.lowercase()
+                            if (sec.isNotEmpty() && sec != "tls" && sec != "none") return false
+                            securityNone = (sec == "none")
+                        }
+                        "alpn" -> alpnRaw = v.lowercase()
+                        "path" -> {
+                            if (v.isNotBlank()) hasQueryPath = true
+                        }
+                    }
+                }
+            }
+            if (alpnRaw != null) {
+                val tokens = alpnRaw.split(',').map { it.trim() }
+                if (tokens.isEmpty() || tokens.any { it.isEmpty() }) return false
+                for (token in tokens) {
+                    if (token == "h3" && securityNone) return false
+                    if (token != "h3" && token != "h2" && token != "h1" && token != "http/1.1") {
+                        return false
                     }
                 }
             }

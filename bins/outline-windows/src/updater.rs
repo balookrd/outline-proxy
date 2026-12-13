@@ -480,13 +480,17 @@ where
 
     let mut downloaded: u64 = 0;
     let mut expected_total: Option<u64> = None;
+    let mut pinned_etag: Option<String> = None;
     let mut consecutive_stalls: usize = 0;
     let mut total_attempts: usize = 0;
     let mut last_error = String::from("Failed to download update");
 
-    let reset_partial = |downloaded: &mut u64, expected_total: &mut Option<u64>| {
+    let reset_partial = |downloaded: &mut u64,
+                         expected_total: &mut Option<u64>,
+                         pinned_etag: &mut Option<String>| {
         *downloaded = 0;
         *expected_total = None;
+        *pinned_etag = None;
         if let Ok(f) = std::fs::OpenOptions::new().write(true).open(tmp_path) {
             let _ = f.set_len(0);
         }
@@ -505,6 +509,9 @@ where
         let mut req = client.get(url).header(reqwest::header::ACCEPT_ENCODING, "identity");
         if downloaded > 0 {
             req = req.header(reqwest::header::RANGE, format!("bytes={downloaded}-"));
+            if let Some(ref etag) = pinned_etag {
+                req = req.header(reqwest::header::IF_RANGE, etag.as_str());
+            }
         }
 
         let mut bytes_this_attempt: u64 = 0;
@@ -515,6 +522,13 @@ where
             Ok(mut resp) => {
                 let status = resp.status();
                 let code = status.as_u16();
+                let strong_etag = resp
+                    .headers()
+                    .get(reqwest::header::ETAG)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && !s.starts_with("W/"))
+                    .map(str::to_string);
                 if code == 206 {
                     let cr = resp
                         .headers()
@@ -526,6 +540,9 @@ where
                             if start == downloaded
                                 && expected_total.is_none_or(|prev| prev == total) =>
                         {
+                            if pinned_etag.is_none() {
+                                pinned_etag = strong_etag;
+                            }
                             expected_total = Some(total);
                             match std::fs::OpenOptions::new()
                                 .create(true)
@@ -538,6 +555,7 @@ where
                                         match resp.chunk().await {
                                             Ok(Some(chunk)) => {
                                                 if let Err(e) = writer.write_all(&chunk) {
+                                                    drop(writer);
                                                     let _ = std::fs::remove_file(tmp_path);
                                                     return Err(format!(
                                                         "Failed to write to file: {e}"
@@ -562,6 +580,7 @@ where
                                         }
                                     }
                                     if let Err(e) = writer.flush() {
+                                        drop(writer);
                                         let _ = std::fs::remove_file(tmp_path);
                                         return Err(format!(
                                             "Failed to flush downloaded file: {e}"
@@ -578,15 +597,16 @@ where
                             }
                         },
                         _ => {
-                            reset_partial(&mut downloaded, &mut expected_total);
+                            reset_partial(&mut downloaded, &mut expected_total, &mut pinned_etag);
                             attempt_error =
                                 Some("Server returned mismatched Content-Range".to_string());
                         },
                     }
                 } else if code == 200 {
                     if downloaded > 0 {
-                        reset_partial(&mut downloaded, &mut expected_total);
+                        reset_partial(&mut downloaded, &mut expected_total, &mut pinned_etag);
                     }
+                    pinned_etag = strong_etag;
                     expected_total = resp.content_length().filter(|&n| n > 0);
                     match std::fs::File::create(tmp_path) {
                         Ok(file) => {
@@ -595,6 +615,7 @@ where
                                 match resp.chunk().await {
                                     Ok(Some(chunk)) => {
                                         if let Err(e) = writer.write_all(&chunk) {
+                                            drop(writer);
                                             let _ = std::fs::remove_file(tmp_path);
                                             return Err(format!("Failed to write to file: {e}"));
                                         }
@@ -613,6 +634,7 @@ where
                                 }
                             }
                             if let Err(e) = writer.flush() {
+                                drop(writer);
                                 let _ = std::fs::remove_file(tmp_path);
                                 return Err(format!("Failed to flush downloaded file: {e}"));
                             }
@@ -630,7 +652,7 @@ where
                         on_progress(downloaded, expected_total.unwrap_or(0));
                         return Ok(downloaded);
                     }
-                    reset_partial(&mut downloaded, &mut expected_total);
+                    reset_partial(&mut downloaded, &mut expected_total, &mut pinned_etag);
                     attempt_error = Some("HTTP 416".to_string());
                 } else if code == 408 || code == 429 || (500..=599).contains(&code) {
                     attempt_error = Some(format!("Failed to download update: HTTP {status}"));
@@ -652,7 +674,7 @@ where
                     on_progress(downloaded, total);
                     return Ok(downloaded);
                 } else if downloaded > total {
-                    reset_partial(&mut downloaded, &mut expected_total);
+                    reset_partial(&mut downloaded, &mut expected_total, &mut pinned_etag);
                     attempt_error = Some("Downloaded bytes exceeded Content-Length".to_string());
                 } else {
                     attempt_error = Some(format!("Premature EOF ({downloaded}/{total})"));
@@ -747,6 +769,7 @@ impl UpdateInstaller {
                 Ok(0) => break,
                 Ok(n) => hasher.update(&buf[..n]),
                 Err(e) => {
+                    drop(reader);
                     let _ = std::fs::remove_file(&tmp_path);
                     return Err(format!("Failed to read downloaded file for verification: {e}"));
                 },
