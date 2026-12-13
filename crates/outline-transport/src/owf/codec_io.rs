@@ -694,12 +694,14 @@ impl OwfTcpWriter {
     /// Closes the uplink stream for migration without sending `OwfFrame::Fin`
     /// (`0x04`) so the server parks the session instead of tearing it down.
     ///
-    /// For HTTP/2 (`WriterSink::H2`), dropping `frame_tx` only releases the
-    /// writer half of the request-body channel; the paired [`OwfTcpReader`]
-    /// (or background reader task in `OwfUdpTransport`) holds the other clone of
-    /// `frame_tx` (for example, to send `OwfFrame::Reset` on protocol errors).
-    /// For an immediate `END_STREAM` on the HTTP/2 request stream, the caller
-    /// must therefore also finish or drop the paired reader.
+    /// For HTTP/2 (`WriterSink::H2`), dropping `frame_tx` releases the writer
+    /// half of the request-body channel; the background body task still keeps
+    /// the request stream open until the paired [`OwfTcpReader`] (or background
+    /// reader task in `OwfUdpTransport`) signals `abort_tx`
+    /// (`watch::Sender<H2StreamControl>`) — for example, to send `OwfFrame::Reset`
+    /// on protocol errors — or is finished/dropped. For an immediate
+    /// `END_STREAM` on the HTTP/2 request stream, the caller must therefore
+    /// also finish or drop the paired reader.
     pub async fn retire_for_migration(&mut self) -> Result<()> {
         if self.finished {
             return Ok(());

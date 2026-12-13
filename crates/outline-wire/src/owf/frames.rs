@@ -223,12 +223,6 @@ pub enum OwfDecodeError {
     ProtocolViolation(&'static str),
     #[error("invalid target address: {0}")]
     TargetAddr(#[from] TargetAddrError),
-    #[error("DGRAM_CAPABLE requires IS_UDP")]
-    DgramCapableRequiresUdp,
-    #[error("varint value {0} exceeds MAX_VARINT")]
-    VarintOutOfRange(u64),
-    #[error("packed H2 record exceeds H2_DATA_PAYLOAD_MAX ({0} > {H2_DATA_PAYLOAD_MAX})")]
-    H2RecordTooLarge(usize),
 }
 
 /// Errors produced by [`try_encode_frame_into`] and [`OwfFrameEncoder`].

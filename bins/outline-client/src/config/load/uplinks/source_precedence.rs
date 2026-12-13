@@ -37,9 +37,9 @@ pub(in crate::config::load) struct ResolvedUplinkInput {
     pub(super) ipv6_first: Option<bool>,
     pub(super) ipv4_only: Option<bool>,
     pub(super) vless_id: Option<String>,
-    /// Optional `vless://` share-link URI. When set, expands during
-    /// `TryFrom<ResolvedUplinkInput>` into the matching VLESS fields and
-    /// fails if any of them is already populated.
+    /// Optional share-link URI (`owf://`, `vless://`, or `ss://`). When set,
+    /// expands during `TryFrom<ResolvedUplinkInput>` into the matching
+    /// transport fields and fails if any of them is already populated.
     pub(super) link: Option<String>,
     /// Per-uplink fingerprint-profile strategy override; `None` means
     /// inherit the top-level config knob. Threaded all the way to the

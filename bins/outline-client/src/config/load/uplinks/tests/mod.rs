@@ -74,3 +74,21 @@ fn rejects_trailing_number() {
 fn rejects_unit_without_number() {
     assert!(parse_human_duration("shuffle_timer", "hm").is_err());
 }
+
+#[test]
+fn explicit_owf_url_rejects_port_zero() {
+    use clap::Parser;
+
+    let raw = r#"
+[[outline.uplinks]]
+name = "owf-up"
+transport = "owf"
+owf_url = "https://example.com:0/api/v1/sync"
+owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+"#;
+    let cfg: crate::config::schema::ConfigFile = toml::from_str(raw).unwrap();
+    let args = crate::config::args::Args::parse_from(["test"]);
+    let err = super::load_uplinks(cfg.outline.as_ref(), &args).unwrap_err();
+    let msg = format!("{err:#}");
+    assert!(msg.contains("port"), "expected error mentioning port, got: {msg}");
+}
