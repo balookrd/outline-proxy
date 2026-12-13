@@ -12,6 +12,9 @@ pub(super) fn validate_owf_dial_url(url: &Url, context: &str) -> Result<()> {
     if url.host_str().is_none_or(str::is_empty) {
         bail!("{context}: `owf_url` is missing a host");
     }
+    if url.port() == Some(0) {
+        bail!("{context}: `owf_url` port must be in 1..=65535");
+    }
     if url.path().trim_end_matches('/').is_empty() {
         bail!("{context}: `owf_url` must have a non-empty normalized path (e.g. /api/v1/sync)");
     }

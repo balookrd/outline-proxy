@@ -48,7 +48,8 @@ pub(crate) struct ConfigFile {
     /// link expands into the combined-path `ss_*_url` / `ss_mode` / `method` /
     /// `password` (`transport = "ss"`). The scheme selects which. Mutually
     /// exclusive with the explicit fields of the matching transport. See
-    /// docs/UPLINK-CONFIGURATIONS.md "VLESS share-link URIs" / "SS share-link URIs".
+    /// docs/UPLINK-CONFIGURATIONS.md "OWF share-link URIs" /
+    /// "VLESS share-link URIs" / "SS share-link URIs".
     pub(super) link: Option<String>,
     pub(super) method: Option<CipherKind>,
     pub(super) password: Option<String>,
@@ -472,8 +473,8 @@ pub(crate) struct UplinkSection {
     /// (`transport = "vless"`); an `ss://BASE64(method:password)@HOST:PORT?...#NAME`
     /// link expands into the combined-path `ss_*_url` / `ss_mode` / `method` /
     /// `password` (`transport = "ss"`). Mutually exclusive with the matching
-    /// transport's explicit fields. See docs/UPLINK-CONFIGURATIONS.md "VLESS
-    /// share-link URIs" / "SS share-link URIs".
+    /// transport's explicit fields. See docs/UPLINK-CONFIGURATIONS.md
+    /// "OWF share-link URIs" / "VLESS share-link URIs" / "SS share-link URIs".
     pub(crate) link: Option<String>,
     pub(crate) method: Option<CipherKind>,
     pub(crate) password: Option<String>,
