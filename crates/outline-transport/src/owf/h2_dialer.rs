@@ -23,7 +23,9 @@ use super::codec_io::{
 use super::cookie_cache::{fresh_cookie_header, global_cookie_cache};
 use super::error::{OwfTerminalState, tag_endpoint_unreachable_if_l4, warn_config_rejected};
 use super::h2_pool::{OwfH2Body, PooledOwfH2Carrier};
-use super::tcp::{ConnectedOwfTcp, OwfDialOptions, build_owf_post_headers, parse_owf_url};
+use super::tcp::{
+    ConnectedOwfTcp, DialSource, OwfDialOptions, build_owf_post_headers, parse_owf_url,
+};
 use crate::config::TransportMode;
 use crate::dial_timeouts::fresh_connect_timeout;
 use crate::dns::resolve_host_with_preference;
@@ -43,7 +45,7 @@ pub(in crate::owf) async fn connect_owf_h2_or_fallback(
     match Box::pin(connect_owf_h2(&options, cookie_name, is_udp)).await {
         Ok(connected) => {
             connect_guard.finish("success");
-            if !via_h3_fallback {
+            if !via_h3_fallback && options.source == DialSource::Traffic {
                 xhttp_mode_cache::record_success_for_mark(
                     ModeNamespace::Owf,
                     options.url,
@@ -67,25 +69,125 @@ pub(in crate::owf) async fn connect_owf_h2_or_fallback(
                 fallback = "xhttp_h1",
                 "OWF h2 dial failed, falling back to h1"
             );
-            xhttp_mode_cache::record_failure_for_mark(
-                ModeNamespace::Owf,
-                options.url,
-                options.network.socket_mark(),
-                TransportMode::XhttpH2,
-            )
-            .await;
+            if options.source == DialSource::Traffic {
+                xhttp_mode_cache::record_failure_for_mark(
+                    ModeNamespace::Owf,
+                    options.url,
+                    options.network.socket_mark(),
+                    TransportMode::XhttpH2,
+                )
+                .await;
+            }
             let connected =
                 super::h1::connect_owf_h1_with_kind(&options, cookie_name, is_udp).await?;
-            xhttp_mode_cache::record_success_for_mark(
-                ModeNamespace::Owf,
-                options.url,
-                options.network.socket_mark(),
-                TransportMode::XhttpH1,
-            )
-            .await;
+            if options.source == DialSource::Traffic {
+                xhttp_mode_cache::record_success_for_mark(
+                    ModeNamespace::Owf,
+                    options.url,
+                    options.network.socket_mark(),
+                    TransportMode::XhttpH1,
+                )
+                .await;
+            }
             Ok((connected, TransportMode::XhttpH1))
         },
     }
+}
+
+pub(super) fn build_h2_body_stream(
+    frame_rx: tokio::sync::mpsc::Receiver<
+        crate::carrier_queue::Queued<Result<Frame<Bytes>, std::io::Error>>,
+    >,
+    abort_rx: watch::Receiver<H2StreamControl>,
+) -> impl futures_util::Stream<Item = Result<Frame<Bytes>, std::io::Error>> + Send + 'static {
+    futures_util::stream::unfold(
+        (frame_rx, Some(abort_rx), false),
+        |(mut rx, mut abort_opt, reset_sent)| async move {
+            if reset_sent {
+                // Yield so hyper/h2 flushes DATA(Reset) before RST_STREAM aborts the stream.
+                tokio::task::yield_now().await;
+                tokio::task::yield_now().await;
+                return Some((
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::ConnectionAborted,
+                        "OWF stream aborted",
+                    )),
+                    (rx, abort_opt, false),
+                ));
+            }
+            if let Some(ref abort) = abort_opt {
+                let ctrl = abort.borrow().clone();
+                match ctrl {
+                    H2StreamControl::ResetThenAbort(reset_bytes) => {
+                        if let Ok(queued) = rx.try_recv() {
+                            return Some((queued.into_parts().0, (rx, abort_opt, false)));
+                        }
+                        return Some((Ok(Frame::data(reset_bytes)), (rx, abort_opt, true)));
+                    },
+                    H2StreamControl::AbortOnly => {
+                        return Some((
+                            Err(std::io::Error::new(
+                                std::io::ErrorKind::ConnectionAborted,
+                                "OWF stream aborted",
+                            )),
+                            (rx, abort_opt, false),
+                        ));
+                    },
+                    H2StreamControl::Active => {},
+                }
+            }
+            let Some(mut abort) = abort_opt.take() else {
+                return rx
+                    .recv()
+                    .await
+                    .map(|queued| (queued.into_parts().0, (rx, None, false)));
+            };
+            loop {
+                let res = tokio::select! {
+                    biased;
+                    res = abort.changed() => EitherAbortOrRecv::Abort(res),
+                    maybe = rx.recv() => EitherAbortOrRecv::Recv(maybe),
+                };
+                match res {
+                    EitherAbortOrRecv::Abort(Ok(())) => {
+                        let ctrl = abort.borrow().clone();
+                        match ctrl {
+                            H2StreamControl::ResetThenAbort(reset_bytes) => {
+                                if let Ok(queued) = rx.try_recv() {
+                                    return Some((queued.into_parts().0, (rx, Some(abort), false)));
+                                }
+                                return Some((
+                                    Ok(Frame::data(reset_bytes)),
+                                    (rx, Some(abort), true),
+                                ));
+                            },
+                            H2StreamControl::AbortOnly => {
+                                return Some((
+                                    Err(std::io::Error::new(
+                                        std::io::ErrorKind::ConnectionAborted,
+                                        "OWF stream aborted",
+                                    )),
+                                    (rx, Some(abort), false),
+                                ));
+                            },
+                            H2StreamControl::Active => continue,
+                        }
+                    },
+                    EitherAbortOrRecv::Abort(Err(_)) => {
+                        // All abort_tx senders dropped; drain remaining queued frames.
+                        return rx
+                            .recv()
+                            .await
+                            .map(|queued| (queued.into_parts().0, (rx, None, false)));
+                    },
+                    EitherAbortOrRecv::Recv(maybe) => {
+                        return maybe
+                            .map(|queued| (queued.into_parts().0, (rx, Some(abort), false)));
+                    },
+                }
+            }
+        },
+    )
 }
 
 pub(in crate::owf) async fn connect_owf_h2(
@@ -133,89 +235,7 @@ pub(in crate::owf) async fn connect_owf_h2(
             let (frame_tx, frame_rx) =
                 crate::carrier_queue::channel::<Result<Frame<Bytes>, std::io::Error>>();
             let (abort_tx, abort_rx) = watch::channel(H2StreamControl::Active);
-            let body_stream = futures_util::stream::unfold(
-                (frame_rx, Some(abort_rx), false),
-                |(mut rx, mut abort_opt, reset_sent)| async move {
-                    if reset_sent {
-                        // Yield so hyper/h2 flushes DATA(Reset) before RST_STREAM aborts the stream.
-                        tokio::task::yield_now().await;
-                        tokio::task::yield_now().await;
-                        return Some((
-                            Err(std::io::Error::new(
-                                std::io::ErrorKind::ConnectionAborted,
-                                "OWF stream aborted",
-                            )),
-                            (rx, abort_opt, false),
-                        ));
-                    }
-                    if let Some(ref abort) = abort_opt {
-                        let ctrl = abort.borrow().clone();
-                        match ctrl {
-                            H2StreamControl::ResetThenAbort(reset_bytes) => {
-                                return Some((Ok(Frame::data(reset_bytes)), (rx, abort_opt, true)));
-                            },
-                            H2StreamControl::AbortOnly => {
-                                return Some((
-                                    Err(std::io::Error::new(
-                                        std::io::ErrorKind::ConnectionAborted,
-                                        "OWF stream aborted",
-                                    )),
-                                    (rx, abort_opt, false),
-                                ));
-                            },
-                            H2StreamControl::Active => {},
-                        }
-                    }
-                    let Some(mut abort) = abort_opt.take() else {
-                        return rx
-                            .recv()
-                            .await
-                            .map(|queued| (queued.into_parts().0, (rx, None, false)));
-                    };
-                    loop {
-                        let res = tokio::select! {
-                            biased;
-                            res = abort.changed() => EitherAbortOrRecv::Abort(res),
-                            maybe = rx.recv() => EitherAbortOrRecv::Recv(maybe),
-                        };
-                        match res {
-                            EitherAbortOrRecv::Abort(Ok(())) => {
-                                let ctrl = abort.borrow().clone();
-                                match ctrl {
-                                    H2StreamControl::ResetThenAbort(reset_bytes) => {
-                                        return Some((
-                                            Ok(Frame::data(reset_bytes)),
-                                            (rx, Some(abort), true),
-                                        ));
-                                    },
-                                    H2StreamControl::AbortOnly => {
-                                        return Some((
-                                            Err(std::io::Error::new(
-                                                std::io::ErrorKind::ConnectionAborted,
-                                                "OWF stream aborted",
-                                            )),
-                                            (rx, Some(abort), false),
-                                        ));
-                                    },
-                                    H2StreamControl::Active => continue,
-                                }
-                            },
-                            EitherAbortOrRecv::Abort(Err(_)) => {
-                                // All abort_tx senders dropped; drain remaining queued frames.
-                                return rx
-                                    .recv()
-                                    .await
-                                    .map(|queued| (queued.into_parts().0, (rx, None, false)));
-                            },
-                            EitherAbortOrRecv::Recv(maybe) => {
-                                return maybe.map(|queued| {
-                                    (queued.into_parts().0, (rx, Some(abort), false))
-                                });
-                            },
-                        }
-                    }
-                },
-            );
+            let body_stream = build_h2_body_stream(frame_rx, abort_rx);
             let req_body: OwfH2Body = BodyExt::boxed(StreamBody::new(body_stream));
 
             let mut req = Request::builder()

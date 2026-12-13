@@ -131,16 +131,17 @@ impl OwfH1UplinkSender {
         if self.closed {
             anyhow::bail!("OWF H1 uplink already closed");
         }
-        let seq = self.next_seq;
-        self.next_seq = self.next_seq.saturating_add(1);
-        if close_after {
-            self.closed = true;
-        }
 
         self.send
             .ready()
             .await
             .context("OWF H1 uplink connection not ready")?;
+
+        let seq = self.next_seq;
+        self.next_seq = self.next_seq.saturating_add(1);
+        if close_after {
+            self.closed = true;
+        }
 
         let (cookie_header, _) = fresh_cookie_header(
             &self.auth_key,
@@ -189,10 +190,51 @@ impl OwfH1UplinkSender {
         })??;
         Ok(())
     }
+
+    #[cfg(test)]
+    pub(super) fn new_for_test(send: http1::SendRequest<H1Body>, auth_key: OwfAuthKey) -> Self {
+        let mut base_headers = HeaderMap::new();
+        base_headers.insert(http::header::CONTENT_LENGTH, HeaderValue::from_static("0"));
+        base_headers.insert(http::header::COOKIE, HeaderValue::from_static("sid=0"));
+        Self {
+            send,
+            uri_prefix: "/owf/stream/".to_owned(),
+            base_headers,
+            next_seq: 0,
+            profile: None,
+            auth_key,
+            authority: "127.0.0.1:443".to_owned(),
+            base_path: "/owf".to_owned(),
+            cookie_name: "sid".to_owned(),
+            closed: false,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) async fn send_post_for_test(&mut self, payload: Bytes) -> Result<()> {
+        self.send_post(payload, false).await
+    }
+
+    #[cfg(test)]
+    pub(super) async fn send_raw_get_for_test(
+        &mut self,
+    ) -> Result<
+        impl std::future::Future<Output = hyper::Result<http::Response<hyper::body::Incoming>>>
+        + Send
+        + 'static,
+    > {
+        self.send.ready().await?;
+        let req = Request::builder()
+            .method(Method::GET)
+            .uri("/owf/stall")
+            .version(Version::HTTP_11)
+            .body(Empty::<Bytes>::new().boxed())?;
+        Ok(self.send.send_request(req))
+    }
 }
 
 pub(super) struct OwfH1FlowLifetime {
-    _permit: OwnedSemaphorePermit,
+    permit: StdMutex<Option<OwnedSemaphorePermit>>,
     down_conn: StdMutex<Option<AbortOnDrop>>,
     up_conn: StdMutex<Option<AbortOnDrop>>,
     aborted: AtomicBool,
@@ -230,6 +272,22 @@ impl OwfH1FlowLifetime {
         self.aborted.store(true, Ordering::Release);
         self.down_conn.lock().unwrap_or_else(|e| e.into_inner()).take();
         self.up_conn.lock().unwrap_or_else(|e| e.into_inner()).take();
+        self.permit.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+
+    #[cfg(test)]
+    pub(super) fn new_flow_for_test(
+        permit: OwnedSemaphorePermit,
+        send: http1::SendRequest<H1Body>,
+        auth_key: OwfAuthKey,
+    ) -> Self {
+        Self {
+            permit: StdMutex::new(Some(permit)),
+            down_conn: StdMutex::new(None),
+            up_conn: StdMutex::new(None),
+            aborted: AtomicBool::new(false),
+            uplink: Mutex::new(OwfH1UplinkSender::new_for_test(send, auth_key)),
+        }
     }
 }
 
@@ -384,7 +442,7 @@ pub(super) async fn connect_owf_h1_with_kind(
         );
 
         let h1_guard = Arc::new(OwfH1FlowLifetime {
-            _permit: permit,
+            permit: StdMutex::new(Some(permit)),
             down_conn: StdMutex::new(Some(down_conn)),
             up_conn: StdMutex::new(Some(up_conn)),
             aborted: AtomicBool::new(false),

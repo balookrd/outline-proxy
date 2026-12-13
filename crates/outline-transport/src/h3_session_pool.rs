@@ -60,13 +60,15 @@ impl H3SessionKey {
     pub(crate) fn new(
         server_name: &str,
         server_port: u16,
+        is_ipv6: bool,
         mark: crate::SocketMark,
         disable_udp_gso: bool,
         slot: u8,
         tls: TlsFingerprint,
     ) -> Self {
         Self {
-            base: ConnectionKey::new(server_name, server_port, mark, disable_udp_gso),
+            base: ConnectionKey::new(server_name, server_port, mark, disable_udp_gso)
+                .with_ipv6(is_ipv6),
             slot,
             tls,
         }
@@ -247,13 +249,22 @@ impl H3SessionPool {
         &self,
         server_name: &str,
         server_port: u16,
+        is_ipv6: bool,
         mark: crate::SocketMark,
         disable_udp_gso: bool,
         tls: TlsFingerprint,
     ) -> u8 {
         let mut loads: Vec<Option<u64>> = Vec::with_capacity(self.policy.max as usize);
         for slot in 0..self.policy.max {
-            let key = H3SessionKey::new(server_name, server_port, mark, disable_udp_gso, slot, tls);
+            let key = H3SessionKey::new(
+                server_name,
+                server_port,
+                is_ipv6,
+                mark,
+                disable_udp_gso,
+                slot,
+                tls,
+            );
             let load = match self.registry().peek(&key).await {
                 Some(conn) if conn.is_open() => Some(conn.active()),
                 _ => None,
@@ -271,10 +282,11 @@ impl H3SessionPool {
         mark: crate::SocketMark,
         disable_udp_gso: bool,
     ) -> Result<Acquired> {
+        let is_ipv6 = server_addr.is_ipv6();
         let tls = crate::fingerprint_profile::dial_tls_family();
         for attempt in 0..=usize::from(self.policy.max) {
-            let slot = self.pick_slot(host, port, mark, disable_udp_gso, tls).await;
-            let key = H3SessionKey::new(host, port, mark, disable_udp_gso, slot, tls);
+            let slot = self.pick_slot(host, port, is_ipv6, mark, disable_udp_gso, tls).await;
+            let key = H3SessionKey::new(host, port, is_ipv6, mark, disable_udp_gso, slot, tls);
 
             if let Some(carrier) = self.registry().cached(&key).await {
                 return Ok(reused(key, carrier));
@@ -283,7 +295,7 @@ impl H3SessionPool {
             let lock = self.registry().connect_lock(&key);
             let guard = lock.lock().await;
             if let Some(carrier) = self.registry().cached(&key).await {
-                let better = self.pick_slot(host, port, mark, disable_udp_gso, tls).await;
+                let better = self.pick_slot(host, port, is_ipv6, mark, disable_udp_gso, tls).await;
                 if (carrier.active() >= self.policy.cap || better != slot)
                     && attempt < usize::from(self.policy.max)
                 {

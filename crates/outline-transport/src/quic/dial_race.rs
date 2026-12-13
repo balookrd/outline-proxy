@@ -109,7 +109,22 @@ where
             biased;
             Some((index, result)) = in_flight.next() => match result {
                 Ok(value) => return Ok((value, RaceOutcome { winner: index, started })),
-                Err(error) if in_flight.is_empty() => return Err(error),
+                Err(error) if in_flight.is_empty() => {
+                    if let Some(ref w) = watchdog {
+                        let rx_datagrams: u64 = w
+                            .rx_counters
+                            .lock()
+                            .iter()
+                            .map(|c| c.load(std::sync::atomic::Ordering::Relaxed))
+                            .sum();
+                        if rx_datagrams == 0
+                            && crate::find_typed::<crate::L4ConnectError>(&error).is_none()
+                        {
+                            return Err(error.context(crate::L4ConnectError));
+                        }
+                    }
+                    return Err(error);
+                },
                 Err(_) => {},
             },
             () = sleep_until_or_never(l4_deadline), if l4_deadline.is_some() => {

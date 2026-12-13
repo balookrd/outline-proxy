@@ -1588,3 +1588,19 @@ fn init_exports_zero_value_udp_h3_datagram_series() {
         "outline_ws_udp_h3_datagram_fallback_total{direction=\"up\",proto=\"owf\",reason=\"unarmed\",transport=\"owf_h3\"} 0"
     ));
 }
+
+#[test]
+fn transport_connects_preinitializes_traffic_and_probe_sources() {
+    let _guard = test_guard();
+    init();
+    let rendered = render_prometheus(&[empty_snapshot()]).expect("render metrics");
+    for source in ["traffic", "probe"] {
+        let needle = format!(
+            "outline_ws_transport_connects_total{{mode=\"h3\",result=\"started\",source=\"{source}\"}}"
+        );
+        assert!(
+            rendered.contains(&needle),
+            "expected pre-initialized series {needle} in metrics output"
+        );
+    }
+}

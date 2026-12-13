@@ -5,7 +5,7 @@ use std::time::Duration;
 use anyhow::{Result, anyhow};
 use tokio::time::Instant;
 
-use super::{HEDGE_SCHEDULE, RaceOutcome, race_handshake};
+use super::{HEDGE_SCHEDULE, L4Watchdog, RaceOutcome, race_handshake, race_handshake_inner};
 
 /// Schedule with two hedges used to test multi-point `race_handshake` mechanics.
 const TEST_HEDGE_SCHEDULE: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
@@ -234,4 +234,52 @@ async fn clean_path_never_hedges() {
     .unwrap();
     let _server_conn = accept.await.unwrap();
     assert_eq!(outcome, RaceOutcome { winner: 0, started: 1 });
+}
+
+#[tokio::test(start_paused = true)]
+async fn race_handshake_tags_fast_error_as_l4_when_zero_rx_datagrams() {
+    let rx_counter = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let rx_counters = Arc::new(parking_lot::Mutex::new(vec![Arc::clone(&rx_counter)]));
+    let watchdog = L4Watchdog {
+        rx_counters,
+        budget: Duration::from_secs(3),
+        what: "xhttp/h3 QUIC",
+        server_name: "example.com".to_owned(),
+        server_addr: "[2001:db8::1]:443".parse().unwrap(),
+    };
+    let err = race_handshake_inner::<(), _, _>(
+        |_| async { Err(anyhow!("Address family not supported by protocol")) },
+        &HEDGE_SCHEDULE,
+        Some(watchdog),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        crate::find_typed::<crate::L4ConnectError>(&err).is_some(),
+        "fast error with 0 rx datagrams must be tagged as L4ConnectError: {err:#}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn race_handshake_does_not_tag_l4_after_server_datagram() {
+    let rx_counter = Arc::new(std::sync::atomic::AtomicU64::new(1));
+    let rx_counters = Arc::new(parking_lot::Mutex::new(vec![Arc::clone(&rx_counter)]));
+    let watchdog = L4Watchdog {
+        rx_counters,
+        budget: Duration::from_secs(3),
+        what: "xhttp/h3 QUIC",
+        server_name: "example.com".to_owned(),
+        server_addr: "[2001:db8::1]:443".parse().unwrap(),
+    };
+    let err = race_handshake_inner::<(), _, _>(
+        |_| async { Err(anyhow!("TLS handshake alert")) },
+        &HEDGE_SCHEDULE,
+        Some(watchdog),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        crate::find_typed::<crate::L4ConnectError>(&err).is_none(),
+        "error after server datagram must not be tagged as L4ConnectError: {err:#}"
+    );
 }

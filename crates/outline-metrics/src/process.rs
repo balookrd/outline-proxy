@@ -44,6 +44,8 @@ pub fn init() {
         "probe_ws",
         "probe_http",
         "probe_dns",
+        "traffic",
+        "probe",
     ] {
         for mode in ["http1", "h2", "h3"] {
             METRICS

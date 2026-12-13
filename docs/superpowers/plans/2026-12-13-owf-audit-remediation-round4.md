@@ -14,12 +14,12 @@
 
 ## Волна 2: `outline-transport`, `outline-tun`, `outline-metrics`
 
-- [ ] **R4-08:** Dual-stack перебор в `owf_h3` при быстрых ошибках IPv6 (`EAFNOSUPPORT` / `ENETUNREACH` / `ConnectionError::Reset`).
-- [ ] **R4-09:** Cancel-safety `send_h2_chunk` / `send_chunks`, инкремент `next_seq` после `ready().await` в H1 и `mark_open_sent()` через guard в `OwfTcpWriter`.
-- [ ] **R4-10:** `ResumeRestoreGuard` при протокольных отказах на UDP Resume + `record_udp_h3_datagram_session(..., "declined")` на resumed H3 UDP.
-- [ ] **R4-11:** Освобождение `OwfH1FlowLifetime` permit при `retire_for_migration`, порядок `abort_tx` vs `CarrierQueue` в H2 `body_stream` и таймаут/EOF хвостового `Pad` после `FIN` на TCP.
-- [ ] **R4-12:** Изоляция `DialSource::Probe` от записи в `xhttp_mode_cache`, IP-семейство в `ConnectionKey` пулов H2/H3, гонка `connect_lock` на H2 и `OwfConfigRejected` в `tcp.rs`.
-- [ ] **R4-13:** TUN TCP `RST` для `OwfServerReset`/`OwfConfigRejected`, `VIRTIO_NET_HDR_GSO_ECN` под `#[cfg(unix)]` и пред-инициализация лейблов в `process.rs`.
+- [x] **R4-08:** Dual-stack перебор в `owf_h3` при быстрых ошибках IPv6 (`EAFNOSUPPORT` / `ENETUNREACH` / `ConnectionError::Reset`).
+- [x] **R4-09:** Cancel-safety `send_h2_chunk` / `send_chunks`, инкремент `next_seq` после `ready().await` в H1 и `mark_open_sent()` через guard в `OwfTcpWriter`.
+- [x] **R4-10:** `ResumeRestoreGuard` при протокольных отказах на UDP Resume + `record_udp_h3_datagram_session(..., "declined")` на resumed H3 UDP.
+- [x] **R4-11:** Освобождение `OwfH1FlowLifetime` permit при `retire_for_migration`, порядок `abort_tx` vs `CarrierQueue` в H2 `body_stream` и таймаут/EOF хвостового `Pad` после `FIN` на TCP.
+- [x] **R4-12:** Изоляция `DialSource::Probe` от записи в `xhttp_mode_cache`, IP-семейство в `ConnectionKey` пулов H2/H3, гонка `connect_lock` на H2 и `OwfConfigRejected` в `tcp.rs`.
+- [x] **R4-13:** TUN TCP `RST` для `OwfServerReset`/`OwfConfigRejected`, `VIRTIO_NET_HDR_GSO_ECN` под `#[cfg(unix)]` и пред-инициализация лейблов в `process.rs`.
 
 ## Волна 3: `outline-wire`, `outline-uplink`, `outline-client`
 

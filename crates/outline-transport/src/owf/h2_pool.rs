@@ -51,13 +51,14 @@ impl OwfH2Key {
     fn new(
         server_name: &str,
         server_port: u16,
+        is_ipv6: bool,
         use_tls: bool,
         mark: crate::SocketMark,
         slot: u8,
         tls: TlsFingerprint,
     ) -> Self {
         Self {
-            base: ConnectionKey::new(server_name, server_port, mark, false),
+            base: ConnectionKey::new(server_name, server_port, mark, false).with_ipv6(is_ipv6),
             use_tls,
             slot,
             tls,
@@ -194,13 +195,14 @@ fn registry() -> &'static SharedConnectionRegistry<OwfH2Key, SharedOwfH2Connecti
 async fn pick_slot(
     server_name: &str,
     server_port: u16,
+    is_ipv6: bool,
     use_tls: bool,
     mark: crate::SocketMark,
     tls: TlsFingerprint,
 ) -> u8 {
     let mut loads: Vec<Option<u64>> = Vec::with_capacity(OWF_H2_CARRIER_MAX as usize);
     for slot in 0..OWF_H2_CARRIER_MAX {
-        let key = OwfH2Key::new(server_name, server_port, use_tls, mark, slot, tls);
+        let key = OwfH2Key::new(server_name, server_port, is_ipv6, use_tls, mark, slot, tls);
         let load = match registry().peek(&key).await {
             Some(conn) if conn.is_open() => Some(conn.active()),
             _ => None,
@@ -218,10 +220,11 @@ pub(crate) async fn acquire(
     use_tls: bool,
     mark: crate::SocketMark,
 ) -> Result<AcquiredOwfH2> {
+    let is_ipv6 = server_addr.is_ipv6();
     let tls = crate::fingerprint_profile::dial_tls_family();
     for attempt in 0..=usize::from(OWF_H2_CARRIER_MAX) {
-        let slot = pick_slot(host, port, use_tls, mark, tls).await;
-        let key = OwfH2Key::new(host, port, use_tls, mark, slot, tls);
+        let slot = pick_slot(host, port, is_ipv6, use_tls, mark, tls).await;
+        let key = OwfH2Key::new(host, port, is_ipv6, use_tls, mark, slot, tls);
 
         if let Some(carrier) = registry().cached(&key).await {
             return Ok(reused(key, carrier));
@@ -230,7 +233,7 @@ pub(crate) async fn acquire(
         let lock = registry().connect_lock(&key);
         let guard = lock.lock().await;
         if let Some(carrier) = registry().cached(&key).await {
-            let better = pick_slot(host, port, use_tls, mark, tls).await;
+            let better = pick_slot(host, port, is_ipv6, use_tls, mark, tls).await;
             if (carrier.active() >= OWF_H2_CARRIER_CAP || better != slot)
                 && attempt < usize::from(OWF_H2_CARRIER_MAX)
             {
