@@ -73,16 +73,24 @@ pub(super) async fn run_http_probe(
     let needs_socks5_target = uplink.transport == UplinkTransport::Ss;
     let target_wire = target.to_wire_bytes()?;
 
-    // Try to reuse a warm pipe from a previous probe cycle. VLESS and SS-
-    // over-WS are both eligible: VLESS bakes the target into the dial-time
-    // handshake (stateful tunnel), and SS-over-WS keeps the upstream TCP
+    // Try to reuse a warm pipe from a previous probe cycle. VLESS, SS-over-WS,
+    // and OWF (H2/H3 stream-one) are eligible: VLESS/OWF bake the target into
+    // the dial-time handshake/OPEN frame, and SS-over-WS keeps the upstream TCP
     // alive via HTTP keep-alive — the SOCKS5 target prefix is only sent
     // once per cached pipe lifetime (gated by `dialed_fresh` below) so the
     // server's tunnel stays bound to the probe target across cycles.
+    let bytes = BytesRecorder {
+        group,
+        uplink: &uplink.name,
+        transport: "tcp",
+        probe: "http",
+    };
+
     let warm_taken = warm_slot.and_then(|slot| warm_tcp::take_if_matches(slot, effective_tcp_mode));
-    let (mut writer, mut reader, downgraded_from, dialed_fresh) = match warm_taken {
+    let (mut writer, mut reader, mut downgraded_from, mut dialed_fresh) = match warm_taken {
         Some(WarmTcpProbe::Vless { writer, reader, .. })
-        | Some(WarmTcpProbe::Ws { writer, reader, .. }) => (writer, reader, None, false),
+        | Some(WarmTcpProbe::Ws { writer, reader, .. })
+        | Some(WarmTcpProbe::Owf { writer, reader, .. }) => (writer, reader, None, false),
         None => {
             let (w, r, downgraded) = connect_probe_tcp(
                 cache,
@@ -91,7 +99,7 @@ pub(super) async fn run_http_probe(
                 "probe_http",
                 "HTTP probe",
                 effective_tcp_mode,
-                dial_limit,
+                Arc::clone(&dial_limit),
             )
             .await?;
             if let Some(flag) = owf_carrier_confirmed.as_ref() {
@@ -101,27 +109,55 @@ pub(super) async fn run_http_probe(
         },
     };
 
-    let bytes = BytesRecorder {
-        group,
-        uplink: &uplink.name,
-        transport: "tcp",
-        probe: "http",
-    };
-    // Skip the SOCKS5 target prefix on a reused VLESS pipe — the server
+    // Skip the SOCKS5 target prefix on a reused pipe — the server
     // already locked the tunnel onto the probe target at dial time. Sending
     // it again would corrupt the upstream HTTP byte stream.
-    let send_socks5_prefix = needs_socks5_target && dialed_fresh;
-    let result = exchange_http_probe(
+    let mut result = exchange_http_probe(
         &mut writer,
         &mut reader,
         host,
         port,
         &path,
         &target_wire,
-        send_socks5_prefix,
+        needs_socks5_target && dialed_fresh,
         &bytes,
     )
     .await;
+
+    // If a cached warm pipe failed (idle stream/keep-alive closed by server),
+    // close it and retry once on a fresh dial so stale warm slots neither
+    // fail the probe nor leave `owf_carrier_confirmed` unset.
+    if result.is_err() && !dialed_fresh {
+        close_probe_tcp_writer(&uplink.name, "http", &mut writer).await;
+        let (w, r, downgraded) = connect_probe_tcp(
+            cache,
+            uplink,
+            &target,
+            "probe_http",
+            "HTTP probe",
+            effective_tcp_mode,
+            dial_limit,
+        )
+        .await?;
+        if let Some(flag) = owf_carrier_confirmed.as_ref() {
+            flag.store(true, Ordering::Release);
+        }
+        writer = w;
+        reader = r;
+        downgraded_from = downgraded;
+        dialed_fresh = true;
+        result = exchange_http_probe(
+            &mut writer,
+            &mut reader,
+            host,
+            port,
+            &path,
+            &target_wire,
+            needs_socks5_target,
+            &bytes,
+        )
+        .await;
+    }
 
     let server_will_close = result.as_ref().map(|r| r.server_will_close).unwrap_or(true);
     let status_ok = result.as_ref().map(|r| r.status_ok).unwrap_or(false);
@@ -138,7 +174,12 @@ pub(super) async fn run_http_probe(
         && !server_will_close
         && downgraded_from.is_none()
         && warm_slot.is_some()
-        && matches!(uplink.transport, UplinkTransport::Vless | UplinkTransport::Ss);
+        && match uplink.transport {
+            UplinkTransport::Vless | UplinkTransport::Ss => true,
+            // Never retain a warm OWF H1 transport: each packet-up session holds
+            // 2 TLS sockets and a slot in `OWF_H1_MAX_CONCURRENT_FLOWS` (6 per server).
+            UplinkTransport::Owf => effective_tcp_mode != TransportMode::XhttpH1,
+        };
     if keep_warm {
         if let Some(slot) = warm_slot {
             let warm = match uplink.transport {
@@ -148,7 +189,9 @@ pub(super) async fn run_http_probe(
                 UplinkTransport::Ss => {
                     WarmTcpProbe::Ws { writer, reader, mode: effective_tcp_mode }
                 },
-                UplinkTransport::Owf => unreachable!("gated by keep_warm"),
+                UplinkTransport::Owf => {
+                    WarmTcpProbe::Owf { writer, reader, mode: effective_tcp_mode }
+                },
             };
             warm_tcp::put_back(slot, warm);
         }
