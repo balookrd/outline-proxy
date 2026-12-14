@@ -599,7 +599,7 @@ fn decrypt_downlink(user: &UserKey, frames: &[Bytes]) -> Result<Vec<u8>> {
 #[tokio::test]
 async fn edge_authenticates_with_its_own_credentials_then_sends_the_user_frame() -> Result<()> {
     let (harness, mut home) = EdgeHarness::with_credentials(
-        "beerloga",
+        "client-b",
         "edge-secret",
         HomeAnswer::Park { acked_uplink: 0 },
     )
@@ -633,7 +633,7 @@ async fn edge_authenticates_with_its_own_credentials_then_sends_the_user_frame()
 
     assert_eq!(
         home.user_frame().await.user,
-        "beerloga",
+        "client-b",
         "the edge must attest the user it authenticated"
     );
     assert_eq!(
@@ -652,7 +652,7 @@ async fn edge_authenticates_with_its_own_credentials_then_sends_the_user_frame()
 #[tokio::test]
 async fn edge_seals_the_downlink_under_its_own_key() -> Result<()> {
     let (harness, mut home) = EdgeHarness::with_credentials(
-        "beerloga",
+        "client-b",
         "edge-secret",
         HomeAnswer::Park { acked_uplink: 0 },
     )
@@ -715,7 +715,7 @@ async fn edge_seals_the_downlink_under_its_own_key() -> Result<()> {
 #[tokio::test]
 async fn edge_serves_locally_when_the_home_reports_no_session() -> Result<()> {
     let (harness, _home) =
-        EdgeHarness::with_credentials("beerloga", "edge-secret", HomeAnswer::NoSession).await;
+        EdgeHarness::with_credentials("client-b", "edge-secret", HomeAnswer::NoSession).await;
 
     assert!(
         harness.open_relay().await.is_none(),
@@ -744,7 +744,7 @@ async fn edge_serves_locally_when_the_home_reports_no_session() -> Result<()> {
 #[tokio::test]
 async fn a_refused_relay_echoes_a_local_id_on_the_ws_and_h3_edges() -> Result<()> {
     let (harness, _home) =
-        EdgeHarness::with_credentials("beerloga", "edge-secret", HomeAnswer::NoSession).await;
+        EdgeHarness::with_credentials("client-b", "edge-secret", HomeAnswer::NoSession).await;
     let edge = harness.open_relay().await;
     assert!(edge.is_none(), "the fixture must actually refuse, or this proves nothing");
 
@@ -771,7 +771,7 @@ async fn a_refused_relay_echoes_a_local_id_on_the_ws_and_h3_edges() -> Result<()
 #[tokio::test]
 async fn a_refused_relay_echoes_a_local_id_on_the_xhttp_edges() -> Result<()> {
     let (harness, _home) =
-        EdgeHarness::with_credentials("beerloga", "edge-secret", HomeAnswer::NoSession).await;
+        EdgeHarness::with_credentials("client-b", "edge-secret", HomeAnswer::NoSession).await;
     let edge = XhttpEdge { stream: harness.open_relay().await };
     assert!(
         edge.stream.is_none(),
@@ -806,7 +806,7 @@ async fn a_refused_relay_echoes_a_local_id_on_the_xhttp_edges() -> Result<()> {
 #[tokio::test]
 async fn an_admitted_relay_echoes_continuity_but_never_confirms_symmetric_replay() -> Result<()> {
     let (harness, _home) = EdgeHarness::with_credentials(
-        "beerloga",
+        "client-b",
         "edge-secret",
         HomeAnswer::Park { acked_uplink: 0 },
     )
@@ -854,7 +854,7 @@ async fn an_admitted_relay_echoes_continuity_but_never_confirms_symmetric_replay
 #[tokio::test]
 async fn edge_never_parks_a_relayed_session() -> Result<()> {
     let (harness, mut home) = EdgeHarness::with_credentials(
-        "beerloga",
+        "client-b",
         "edge-secret",
         HomeAnswer::Park { acked_uplink: 0 },
     )
@@ -914,7 +914,7 @@ async fn edge_never_parks_a_relayed_session() -> Result<()> {
 #[tokio::test]
 async fn edge_forwards_the_homes_acked_offset_to_the_client() -> Result<()> {
     let (harness, mut home) = EdgeHarness::with_credentials(
-        "beerloga",
+        "client-b",
         "edge-secret",
         HomeAnswer::Park { acked_uplink: 4096 },
     )

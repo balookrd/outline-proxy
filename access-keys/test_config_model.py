@@ -480,6 +480,25 @@ owf_secret = "{self.VALID_SECRET}"
 """
                     )
 
+    def test_rejects_owf_endpoint_with_dot_segments_or_invalid_chars(self):
+        for bad_path in ("/api/../sync", "/api/./sync", "/api/%2e%2e/sync", "/api/v1?x=1", "/api/v1#frag"):
+            with self.subTest(path=bad_path):
+                with self.assertRaises(SystemExit):
+                    self.load_body(
+                        f"""
+[access_keys]
+public_host = "keys.example.com"
+
+[[endpoint]]
+path = "{bad_path}"
+kind = "owf"
+
+[[users]]
+id = "alice"
+owf_secret = "{self.VALID_SECRET}"
+"""
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()

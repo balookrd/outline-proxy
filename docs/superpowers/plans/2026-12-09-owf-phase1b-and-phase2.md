@@ -8,13 +8,13 @@
 
 **Tech Stack:** Rust 2024, Tokio, `axum` / `hyper` (HTTP/1.1, HTTP/2), `quinn` + vendored `h3` (HTTP/3 + RFC 9297 `DATAGRAM`), `blake3`, `bytes`, `dashmap`, `proptest`.
 
-**Спецификация:** [2026-12-08-owf-framing-design.md](file:///Users/mvmalykh/IdeaProjects/outline-proxy/docs/superpowers/specs/2026-12-08-owf-framing-design.md) (ревизия `v2.5`, разделы §3.1–§3.3, §4, §7, §9).
+**Спецификация:** [2026-12-08-owf-framing-design.md](file:///home/user/IdeaProjects/outline-proxy/docs/superpowers/specs/2026-12-08-owf-framing-design.md) (ревизия `v2.5`, разделы §3.1–§3.3, §4, §7, §9).
 
 ---
 
 ## Global Constraints
 
-- **Спецификация-источник истины:** [2026-12-08-owf-framing-design.md](file:///Users/mvmalykh/IdeaProjects/outline-proxy/docs/superpowers/specs/2026-12-08-owf-framing-design.md) (`v2.5`). Точно соблюдать все байтовые раскладки, флаги `OPEN` (`IS_UDP = 0x01`, `DGRAM_CAPABLE = 0x10`) / `OPEN_OK` (`DGRAM_OK = 0x04`), формат H3-датаграммы (`HAS_ADDR = 0x01` только для `IPv4`/`IPv6`, `HAS_PAD = 0x02`, `bits 2..=7 == 0`), константы (`MAX_FRAME_LEN = 16_383`, `H2_DATA_PAYLOAD_MAX = 16_375`, `OWF_H1_MAX_CONCURRENT_FLOWS = 6`, очередь слота `2 с`, удержание `OPEN_OK` `0 мс` для `IS_UDP`) и неотключаемый паддинг `0..=256 Б`.
+- **Спецификация-источник истины:** [2026-12-08-owf-framing-design.md](file:///home/user/IdeaProjects/outline-proxy/docs/superpowers/specs/2026-12-08-owf-framing-design.md) (`v2.5`). Точно соблюдать все байтовые раскладки, флаги `OPEN` (`IS_UDP = 0x01`, `DGRAM_CAPABLE = 0x10`) / `OPEN_OK` (`DGRAM_OK = 0x04`), формат H3-датаграммы (`HAS_ADDR = 0x01` только для `IPv4`/`IPv6`, `HAS_PAD = 0x02`, `bits 2..=7 == 0`), константы (`MAX_FRAME_LEN = 16_383`, `H2_DATA_PAYLOAD_MAX = 16_375`, `OWF_H1_MAX_CONCURRENT_FLOWS = 6`, очередь слота `2 с`, удержание `OPEN_OK` `0 мс` для `IS_UDP`) и неотключаемый паддинг `0..=256 Б`.
 - **Монорепо-инварианты (`AGENTS.md`):** единый `rustls` на `aws-lc-rs` (никакого `ring`), обращения к патчам `h3` / `sockudo_ws` / `quinn-proto` / `rustls` / `hyper` строго через модули-гейты `*/vendored.rs`, `jemalloc` с 4-КиБ страницами, отсутствие секретов в логах, low-cardinality метрики.
 - **Размещение тестов и язык кода:** все новые тесты — строго в подкаталогах `tests/` рядом с модулем (`<dir>/tests/<name>.rs`), без inline `#[cfg(test)] mod tests {}`; код и комментарии в коде — на английском языке.
 - **Двуязычная документация:** пары `*.md` и `*.ru.md` обновлять синхронно в одном коммите, без калек («носитель», «гейт»).

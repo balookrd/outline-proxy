@@ -10,7 +10,7 @@
 
 ## Global Constraints
 
-- **Репозиторий изменений:** `/Users/mvmalykh/IdeaProjects/outline-proxy`.
+- **Репозиторий изменений:** `/home/user/IdeaProjects/outline-proxy`.
 - **Обратная совместимость проводов и конфигов:** wire-формат cover-кадра (`real_len = 0 | pad_len | pad`) не меняется; все новые ключи `[padding]` опциональны с безопасными дефолтами (`cover_window_secs = 10`, `cover_max_frames = 4`, `cover_backoff_percent = 150`). Значения `0` для `cover_window_secs` и `cover_max_frames` отключают соответствующий лимит; `cover_backoff_percent = 100` отключает затухание.
 - **Область действия транспортов:** и WebSocket, и XHTTP (`stream-one`) уже используют `ws_writer.rs` (клиент) и `XhttpDuplex` → `run_ws_writer` (сервер), поэтому доработка `CoverTimer` и обоих `ws_writer.rs` автоматически покрывает оба носителя.
 - **Двуязычная документация:** любые правки в `*.md` обязательно дублировать в `*.ru.md` в том же изменении.

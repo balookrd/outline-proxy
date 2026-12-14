@@ -79,7 +79,7 @@ async fn run_relay_on(
         || Msg::Close,
         metrics,
         protocol,
-        Arc::from("beerloga"),
+        Arc::from("client-b"),
         None,
         ring,
         padding,

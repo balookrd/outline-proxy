@@ -6,7 +6,7 @@
 
 **Architecture:** В `outline-transport::owf` корень дозвона `connect_owf_tcp` выравнивается с `DialPlan::connect` (единый скоуп `with_dial_profile`, зажатие пола кэша на `XhttpH2`, корректный `downgraded_from` и обход кэша для `DialSource::Probe`), а чтение хвоста после `FIN` переводится на асинхронное дочитывание чанков. На сервере `fallback/h3_stream.rs` разделяет `H3Stream` через `server::h3::vendored` и стримит тело запроса в `hyper` без 50-мс паузы и без обрезания `Content-Length`, а `owf/relay_tcp.rs` опирается на транспортные H2/QUIC keep-alive при открытом клиентском стриме и ограничивает таймером только half-closed фазу.
 
-**Спецификация:** [2026-12-08-owf-framing-design.md](file:///Users/mvmalykh/IdeaProjects/outline-proxy/docs/superpowers/specs/2026-12-08-owf-framing-design.md) (`v2.5`).
+**Спецификация:** [2026-12-08-owf-framing-design.md](file:///home/user/IdeaProjects/outline-proxy/docs/superpowers/specs/2026-12-08-owf-framing-design.md) (`v2.5`).
 
 ---
 

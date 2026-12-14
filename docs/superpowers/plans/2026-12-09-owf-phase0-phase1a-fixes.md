@@ -8,8 +8,8 @@
 
 **Tech Stack:** Rust 2024, Tokio, `axum` / `hyper` (HTTP/2), `quinn` + vendored `h3` (HTTP/3), `blake3`, `lru`, `bytes`, `rand`. Все монорепо-инварианты из `AGENTS.md` (единый `rustls` на `aws-lc-rs`, обращения к патчам строго через `*/vendored.rs`, `jemalloc` с 4-КиБ страницами, тесты в подкаталогах `tests/`, синхронная EN/RU документация без калек) обязательны.
 
-**Спецификация:** [2026-12-08-owf-framing-design.md](file:///Users/mvmalykh/IdeaProjects/outline-proxy/docs/superpowers/specs/2026-12-08-owf-framing-design.md) (ревизия `v2.5`).
-**Базовый план Фазы 0 + 1a:** [2026-12-09-owf-phase0-and-phase1a.md](file:///Users/mvmalykh/IdeaProjects/outline-proxy/docs/superpowers/plans/2026-12-09-owf-phase0-and-phase1a.md).
+**Спецификация:** [2026-12-08-owf-framing-design.md](file:///home/user/IdeaProjects/outline-proxy/docs/superpowers/specs/2026-12-08-owf-framing-design.md) (ревизия `v2.5`).
+**Базовый план Фазы 0 + 1a:** [2026-12-09-owf-phase0-and-phase1a.md](file:///home/user/IdeaProjects/outline-proxy/docs/superpowers/plans/2026-12-09-owf-phase0-and-phase1a.md).
 
 ---
 

@@ -8,15 +8,15 @@
 
 **Tech Stack:** Rust 2024 (`outline-wire`, `outline-transport`, `outline-uplink`, `outline-client`, `outline-server`, `outline-ui`, `outline-windows`), Python 3.11+ stdlib (`access-keys`), Svelte 5 + TypeScript + Vite + Vitest + Playwright (`bins/outline-ui/frontend`, `bins/outline-windows/frontend`), Kotlin + Jetpack Compose + Gradle (`android/app`, JDK 17 Liberica), Swift + AppKit (`macos/`).
 
-**Спецификация:** [2026-12-08-owf-framing-design.md](file:///Users/mvmalykh/IdeaProjects/outline-proxy/docs/superpowers/specs/2026-12-08-owf-framing-design.md) (ревизия `v2.5`, разделы §6, §7, §8, §9).
+**Спецификация:** [2026-12-08-owf-framing-design.md](file:///home/user/IdeaProjects/outline-proxy/docs/superpowers/specs/2026-12-08-owf-framing-design.md) (ревизия `v2.5`, разделы §6, §7, §8, §9).
 
 ---
 
 ## Global Constraints
 
-- **Спецификация — единый источник истины:** [2026-12-08-owf-framing-design.md](file:///Users/mvmalykh/IdeaProjects/outline-proxy/docs/superpowers/specs/2026-12-08-owf-framing-design.md) (`v2.5`, §6 и §7). Канонический share-link: `owf://<base64url(owf_secret)>@example.com:443/api/v1/sync?sni=example.com&fp=chrome` (параметр `cookie=<name>` пишется только если имя куки отличается от `"sid"`; параметры `pad` / `padding` в `owf://` отвергаются; `padded = false` для `[[endpoint]] kind = "owf"` запрещён везде).
+- **Спецификация — единый источник истины:** [2026-12-08-owf-framing-design.md](file:///home/user/IdeaProjects/outline-proxy/docs/superpowers/specs/2026-12-08-owf-framing-design.md) (`v2.5`, §6 и §7). Канонический share-link: `owf://<base64url(owf_secret)>@example.com:443/api/v1/sync?sni=example.com&fp=chrome` (параметр `cookie=<name>` пишется только если имя куки отличается от `"sid"`; параметры `pad` / `padding` в `owf://` отвергаются; `padded = false` для `[[endpoint]] kind = "owf"` запрещён везде).
 - **Публичность репозитория и секретность пути раздачи ключей:** `outline-proxy` — публичный репозиторий. Ни в коде, ни в тестах, ни в документации (`docs/OWF-ROLLOUT*.md`, `README*.md`) **категорически запрещено** упоминать реальные боевые IP-адреса, домены, имена хостов, внутренние репозитории инфраструктуры или реальный сегмент пути раздачи подписок. Использовать исключительно условные домены (`example.com`, `fleet.example`, `relay-a.fleet.example`, `exit-a.fleet.example`) и плейсхолдеры `__KEYS_PREFIX__` / `<keys-dir>`. Python всегда запускать с флагом **`python3 -B`**, чтобы в дереве не появлялись `*.pyc` / `__pycache__` (проверяется CI-гейтом `.github/scripts/check-served-key-path.sh`).
-- **Обязательное использование `ui-ux-pro-max` для всех UI-задач:** перед правкой любого пользовательского интерфейса в Задачах 3 (`outline-ui`), 4 (`Android`), 5 (`macOS`) и 6 (`Windows`) исполнитель **обязан** прочитать `/Users/mvmalykh/.gemini/config/plugins/ui-ux-pro-max/skills/ui-ux-pro-max/SKILL.md` и прогнать проверки через `python3 -B /Users/mvmalykh/.gemini/config/plugins/ui-ux-pro-max/skills/ui-ux-pro-max/scripts/search.py` для соответствующего домена/стека (`--domain ux`, `--stack svelte`, `--stack jetpack-compose`) **без** флага `--persist` (не создавать лишних файлов в репозитории). Соблюдать контраст не ниже `4.5:1` в тёмной и светлой темах, явные `<label for="...">`, `aria-live="polite"`, видимые состояния фокуса, `cursor-pointer`, отсутствие эмодзи в роли иконок и единые семантические цветовые токены.
+- **Обязательное использование `ui-ux-pro-max` для всех UI-задач:** перед правкой любого пользовательского интерфейса в Задачах 3 (`outline-ui`), 4 (`Android`), 5 (`macOS`) и 6 (`Windows`) исполнитель **обязан** прочитать `/home/user/.gemini/config/plugins/ui-ux-pro-max/skills/ui-ux-pro-max/SKILL.md` и прогнать проверки через `python3 -B /home/user/.gemini/config/plugins/ui-ux-pro-max/skills/ui-ux-pro-max/scripts/search.py` для соответствующего домена/стека (`--domain ux`, `--stack svelte`, `--stack jetpack-compose`) **без** флага `--persist` (не создавать лишних файлов в репозитории). Соблюдать контраст не ниже `4.5:1` в тёмной и светлой темах, явные `<label for="...">`, `aria-live="polite"`, видимые состояния фокуса, `cursor-pointer`, отсутствие эмодзи в роли иконок и единые семантические цветовые токены.
 - **Запрет самовольной выкатки и `git push`:** деплой на боевые узлы и `git push` выполняются **строго только по явной команде владельца**. Раскатка парка описана в операционном runbook'е (`docs/OWF-ROLLOUT*.md`) для контролируемого поузлового выполнения.
 - **Монорепо-инварианты, тесты и чистота диска (`AGENTS.md`):**
   - Единый `rustls` на `aws-lc-rs` (никакого `ring`), обращения к vendored-API строго через модули-гейты `*/vendored.rs`.
@@ -320,10 +320,10 @@ git commit -m "feat(access-keys,server): emit owf:// share links and client TOML
 
 - [ ] **Шаг 1: Активировать скилл `ui-ux-pro-max` и прогнать UX/Svelte-проверки**
 
-Прочитать `/Users/mvmalykh/.gemini/config/plugins/ui-ux-pro-max/skills/ui-ux-pro-max/SKILL.md` и выполнить:
+Прочитать `/home/user/.gemini/config/plugins/ui-ux-pro-max/skills/ui-ux-pro-max/SKILL.md` и выполнить:
 ```bash
-python3 -B /Users/mvmalykh/.gemini/config/plugins/ui-ux-pro-max/skills/ui-ux-pro-max/scripts/search.py "network proxy dashboard form credentials badge" --domain ux -n 5
-python3 -B /Users/mvmalykh/.gemini/config/plugins/ui-ux-pro-max/skills/ui-ux-pro-max/scripts/search.py "form validation accessibility state" --stack svelte -n 5
+python3 -B /home/user/.gemini/config/plugins/ui-ux-pro-max/skills/ui-ux-pro-max/scripts/search.py "network proxy dashboard form credentials badge" --domain ux -n 5
+python3 -B /home/user/.gemini/config/plugins/ui-ux-pro-max/skills/ui-ux-pro-max/scripts/search.py "form validation accessibility state" --stack svelte -n 5
 ```
 Учесть в реализации:
 - семантический токен `--owf: #34d399` в `:root` (dark) и `--owf: #059669` в обоих light-блоках (`@media (prefers-color-scheme: light)` и `:root[data-theme="light"]`) файла `app.css`, плюс модификатор `.wcombo-owf { --wcc: var(--owf); }` и бейдж `.chip.owf` с контрастом ≥ 4.5:1 в обеих темах;
@@ -402,7 +402,7 @@ git commit -m "feat(ui): support OWF users, endpoints, share links, and wire-cha
 
 1. Прогнать UX-рекомендации:
    ```bash
-   python3 -B /Users/mvmalykh/.gemini/config/plugins/ui-ux-pro-max/skills/ui-ux-pro-max/scripts/search.py "dialog radio textfield state accessibility" --stack jetpack-compose -n 5
+   python3 -B /home/user/.gemini/config/plugins/ui-ux-pro-max/skills/ui-ux-pro-max/scripts/search.py "dialog radio textfield state accessibility" --stack jetpack-compose -n 5
    ```
 2. Расширить unit-тесты в `android/app/src/test/java/com/outline/proxy/`:
    - `ServerNameTest.kt` и `SubscriptionProfileTest.kt`: `ServerProfile.deriveName`, `hostOf`, `remarkOf`, JSON round-trip (`toJson()` / `fromJson()`) и `toToml(forceTcpOnly = false/true)` для `ServerProfile(transport = "owf", owfLink = "owf://...@edge.example.com:443/api/v1/sync?sni=edge.example.com&fp=chrome#Edge")`;
@@ -412,7 +412,7 @@ git commit -m "feat(ui): support OWF users, endpoints, share links, and wire-cha
 
 Run:
 ```bash
-(cd android && JAVA_HOME=/Users/mvmalykh/Library/Java/JavaVirtualMachines/liberica-17.0.20.1 \
+(cd android && JAVA_HOME=/home/user/Library/Java/JavaVirtualMachines/liberica-17.0.20.1 \
   ./gradlew :app:testDebugUnitTest --console=plain)
 ```
 Expected: FAIL на новых тестах.
@@ -438,7 +438,7 @@ Expected: FAIL на новых тестах.
 Run:
 ```bash
 (cd android/rust && cargo fmt --check && cargo clippy --no-deps -- -D warnings)
-(cd android && JAVA_HOME=/Users/mvmalykh/Library/Java/JavaVirtualMachines/liberica-17.0.20.1 \
+(cd android && JAVA_HOME=/home/user/Library/Java/JavaVirtualMachines/liberica-17.0.20.1 \
   ./gradlew :app:testDebugUnitTest :app:lintDebug :app:compileDebugKotlin --console=plain)
 rm -rf android/rust/target/debug/deps android/rust/target/debug/incremental
 ```
@@ -471,7 +471,7 @@ git commit -m "feat(android): support owf:// profiles, txt subscriptions, TCP-on
 
 1. Выполнить:
    ```bash
-   python3 -B /Users/mvmalykh/.gemini/config/plugins/ui-ux-pro-max/skills/ui-ux-pro-max/scripts/search.py "desktop modal input placeholder error feedback" --domain ux -n 4
+   python3 -B /home/user/.gemini/config/plugins/ui-ux-pro-max/skills/ui-ux-pro-max/scripts/search.py "desktop modal input placeholder error feedback" --domain ux -n 4
    ```
 2. Расширить `macos/scripts/verify-audit-fixes.swift` и `macos/scripts/verify-helper-sync.swift`:
    - `ServerProfile.from(link: "owf://...")` и `ServerProfile.from(link: "outline://owf://...")` создают профиль с `transport == "owf"`, корректным `name` из `#fragment` и `serverHost`;
@@ -543,7 +543,7 @@ git commit -m "feat(macos): support owf:// profiles, txt subscriptions, TUN bypa
 
 1. Выполнить:
    ```bash
-   python3 -B /Users/mvmalykh/.gemini/config/plugins/ui-ux-pro-max/skills/ui-ux-pro-max/scripts/search.py "list badge status dark mode contrast" --stack svelte -n 4
+   python3 -B /home/user/.gemini/config/plugins/ui-ux-pro-max/skills/ui-ux-pro-max/scripts/search.py "list badge status dark mode contrast" --stack svelte -n 4
    ```
 2. В `bins/outline-windows/src/tests/profile_store.rs` и `config_generator.rs`:
    - `ServerProfile::from_link` парсит `owf://<secret>@edge.example.com:443/api/v1/sync?sni=edge.example.com&fp=chrome#Tokyo%20OWF` и `outline://owf://...` (plain и base64), выставляя `transport == "owf"`, `name == "Tokyo OWF"` и `server_host() == Some("edge.example.com")`;
@@ -711,7 +711,7 @@ RUN_E2E_FAILOVER=1 cargo test -p outline-client --features test-tls --test 'e2e_
 cargo build -p outline-ui --features embed-assets
 
 # 6. Клиентские приложения: Android, macOS, Windows
-(cd android && JAVA_HOME=/Users/mvmalykh/Library/Java/JavaVirtualMachines/liberica-17.0.20.1 \
+(cd android && JAVA_HOME=/home/user/Library/Java/JavaVirtualMachines/liberica-17.0.20.1 \
   ./gradlew :app:testDebugUnitTest :app:lintDebug :app:compileDebugKotlin --console=plain)
 (cd macos && swift build)
 swift macos/scripts/verify-audit-fixes.swift

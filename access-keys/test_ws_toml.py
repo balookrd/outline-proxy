@@ -439,6 +439,18 @@ class OwfWsTomlTest(unittest.TestCase):
         names = [u["name"] for u in doc["outline"]["uplinks"]]
         self.assertEqual(names, ["198.51.100.10", "198.51.100.11"])
 
+    def test_same_host_different_ports_produces_distinct_uplink_names(self):
+        user = make_user()
+        server = make_server(users=[user], endpoints=FULL_EPS)
+        doc = tomllib.loads(
+            gen.build_config(user, ("cloud1.example.com:443", "cloud1.example.com:8443"), server)
+        )
+        names = [u["name"] for u in doc["outline"]["uplinks"]]
+        self.assertEqual(len(names), 2)
+        self.assertEqual(len(set(names)), 2)
+        self.assertIn("cloud1:443", names)
+        self.assertIn("cloud1:8443", names)
+
 
 if __name__ == "__main__":
     unittest.main()

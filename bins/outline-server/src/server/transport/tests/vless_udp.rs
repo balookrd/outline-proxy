@@ -190,7 +190,7 @@ async fn response_header_rides_the_first_record_on_the_stream() -> Result<()> {
         Bytes::new,
         metrics,
         Protocol::Http3,
-        Arc::from("beerloga"),
+        Arc::from("client-b"),
         None,
         PaddingScheme::disabled(),
         None,

@@ -559,3 +559,7 @@ Rust-ядру нужны несколько адаптаций под `cfg(andro
 - У `outline-tun` два пути к устройству: `/dev/net/tun` + `TUNSETIFF` (нужен
   root) на десктопе и подключение к уже открытому дескриптору
   (`RunOptions.tun_fd`), который отдаёт `VpnService`, без root.
+
+## Идентификатор устройства (`device_id`)
+
+`DeviceIdStore` вычисляет стабильный 16-символьный hex `device_id` (первые 8 байт SHA-256 от `Settings.Secure.ANDROID_ID`, либо сохранённого случайного fallback-идентификатора) и добавляет `device_id = "..."` на верхний уровень сгенерированного TOML перед передачей в `outline-android` (если ключ ещё не задан). OWF-сессии передают `device_id` во фрейме `OPEN` для телеметрии `DeviceTracker` на сервере.

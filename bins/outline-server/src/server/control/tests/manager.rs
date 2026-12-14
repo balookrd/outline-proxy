@@ -138,12 +138,12 @@ id = "alice"
 password = "p-alice"
 
 [[users]]
-id = "mmv-mac"
+id = "client-a"
 password = "p-mac"
 
 [[users]]
-id = "beerloga"
-password = "p-beerloga"
+id = "client-b"
+password = "p-client-b"
 
 [control]
 listen = "127.0.0.1:9190"
@@ -211,7 +211,7 @@ async fn create_keeps_users_the_runtime_does_not_hold() {
 
     assert_eq!(
         saved_ids(&path),
-        vec!["alice", "mmv-mac", "beerloga", "cloud3"],
+        vec!["alice", "client-a", "client-b", "cloud3"],
         "users on disk were destroyed by a create"
     );
     let text = std::fs::read_to_string(&path).unwrap();
@@ -237,11 +237,11 @@ async fn update_patches_only_the_named_user() {
     };
     manager.update("alice", patch).await.expect("update");
 
-    assert_eq!(saved_ids(&path), vec!["alice", "mmv-mac", "beerloga"]);
+    assert_eq!(saved_ids(&path), vec!["alice", "client-a", "client-b"]);
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains(r#"password = "p-alice-rotated""#), "rotation not saved:\n{text}");
     assert!(
-        text.contains(r#"password = "p-beerloga""#),
+        text.contains(r#"password = "p-client-b""#),
         "another user's secret lost:\n{text}"
     );
 }
@@ -253,7 +253,7 @@ async fn delete_removes_only_the_named_user() {
 
     manager.delete("alice").await.expect("delete");
 
-    assert_eq!(saved_ids(&path), vec!["mmv-mac", "beerloga"], "delete hit the wrong entries");
+    assert_eq!(saved_ids(&path), vec!["client-a", "client-b"], "delete hit the wrong entries");
 }
 
 #[tokio::test]
@@ -262,7 +262,7 @@ async fn block_and_unblock_patch_only_the_named_user() {
     let manager = manager_over(&path, vec![ss_entry("alice", "p-alice")]);
 
     manager.set_enabled("alice", false).await.expect("block");
-    assert_eq!(saved_ids(&path), vec!["alice", "mmv-mac", "beerloga"]);
+    assert_eq!(saved_ids(&path), vec!["alice", "client-a", "client-b"]);
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains("enabled = false"), "block not saved:\n{text}");
     assert!(text.contains(r#"password = "p-mac""#), "another user's secret lost:\n{text}");
@@ -270,7 +270,7 @@ async fn block_and_unblock_patch_only_the_named_user() {
     manager.set_enabled("alice", true).await.expect("unblock");
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains("enabled = true"), "unblock not saved:\n{text}");
-    assert_eq!(saved_ids(&path), vec!["alice", "mmv-mac", "beerloga"]);
+    assert_eq!(saved_ids(&path), vec!["alice", "client-a", "client-b"]);
 }
 
 /// A mutation that cannot be saved must not go live: the API reports the

@@ -39,12 +39,12 @@ password = "p-alice"   # rotate quarterly
 fwmark = 1001
 
 [[users]]
-id = "mmv-mac"
+id = "client-a"
 password = "p-mac"
 
 [[users]]
-id = "beerloga"
-password = "p-beerloga"
+id = "client-b"
+password = "p-client-b"
 enabled = false
 
 [control]
@@ -104,7 +104,7 @@ fn creating_a_user_keeps_every_other_user_and_section() {
 
     assert_eq!(
         ids(&out),
-        vec!["alice", "mmv-mac", "beerloga", "cloud3"],
+        vec!["alice", "client-a", "client-b", "cloud3"],
         "existing users lost or reordered:\n{out}"
     );
     for section in [
@@ -154,7 +154,7 @@ fn updating_a_user_touches_only_that_entry() {
     updated.fwmark = Some(1001);
     let out = patch_toml(FLEET_CONFIG, &upsert(updated)).expect("patch");
 
-    assert_eq!(ids(&out), vec!["alice", "mmv-mac", "beerloga"], "user set changed:\n{out}");
+    assert_eq!(ids(&out), vec!["alice", "client-a", "client-b"], "user set changed:\n{out}");
     assert!(out.contains(r#"password = "p-alice-rotated""#), "new password missing:\n{out}");
     assert!(!out.contains(r#"password = "p-alice""#), "old password survived:\n{out}");
     assert!(
@@ -167,14 +167,14 @@ fn updating_a_user_touches_only_that_entry() {
 /// Keys the user no longer has are dropped rather than left stale.
 #[test]
 fn updating_a_user_drops_keys_it_no_longer_has() {
-    // `beerloga` is `enabled = false` on disk; unblocking clears the key.
-    let out = patch_toml(FLEET_CONFIG, &upsert(entry("beerloga", "p-beerloga"))).expect("patch");
+    // `client-b` is `enabled = false` on disk; unblocking clears the key.
+    let out = patch_toml(FLEET_CONFIG, &upsert(entry("client-b", "p-client-b"))).expect("patch");
 
     assert!(
-        user_key(&out, "beerloga", "enabled").is_none(),
+        user_key(&out, "client-b", "enabled").is_none(),
         "stale `enabled` key survived:\n{out}"
     );
-    assert_eq!(ids(&out), vec!["alice", "mmv-mac", "beerloga"], "user set changed:\n{out}");
+    assert_eq!(ids(&out), vec!["alice", "client-a", "client-b"], "user set changed:\n{out}");
     // `[cluster] enabled = false` is a different key in a different section.
     assert!(out.contains("[cluster]\nenabled = false"), "cluster section disturbed:\n{out}");
 }
@@ -187,14 +187,15 @@ fn blocking_a_user_writes_the_enabled_key() {
     let out = patch_toml(FLEET_CONFIG, &upsert(blocked)).expect("patch");
 
     assert!(out.contains("enabled = false"), "block not written:\n{out}");
-    assert_eq!(ids(&out), vec!["alice", "mmv-mac", "beerloga"], "user set changed:\n{out}");
+    assert_eq!(ids(&out), vec!["alice", "client-a", "client-b"], "user set changed:\n{out}");
 }
 
 #[test]
 fn deleting_a_user_removes_only_that_entry() {
-    let out = patch_toml(FLEET_CONFIG, &UserMutation::Remove("mmv-mac".to_owned())).expect("patch");
+    let out =
+        patch_toml(FLEET_CONFIG, &UserMutation::Remove("client-a".to_owned())).expect("patch");
 
-    assert_eq!(ids(&out), vec!["alice", "beerloga"], "wrong users removed:\n{out}");
+    assert_eq!(ids(&out), vec!["alice", "client-b"], "wrong users removed:\n{out}");
     assert!(out.contains(r#"token = "control-secret""#), "control section lost:\n{out}");
     assert!(!out.contains("p-mac"), "deleted user's password survived:\n{out}");
 }
@@ -290,11 +291,11 @@ fn foreign_users_key_is_refused() {
 
 #[test]
 fn method_change_round_trips() {
-    let mut updated = entry("mmv-mac", "p-mac");
+    let mut updated = entry("client-a", "p-mac");
     updated.method = Some(CipherKind::Aes256Gcm);
     let out = patch_toml(FLEET_CONFIG, &upsert(updated)).expect("patch");
     assert!(out.contains(r#"method = "aes-256-gcm""#), "method not written:\n{out}");
-    assert_eq!(ids(&out), vec!["alice", "mmv-mac", "beerloga"]);
+    assert_eq!(ids(&out), vec!["alice", "client-a", "client-b"]);
 }
 
 #[test]
@@ -338,7 +339,7 @@ fn patch_toml_config_updates_cluster_and_preserves_comments() {
     assert!(out.contains("# Users start here."));
     assert!(out.contains("# The owner's laptop."));
     assert!(out.contains("alice"));
-    assert!(out.contains("beerloga"));
+    assert!(out.contains("client-b"));
 }
 
 #[test]

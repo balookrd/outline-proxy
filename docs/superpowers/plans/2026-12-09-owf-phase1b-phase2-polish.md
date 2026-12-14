@@ -6,7 +6,7 @@
 
 **Architecture:** В `outline-wire` упаковщик `pack_h2_frames` режет итоговый TLV-буфер через `even_piece_lens(..., max_record_bytes)`. На сервере `h1_packet_up.rs` переходит на `Option<Path<...>>`, а `relay_udp.rs` берёт RAII-слот `NatTable` (с отказом `OwfResetCode::ResourceLimit` при переполнении), бюджет `OWF_CONNECT_BUDGET = 10 с` и `nat_table.idle_timeout()`. На клиенте `connect_owf_udp` открывает HTTP-стрим (`200 OK` + `accept_tag`) жадно при выборе аплинка, а чтение `OPEN_OK` выносится в фоновый `_reader_task`, благодаря чему стартовая пачка UDP-пакетов уходит без ожидания 1 RTT, `try_read_packet()` сохраняет собранный USO/GSO-батч, а аварийные обрывы корректно триггерят failover и спуск носителя.
 
-**Спецификация:** [2026-12-08-owf-framing-design.md](file:///Users/mvmalykh/IdeaProjects/outline-proxy/docs/superpowers/specs/2026-12-08-owf-framing-design.md) (`v2.5`).
+**Спецификация:** [2026-12-08-owf-framing-design.md](file:///home/user/IdeaProjects/outline-proxy/docs/superpowers/specs/2026-12-08-owf-framing-design.md) (`v2.5`).
 
 ---
 

@@ -205,3 +205,7 @@ Nightly-сборка следит за плавающим тегом `macos-nigh
 | `.github/workflows/macos-nightly-release.yml` | Push в `main`, затрагивающий `macos/**`, `bins/outline-client/**`, `crates/**`, `vendor/**`, `Cargo.toml`, `Cargo.lock`, `.cargo/**`; ручной запуск | Собирает `OutlineProxy-nightly-<sha8>-macOS-Universal.dmg` и обновляет плавающий релиз `macos-nightly` |
 | `.github/workflows/tag-release.yml` | Push единого тега `v*` | Собирает `OutlineProxy-v<версия>-macOS-Universal.dmg` вместе с остальными платформами, пишет `SHA256SUMS.txt`, генерирует заметки к релизу через `git-cliff` и публикует общий релиз на GitHub |
 | `.github/workflows/release.yml` | Вручную (`workflow_dispatch`) | Поднимает единую CalVer-версию во всех манифестах workspace и коммитит `release: cut v...` в `main` |
+
+## Идентификатор устройства (`device_id`)
+
+`DeviceIdStore` вычисляет стабильный 16-символьный hex `device_id` (первые 8 байт SHA-256 от постоянного UUID хоста/платформы) и подставляет `device_id = "..."` на верхний уровень TOML-конфига, передаваемого в `outline-client` (если `device_id` ещё не задан вручную). Носители OWF передают это значение во фрейме `OPEN`, чтобы серверный `DeviceTracker` учитывал активные устройства и трафик по устройствам без утечки аппаратных идентификаторов.

@@ -72,9 +72,9 @@ fn close_reason_code_round_trips() {
 
 #[test]
 fn user_frame_roundtrips() {
-    let frame = UserFrame { user: "beerloga".to_string() };
+    let frame = UserFrame { user: "client-b".to_string() };
     let parsed = UserFrame::parse(&frame.encode()).expect("user frame parses");
-    assert_eq!(parsed.user, "beerloga");
+    assert_eq!(parsed.user, "client-b");
 }
 
 #[test]

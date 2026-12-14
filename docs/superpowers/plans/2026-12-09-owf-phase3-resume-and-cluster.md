@@ -8,13 +8,13 @@
 
 **Tech Stack:** Rust 2024, Tokio, `axum` / `hyper` (HTTP/1.1, HTTP/2), `quinn` + vendored `h3` (HTTP/3, RFC 9297 `DATAGRAM`, кластерный QUIC `mesh` на `9443/udp`), `bytes`, `dashmap`, `parking_lot`.
 
-**Спецификация:** [2026-12-08-owf-framing-design.md](file:///Users/mvmalykh/IdeaProjects/outline-proxy/docs/superpowers/specs/2026-12-08-owf-framing-design.md) (ревизия `v2.5`, разделы §3.3, §5, §7, §9).
+**Спецификация:** [2026-12-08-owf-framing-design.md](file:///home/user/IdeaProjects/outline-proxy/docs/superpowers/specs/2026-12-08-owf-framing-design.md) (ревизия `v2.5`, разделы §3.3, §5, §7, §9).
 
 ---
 
 ## Global Constraints
 
-- **Спецификация — единый источник истины:** [2026-12-08-owf-framing-design.md](file:///Users/mvmalykh/IdeaProjects/outline-proxy/docs/superpowers/specs/2026-12-08-owf-framing-design.md) (`v2.5`, §3.3 и §5). Никаких заголовков `x-outline-*` и кадров `ORSM`/`ORDR` на путях `owf`. На мигрирующем TCP-флоу (`HAS_RESUME == 1`) первый буфер клиента содержит строго `[PAD (cover, опц.)] + OPEN + [PAD]` **без `DATA`**; удержание `OPEN_OK` для `HAS_RESUME` и `IS_UDP` равно `0 мс`.
+- **Спецификация — единый источник истины:** [2026-12-08-owf-framing-design.md](file:///home/user/IdeaProjects/outline-proxy/docs/superpowers/specs/2026-12-08-owf-framing-design.md) (`v2.5`, §3.3 и §5). Никаких заголовков `x-outline-*` и кадров `ORSM`/`ORDR` на путях `owf`. На мигрирующем TCP-флоу (`HAS_RESUME == 1`) первый буфер клиента содержит строго `[PAD (cover, опц.)] + OPEN + [PAD]` **без `DATA`**; удержание `OPEN_OK` для `HAS_RESUME` и `IS_UDP` равно `0 мс`.
 - **Жёсткая изоляция и ограниченные ресурсы (`Bounded resources`):** запись в `OrphanRegistry` подтверждает `RESUME_HIT` только при точном совпадении `(authenticated_user, ParkShape::OwfTcp | ParkShape::OwfUdp)` (никакого перекрёстного захвата между `Ss`/`Vless` и `Owf`, а также между `OwfTcp` и `OwfUdp`); буфер запаркованного UDP ограничен `MAX_PARKED_UDP_PACKETS = 32` и `MAX_PARKED_UDP_BYTES = 65_536` с вытеснением старейших пакетов и счётчиком `outline_ss_orphan_udp_dropped_total`; эффективная ёмкость `DownlinkRing` для `OwfTcp` при `orphan_registry.enabled()` не менее `65_536` байт.
 - **По-направленное правило парковки и `GOAWAY`:** взаимный обмен `FIN` в обе стороны или получение/отправка `RESET` закрывает сессию без парковки (`RESET` дополнительно удаляет слот из `OrphanRegistry`); обрыв до отправки `OPEN_OK` никогда не паркует; `END_STREAM` без `FIN`, ошибка чтения/записи носителя и сигнал `ShutdownSignal` (`GOAWAY`) закрывают стрим на уровне транспорта **без** `FIN`/`RESET` и паркуют сессию.
 - **Монорепо-инварианты (`AGENTS.md`):** единый `rustls` на `aws-lc-rs` (без `ring`), обращения к vendored-API строго через `*/vendored.rs`, `jemalloc` с 4-КиБ страницами, отсутствие секретов и `SessionId` в INFO/WARN-логах, low-cardinality метрики.

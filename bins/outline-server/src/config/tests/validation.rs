@@ -440,7 +440,7 @@ fn config_rejects_a_user_name_that_cannot_cross_the_mesh() {
 
 #[test]
 fn config_accepts_user_names_within_the_mesh_bound() {
-    config_with_cluster_and_user("beerloga")
+    config_with_cluster_and_user("client-b")
         .validate()
         .expect("an ordinary name loads");
     config_with_cluster_and_user(&"u".repeat(crate::server::MAX_USER_LEN))
@@ -454,7 +454,7 @@ fn config_rejects_an_alias_name_that_cannot_cross_the_mesh() {
     // alias whenever the peer matches its subnet — so an alias that cannot fit
     // the frame fails at the first relay from such a peer, and nowhere else.
     // Same bound, same load-time refusal as the base id.
-    let mut cfg = config_with_cluster_and_user("beerloga");
+    let mut cfg = config_with_cluster_and_user("client-b");
     let too_long = "a".repeat(crate::server::MAX_USER_LEN + 1);
     cfg.users[0].aliases = Some(aliases(&[(too_long.as_str(), "10.0.0.0/8")]));
     let error = cfg
@@ -467,7 +467,7 @@ fn config_rejects_an_alias_name_that_cannot_cross_the_mesh() {
     // An empty alias is already refused a step earlier, by the alias validator
     // that runs for every server — clustered or not. Pin that it stays refused;
     // which of the two checks fires first does not matter to the operator.
-    let mut cfg = config_with_cluster_and_user("beerloga");
+    let mut cfg = config_with_cluster_and_user("client-b");
     cfg.users[0].aliases = Some(aliases(&[("", "10.0.0.0/8")]));
     let error = cfg
         .validate()
@@ -478,7 +478,7 @@ fn config_rejects_an_alias_name_that_cannot_cross_the_mesh() {
 
 #[test]
 fn config_accepts_alias_names_within_the_mesh_bound() {
-    let mut cfg = config_with_cluster_and_user("beerloga");
+    let mut cfg = config_with_cluster_and_user("client-b");
     cfg.users[0].aliases = Some(aliases(&[("mobile", "10.0.0.0/8")]));
     cfg.validate().expect("an ordinary alias loads");
 }

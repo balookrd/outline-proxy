@@ -77,7 +77,7 @@ pub(crate) latency_elevated_since: Option<Instant>,
 
 ### 3.4. Когда обновляется и когда срабатывает
 1. **В конце каждого probe-цикла** (`probe::loop` / `run_probe_cycle`): вызывается `evaluate_latency_failover_episode`, чтобы `latency_elevated_since` и Prometheus-gauge `outline_ws_uplink_latency_elevated_seconds` обновлялись на регулярной сетке (`probe.interval_secs`), даже если новых подключений нет.
-2. **В `strict_transport_candidates`** ([candidates.rs](file:///Users/mvmalykh/IdeaProjects/outline-proxy/crates/outline-uplink/src/manager/candidates.rs#L1039)) сразу после `loss_failover_switch_target`:
+2. **В `strict_transport_candidates`** ([candidates.rs](file:///home/user/IdeaProjects/outline-proxy/crates/outline-uplink/src/manager/candidates.rs#L1039)) сразу после `loss_failover_switch_target`:
    - вызывается `latency_failover_switch_target(&candidates, active_index, gate_transport, now)`;
    - проверяется, что `latency_elevated_since` задано, `now.saturating_duration_since(elevated_since) >= duration`, и прямо сейчас существует лучший допущенный кандидат `best`, для которого условие деградации по-прежнему выполняется;
    - при срабатывании:

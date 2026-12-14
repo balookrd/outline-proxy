@@ -310,6 +310,24 @@ def load(path: str | Path) -> ServerConfig:
         if not ep_path or not kind:
             continue
         if kind == "owf":
+            if (
+                "?" in ep_path
+                or "#" in ep_path
+                or any(ord(c) <= 0x20 or ord(c) == 0x7F for c in ep_path)
+                or "{" in ep_path
+                or "}" in ep_path
+            ):
+                raise SystemExit(
+                    f'{path}: [[endpoint]] {ep_path!r} with kind = "owf" '
+                    "contains invalid characters (?, #, whitespace/control, or braces)"
+                )
+            for seg in ep_path.split("/"):
+                low = seg.lower()
+                if seg in (".", "..") or low in ("%2e", "%2e%2e", ".%2e", "%2e.") or "%2f" in low or "%5c" in low:
+                    raise SystemExit(
+                        f'{path}: [[endpoint]] {ep_path!r} with kind = "owf" '
+                        f"must not contain dot-segments or encoded path separators ({seg!r})"
+                    )
             if "padded" in entry and not bool(entry["padded"]):
                 raise SystemExit(
                     f'{path}: [[endpoint]] {ep_path!r} with kind = "owf" '
