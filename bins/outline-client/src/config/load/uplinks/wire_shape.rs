@@ -49,6 +49,27 @@ pub(super) fn validate_owf_dial_url(url: &Url, context: &str) -> Result<()> {
     if url.path().trim_end_matches('/').is_empty() {
         bail!("{context}: `owf_url` must have a non-empty normalized path (e.g. /api/v1/sync)");
     }
+    let raw_path = url.path();
+    let raw_path_lower = raw_path.to_ascii_lowercase();
+    if raw_path.contains('{')
+        || raw_path.contains('}')
+        || raw_path_lower.contains("%7b")
+        || raw_path_lower.contains("%7d")
+    {
+        bail!("{context}: `owf_url` path must not contain braces (`{{`/`}}`)");
+    }
+    for seg in raw_path.split('/') {
+        let lower = seg.to_ascii_lowercase();
+        if matches!(seg, "." | "..")
+            || matches!(lower.as_str(), "%2e" | "%2e%2e" | ".%2e" | "%2e.")
+            || lower.contains("%2f")
+            || lower.contains("%5c")
+        {
+            bail!(
+                "{context}: `owf_url` path must not contain dot-segments or encoded path separators ({seg:?})"
+            );
+        }
+    }
     let mut seen_fp = false;
     for (k, v) in url.query_pairs() {
         if k.eq_ignore_ascii_case("pad") || k.eq_ignore_ascii_case("padding") {

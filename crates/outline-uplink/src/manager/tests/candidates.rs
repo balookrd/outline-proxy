@@ -1430,3 +1430,86 @@ async fn active_active_weighted_shuffle_penalizes_severe_rtt_inflation() {
         "800ms shaped uplink vs 30ms clean uplink should be heavily down-weighted, got fast_picks={fast_picks}/200"
     );
 }
+
+#[tokio::test]
+async fn set_uplink_enabled_false_clears_warm_probe_slots() {
+    let manager = UplinkManager::new_for_test(
+        "default",
+        vec![healthy_uplink("up-a", 1.0), healthy_uplink("up-b", 1.0)],
+        probe_enabled(),
+        lb_global(),
+    )
+    .unwrap();
+    let (writer, reader, _server) = crate::probe::tests::spawn_vless_loopback(b"");
+    crate::manager::probe::warm_tcp::put_back(
+        manager.inner.warm_tcp_probe_slot(0),
+        crate::manager::probe::warm_tcp::WarmTcpProbe::Owf {
+            writer,
+            reader,
+            mode: TransportMode::XhttpH2,
+            target: ("example.com".to_string(), 80),
+        },
+    );
+    assert!(manager.inner.warm_tcp_probe_slot(0).lock().is_some());
+
+    manager.set_uplink_enabled_by_name("up-a", false).await.unwrap();
+    assert!(
+        manager.inner.warm_tcp_probe_slot(0).lock().is_none(),
+        "disabling uplink must clear warm_tcp probe slot"
+    );
+    assert!(
+        manager.inner.warm_udp_probe_slot(0).lock().is_none(),
+        "disabling uplink must clear warm_udp probe slot"
+    );
+}
+
+#[tokio::test]
+async fn tick_warm_probe_keepalive_matches_warm_target_host() {
+    let mut probe = probe_enabled();
+    probe.dns = None;
+    probe.http = Some(
+        crate::config::HttpProbeConfig::new(vec![
+            Url::parse("http://host-a.example:80/a").unwrap(),
+            Url::parse("http://host-b.example:80/b").unwrap(),
+        ])
+        .unwrap(),
+    );
+
+    let manager = UplinkManager::new_for_test(
+        "default",
+        vec![healthy_uplink("up-a", 1.0)],
+        probe.clone(),
+        lb_global(),
+    )
+    .unwrap();
+
+    let (writer, reader, srv) = crate::probe::tests::spawn_vless_loopback(
+        b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n\
+          HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n",
+    );
+
+    crate::manager::probe::warm_tcp::put_back(
+        manager.inner.warm_tcp_probe_slot(0),
+        crate::manager::probe::warm_tcp::WarmTcpProbe::Owf {
+            writer,
+            reader,
+            mode: TransportMode::XhttpH2,
+            target: ("host-a.example".to_string(), 80),
+        },
+    );
+
+    manager.tick_warm_probe_keepalive(&probe).await;
+    manager.tick_warm_probe_keepalive(&probe).await;
+    crate::manager::probe::warm_tcp::clear(manager.inner.warm_tcp_probe_slot(0));
+    drop(manager);
+
+    let capture = srv.await.unwrap().unwrap();
+    let app = String::from_utf8(capture.app_stream).unwrap();
+    let count_a = app.matches("Host: host-a.example").count();
+    let count_b = app.matches("Host: host-b.example").count();
+    assert_eq!(
+        count_b, 0,
+        "keepalive must never send Host: host-b.example to warm pipe for host-a.example: {app:?}"
+    );
+    assert_eq!(count_a, 2, "expected 2 Host: host-a.example keepalive requests, got {app:?}");
+}

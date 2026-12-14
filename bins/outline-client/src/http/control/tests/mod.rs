@@ -1485,3 +1485,20 @@ fn topology_xhttp_h1_effective_mode_reports_packet_up_submode() {
         "wire_chain entry with effective mode xhttp_h1 must report packet-up: {wire}"
     );
 }
+
+#[test]
+fn topology_exposes_carrier_downgrade() {
+    let mut snapshots = snapshot_fixture();
+    snapshots[0].uplinks[0].carrier_downgrade = true;
+    snapshots[0].uplinks[1].carrier_downgrade = false;
+    let topo = super::topology::build_instance_topology(&snapshots);
+    let json = serde_json::to_value(&topo).unwrap();
+    assert_eq!(
+        json["groups"][0]["uplinks"][0].get("carrier_downgrade"),
+        Some(&serde_json::json!(true))
+    );
+    assert_eq!(
+        json["groups"][0]["uplinks"][1].get("carrier_downgrade"),
+        Some(&serde_json::json!(false))
+    );
+}

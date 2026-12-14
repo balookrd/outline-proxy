@@ -271,6 +271,8 @@ struct ControlUplinkTopology {
     /// `skip_serializing_if`) so the dashboard can render the On/Off toggle and
     /// grey out the row from an explicit value rather than guessing on absence.
     admin_disabled: bool,
+    /// Whether vertical carrier downgrade (H3 -> H2 -> H1) is enabled on this uplink.
+    carrier_downgrade: bool,
 }
 
 fn is_none_strategy(s: &str) -> bool {
@@ -413,6 +415,7 @@ fn build_uplink_topology(
         tcp_xhttp_submode_downgrade_active,
         udp_xhttp_submode_downgrade_active,
         weight: uplink.weight,
+        carrier_downgrade: uplink.carrier_downgrade,
         tcp_score_ms: uplink.tcp_score_ms,
         udp_score_ms: uplink.udp_score_ms,
         tcp_inflated_latency_ms: uplink.tcp_inflated_latency_ms,

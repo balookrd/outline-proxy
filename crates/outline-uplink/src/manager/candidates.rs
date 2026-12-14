@@ -1639,6 +1639,8 @@ impl UplinkManager {
             if let Some(pool) = self.inner.standby_pools.get(index) {
                 pool.clear().await;
             }
+            super::probe::warm_tcp::clear(self.inner.warm_tcp_probe_slot(index));
+            super::probe::warm_udp::clear(self.inner.warm_udp_probe_slot(index));
             // In strict scopes, proactively move the active slot off the
             // disabled uplink instead of waiting for the next connection.
             if self.strict_active_uplink_for(TransportKind::Tcp) {

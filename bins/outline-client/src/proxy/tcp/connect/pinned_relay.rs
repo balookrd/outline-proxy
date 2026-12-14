@@ -712,7 +712,18 @@ pub(super) async fn run_relay(
                             );
                             (connected, downlink_replay)
                         } else {
-                            failure_already_reported = lb_snapshot.shared_resume;
+                            let is_resume_exhausted = outline_transport::find_typed::<
+                                outline_transport::TargetConnectRejected,
+                            >(&retry_err)
+                            .is_some_and(|r| {
+                                matches!(
+                                    r.0,
+                                    outline_wire::owf::OwfOpenStatus::ResumeTruncated
+                                        | outline_wire::owf::OwfOpenStatus::ResumeMiss
+                                )
+                            });
+                            failure_already_reported =
+                                lb_snapshot.shared_resume || is_resume_exhausted;
                             warn!(
                                 uplink = %active_name,
                                 error = %format!("{retry_err:#}"),

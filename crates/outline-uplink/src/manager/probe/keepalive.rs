@@ -76,7 +76,7 @@ impl UplinkManager {
         });
     }
 
-    async fn tick_warm_probe_keepalive(&self, probe: &crate::config::ProbeConfig) {
+    pub(crate) async fn tick_warm_probe_keepalive(&self, probe: &crate::config::ProbeConfig) {
         // Pre-build the wire payloads once per tick: every uplink uses
         // the same probe configuration, and the build cost is dominated
         // by a few small allocations rather than the round-trip itself.
@@ -91,24 +91,33 @@ impl UplinkManager {
             payload.extend_from_slice(&build_dns_query(&cfg.name));
             Some(Arc::new(payload))
         });
-        // The HTTP request is rebuilt per-uplink so the rotation cursor on
-        // `HttpProbeConfig` advances once per keepalive target — mirroring
-        // the regular probe loop, where each call yields the next URL in
-        // the configured list.
-        let build_http_request = |cfg: &crate::config::HttpProbeConfig| -> Option<Arc<Vec<u8>>> {
-            let url = cfg.next_url();
-            let host = url.host_str()?;
-            let port = url.port_or_known_default().unwrap_or(80);
-            let mut path = if url.path().is_empty() {
-                "/".to_string()
+        // Build an HTTP request whose `Host:` matches the already-dialed warm
+        // pipe target `(host, port)`. If multiple URLs in `probe.http` have
+        // different hosts, picking the next rotation URL blindly would send a
+        // mismatched `Host:` header over the existing tunnel.
+        let build_http_request_for_target = |cfg: &crate::config::HttpProbeConfig,
+                                             target_host: &str,
+                                             target_port: u16|
+         -> Arc<Vec<u8>> {
+            let matched = cfg.urls.iter().find(|url| {
+                url.host_str() == Some(target_host)
+                    && url.port_or_known_default().unwrap_or(80) == target_port
+            });
+            let path = if let Some(url) = matched {
+                let mut p = if url.path().is_empty() {
+                    "/".to_string()
+                } else {
+                    url.path().to_string()
+                };
+                if let Some(q) = url.query() {
+                    p.push('?');
+                    p.push_str(q);
+                }
+                p
             } else {
-                url.path().to_string()
+                "/".to_string()
             };
-            if let Some(q) = url.query() {
-                path.push('?');
-                path.push_str(q);
-            }
-            Some(Arc::new(build_http_probe_request(host, port, &path).into_bytes()))
+            Arc::new(build_http_probe_request(target_host, target_port, &path).into_bytes())
         };
 
         for (index, uplink) in self.inner.uplinks.iter().enumerate() {
@@ -152,24 +161,27 @@ impl UplinkManager {
                 );
             }
             // TCP keepalive.
-            if let Some(request) = probe.http.as_ref().and_then(build_http_request) {
+            if let Some(cfg) = probe.http.as_ref() {
                 let slot = self.inner.warm_tcp_probe_slot(index);
-                let rtt = tokio::time::timeout(
-                    keepalive_per_tick_timeout(probe.timeout),
-                    warm_tcp::keepalive_tick(slot, &request),
-                )
-                .await
-                .unwrap_or(None);
-                if let Some(rtt) = rtt {
-                    self.record_keepalive_latency(index, TransportKind::Tcp, rtt);
+                if let Some((target_host, target_port)) = warm_tcp::peek_target(slot) {
+                    let request = build_http_request_for_target(cfg, &target_host, target_port);
+                    let rtt = tokio::time::timeout(
+                        keepalive_per_tick_timeout(probe.timeout),
+                        warm_tcp::keepalive_tick(slot, &request),
+                    )
+                    .await
+                    .unwrap_or(None);
+                    if let Some(rtt) = rtt {
+                        self.record_keepalive_latency(index, TransportKind::Tcp, rtt);
+                    }
+                    debug!(
+                        uplink = %uplink.name,
+                        transport = "tcp",
+                        probe = "warm_keepalive",
+                        rtt_ms = rtt.map(|d| d.as_millis() as u64),
+                        "warm TCP probe keepalive tick"
+                    );
                 }
-                debug!(
-                    uplink = %uplink.name,
-                    transport = "tcp",
-                    probe = "warm_keepalive",
-                    rtt_ms = rtt.map(|d| d.as_millis() as u64),
-                    "warm TCP probe keepalive tick"
-                );
             }
         }
     }

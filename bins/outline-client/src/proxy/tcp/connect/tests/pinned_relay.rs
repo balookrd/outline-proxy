@@ -1721,6 +1721,15 @@ async fn run_relay_shared_resume_fails_over_cross_uplink_when_primary_redial_fai
 
 #[tokio::test]
 async fn owf_shared_resume_truncated_does_not_penalize_uplink_or_redial_backup() {
+    run_owf_resume_truncated_scenario(true).await;
+}
+
+#[tokio::test]
+async fn shared_resume_false_resume_truncated_does_not_report_relay_failure() {
+    run_owf_resume_truncated_scenario(false).await;
+}
+
+async fn run_owf_resume_truncated_scenario(shared_resume: bool) {
     use bytes::{Bytes, BytesMut};
     use hyper::body::Incoming;
     use hyper::server::conn::http2::Builder as H2ServerBuilder;
@@ -1919,7 +1928,7 @@ async fn owf_shared_resume_truncated_does_not_penalize_uplink_or_redial_backup()
         RoutingScope::Global,
         Duration::from_secs(60),
     );
-    lb.shared_resume = true;
+    lb.shared_resume = shared_resume;
     let manager = UplinkManager::new_for_test(
         "owf-cluster-trunc",
         vec![primary.clone(), backup],
@@ -2020,6 +2029,12 @@ async fn owf_shared_resume_truncated_does_not_penalize_uplink_or_redial_backup()
         manager.active_uplinks_snapshot().global,
         Some(0),
         "ResumeTruncated on a healthy carrier must NOT penalize/failover primary to backup"
+    );
+    let snap = manager.snapshot().await;
+    assert!(
+        snap.uplinks[0].cooldown_tcp_ms.is_none(),
+        "ResumeTruncated (shared_resume={shared_resume}) must NOT set TCP cooldown: {:?}",
+        snap.uplinks[0].cooldown_tcp_ms
     );
 
     primary_srv.abort();
