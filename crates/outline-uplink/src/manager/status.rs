@@ -308,6 +308,9 @@ pub(crate) struct UplinkStatus {
     /// `cert-check` feature is disabled. A transient check failure leaves the
     /// last known value in place rather than clearing it.
     pub(crate) cert_not_after_unix_ms: Option<u64>,
+    /// `host:port` (or `[ipv6]:port`) of the endpoint whose TLS certificate
+    /// backs `cert_not_after_unix_ms`.
+    pub(crate) cert_endpoint: Option<String>,
     pub(crate) last_checked: Option<Instant>,
     /// Consecutive probe cycles in which *every* endpoint of this uplink
     /// failed the bare-TCP reachability check (`[probe] endpoint_check`).

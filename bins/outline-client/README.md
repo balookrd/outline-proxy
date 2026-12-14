@@ -179,7 +179,7 @@ tun2udp + tun2tcp"]
 
 - Prometheus metrics
 - Compatible with external Grafana dashboards (`outline-client-dashboard.json`, `outline-client-hang-diagnostics.json`)
-- TLS certificate-expiry tracking for uplinks: gauge `outline_ws_uplink_cert_expiry_timestamp_seconds` and field `cert_not_after_unix_ms` per uplink in `GET /control/topology`
+- TLS certificate-expiry tracking for uplinks: gauge `outline_ws_uplink_cert_expiry_timestamp_seconds{group,uplink,endpoint}` and fields `cert_not_after_unix_ms` / `cert_endpoint` per uplink in `GET /control/topology`
 - systemd units with sandboxing (see [systemd](#systemd))
 - Linux `fwmark` / `SO_MARK`
 - Unix DSCP egress marking (`dscp` / `direct_dscp`, `0..=63`, RFC 2474)

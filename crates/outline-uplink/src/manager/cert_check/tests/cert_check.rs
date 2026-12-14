@@ -3,7 +3,7 @@
 use outline_transport::FingerprintProfileStrategy as Strategy;
 use url::Url;
 
-use super::uplink_tls_endpoints;
+use super::{format_cert_endpoint, uplink_tls_endpoints};
 use crate::config::{CipherKind, FallbackTransport, TransportMode, UplinkConfig, UplinkTransport};
 use crate::probe::endpoint::Endpoint;
 
@@ -183,4 +183,12 @@ async fn check_scope_makes_select_follow_the_endpoint_strategy() {
     })
     .await;
     assert!(!inherited, "no pinned strategy inherits the (unset) process default");
+}
+
+#[test]
+fn format_cert_endpoint_handles_hostname_ipv4_and_ipv6() {
+    assert_eq!(format_cert_endpoint("ss2.example.com", 5443), "ss2.example.com:5443");
+    assert_eq!(format_cert_endpoint("192.0.2.10", 443), "192.0.2.10:443");
+    assert_eq!(format_cert_endpoint("2001:db8::1", 443), "[2001:db8::1]:443");
+    assert_eq!(format_cert_endpoint("[2001:db8::1]", 443), "[2001:db8::1]:443");
 }

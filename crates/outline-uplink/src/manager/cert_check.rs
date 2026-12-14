@@ -30,6 +30,15 @@ use crate::types::UplinkManager;
 #[cfg(feature = "cert-check")]
 const CERT_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 
+#[cfg(feature = "cert-check")]
+pub(crate) fn format_cert_endpoint(host: &str, port: u16) -> String {
+    if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
 /// Collect the unique `wss`/`https` endpoints an uplink dials across every
 /// wire (primary + fallbacks). Thin alias over the shared wire-endpoint
 /// walker in [`crate::probe::endpoint`] so this loop and the probe's
@@ -80,7 +89,7 @@ impl UplinkManager {
             if endpoints.is_empty() {
                 continue;
             }
-            let mut soonest: Option<u64> = None;
+            let mut soonest: Option<(u64, String)> = None;
             for ep in &endpoints {
                 // Same strategy scope the carrier dial to this endpoint runs
                 // under, so the check's ClientHello follows the wire's
@@ -99,7 +108,11 @@ impl UplinkManager {
                 )
                 .await
                 {
-                    Ok(ms) => soonest = Some(soonest.map_or(ms, |cur| cur.min(ms))),
+                    Ok(ms) => {
+                        if soonest.as_ref().is_none_or(|(cur, _)| ms < *cur) {
+                            soonest = Some((ms, format_cert_endpoint(&ep.host, ep.port)));
+                        }
+                    },
                     Err(error) => warn!(
                         uplink = %name,
                         host = %ep.host,
@@ -109,12 +122,14 @@ impl UplinkManager {
                     ),
                 }
             }
-            if let Some(ms) = soonest {
+            if let Some((ms, endpoint)) = soonest {
                 self.inner.with_status_mut(index, |status| {
                     status.cert_not_after_unix_ms = Some(ms);
+                    status.cert_endpoint = Some(endpoint.clone());
                 });
                 debug!(
                     uplink = %name,
+                    endpoint = %endpoint,
                     not_after_unix_ms = ms,
                     endpoints = endpoints.len(),
                     "cert-check: recorded uplink certificate expiry"

@@ -2902,15 +2902,16 @@ SNI reached *through* the tunnel.
 
 The soonest `notAfter` across an uplink's endpoints is surfaced two ways:
 
-- Prometheus: `outline_ws_uplink_cert_expiry_timestamp_seconds{group,uplink}`
-  — the expiry as a Unix timestamp in seconds. Absent until the first
+- Prometheus: `outline_ws_uplink_cert_expiry_timestamp_seconds{group,uplink,endpoint}`
+  — the expiry as a Unix timestamp in seconds, labelled with the `host:port`
+  (or `[ipv6]:port`) of the soonest-expiring endpoint. Absent until the first
   check completes and for uplinks with no TLS endpoint. Alert with
   your own threshold, e.g.
   `outline_ws_uplink_cert_expiry_timestamp_seconds - time() < 14 * 86400`.
 - Control API: `GET /control/topology` reports
-  `cert_not_after_unix_ms` (Unix milliseconds) per uplink; the field is
-  omitted until the first check completes and for uplinks with no TLS
-  endpoint.
+  `cert_not_after_unix_ms` (Unix milliseconds) and `cert_endpoint` (`host:port`)
+  per uplink; both fields are omitted until the first check completes and for
+  uplinks with no TLS endpoint.
 
 The check is built with the `metrics` feature (it enables
 `outline-uplink/cert-check`, which pulls the X.509 parser through
