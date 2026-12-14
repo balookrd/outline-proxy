@@ -361,6 +361,7 @@ impl Metrics {
         &self.device_tracker
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn record_device(
         &self,
         user: &Arc<str>,
@@ -368,6 +369,17 @@ impl Metrics {
         protocol: Protocol,
     ) -> Arc<DeviceEntry> {
         self.device_tracker.record_or_get(user, device_id, protocol)
+    }
+
+    pub fn record_device_if_active(
+        &self,
+        user: &Arc<str>,
+        device_id: outline_wire::owf::OwfDeviceId,
+        protocol: Protocol,
+        is_active: impl FnOnce() -> bool,
+    ) -> Option<Arc<DeviceEntry>> {
+        self.device_tracker
+            .record_or_get_if_active(user, device_id, protocol, is_active)
     }
 
     pub fn record_udp_request(

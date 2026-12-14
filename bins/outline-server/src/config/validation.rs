@@ -110,6 +110,12 @@ impl Config {
                         ep.path
                     );
                 }
+                if !is_valid_owf_endpoint_path(&ep.path) {
+                    bail!(
+                        "endpoint kind = \"owf\" path {:?} must not contain dot segments ('.'/'..'), '//' or percent-encoded separators/whitespace/control characters",
+                        ep.path
+                    );
+                }
                 if !ep.padded {
                     bail!(
                         "endpoint kind = \"owf\" is always padded; padded = false is not supported"
@@ -312,6 +318,55 @@ impl Config {
 }
 
 pub(crate) use outline_wire::owf::is_valid_cookie_name;
+
+pub(crate) fn is_valid_owf_endpoint_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len()
+                || !bytes[i + 1].is_ascii_hexdigit()
+                || !bytes[i + 2].is_ascii_hexdigit()
+            {
+                return false;
+            }
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
+            let Ok(decoded) = u8::from_str_radix(hex, 16) else {
+                return false;
+            };
+            if decoded <= 0x20 || decoded == 0x7f || decoded == b'/' || decoded == b'\\' {
+                return false;
+            }
+            i += 3;
+        } else {
+            if bytes[i] == b'\\' {
+                return false;
+            }
+            i += 1;
+        }
+    }
+    let mut first = true;
+    for seg in path.split('/') {
+        if first {
+            first = false;
+            continue;
+        }
+        if seg.is_empty() {
+            return false;
+        }
+        let lower = seg.to_ascii_lowercase();
+        if lower == "."
+            || lower == ".."
+            || lower == "%2e"
+            || lower == "%2e%2e"
+            || lower == ".%2e"
+            || lower == "%2e."
+        {
+            return false;
+        }
+    }
+    true
+}
 
 #[cfg(test)]
 #[path = "tests/validation.rs"]

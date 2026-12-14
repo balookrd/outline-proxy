@@ -405,10 +405,11 @@ impl OwfH1Session {
             }
             state.expected_seq = state.expected_seq.saturating_add(1);
             state.promote_parked();
+            let has_ready = !state.ready.is_empty();
             drop(state);
             self.uplink_notify.notify_waiters();
             self.uplink_room_notify.notify_waiters();
-            if was_empty {
+            if was_empty && has_ready {
                 self.touch_progress();
             }
             return Ok(());
@@ -465,16 +466,20 @@ impl OwfH1Session {
         Some(chunk)
     }
 
+    fn is_uplink_closed(&self) -> bool {
+        self.uplink.lock().closed
+    }
+
     pub(super) async fn next_uplink_chunk(&self) -> Option<Result<Bytes, ()>> {
         loop {
             let notified = self.uplink_notify.notified();
-            if self.is_closed() {
+            if self.is_closed() || self.is_uplink_closed() {
                 return None;
             }
             if let Some(chunk) = self.pop_uplink_ready() {
                 return Some(Ok(chunk));
             }
-            if self.is_closed() {
+            if self.is_closed() || self.is_uplink_closed() {
                 return None;
             }
             notified.await;

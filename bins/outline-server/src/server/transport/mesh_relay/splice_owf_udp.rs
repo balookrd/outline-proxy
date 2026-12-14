@@ -151,6 +151,7 @@ pub(super) struct OwfUdpHomeArgs {
     pub(super) nat_slot_guard: NatSessionSlotGuard,
     pub(super) default_resolved: SocketAddr,
     pub(super) queued_packets: VecDeque<(SocketAddr, Bytes)>,
+    pub(super) device_entry: Option<Arc<crate::metrics::DeviceEntry>>,
     pub(super) is_resume: bool,
 }
 
@@ -161,6 +162,7 @@ enum HomeUdpExit {
     ServerShutdown,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn park_owf_udp_on_home(
     services: &Services,
     id: SessionId,
@@ -169,6 +171,7 @@ fn park_owf_udp_on_home(
     nat_slot_guard: NatSessionSlotGuard,
     default_resolved: SocketAddr,
     initial_packets: VecDeque<(SocketAddr, Bytes)>,
+    device_entry: Option<Arc<crate::metrics::DeviceEntry>>,
 ) {
     let reservation = services.orphan_registry.reserve_park(id);
     let parked = ParkedOwfUdp::spawn_parked_with_initial(
@@ -178,7 +181,8 @@ fn park_owf_udp_on_home(
         default_resolved,
         Arc::clone(&services.udp_server.metrics),
         initial_packets,
-    );
+    )
+    .with_device_entry(device_entry);
     reservation.commit(Parked::OwfUdp(parked));
 }
 
@@ -205,6 +209,7 @@ pub(super) async fn splice_owf_udp_home(
         nat_slot_guard,
         default_resolved,
         mut queued_packets,
+        device_entry,
         is_resume,
     } = args;
 
@@ -227,6 +232,7 @@ pub(super) async fn splice_owf_udp_home(
                         nat_slot_guard,
                         default_resolved,
                         queued_packets,
+                        device_entry,
                     );
                 }
                 return Ok(());
@@ -267,7 +273,8 @@ pub(super) async fn splice_owf_udp_home(
                     default_resolved,
                     Arc::clone(&services.udp_server.metrics),
                     queued_packets,
-                );
+                )
+                .with_device_entry(device_entry);
                 res.commit(Parked::OwfUdp(parked));
             }
             return Ok(());
@@ -426,7 +433,8 @@ pub(super) async fn splice_owf_udp_home(
                     default_resolved,
                     Arc::clone(&services.udp_server.metrics),
                     initial_packets,
-                );
+                )
+                .with_device_entry(device_entry);
                 res.commit(Parked::OwfUdp(parked));
             } else {
                 drop(live_guard);
@@ -673,7 +681,11 @@ pub(in crate::server) async fn relay_owf_udp_via_mesh(
     }
 
     let user_counters = udp_ctx.metrics.user_counters(&user.id);
-    let device_entry = device_id.map(|id| udp_ctx.metrics.record_device(&user.id, id, protocol));
+    let device_entry = device_id.and_then(|id| {
+        udp_ctx.metrics.record_device_if_active(&user.id, id, protocol, || {
+            services.is_active_owf_user(&user.id)
+        })
+    });
     let udp_in_counter = user_counters.udp_in(AppProtocol::Owf, protocol);
     let udp_out_counter = user_counters.udp_out(AppProtocol::Owf, protocol);
     let dgram_pad_range = owf_dgram_pad_range();

@@ -480,7 +480,7 @@ enum UdpRelayExit {
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn run_owf_udp_session(
-    uplink: OwfUplinkSource,
+    mut uplink: OwfUplinkSource,
     sink: OwfDownlinkSink,
     services: Arc<Services>,
     user: OwfUser,
@@ -488,10 +488,10 @@ pub(super) async fn run_owf_udp_session(
     protocol: Protocol,
     mode: OwfUdpMode,
     datagram_route: Option<H3DatagramRoute>,
-    decoder: OwfStreamDecoder,
-    uplink_buf: BytesMut,
-    initial_udps: Vec<(Option<TargetAddr>, Bytes)>,
-    client_fin: bool,
+    mut decoder: OwfStreamDecoder,
+    mut uplink_buf: BytesMut,
+    mut initial_udps: Vec<(Option<TargetAddr>, Bytes)>,
+    mut client_fin: bool,
     mut pre_open_budget: super::relay_tcp::PreOpenBudget,
 ) {
     let device_id = match &mode {
@@ -503,6 +503,9 @@ pub(super) async fn run_owf_udp_session(
         },
     };
     if dgram_capable && protocol != Protocol::XhttpH3 {
+        if let OwfUdpMode::Resume { session_id, .. } = mode {
+            services.orphan_registry.remove_if_owned(session_id, &user.id);
+        }
         drop(datagram_route);
         send_reset_and_finish(sink, OwfResetCode::ProtocolError).await;
         return;
@@ -530,17 +533,34 @@ pub(super) async fn run_owf_udp_session(
             down_acked: 0,
             home_affinity: is_home_affinity,
         };
-        match open_edge_relay(
-            &cluster,
-            shard,
-            &advert,
-            MeshFraming::Udp,
-            MeshProtocol::Owf,
-            peer_addr,
+        let mut shutdown = services.shutdown_signal();
+        let relay_res = super::relay_tcp::await_with_pre_open_uplink(
+            open_edge_relay(
+                &cluster,
+                shard,
+                &advert,
+                MeshFraming::Udp,
+                MeshProtocol::Owf,
+                peer_addr,
+            ),
+            &mut shutdown,
+            &mut uplink,
+            &sink,
+            &mut decoder,
+            &mut uplink_buf,
+            &mut client_fin,
+            &mut pre_open_budget,
+            |frame| match frame {
+                OwfFrame::Udp { target, payload } => {
+                    initial_udps.push((target, payload));
+                    true
+                },
+                _ => false,
+            },
         )
-        .await
-        {
-            Some((pooled, _)) => {
+        .await;
+        match relay_res {
+            Ok(Some((pooled, _))) => {
                 let edge_mode = match mode {
                     OwfUdpMode::Fresh {
                         target, resume_capable, dgram_capable, ..
@@ -580,15 +600,28 @@ pub(super) async fn run_owf_udp_session(
                 .await;
                 return;
             },
-            None if !is_home_affinity => {
+            Ok(None) if !is_home_affinity => {
                 send_open_error_and_finish(sink, OwfOpenStatus::ResumeMiss).await;
                 return;
             },
-            None => {
+            Ok(None) => {
                 debug!(
                     shard = shard.get(),
                     "home_affinity OWF UDP relay unavailable; falling back locally"
                 );
+            },
+            Err(err) => {
+                if matches!(
+                    err,
+                    super::relay_tcp::PreOpenAwaitError::ClientReset
+                        | super::relay_tcp::PreOpenAwaitError::ProtocolError
+                        | super::relay_tcp::PreOpenAwaitError::ResourceLimit
+                ) && let OwfUdpMode::Resume { session_id, .. } = mode
+                {
+                    services.orphan_registry.remove_if_owned(session_id, &user.id);
+                }
+                super::relay_tcp::finish_pre_open_await_error(sink, err).await;
+                return;
             },
         }
     }
@@ -834,7 +867,9 @@ pub(super) async fn run_owf_udp_session(
     );
     let user_counters = udp_ctx.metrics.user_counters(&user.id);
     let device_entry = match device_id {
-        Some(id) => Some(udp_ctx.metrics.record_device(&user.id, id, protocol)),
+        Some(id) => udp_ctx.metrics.record_device_if_active(&user.id, id, protocol, || {
+            services.is_active_owf_user(&user.id)
+        }),
         None => parked_device_entry,
     };
     let udp_in_counter = user_counters.udp_in(AppProtocol::Owf, protocol);
@@ -914,6 +949,11 @@ pub(super) async fn run_owf_udp_session(
     }
 
     if client_fin {
+        if !uplink_buf.is_empty() {
+            drop(live_guard);
+            send_reset_and_finish(sink, OwfResetCode::ProtocolError).await;
+            return;
+        }
         resolve_queue.close_sender();
         let _ = tokio::time::timeout(Duration::from_secs(2), async {
             while let Some((dst, payload, from_stream)) = resolve_queue.recv().await {

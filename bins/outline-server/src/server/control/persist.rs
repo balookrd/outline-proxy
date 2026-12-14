@@ -835,10 +835,26 @@ fn patch_toml_config(original: &str, patch: &ServerConfigPatch) -> Result<String
                                 let is_owf = tbl.get("kind").and_then(Item::as_str) == Some("owf");
                                 tbl.remove("padding");
                                 if !is_owf {
+                                    if ep
+                                        .cookie_name
+                                        .as_deref()
+                                        .is_some_and(|s| !s.trim().is_empty())
+                                    {
+                                        anyhow::bail!(
+                                            "endpoint {:?} cookie_name is only valid for kind = \"owf\"",
+                                            ep.path.trim()
+                                        );
+                                    }
                                     if let Some(padded) = ep.padded {
                                         tbl.insert("padded", Item::Value(padded.into()));
                                     }
                                 } else {
+                                    if ep.padded == Some(false) {
+                                        anyhow::bail!(
+                                            "endpoint {:?} has kind = \"owf\" and cannot set padded = false (OWF padding is always enabled)",
+                                            ep.path.trim()
+                                        );
+                                    }
                                     match classify_legacy_owf_cookie(ep.cookie_name.as_deref()) {
                                         LegacyCookieAction::Keep => {},
                                         LegacyCookieAction::Remove => {
@@ -863,10 +879,26 @@ fn patch_toml_config(original: &str, patch: &ServerConfigPatch) -> Result<String
                                     inline.get("kind").and_then(Value::as_str) == Some("owf");
                                 inline.remove("padding");
                                 if !is_owf {
+                                    if ep
+                                        .cookie_name
+                                        .as_deref()
+                                        .is_some_and(|s| !s.trim().is_empty())
+                                    {
+                                        anyhow::bail!(
+                                            "endpoint {:?} cookie_name is only valid for kind = \"owf\"",
+                                            ep.path.trim()
+                                        );
+                                    }
                                     if let Some(padded) = ep.padded {
                                         inline.insert("padded", Value::from(padded));
                                     }
                                 } else {
+                                    if ep.padded == Some(false) {
+                                        anyhow::bail!(
+                                            "endpoint {:?} has kind = \"owf\" and cannot set padded = false (OWF padding is always enabled)",
+                                            ep.path.trim()
+                                        );
+                                    }
                                     match classify_legacy_owf_cookie(ep.cookie_name.as_deref()) {
                                         LegacyCookieAction::Keep => {},
                                         LegacyCookieAction::Remove => {

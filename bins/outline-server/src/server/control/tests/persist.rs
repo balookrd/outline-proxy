@@ -763,7 +763,7 @@ owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
     assert!(parsed.endpoints[0].padded);
     assert_eq!(parsed.endpoints[0].cookie_name, "sid");
 
-    // 2. Legacy path-based update (kind = None, padded = false) must NOT write padded = false onto kind = "owf".
+    // 2. Legacy path-based update (kind = None, padded = false) must reject padded = false on kind = "owf".
     let legacy_patch = ServerConfigPatch {
         endpoints: FieldPatch::Set(Some(vec![EndpointPatch {
             path: "/api/v1/sync".to_string(),
@@ -773,15 +773,13 @@ owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
         }])),
         ..Default::default()
     };
-    let after_legacy =
-        patch_toml_config(&out_default, &legacy_patch).expect("legacy patch on owf endpoint");
+    let legacy_err = patch_toml_config(&out_default, &legacy_patch)
+        .expect_err("legacy patch with padded = false on owf endpoint must fail")
+        .to_string();
     assert!(
-        !after_legacy.contains("padded = false"),
-        "legacy patch overwrote padded = false on owf:\n{after_legacy}"
+        legacy_err.contains("owf") && legacy_err.contains("padded"),
+        "unexpected error: {legacy_err}"
     );
-    let parsed_legacy =
-        crate::config::parse_and_validate(&after_legacy).expect("valid after legacy patch");
-    assert!(parsed_legacy.endpoints[0].padded);
 }
 
 #[test]
@@ -852,7 +850,7 @@ owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
         "legacy patch with padded: None must preserve existing padded = true on non-owf endpoint"
     );
 
-    let keep_owf_padded_patch = ServerConfigPatch {
+    let reject_owf_padded_false = ServerConfigPatch {
         endpoints: FieldPatch::Set(Some(vec![EndpointPatch {
             path: "/sync".to_string(),
             kind: None,
@@ -861,11 +859,8 @@ owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
         }])),
         ..Default::default()
     };
-    let after_owf =
-        patch_toml_config(raw, &keep_owf_padded_patch).expect("legacy patch on owf keeps padded");
-    let parsed_owf = crate::config::parse_and_validate(&after_owf).expect("valid config");
-    assert!(
-        parsed_owf.endpoints[1].padded,
-        "legacy patch must keep padded = true on owf endpoint"
-    );
+    let err = patch_toml_config(raw, &reject_owf_padded_false)
+        .expect_err("legacy patch with padded = false on on-disk owf endpoint must fail")
+        .to_string();
+    assert!(err.contains("owf") && err.contains("padded"), "unexpected error: {err}");
 }

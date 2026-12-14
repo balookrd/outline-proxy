@@ -99,6 +99,7 @@ pub struct UserDevicesSnapshot {
 /// Thread-safe, bounded per-user LRU registry of OWF client devices.
 pub struct DeviceTracker {
     users: DashMap<Arc<str>, Mutex<Vec<Arc<DeviceEntry>>>>,
+    insert_lock: Mutex<()>,
     max_devices_per_user: usize,
     active_window_secs: u64,
     max_users: usize,
@@ -122,6 +123,7 @@ impl DeviceTracker {
     ) -> Self {
         Self {
             users: DashMap::new(),
+            insert_lock: Mutex::new(()),
             max_devices_per_user: max_devices_per_user.max(1),
             active_window_secs,
             max_users: max_users.max(1),
@@ -129,6 +131,7 @@ impl DeviceTracker {
     }
 
     /// Registers or refreshes `device_id` for `user` and returns its cached handle.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn record_or_get(
         &self,
         user: &Arc<str>,
@@ -138,7 +141,61 @@ impl DeviceTracker {
         self.record_or_get_at(user, device_id, protocol, unix_now_secs())
     }
 
+    /// Registers or refreshes `device_id` for `user` only if `is_active()` returns `true`
+    /// when inserting a new user bucket (preventing deleted-user resurrection).
+    pub fn record_or_get_if_active(
+        &self,
+        user: &Arc<str>,
+        device_id: OwfDeviceId,
+        protocol: Protocol,
+        is_active: impl FnOnce() -> bool,
+    ) -> Option<Arc<DeviceEntry>> {
+        let now_unix = unix_now_secs();
+        if let Some(bucket) = self.users.get(user) {
+            return Some(upsert_in_bucket(
+                &bucket,
+                device_id,
+                protocol,
+                now_unix,
+                self.max_devices_per_user,
+            ));
+        }
+
+        let _insert_guard = self.insert_lock.lock();
+        if let Some(bucket) = self.users.get(user) {
+            return Some(upsert_in_bucket(
+                &bucket,
+                device_id,
+                protocol,
+                now_unix,
+                self.max_devices_per_user,
+            ));
+        }
+        if !is_active() {
+            return None;
+        }
+
+        while self.users.len() >= self.max_users {
+            if !self.evict_oldest_user() {
+                break;
+            }
+        }
+
+        let bucket = self
+            .users
+            .entry(Arc::clone(user))
+            .or_insert_with(|| Mutex::new(Vec::with_capacity(4)));
+        Some(upsert_in_bucket(
+            &bucket,
+            device_id,
+            protocol,
+            now_unix,
+            self.max_devices_per_user,
+        ))
+    }
+
     /// Deterministic version of [`Self::record_or_get`] accepting an explicit UNIX timestamp.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn record_or_get_at(
         &self,
         user: &Arc<str>,
@@ -146,6 +203,17 @@ impl DeviceTracker {
         protocol: Protocol,
         now_unix: u64,
     ) -> Arc<DeviceEntry> {
+        if let Some(bucket) = self.users.get(user) {
+            return upsert_in_bucket(
+                &bucket,
+                device_id,
+                protocol,
+                now_unix,
+                self.max_devices_per_user,
+            );
+        }
+
+        let _insert_guard = self.insert_lock.lock();
         if let Some(bucket) = self.users.get(user) {
             return upsert_in_bucket(
                 &bucket,
@@ -197,6 +265,7 @@ impl DeviceTracker {
     /// Removes all tracked devices for `user_id` (e.g. when the user is deleted via Control API).
     #[cfg(any(feature = "control", test))]
     pub fn remove_user(&self, user_id: &str) {
+        let _insert_guard = self.insert_lock.lock();
         self.users.remove(user_id);
     }
 

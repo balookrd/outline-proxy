@@ -736,9 +736,15 @@ async fn serve_owf_resume(
             if write_owf_mesh_reply(&mut stream.send, &reply).await.is_err()
                 || (!replay_bytes.is_empty() && stream.send.write_all(&replay_bytes).await.is_err())
             {
-                cluster.metrics.record_mesh_relay_outcome("hit", CLOSE_NONE);
-                if registry.enabled() {
-                    registry.park(session_id, Parked::OwfTcp(parked));
+                let ack = read_resume_open_ok_ack(&mut stream.recv).await;
+                if matches!(ack, ResumeOpenOkAck::TruncatedByEdge) {
+                    cluster.metrics.record_mesh_relay_outcome("miss", CLOSE_NONE);
+                    drop(parked);
+                } else {
+                    cluster.metrics.record_mesh_relay_outcome("hit", CLOSE_NONE);
+                    if registry.enabled() {
+                        registry.park(session_id, Parked::OwfTcp(parked));
+                    }
                 }
                 let _ = stream.send.finish();
                 return Ok(());
@@ -783,6 +789,7 @@ async fn serve_owf_resume(
                     target_host: parked.target_host,
                     owner: parked.owner,
                     user_counters: parked.user_counters,
+                    device_entry: parked.device_entry,
                     upstream_guard: parked.upstream_guard,
                 },
                 cluster,
@@ -803,19 +810,24 @@ async fn serve_owf_resume(
                 .await
                 .is_err()
             {
-                cluster.metrics.record_mesh_relay_outcome("hit", CLOSE_NONE);
-                if registry.enabled() {
-                    let reparked =
-                        crate::server::resumption::ParkedOwfUdp::spawn_parked_with_initial(
-                            sockets,
-                            rx_upstream,
-                            nat_slot_guard,
-                            default_resolved,
-                            Arc::clone(&services.udp_server.metrics),
-                            queued_packets,
-                        )
-                        .with_device_entry(device_entry);
-                    registry.park(session_id, Parked::OwfUdp(reparked));
+                let ack = read_resume_open_ok_ack(&mut stream.recv).await;
+                if matches!(ack, ResumeOpenOkAck::TruncatedByEdge) {
+                    cluster.metrics.record_mesh_relay_outcome("miss", CLOSE_NONE);
+                } else {
+                    cluster.metrics.record_mesh_relay_outcome("hit", CLOSE_NONE);
+                    if registry.enabled() {
+                        let reparked =
+                            crate::server::resumption::ParkedOwfUdp::spawn_parked_with_initial(
+                                sockets,
+                                rx_upstream,
+                                nat_slot_guard,
+                                default_resolved,
+                                Arc::clone(&services.udp_server.metrics),
+                                queued_packets,
+                            )
+                            .with_device_entry(device_entry);
+                        registry.park(session_id, Parked::OwfUdp(reparked));
+                    }
                 }
                 let _ = stream.send.finish();
                 return Ok(());
@@ -833,6 +845,7 @@ async fn serve_owf_resume(
                     nat_slot_guard,
                     default_resolved,
                     queued_packets,
+                    device_entry,
                     is_resume: true,
                 },
                 cluster,
@@ -936,7 +949,8 @@ async fn serve_home_affinity_fresh(
         let fwmark = find_owf_user_fwmark(services, &user.user);
         match fresh_kind {
             FreshSessionKind::OwfTcp(target) => {
-                let tcp_res = tokio::time::timeout(
+                let mut shutdown = services.shutdown_signal();
+                let tcp_fut = tokio::time::timeout(
                     OWF_CONNECT_BUDGET,
                     crate::server::connect::connect_tcp_target(
                         &services.tcp_server.dns_cache,
@@ -946,8 +960,18 @@ async fn serve_home_affinity_fresh(
                         services.tcp_server.outbound_ipv6.as_deref(),
                         &services.tcp_server.outbound_filter,
                     ),
-                )
-                .await;
+                );
+                let tcp_res = tokio::select! {
+                    biased;
+                    _ = shutdown.cancelled() => {
+                        let _ = stream.send.finish();
+                        return Ok(());
+                    },
+                    _ = stream.send.stopped() => {
+                        return Ok(());
+                    },
+                    res = tcp_fut => res,
+                };
                 let tcp_stream = match tcp_res {
                     Ok(Ok(s)) => s,
                     Ok(Err(err)) => {
@@ -1007,6 +1031,7 @@ async fn serve_home_affinity_fresh(
                         target_host: Arc::from(target.to_string()),
                         owner,
                         user_counters,
+                        device_entry: None,
                         upstream_guard,
                     },
                     cluster,
@@ -1028,7 +1053,8 @@ async fn serve_home_affinity_fresh(
                     let _ = stream.send.finish();
                     return Ok(());
                 };
-                let resolve_res = tokio::time::timeout(
+                let mut shutdown = services.shutdown_signal();
+                let resolve_fut = tokio::time::timeout(
                     OWF_CONNECT_BUDGET,
                     crate::server::connect::resolve_udp_target(
                         &udp_ctx.dns_cache,
@@ -1036,8 +1062,18 @@ async fn serve_home_affinity_fresh(
                         udp_ctx.prefer_ipv4_upstream,
                         &udp_ctx.outbound_filter,
                     ),
-                )
-                .await;
+                );
+                let resolve_res = tokio::select! {
+                    biased;
+                    _ = shutdown.cancelled() => {
+                        let _ = stream.send.finish();
+                        return Ok(());
+                    },
+                    _ = stream.send.stopped() => {
+                        return Ok(());
+                    },
+                    res = resolve_fut => res,
+                };
                 let default_resolved = match resolve_res {
                     Ok(Ok(addr)) => addr,
                     Ok(Err(err)) => {
@@ -1103,6 +1139,7 @@ async fn serve_home_affinity_fresh(
                         nat_slot_guard,
                         default_resolved,
                         queued_packets: std::collections::VecDeque::new(),
+                        device_entry: None,
                         is_resume: false,
                     },
                     cluster,

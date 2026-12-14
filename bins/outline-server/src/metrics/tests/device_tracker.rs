@@ -157,3 +157,54 @@ fn device_tracker_removes_deleted_user() {
         "prometheus output must not contain deleted user:\n{out}"
     );
 }
+
+#[test]
+fn concurrent_insert_never_exceeds_max_users() {
+    let tracker = Arc::new(DeviceTracker::with_limits(4, 300, 4));
+    let mut handles = Vec::new();
+    for t in 0..16u8 {
+        let tracker = Arc::clone(&tracker);
+        handles.push(std::thread::spawn(move || {
+            for i in 0..8u8 {
+                let name: Arc<str> = Arc::from(format!("user-{t}-{i}"));
+                let _ =
+                    tracker.record_or_get_at(&name, dev(i), Protocol::XhttpH3, 100 + u64::from(t));
+            }
+        }));
+    }
+    for h in handles {
+        h.join().unwrap();
+    }
+    let snap = tracker.snapshot(200);
+    assert!(
+        snap.len() <= 4,
+        "concurrent inserts must never exceed max_users=4, got {}",
+        snap.len()
+    );
+}
+
+#[test]
+fn deleted_user_not_resurrected_when_active_check_is_false() {
+    let tracker = DeviceTracker::new();
+    let alice: Arc<str> = Arc::from("alice");
+    assert!(
+        tracker
+            .record_or_get_if_active(&alice, dev(1), Protocol::XhttpH3, || true)
+            .is_some()
+    );
+    assert_eq!(tracker.snapshot(u64::MAX).len(), 1);
+
+    tracker.remove_user("alice");
+    assert!(tracker.snapshot(u64::MAX).is_empty());
+
+    // In-flight session finishing connect after DELETE /control/users/alice sees active=false.
+    assert!(
+        tracker
+            .record_or_get_if_active(&alice, dev(2), Protocol::XhttpH3, || false)
+            .is_none()
+    );
+    assert!(
+        tracker.snapshot(u64::MAX).is_empty(),
+        "deleted user must not be resurrected by late record_or_get_if_active"
+    );
+}

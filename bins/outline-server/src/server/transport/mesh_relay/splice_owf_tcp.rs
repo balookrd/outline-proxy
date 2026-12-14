@@ -87,6 +87,7 @@ pub(super) struct OwfTcpHomeArgs {
     pub(super) target_host: Arc<str>,
     pub(super) owner: Arc<str>,
     pub(super) user_counters: Arc<PerUserCounters>,
+    pub(super) device_entry: Option<Arc<crate::metrics::DeviceEntry>>,
     pub(super) upstream_guard: TcpUpstreamGuard,
 }
 
@@ -136,6 +137,7 @@ fn park_owf_tcp_on_home_with_reservation(
     target_host: Arc<str>,
     owner: Arc<str>,
     user_counters: Arc<PerUserCounters>,
+    device_entry: Option<Arc<crate::metrics::DeviceEntry>>,
     upstream_guard: TcpUpstreamGuard,
 ) {
     reservation.commit(Parked::OwfTcp(ParkedOwfTcp {
@@ -148,7 +150,7 @@ fn park_owf_tcp_on_home_with_reservation(
         target_host,
         owner,
         user_counters,
-        device_entry: None,
+        device_entry,
         upstream_guard,
     }));
 }
@@ -178,6 +180,7 @@ pub(super) async fn splice_owf_tcp_home(
         target_host,
         owner,
         user_counters,
+        device_entry,
         upstream_guard,
     } = args;
 
@@ -215,6 +218,7 @@ pub(super) async fn splice_owf_tcp_home(
                     target_host,
                     owner,
                     user_counters,
+                    device_entry,
                     upstream_guard,
                 );
             }
@@ -381,6 +385,7 @@ pub(super) async fn splice_owf_tcp_home(
                     target_host,
                     owner,
                     user_counters,
+                    device_entry,
                     upstream_guard,
                 );
             } else {
@@ -489,8 +494,14 @@ pub(in crate::server) async fn relay_owf_tcp_fresh_via_mesh(
     }
 
     let user_counters = services.tcp_server.metrics.user_counters(&user.id);
-    let device_entry =
-        device_id.map(|id| services.tcp_server.metrics.record_device(&user.id, id, protocol));
+    let device_entry = device_id.and_then(|id| {
+        services
+            .tcp_server
+            .metrics
+            .record_device_if_active(&user.id, id, protocol, || {
+                services.is_active_owf_user(&user.id)
+            })
+    });
     let tcp_in_counter = user_counters.tcp_in(AppProtocol::Owf, protocol);
     let tcp_out_counter = user_counters.tcp_out(AppProtocol::Owf, protocol);
     let had_initial_data = !initial_data.is_empty();
@@ -840,8 +851,14 @@ pub(in crate::server) async fn relay_owf_tcp_resume_via_mesh(
     }
 
     let user_counters = services.tcp_server.metrics.user_counters(&user.id);
-    let device_entry =
-        device_id.map(|id| services.tcp_server.metrics.record_device(&user.id, id, protocol));
+    let device_entry = device_id.and_then(|id| {
+        services
+            .tcp_server
+            .metrics
+            .record_device_if_active(&user.id, id, protocol, || {
+                services.is_active_owf_user(&user.id)
+            })
+    });
 
     if client_fin
         && !home_client_fin
@@ -943,6 +960,9 @@ async fn run_owf_tcp_edge_loop(args: OwfTcpEdgeLoopArgs) {
         server_fin_sent = true;
         if client_fin_received {
             let _ = mesh_send.finish();
+            if !uplink_buf.is_empty() {
+                let _ = send_reset_bytes(&mut sink, OwfResetCode::ProtocolError).await;
+            }
             sink.finish().await;
             return;
         }
@@ -1032,6 +1052,7 @@ async fn run_owf_tcp_edge_loop(args: OwfTcpEdgeLoopArgs) {
                     Some(Ok(bytes)) => {
                         uplink_buf.extend_from_slice(&bytes);
                         let mut loop_exit = None;
+                        let mut mutual_fin = false;
                         loop {
                             match decoder.decode(&mut uplink_buf) {
                                 Ok(Some(OwfFrame::Pad(_))) => continue,
@@ -1061,8 +1082,7 @@ async fn run_owf_tcp_edge_loop(args: OwfTcpEdgeLoopArgs) {
                                     client_fin_received = true;
                                     idle_deadline = Instant::now() + idle_timeout;
                                     if server_fin_sent {
-                                        loop_exit = Some(EdgeTcpExit::CleanMutualFin);
-                                        break;
+                                        mutual_fin = true;
                                     }
                                 },
                                 Ok(Some(OwfFrame::Reset(code))) => {
@@ -1076,7 +1096,12 @@ async fn run_owf_tcp_edge_loop(args: OwfTcpEdgeLoopArgs) {
                                     loop_exit = Some(EdgeTcpExit::Aborted);
                                     break;
                                 },
-                                Ok(None) => break,
+                                Ok(None) => {
+                                    if mutual_fin {
+                                        loop_exit = Some(EdgeTcpExit::CleanMutualFin);
+                                    }
+                                    break;
+                                },
                             }
                         }
                         maybe_shrink_buf(&mut uplink_buf);
