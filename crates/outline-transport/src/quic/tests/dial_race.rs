@@ -283,3 +283,27 @@ async fn race_handshake_does_not_tag_l4_after_server_datagram() {
         "error after server datagram must not be tagged as L4ConnectError: {err:#}"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn race_handshake_tags_connection_reset_even_after_server_datagram() {
+    let rx_counter = Arc::new(std::sync::atomic::AtomicU64::new(1));
+    let rx_counters = Arc::new(parking_lot::Mutex::new(vec![Arc::clone(&rx_counter)]));
+    let watchdog = L4Watchdog {
+        rx_counters,
+        budget: Duration::from_secs(3),
+        what: "owf/h3 QUIC",
+        server_name: "example.com".to_owned(),
+        server_addr: "[2001:db8::1]:443".parse().unwrap(),
+    };
+    let err = race_handshake_inner::<(), _, _>(
+        |_| async { Err(anyhow::Error::new(quinn::ConnectionError::Reset)) },
+        &HEDGE_SCHEDULE,
+        Some(watchdog),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        crate::find_typed::<crate::L4ConnectError>(&err).is_some(),
+        "quinn::ConnectionError::Reset must be tagged as L4ConnectError even with rx_datagrams >= 1: {err:#}"
+    );
+}

@@ -117,7 +117,13 @@ where
                             .iter()
                             .map(|c| c.load(std::sync::atomic::Ordering::Relaxed))
                             .sum();
-                        if rx_datagrams == 0
+                        let is_quic_reset = error.chain().any(|c| {
+                            matches!(
+                                c.downcast_ref::<quinn::ConnectionError>(),
+                                Some(quinn::ConnectionError::Reset)
+                            )
+                        });
+                        if (rx_datagrams == 0 || is_quic_reset)
                             && crate::find_typed::<crate::L4ConnectError>(&error).is_none()
                         {
                             return Err(error.context(crate::L4ConnectError));

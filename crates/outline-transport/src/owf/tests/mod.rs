@@ -6816,3 +6816,177 @@ fn owf_invalid_url_and_fp_tagged_config_rejected() {
         "empty OWF path must be tagged OwfConfigRejected: {path_err:#}"
     );
 }
+
+#[test]
+fn is_l4_io_error_accepts_network_down_and_eafnosupport() {
+    let net_down = std::io::Error::from(std::io::ErrorKind::NetworkDown);
+    assert!(
+        crate::is_l4_io_error(&net_down),
+        "NetworkDown must be classified as L4 IO error"
+    );
+
+    #[cfg(unix)]
+    {
+        let eafnosupport = std::io::Error::from_raw_os_error(libc::EAFNOSUPPORT);
+        assert!(
+            crate::is_l4_io_error(&eafnosupport),
+            "EAFNOSUPPORT must be classified as L4 IO error"
+        );
+    }
+}
+
+#[tokio::test]
+async fn owf_h2_send_chunks_cancel_between_batches_marks_writer_finished() {
+    use http_body_util::{BodyExt, StreamBody};
+    use hyper::body::{Frame, Incoming};
+    use hyper::server::conn::http2::Builder as Http2ServerBuilder;
+    use hyper::service::service_fn;
+    use hyper::{Request, Response};
+    use hyper_util::rt::{TokioExecutor, TokioIo};
+
+    let secret = OwfSecret::from_bytes([0x5a; 32]);
+    let auth_key = OwfAuthKey::derive(&secret);
+    let base_path = "/owf-h2-send-chunks-cancel";
+
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (drain_one_tx, drain_one_rx) = mpsc::channel::<tokio::sync::oneshot::Sender<()>>(4);
+    let (drain_all_tx, drain_all_rx) = mpsc::channel::<tokio::sync::oneshot::Sender<()>>(4);
+    let drain_one_rx = Arc::new(tokio::sync::Mutex::new(Some(drain_one_rx)));
+    let drain_all_rx = Arc::new(tokio::sync::Mutex::new(Some(drain_all_rx)));
+    let auth_srv = auth_key.clone();
+
+    let _srv = AbortOnDrop::new(tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let io = TokioIo::new(stream);
+        let svc = service_fn(move |req: Request<Incoming>| {
+            let auth = auth_srv.clone();
+            let drain_one_rx = Arc::clone(&drain_one_rx);
+            let drain_all_rx = Arc::clone(&drain_all_rx);
+            async move {
+                let now_sec = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs();
+                let (_user, nonce) = verify_cookie_headers(
+                    req.headers(),
+                    "sid",
+                    &format!("127.0.0.1:{port}"),
+                    base_path,
+                    now_sec,
+                    std::iter::once(&auth),
+                )
+                .expect("valid cookie");
+                let (tx, rx) = mpsc::channel::<Bytes>(4);
+                let mut open_ok =
+                    BytesMut::from(build_accept_marker_frame(&auth, &nonce, &[0u8; 4]).as_ref());
+                encode_frame_into(
+                    &OwfFrame::OpenOk(OwfOpenOk {
+                        status: OwfOpenStatus::Ok,
+                        issued_session: Some(crate::resumption::SessionId::from_bytes([9; 16])),
+                        resume_hit: None,
+                        dgram_ok: false,
+                    }),
+                    &mut open_ok,
+                );
+                tx.send(open_ok.freeze()).await.unwrap();
+
+                let mut req_body = req.into_body();
+                let mut rx_one = drain_one_rx.lock().await.take().unwrap();
+                let mut rx_all = drain_all_rx.lock().await.take().unwrap();
+                tokio::spawn(async move {
+                    if let Some(ack) = rx_one.recv().await {
+                        // Drain >= 32 KiB so hyper emits WINDOW_UPDATE and the writer task drains
+                        // at least one item from its internal queue before send_chunks runs.
+                        let mut drained = 0usize;
+                        while drained < 32_768 {
+                            match req_body.frame().await {
+                                Some(Ok(frame)) => {
+                                    if let Some(data) = frame.data_ref() {
+                                        drained += data.len();
+                                    }
+                                },
+                                _ => break,
+                            }
+                        }
+                        let _ = ack.send(());
+                    }
+                    if let Some(ack) = rx_all.recv().await {
+                        let _ = ack.send(());
+                        while req_body.frame().await.is_some() {}
+                    }
+                });
+
+                let body_stream = futures_util::stream::unfold(rx, |mut rx| async move {
+                    rx.recv()
+                        .await
+                        .map(|b| (Ok::<_, std::convert::Infallible>(Frame::data(b)), rx))
+                });
+                Ok::<_, std::convert::Infallible>(Response::new(StreamBody::new(Box::pin(
+                    body_stream,
+                ))))
+            }
+        });
+        let _ = Http2ServerBuilder::new(TokioExecutor::new())
+            .initial_stream_window_size(65_535)
+            .initial_connection_window_size(65_535)
+            .serve_connection(io, svc)
+            .await;
+    }));
+
+    let dns = DnsCache::default();
+    let url = Url::parse(&format!("http://127.0.0.1:{port}{base_path}")).unwrap();
+    let mut writer = connect_owf_tcp(OwfDialOptions {
+        cache: &dns,
+        url: &url,
+        mode: TransportMode::XhttpH2,
+        source: DialSource::Traffic,
+        network: DialNetworkOptions::default(),
+        auth_key: &auth_key,
+        cookie_name: "sid",
+        cookie_cache: None,
+        target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, 80),
+        resume_capable: false,
+        home_affinity: None,
+        resume: None,
+        on_session_id: None,
+        device_id: None,
+    })
+    .await
+    .expect("connect_owf_tcp")
+    .writer;
+
+    writer.send_chunk(b"init").await.expect("init");
+    let one_rec = vec![0xab; 15_000];
+    for _ in 0..500 {
+        if tokio::time::timeout(Duration::from_millis(15), writer.send_chunk(&one_rec))
+            .await
+            .is_err()
+        {
+            break;
+        }
+    }
+
+    let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
+    drain_one_tx.send(ack_tx).await.unwrap();
+    ack_rx.await.unwrap();
+    tokio::time::sleep(Duration::from_millis(30)).await;
+
+    let batches: Vec<Bytes> = (0..12u8).map(|i| Bytes::from(vec![0x10 + i; 14_000])).collect();
+    let cancelled =
+        tokio::time::timeout(Duration::from_millis(50), writer.send_chunks(&batches)).await;
+    assert!(cancelled.is_err(), "send_chunks must block on later batch and cancel");
+
+    let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
+    drain_all_tx.send(ack_tx).await.unwrap();
+    ack_rx.await.unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let after = tokio::time::timeout(Duration::from_secs(2), writer.send_chunk(b"after"))
+        .await
+        .expect("send_chunk after drain must not hang");
+    assert!(
+        after.is_err(),
+        "writer must be marked finished after send_chunks cancelled mid-batch, got Ok"
+    );
+}
