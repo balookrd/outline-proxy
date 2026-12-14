@@ -288,3 +288,16 @@ pub(super) fn empty_vless_transport_route() -> Arc<VlessTransportRoute> {
         candidate_users: Arc::from(Vec::<Arc<str>>::new().into_boxed_slice()),
     })
 }
+
+impl Services {
+    pub(in crate::server) fn is_active_owf_user(&self, user: &str) -> bool {
+        let Some(routes_swap) = self.routes.get() else {
+            return true;
+        };
+        let routes = routes_swap.load_full();
+        routes
+            .owf
+            .values()
+            .any(|route| route.users.iter().any(|u| u.id.as_ref() == user))
+    }
+}

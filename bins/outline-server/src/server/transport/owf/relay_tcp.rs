@@ -338,8 +338,8 @@ enum InitialOpenError {
     SilentEof,
     ResetAfterOpen(OwfOpenMode),
     UnsupportedVersion,
-    ProtocolError,
-    ResourceLimit,
+    ProtocolError(Option<OwfOpenMode>),
+    ResourceLimit(Option<OwfOpenMode>),
 }
 
 pub(in crate::server) const MAX_PRE_OPEN_BUFFERED_BYTES: usize = 256 * 1024;
@@ -527,12 +527,12 @@ async fn read_initial_open(
                 Ok(Some(OwfFrame::Pad(_))) => continue,
                 Ok(Some(OwfFrame::Open(mode))) => break 'read_open mode,
                 Ok(Some(OwfFrame::Reset(_))) => return Err(InitialOpenError::SilentEof),
-                Ok(Some(_)) => return Err(InitialOpenError::ProtocolError),
+                Ok(Some(_)) => return Err(InitialOpenError::ProtocolError(None)),
                 Ok(None) => break,
                 Err(OwfDecodeError::UnsupportedVersion(_)) => {
                     return Err(InitialOpenError::UnsupportedVersion);
                 },
-                Err(_) => return Err(InitialOpenError::ProtocolError),
+                Err(_) => return Err(InitialOpenError::ProtocolError(None)),
             }
         }
         match tokio::time::timeout_at(deadline, uplink.next_chunk()).await {
@@ -543,16 +543,16 @@ async fn read_initial_open(
                 uplink_buf.extend_from_slice(&bytes);
                 if uplink_buf.len() > MAX_PRE_OPEN_BUFFERED_BYTES + outline_wire::owf::MAX_FRAME_LEN
                 {
-                    return Err(InitialOpenError::ResourceLimit);
+                    return Err(InitialOpenError::ResourceLimit(None));
                 }
             },
             Ok(None) => {
                 if !saw_any_chunk && uplink_buf.is_empty() {
                     return Err(InitialOpenError::SilentEof);
                 }
-                return Err(InitialOpenError::ProtocolError);
+                return Err(InitialOpenError::ProtocolError(None));
             },
-            Ok(Some(Err(()))) | Err(_) => return Err(InitialOpenError::ProtocolError),
+            Ok(Some(Err(()))) | Err(_) => return Err(InitialOpenError::ProtocolError(None)),
         }
     };
 
@@ -565,7 +565,7 @@ async fn read_initial_open(
             Ok(Some(OwfFrame::Pad(_))) => continue,
             Ok(Some(frame @ OwfFrame::Data(_))) => {
                 if !pre_open_budget.try_record(&frame) {
-                    return Err(InitialOpenError::ResourceLimit);
+                    return Err(InitialOpenError::ResourceLimit(Some(mode)));
                 }
                 let OwfFrame::Data(d) = frame else {
                     unreachable!();
@@ -574,7 +574,7 @@ async fn read_initial_open(
             },
             Ok(Some(frame @ OwfFrame::Udp { .. })) => {
                 if !pre_open_budget.try_record(&frame) {
-                    return Err(InitialOpenError::ResourceLimit);
+                    return Err(InitialOpenError::ResourceLimit(Some(mode)));
                 }
                 let OwfFrame::Udp { target, payload } = frame else {
                     unreachable!();
@@ -586,7 +586,7 @@ async fn read_initial_open(
                 // Keep decoding `uplink_buf` in `AfterFin` phase so trailing invalid frames fail.
             },
             Ok(Some(OwfFrame::Reset(_))) => return Err(InitialOpenError::ResetAfterOpen(mode)),
-            Ok(Some(_)) | Err(_) => return Err(InitialOpenError::ProtocolError),
+            Ok(Some(_)) | Err(_) => return Err(InitialOpenError::ProtocolError(Some(mode))),
             Ok(None) => {
                 maybe_shrink_buf(uplink_buf);
                 break;
@@ -645,11 +645,17 @@ pub(in crate::server) async fn run_owf_session(
             send_open_error_and_finish(sink, OwfOpenStatus::UnsupportedVersion).await;
             return;
         },
-        Err(InitialOpenError::ProtocolError) => {
+        Err(InitialOpenError::ProtocolError(open_mode)) => {
+            if let Some(OwfOpenMode::Resume { session_id, .. }) = open_mode {
+                services.orphan_registry.remove_if_owned(session_id, &user.id);
+            }
             send_reset_and_finish(sink, OwfResetCode::ProtocolError).await;
             return;
         },
-        Err(InitialOpenError::ResourceLimit) => {
+        Err(InitialOpenError::ResourceLimit(open_mode)) => {
+            if let Some(OwfOpenMode::Resume { session_id, .. }) = open_mode {
+                services.orphan_registry.remove_if_owned(session_id, &user.id);
+            }
             send_reset_and_finish(sink, OwfResetCode::ResourceLimit).await;
             return;
         },
@@ -733,6 +739,7 @@ pub(in crate::server) async fn run_owf_session(
                 uplink_buf,
                 initial_data,
                 client_fin,
+                pre_open_budget,
             )
             .await;
         },
@@ -949,7 +956,11 @@ async fn run_owf_tcp_fresh(
         AppProtocol::Owf,
     );
     let user_counters = tcp_ctx.metrics.user_counters(&user.id);
-    let device_entry = device_id.map(|id| tcp_ctx.metrics.record_device(&user.id, id, protocol));
+    let device_entry = device_id.and_then(|id| {
+        tcp_ctx.metrics.record_device_if_active(&user.id, id, protocol, || {
+            services.is_active_owf_user(&user.id)
+        })
+    });
     let tcp_in_counter = user_counters.tcp_in(AppProtocol::Owf, protocol);
     let tcp_out_counter = user_counters.tcp_out(AppProtocol::Owf, protocol);
 
@@ -1150,7 +1161,7 @@ async fn run_owf_tcp_fresh(
 
 #[allow(clippy::too_many_arguments)]
 async fn run_owf_tcp_resume(
-    uplink: OwfUplinkSource,
+    mut uplink: OwfUplinkSource,
     mut sink: OwfDownlinkSink,
     services: Arc<Services>,
     user: OwfUser,
@@ -1159,10 +1170,11 @@ async fn run_owf_tcp_resume(
     session_id: SessionId,
     down_acked: u64,
     device_id: Option<OwfDeviceId>,
-    decoder: OwfStreamDecoder,
-    uplink_buf: BytesMut,
+    mut decoder: OwfStreamDecoder,
+    mut uplink_buf: BytesMut,
     initial_data: Vec<Bytes>,
-    client_fin: bool,
+    mut client_fin: bool,
+    mut pre_open_budget: PreOpenBudget,
 ) {
     if !initial_data.is_empty() {
         services.orphan_registry.remove_if_owned(session_id, &user.id);
@@ -1182,37 +1194,63 @@ async fn run_owf_tcp_resume(
             down_acked,
             home_affinity: false,
         };
-        if let Some((pooled, _)) = open_edge_relay(
-            &cluster,
-            shard,
-            &advert,
-            MeshFraming::Tcp,
-            MeshProtocol::Owf,
-            peer_addr,
-        )
-        .await
-        {
-            let next_session_id = services.orphan_registry.mint_session_id_for_shard(shard);
-            relay_owf_tcp_resume_via_mesh(
-                pooled,
+        let mut shutdown = services.shutdown_signal();
+        let relay_res = await_with_pre_open_uplink(
+            open_edge_relay(
                 &cluster,
-                OwfTcpEdgeResumeArgs {
-                    uplink,
-                    sink,
-                    services,
-                    user,
-                    protocol,
-                    next_session_id,
-                    device_id,
-                    decoder,
-                    uplink_buf,
-                    client_fin,
-                },
-            )
-            .await;
-        } else {
-            send_open_error_and_finish(sink, OwfOpenStatus::ResumeMiss).await;
-        }
+                shard,
+                &advert,
+                MeshFraming::Tcp,
+                MeshProtocol::Owf,
+                peer_addr,
+            ),
+            &mut shutdown,
+            &mut uplink,
+            &sink,
+            &mut decoder,
+            &mut uplink_buf,
+            &mut client_fin,
+            &mut pre_open_budget,
+            |_frame| false,
+        )
+        .await;
+        let pooled = match relay_res {
+            Ok(Some((pooled, _))) => pooled,
+            Ok(None) => {
+                send_open_error_and_finish(sink, OwfOpenStatus::ResumeMiss).await;
+                return;
+            },
+            Err(err) => {
+                if matches!(
+                    err,
+                    PreOpenAwaitError::ClientReset
+                        | PreOpenAwaitError::ProtocolError
+                        | PreOpenAwaitError::ResourceLimit
+                ) {
+                    services.orphan_registry.remove_if_owned(session_id, &user.id);
+                }
+                finish_pre_open_await_error(sink, err).await;
+                return;
+            },
+        };
+        let next_session_id = services.orphan_registry.mint_session_id_for_shard(shard);
+        relay_owf_tcp_resume_via_mesh(
+            pooled,
+            &cluster,
+            OwfTcpEdgeResumeArgs {
+                uplink,
+                sink,
+                services,
+                user,
+                protocol,
+                next_session_id,
+                device_id,
+                decoder,
+                uplink_buf,
+                client_fin,
+            },
+        )
+        .await;
         return;
     }
 
@@ -1230,7 +1268,9 @@ async fn run_owf_tcp_resume(
 
     let tcp_ctx = &services.tcp_server;
     let device_entry = match device_id {
-        Some(id) => Some(tcp_ctx.metrics.record_device(&user.id, id, protocol)),
+        Some(id) => tcp_ctx.metrics.record_device_if_active(&user.id, id, protocol, || {
+            services.is_active_owf_user(&user.id)
+        }),
         None => parked.device_entry.clone(),
     };
     let read_buf = outline_net::RelayReadBuf::adaptive(TCP_READ_BUF_SIZE, 65_536);
@@ -1416,6 +1456,7 @@ pub(in crate::server::transport) async fn drain_owf_tcp_uplink_frames(
     server_fin_sent: bool,
     target: &mut impl OwfUplinkTarget,
 ) -> OwfUplinkDecodeStep {
+    let mut mutual_fin = false;
     loop {
         match decoder.decode(uplink_buf) {
             Ok(Some(OwfFrame::Pad(_))) => continue,
@@ -1435,7 +1476,9 @@ pub(in crate::server::transport) async fn drain_owf_tcp_uplink_frames(
                 target.shutdown_target().await;
                 *client_fin_received = true;
                 if server_fin_sent {
-                    return OwfUplinkDecodeStep::CleanMutualFin;
+                    // Keep decoding the remaining bytes in `uplink_buf` under `AfterFin` so
+                    // trailing DATA/oversized PAD/truncated frames are caught as ProtocolError.
+                    mutual_fin = true;
                 }
             },
             Ok(Some(OwfFrame::Reset(_))) => {
@@ -1446,6 +1489,9 @@ pub(in crate::server::transport) async fn drain_owf_tcp_uplink_frames(
                 return OwfUplinkDecodeStep::AbortedOrReset;
             },
             Ok(None) => {
+                if mutual_fin {
+                    return OwfUplinkDecodeStep::CleanMutualFin;
+                }
                 maybe_shrink_buf(uplink_buf);
                 return OwfUplinkDecodeStep::Continue;
             },
@@ -1605,6 +1651,9 @@ async fn run_owf_tcp_post_open_ok(
         server_fin_sent = true;
         if client_fin_received {
             drop(live_guard);
+            if !uplink_buf.is_empty() {
+                let _ = send_reset_bytes(&mut sink, OwfResetCode::ProtocolError).await;
+            }
             sink.finish().await;
             return;
         }

@@ -236,4 +236,31 @@ password = "pw"
         let msg = err.to_string();
         assert!(msg.contains("path"), "unexpected error for {bad_path:?}: {msg}");
     }
+
+    for bad_owf_path in
+        ["/api/../sync", "/api/./sync", "/api/%2e%2e/sync", "/api/%2f/sync", "/api/%5c/sync"]
+    {
+        let raw = format!(
+            r#"[server]
+listen = "127.0.0.1:443"
+cert_path = "cert.pem"
+key_path = "key.pem"
+
+[server.h3]
+listen = "127.0.0.1:443"
+
+[[endpoint]]
+path = "{bad_owf_path}"
+kind = "owf"
+
+[[users]]
+id = "alice"
+owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+"#
+        );
+        let err = crate::config::parse_and_validate(&raw)
+            .expect_err(&format!("expected OWF path {bad_owf_path:?} to be rejected"));
+        let msg = err.to_string();
+        assert!(msg.contains("path"), "unexpected error for {bad_owf_path:?}: {msg}");
+    }
 }

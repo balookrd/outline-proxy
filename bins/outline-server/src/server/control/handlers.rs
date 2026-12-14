@@ -1247,27 +1247,6 @@ pub(super) async fn patch_config(
                     format!("endpoints[{i}].path cannot be empty"),
                 );
             }
-            if all_without_kind
-                && let Some(existing) = state.config.endpoints.iter().find(|c| c.path == trimmed)
-            {
-                if existing.kind.is_owf() && ep.padded == Some(false) {
-                    return error_response(
-                        StatusCode::BAD_REQUEST,
-                        format!(
-                            "endpoints[{i}].padded cannot be false for kind = \"owf\" \
-                             (OWF padding is always enabled)"
-                        ),
-                    );
-                }
-                if !existing.kind.is_owf()
-                    && ep.cookie_name.as_deref().is_some_and(|s| !s.trim().is_empty())
-                {
-                    return error_response(
-                        StatusCode::BAD_REQUEST,
-                        format!("endpoints[{i}].cookie_name is only valid for kind = \"owf\""),
-                    );
-                }
-            }
             if all_with_kind {
                 if !trimmed.starts_with('/') {
                     return error_response(
@@ -1287,6 +1266,16 @@ pub(super) async fn patch_config(
                     StatusCode::BAD_REQUEST,
                     format!(
                         "endpoints[{i}].path {trimmed:?} must be non-root and must not end with '/' for kind = \"owf\""
+                    ),
+                );
+            }
+            if ep.kind == Some(EndpointKind::Owf)
+                && !crate::config::is_valid_owf_endpoint_path(trimmed)
+            {
+                return error_response(
+                    StatusCode::BAD_REQUEST,
+                    format!(
+                        "endpoints[{i}].path {trimmed:?} must not contain dot segments ('.'/'..'), '//' or percent-encoded separators/whitespace/control characters"
                     ),
                 );
             }
