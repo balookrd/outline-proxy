@@ -1489,3 +1489,30 @@ fn validate_owf_dial_url_rejects_encoded_controls_and_invalid_fp() {
         );
     }
 }
+
+#[test]
+fn validate_owf_dial_url_rejects_dot_segments_encoded_slashes_and_braces() {
+    for bad_url in [
+        "https://example.com:443/api/%2f/sync",
+        "https://example.com:443/api/%2F/sync",
+        "https://example.com:443/api/%5c/sync",
+        "https://example.com:443/api/%5C/sync",
+        "https://example.com:443/api/{id}/sync",
+    ] {
+        let mut section =
+            ws_uplink_section("owf-bad-path", "wss://primary.example.com:443/ws", Vec::new());
+        section.tcp_ws_url = None;
+        section.tcp_mode = None;
+        section.udp_ws_url = None;
+        section.udp_mode = None;
+        section.method = None;
+        section.password = None;
+        section.transport = Some(UplinkTransport::Owf);
+        section.owf_url = Some(Url::parse(bad_url).unwrap());
+        section.owf_secret = Some(OWF_SECRET_B64.to_string());
+        assert!(
+            resolve(section).is_err(),
+            "owf_url {bad_url:?} must be rejected by validate_owf_dial_url"
+        );
+    }
+}

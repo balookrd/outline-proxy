@@ -68,8 +68,8 @@ impl OwfShareLink {
         if url.password().is_some() {
             bail!("owf share link must not contain a password component in userinfo");
         }
-        let secret_decoded = percent_decode(secret_raw)
-            .with_context(|| format!("invalid percent-encoding in owf secret: {secret_raw}"))?;
+        let secret_decoded =
+            percent_decode(secret_raw).context("invalid percent-encoding in owf secret")?;
         let parsed_secret = OwfSecret::from_base64url(&secret_decoded)
             .map_err(|e| anyhow!("invalid owf_secret in share link: {e}"))?;
         let secret = parsed_secret.to_base64url();

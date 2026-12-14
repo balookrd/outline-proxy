@@ -294,62 +294,151 @@ fn unredact_link_or_url(incoming: &str, existing: Option<&str>) -> String {
     incoming.to_string()
 }
 
-fn find_matching_existing_fallback<'a>(
-    existing: Option<&'a ArrayOfTables>,
-    idx: usize,
-    fb: &FallbackPayload,
-) -> Option<&'a Table> {
-    let arr = existing?;
-    if let Some(fb_link) = fb.link.as_deref()
-        && fb_link.contains(REDACTED_SENTINEL)
+fn extract_owf_secret_from_link(link: &str) -> Option<String> {
+    let trimmed = link.trim();
+    if let Some((scheme, rest)) = trimmed.split_once("://")
+        && scheme.eq_ignore_ascii_case("owf")
+        && let Some((userinfo, _)) = rest.split_once('@')
+        && !userinfo.is_empty()
+        && userinfo != REDACTED_SENTINEL
     {
-        if let Some(same_pos) = arr.get(idx)
-            && let Some(old_link) = same_pos.get("link").and_then(Item::as_str)
-            && redact_link_or_url(old_link) == fb_link
-        {
-            return Some(same_pos);
-        }
-        if let Some(exact) = arr.iter().find(|t| {
-            t.get("link")
-                .and_then(Item::as_str)
-                .is_some_and(|old_link| redact_link_or_url(old_link) == fb_link)
-        }) {
-            return Some(exact);
-        }
-        if let Some(same_pos) = arr.get(idx)
-            && let Some(old_link) = same_pos.get("link").and_then(Item::as_str)
-            && fb_link
-                .split_once("://")
-                .zip(old_link.trim().split_once("://"))
-                .is_some_and(|((a, _), (b, _))| a.eq_ignore_ascii_case(b))
-        {
-            return Some(same_pos);
-        }
-    } else if fb.link.is_none() {
-        let candidate_urls: [(&str, Option<&str>); 9] = [
-            ("owf_url", fb.owf_url.as_deref()),
-            ("vless_xhttp_url", fb.vless_xhttp_url.as_deref()),
-            ("vless_ws_url", fb.vless_ws_url.as_deref()),
-            ("ss_xhttp_url", fb.ss_xhttp_url.as_deref()),
-            ("ss_ws_url", fb.ss_ws_url.as_deref()),
-            ("tcp_xhttp_url", fb.tcp_xhttp_url.as_deref()),
-            ("tcp_ws_url", fb.tcp_ws_url.as_deref()),
-            ("udp_xhttp_url", fb.udp_xhttp_url.as_deref()),
-            ("udp_ws_url", fb.udp_ws_url.as_deref()),
-        ];
-        for (field, maybe_url) in candidate_urls {
-            if let Some(in_url) = maybe_url
-                && let Some(matched) = arr.iter().find(|t| {
-                    t.get(field).and_then(Item::as_str).is_some_and(|old_url| {
-                        unredact_link_or_url(in_url, Some(old_url)) == old_url
-                    })
-                })
-            {
-                return Some(matched);
+        return Some(userinfo.to_string());
+    }
+    None
+}
+
+fn owf_url_matches_link(owf_url: &str, link: &str) -> bool {
+    let Ok(link_url) = url::Url::parse(link.trim()) else {
+        return false;
+    };
+    if !link_url.scheme().eq_ignore_ascii_case("owf") {
+        return false;
+    }
+    let Ok(explicit_url) = url::Url::parse(owf_url.trim()) else {
+        return false;
+    };
+    link_url.host_str() == explicit_url.host_str()
+        && link_url.port().unwrap_or(443) == explicit_url.port_or_known_default().unwrap_or(443)
+        && link_url.path() == explicit_url.path()
+}
+
+fn fallback_candidate_urls(fb: &FallbackPayload) -> [(&'static str, Option<&str>); 9] {
+    [
+        ("owf_url", fb.owf_url.as_deref()),
+        ("vless_xhttp_url", fb.vless_xhttp_url.as_deref()),
+        ("vless_ws_url", fb.vless_ws_url.as_deref()),
+        ("ss_xhttp_url", fb.ss_xhttp_url.as_deref()),
+        ("ss_ws_url", fb.ss_ws_url.as_deref()),
+        ("tcp_xhttp_url", fb.tcp_xhttp_url.as_deref()),
+        ("tcp_ws_url", fb.tcp_ws_url.as_deref()),
+        ("udp_xhttp_url", fb.udp_xhttp_url.as_deref()),
+        ("udp_ws_url", fb.udp_ws_url.as_deref()),
+    ]
+}
+
+fn fallback_urls_match(fb: &FallbackPayload, t: &Table, require_mode_match: bool) -> bool {
+    let mut any_url = false;
+    for (field, maybe_url) in fallback_candidate_urls(fb) {
+        if let Some(in_url) = maybe_url {
+            any_url = true;
+            let Some(old_url) = t.get(field).and_then(Item::as_str) else {
+                return false;
+            };
+            if unredact_link_or_url(in_url, Some(old_url)) != old_url {
+                return false;
             }
         }
     }
-    arr.get(idx)
+    if !any_url {
+        return false;
+    }
+    if require_mode_match {
+        for (mode_key, in_mode) in [
+            ("owf_mode", fb.owf_mode.as_deref()),
+            ("tcp_mode", fb.tcp_mode.as_deref()),
+            ("udp_mode", fb.udp_mode.as_deref()),
+            ("vless_mode", fb.vless_mode.as_deref()),
+            ("ss_mode", fb.ss_mode.as_deref()),
+        ] {
+            if let Some(m) = in_mode
+                && t.get(mode_key).and_then(Item::as_str) != Some(m)
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn match_existing_fallbacks<'a>(
+    existing: Option<&'a ArrayOfTables>,
+    fallbacks: &[FallbackPayload],
+) -> Vec<Option<&'a Table>> {
+    let Some(arr) = existing else {
+        return vec![None; fallbacks.len()];
+    };
+    let mut used = vec![false; arr.len()];
+    let mut matched: Vec<Option<&'a Table>> = vec![None; fallbacks.len()];
+
+    let pick_index = |used: &mut [bool], preferred_idx: usize, pred: &dyn Fn(&Table) -> bool| {
+        if preferred_idx < arr.len()
+            && !used[preferred_idx]
+            && arr.get(preferred_idx).is_some_and(pred)
+        {
+            used[preferred_idx] = true;
+            return arr.get(preferred_idx);
+        }
+        for (j, tbl) in arr.iter().enumerate() {
+            if !used[j] && pred(tbl) {
+                used[j] = true;
+                return Some(tbl);
+            }
+        }
+        None
+    };
+
+    for (idx, fb) in fallbacks.iter().enumerate() {
+        if let Some(fb_link) = fb.link.as_deref() {
+            if let Some(tbl) = pick_index(&mut used, idx, &|t| {
+                t.get("link")
+                    .and_then(Item::as_str)
+                    .is_some_and(|old_link| redact_link_or_url(old_link) == fb_link)
+            }) {
+                matched[idx] = Some(tbl);
+                continue;
+            }
+            if fb_link.contains(REDACTED_SENTINEL) {
+                // Switching from explicit `owf_url` -> `link` with [REDACTED].
+                if let Some(tbl) = pick_index(&mut used, idx, &|t| {
+                    t.get("owf_url")
+                        .and_then(Item::as_str)
+                        .is_some_and(|old_url| owf_url_matches_link(old_url, fb_link))
+                }) {
+                    matched[idx] = Some(tbl);
+                }
+            }
+        } else {
+            if let Some(tbl) = pick_index(&mut used, idx, &|t| fallback_urls_match(fb, t, true)) {
+                matched[idx] = Some(tbl);
+                continue;
+            }
+            if let Some(tbl) = pick_index(&mut used, idx, &|t| fallback_urls_match(fb, t, false)) {
+                matched[idx] = Some(tbl);
+                continue;
+            }
+            // Switching from `link` -> explicit `owf_url` with [REDACTED].
+            if let Some(in_owf_url) = fb.owf_url.as_deref()
+                && let Some(tbl) = pick_index(&mut used, idx, &|t| {
+                    t.get("link")
+                        .and_then(Item::as_str)
+                        .is_some_and(|old_link| owf_url_matches_link(in_owf_url, old_link))
+                })
+            {
+                matched[idx] = Some(tbl);
+            }
+        }
+    }
+    matched
 }
 
 /// Build the `[[outline.uplinks.fallbacks]]` array-of-tables that lives
@@ -365,8 +454,9 @@ fn fallbacks_to_array_with_existing(
     existing: Option<&ArrayOfTables>,
 ) -> ArrayOfTables {
     let mut arr = ArrayOfTables::new();
+    let matched = match_existing_fallbacks(existing, fallbacks);
     for (idx, fb) in fallbacks.iter().enumerate() {
-        let old_tbl = find_matching_existing_fallback(existing, idx, fb);
+        let old_tbl = matched[idx];
         let old_str = |key: &str| old_tbl.and_then(|t| t.get(key)).and_then(Item::as_str);
         let mut sub = Table::new();
         fn set_str(tbl: &mut Table, key: &str, value: Option<&str>) {
@@ -376,13 +466,41 @@ fn fallbacks_to_array_with_existing(
         }
         let set_url = |tbl: &mut Table, key: &str, value: Option<&str>| {
             if let Some(v) = value {
-                let resolved = unredact_link_or_url(v, old_str(key));
+                let fallback_link_from_owf = if key == "link" && old_str("link").is_none() {
+                    old_str("owf_secret")
+                        .map(|sec| format!("owf://{sec}@"))
+                        .and_then(|prefix| {
+                            v.trim().split_once("://").and_then(|(scheme, rest)| {
+                                if scheme.eq_ignore_ascii_case("owf") {
+                                    rest.split_once('@')
+                                        .map(|(_, after_at)| format!("{prefix}{after_at}"))
+                                } else {
+                                    None
+                                }
+                            })
+                        })
+                } else {
+                    None
+                };
+                let resolved = if let Some(alt) = fallback_link_from_owf.as_deref()
+                    && v.contains(REDACTED_SENTINEL)
+                {
+                    alt.to_string()
+                } else {
+                    unredact_link_or_url(v, old_str(key))
+                };
                 tbl.insert(key, Item::Value(Value::from(resolved)));
             }
         };
         let set_secret = |tbl: &mut Table, key: &str, value: Option<&str>| {
             if let Some(v) = value {
-                let resolved = unredact_secret(v, old_str(key));
+                let from_link = if key == "owf_secret" && old_str("owf_secret").is_none() {
+                    old_str("link").and_then(extract_owf_secret_from_link)
+                } else {
+                    None
+                };
+                let old_effective = old_str(key).or(from_link.as_deref());
+                let resolved = unredact_secret(v, old_effective);
                 tbl.insert(key, Item::Value(Value::from(resolved)));
             }
         };
@@ -607,13 +725,25 @@ pub(super) fn merge_patch_into_table(tbl: &mut Table, patch: &UplinkPayload) {
         set_str(tbl, "owf_mode", Some(v));
     }
     if let Some(v) = patch.owf_secret.as_deref() {
-        set_secret(tbl, "owf_secret", Some(v), old_owf_secret.as_deref());
+        let from_old_link = old_link.as_deref().and_then(extract_owf_secret_from_link);
+        let eff_old = old_owf_secret.as_deref().or(from_old_link.as_deref());
+        set_secret(tbl, "owf_secret", Some(v), eff_old);
     }
     if let Some(v) = patch.owf_cookie_name.as_deref() {
         set_str(tbl, "owf_cookie_name", Some(v));
     }
     if let Some(v) = patch.link.as_deref() {
-        set_url(tbl, "link", Some(v), old_link.as_deref());
+        if old_link.is_none()
+            && v.contains(REDACTED_SENTINEL)
+            && let Some(sec) = old_owf_secret.as_deref()
+            && let Some((scheme, rest)) = v.trim().split_once("://")
+            && scheme.eq_ignore_ascii_case("owf")
+            && let Some((_, after_at)) = rest.split_once('@')
+        {
+            tbl.insert("link", Item::Value(Value::from(format!("owf://{sec}@{after_at}"))));
+        } else {
+            set_url(tbl, "link", Some(v), old_link.as_deref());
+        }
     }
     if let Some(v) = patch.method.as_deref() {
         set_str(tbl, "method", Some(v));

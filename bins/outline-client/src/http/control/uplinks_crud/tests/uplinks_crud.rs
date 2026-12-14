@@ -1695,3 +1695,123 @@ fn uplinks_crud_percent_decode_fragment_handles_utf8_and_literal_percent() {
         crate::http::control::uplinks_crud::mutate::effective_table_uplink_name(&tbl_utf8, 0);
     assert_eq!(name_utf8, "Тест");
 }
+
+#[test]
+fn patch_reordered_redacted_fallbacks_never_steals_sibling_secret() {
+    let mut doc: toml_edit::DocumentMut = r#"
+[outline]
+[[outline.uplinks]]
+name = "owf-main"
+transport = "owf"
+owf_url = "https://main.example.com:443/api/v1/sync"
+owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
+  [[outline.uplinks.fallbacks]]
+  transport = "owf"
+  owf_url = "https://fb1.example.com:443/api/v1/sync"
+  owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE"
+
+  [[outline.uplinks.fallbacks]]
+  transport = "owf"
+  owf_url = "https://fb2.example.com:443/api/v1/sync"
+  owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAI"
+"#
+    .parse()
+    .unwrap();
+    let arr = doc["outline"]["uplinks"].as_array_of_tables_mut().unwrap();
+    let tbl = arr.get_mut(0).unwrap();
+    let patch: UplinkPayload = serde_json::from_str(
+        r#"{"fallbacks":[{"transport":"owf","owf_url":"https://fb2-renamed.example.com:443/api/v1/sync","owf_secret":"[REDACTED]"},{"transport":"owf","owf_url":"https://fb1.example.com:443/api/v1/sync","owf_secret":"[REDACTED]"}]}"#,
+    )
+    .unwrap();
+    super::payload::merge_patch_into_table(tbl, &patch);
+    let rendered = doc.to_string();
+    assert!(
+        !rendered.contains("owf_url = \"https://fb2-renamed.example.com:443/api/v1/sync\"\nowf_secret = \"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE\""),
+        "renamed fallback at idx 0 must NOT steal fb1's secret: {rendered}"
+    );
+}
+
+#[test]
+fn patch_two_identical_owf_url_fallbacks_preserves_distinct_secrets() {
+    let mut doc: toml_edit::DocumentMut = r#"
+[outline]
+[[outline.uplinks]]
+name = "owf-main"
+transport = "owf"
+owf_url = "https://main.example.com:443/api/v1/sync"
+owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
+  [[outline.uplinks.fallbacks]]
+  transport = "owf"
+  owf_url = "https://shared.example.com:443/api/v1/sync"
+  owf_mode = "xhttp_h2"
+  owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE"
+
+  [[outline.uplinks.fallbacks]]
+  transport = "owf"
+  owf_url = "https://shared.example.com:443/api/v1/sync"
+  owf_mode = "xhttp_h1"
+  owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAI"
+"#
+    .parse()
+    .unwrap();
+    let arr = doc["outline"]["uplinks"].as_array_of_tables_mut().unwrap();
+    let tbl = arr.get_mut(0).unwrap();
+    let patch: UplinkPayload = serde_json::from_str(
+        r#"{"fallbacks":[{"transport":"owf","owf_url":"https://shared.example.com:443/api/v1/sync","owf_mode":"xhttp_h2","owf_secret":"[REDACTED]"},{"transport":"owf","owf_url":"https://shared.example.com:443/api/v1/sync","owf_mode":"xhttp_h1","owf_secret":"[REDACTED]"}]}"#,
+    )
+    .unwrap();
+    super::payload::merge_patch_into_table(tbl, &patch);
+    let fbs = tbl["fallbacks"].as_array_of_tables().unwrap();
+    assert_eq!(
+        fbs.get(0).unwrap().get("owf_secret").and_then(|v| v.as_str()),
+        Some("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE")
+    );
+    assert_eq!(
+        fbs.get(1).unwrap().get("owf_secret").and_then(|v| v.as_str()),
+        Some("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAI")
+    );
+}
+
+#[test]
+fn patch_fallback_switch_link_and_explicit_preserves_redacted_secret() {
+    let mut doc: toml_edit::DocumentMut = r#"
+[outline]
+[[outline.uplinks]]
+name = "owf-main"
+transport = "owf"
+owf_url = "https://main.example.com:443/api/v1/sync"
+owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
+  [[outline.uplinks.fallbacks]]
+  link = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE@fb1.example.com:443/api/v1/sync#fb1"
+
+  [[outline.uplinks.fallbacks]]
+  transport = "owf"
+  owf_url = "https://fb2.example.com:443/api/v1/sync"
+  owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAI"
+"#
+    .parse()
+    .unwrap();
+    let arr = doc["outline"]["uplinks"].as_array_of_tables_mut().unwrap();
+    let tbl = arr.get_mut(0).unwrap();
+    let patch: UplinkPayload = serde_json::from_str(
+        r#"{"fallbacks":[{"transport":"owf","owf_url":"https://fb1.example.com:443/api/v1/sync","owf_secret":"[REDACTED]"},{"link":"owf://[REDACTED]@fb2.example.com:443/api/v1/sync#fb2"}]}"#,
+    )
+    .unwrap();
+    super::payload::merge_patch_into_table(tbl, &patch);
+    let fbs = tbl["fallbacks"].as_array_of_tables().unwrap();
+    assert_eq!(
+        fbs.get(0).unwrap().get("owf_secret").and_then(|v| v.as_str()),
+        Some("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE"),
+        "switching fallback from link to explicit with [REDACTED] must preserve secret"
+    );
+    assert_eq!(
+        fbs.get(1).unwrap().get("link").and_then(|v| v.as_str()),
+        Some(
+            "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAI@fb2.example.com:443/api/v1/sync#fb2"
+        ),
+        "switching fallback from explicit to link with [REDACTED] must preserve secret"
+    );
+}

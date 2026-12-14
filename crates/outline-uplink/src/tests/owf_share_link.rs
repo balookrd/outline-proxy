@@ -259,3 +259,14 @@ fn owf_share_link_rejects_dot_segments_in_path_and_query() {
         );
     }
 }
+
+#[test]
+fn owf_share_link_parse_invalid_percent_does_not_leak_secret() {
+    let bad = "owf://SUPERSECRET_VALUE_%FF@example.com:443/api/v1/sync";
+    let err = OwfShareLink::parse(bad).expect_err("invalid percent-encoding must fail");
+    let msg = format!("{err:#}");
+    assert!(
+        !msg.contains("SUPERSECRET_VALUE_ZZ"),
+        "error message must never leak raw secret userinfo: {msg}"
+    );
+}

@@ -128,6 +128,14 @@ pub(crate) fn peek_matches(
     )
 }
 
+/// Return the `(host, port)` target of the currently cached pipe, if any.
+pub(crate) fn peek_target(slot: &WarmTcpProbeSlot) -> Option<(String, u16)> {
+    slot.lock().as_ref().map(|w| {
+        let (host, port) = w.target();
+        (host.to_string(), port)
+    })
+}
+
 /// Drop the cached pipe (UDP `mode_downgrade` analog for TCP).
 pub(crate) fn clear(slot: &WarmTcpProbeSlot) {
     *slot.lock() = None;
