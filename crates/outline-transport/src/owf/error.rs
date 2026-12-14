@@ -126,7 +126,7 @@ pub(in crate::owf) fn peer_reset_error(
     match code {
         OwfResetCode::UpstreamReset => err.context(OwfUpstreamReset),
         OwfResetCode::Abort | OwfResetCode::ResourceLimit => err.context(OwfServerReset(code)),
-        OwfResetCode::ProtocolError => err,
+        OwfResetCode::ProtocolError => err.context(crate::OwfProtocolReset),
     }
 }
 

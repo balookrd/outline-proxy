@@ -251,6 +251,7 @@ impl TunTcpEngine {
                         // through to the teardown below, unchanged. See
                         // `migrate.rs`.
                         if carrier_died
+                            && !outline_transport::is_owf_protocol_reset(&error)
                             && let MigrationOutcome::Migrated(fresh_reader) =
                                 engine.try_migrate_carrier(&key, &flow).await
                         {
@@ -328,6 +329,7 @@ fn should_abort_with_rst(closed_cleanly: bool, error: &anyhow::Error) -> bool {
     !closed_cleanly
         && (outline_transport::is_owf_upstream_reset(error)
             || outline_transport::is_owf_server_reset(error)
+            || outline_transport::is_owf_protocol_reset(error)
             || outline_transport::is_owf_config_rejected(error)
             || outline_transport::is_target_connect_rejected(error))
 }

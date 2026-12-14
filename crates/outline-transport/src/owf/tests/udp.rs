@@ -2579,3 +2579,118 @@ async fn owf_udp_resumed_h3_dgram_declined_records_metric() {
         "resumed H3 session with dgram_ok=false must record declined metric"
     );
 }
+
+#[tokio::test]
+async fn owf_udp_close_clears_matching_resume_entry() {
+    let secret = outline_wire::owf::OwfSecret::from_bytes([0x4c; 32]);
+    let auth_key = outline_wire::owf::OwfAuthKey::derive(&secret);
+    let auth_srv = auth_key.clone();
+    let base_path = "/owf-udp-close-forget";
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let sid = crate::SessionId::from_bytes([0x99; 16]);
+
+    let _srv = AbortOnDrop::new(tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let io = hyper_util::rt::TokioIo::new(stream);
+        let svc = hyper::service::service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
+            let auth = auth_srv.clone();
+            async move {
+                let now_sec = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs();
+                let (_user, nonce) = outline_wire::owf::verify_cookie_headers(
+                    req.headers(),
+                    "sid",
+                    &format!("127.0.0.1:{port}"),
+                    base_path,
+                    now_sec,
+                    std::iter::once(&auth),
+                )
+                .expect("valid cookie");
+                let (tx, rx) = mpsc::channel::<Result<Bytes, std::convert::Infallible>>(4);
+                let mut head = BytesMut::from(
+                    super::build_accept_marker_frame(&auth, &nonce, &[0u8; 4]).as_ref(),
+                );
+                super::encode_frame_into(
+                    &OwfFrame::OpenOk(OwfOpenOk {
+                        status: OwfOpenStatus::Ok,
+                        issued_session: Some(sid),
+                        resume_hit: None,
+                        dgram_ok: false,
+                    }),
+                    &mut head,
+                );
+                tx.send(Ok(head.freeze())).await.unwrap();
+                let mut req_body = req.into_body();
+                tokio::spawn(async move {
+                    use http_body_util::BodyExt;
+                    while req_body.frame().await.is_some() {}
+                });
+                let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+                    rx.recv().await.map(|r| (r.map(hyper::body::Frame::data), rx))
+                });
+                Ok::<_, std::convert::Infallible>(hyper::Response::new(
+                    http_body_util::StreamBody::new(Box::pin(stream)),
+                ))
+            }
+        });
+        let _ = hyper::server::conn::http2::Builder::new(hyper_util::rt::TokioExecutor::new())
+            .serve_connection(io, svc)
+            .await;
+    }));
+
+    let store = crate::UdpResumeStore::private();
+    let key = "udp-close-forget-key";
+    let dns = DnsCache::default();
+    let url = Url::parse(&format!("http://127.0.0.1:{port}{base_path}")).unwrap();
+    let connected = connect_owf_udp(OwfUdpDialOptions {
+        cache: &dns,
+        url: &url,
+        mode: TransportMode::XhttpH2,
+        source: DialSource::Traffic,
+        network: DialNetworkOptions::default(),
+        auth_key: &auth_key,
+        cookie_name: "sid",
+        cookie_cache: None,
+        resume_capable: true,
+        home_affinity: None,
+        on_session_id_fn: None,
+        uplink_binding: None,
+        resume_store: store.clone(),
+        resume_key: Some(key.to_owned()),
+        device_id: None,
+    })
+    .await
+    .expect("connect_owf_udp");
+
+    connected
+        .transport
+        .send_packet(b"\x01\x01\x01\x01\x01\x00\x35hi")
+        .await
+        .unwrap();
+    let mut stored = None;
+    for _ in 0..100 {
+        if let Some(entry) = store.owf().take_owf_udp(key) {
+            stored = Some(entry);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    assert!(stored.is_some(), "OPEN_OK must store session_id");
+    store.owf().store_owf_udp(
+        key,
+        crate::OwfUdpResumeEntry {
+            session_id: sid,
+            default_target: TargetAddr::IpV4(Ipv4Addr::new(1, 1, 1, 1), 53),
+        },
+    );
+
+    connected.transport.close().await.unwrap();
+
+    assert!(
+        store.owf().take_owf_udp(key).is_none(),
+        "clean close() must forget matching OWF UDP resume entry"
+    );
+}

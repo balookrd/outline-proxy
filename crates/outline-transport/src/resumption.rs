@@ -268,6 +268,20 @@ impl ResumeCache {
         }
     }
 
+    /// Removes the cached OWF UDP resume entry for `key` only if its stored
+    /// `session_id` matches `expected_session_id`.
+    pub fn forget_owf_udp_if_id(&self, key: &str, expected_session_id: SessionId) {
+        let inner = &mut *self.inner.lock();
+        if inner
+            .owf_entries
+            .get(key)
+            .is_some_and(|entry| entry.session_id == expected_session_id)
+        {
+            inner.owf_entries.remove(key);
+            inner.owf_insertion_order.retain(|k| k != key);
+        }
+    }
+
     /// Whether the cache holds no entries. Read in production by
     /// [`UdpResumeStore::holds_any_id`].
     pub fn is_empty(&self) -> bool {

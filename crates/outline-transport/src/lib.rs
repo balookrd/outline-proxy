@@ -179,6 +179,28 @@ pub fn is_owf_server_reset(err: &anyhow::Error) -> bool {
     find_typed::<OwfServerReset>(err).is_some()
 }
 
+/// Typed marker placed in an `anyhow` error chain when the peer sends
+/// `OwfFrame::Reset(OwfResetCode::ProtocolError)`.
+///
+/// Unlike [`OwfServerReset`], this remains an upstream runtime failure for
+/// uplink health scoring, while telling TUN TCP to send `RST` instead of `FIN`
+/// and skip a doomed carrier migration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OwfProtocolReset;
+
+impl fmt::Display for OwfProtocolReset {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("OWF peer reset stream with ProtocolError")
+    }
+}
+
+impl std::error::Error for OwfProtocolReset {}
+
+/// Returns `true` if `err` carries [`OwfProtocolReset`] in its chain.
+pub fn is_owf_protocol_reset(err: &anyhow::Error) -> bool {
+    find_typed::<OwfProtocolReset>(err).is_some()
+}
+
 /// Typed marker placed in an `anyhow` error chain when an OWF server returns
 /// `OPEN_OK` with `status != OwfOpenStatus::Ok`.
 ///
@@ -358,14 +380,26 @@ pub(crate) use ws_stream::SharedConnectionHealth;
 pub use outline_net::SocketMark;
 
 fn is_l4_io_error(err: &std::io::Error) -> bool {
-    matches!(
+    if matches!(
         err.kind(),
         std::io::ErrorKind::ConnectionRefused
             | std::io::ErrorKind::NetworkUnreachable
+            | std::io::ErrorKind::NetworkDown
             | std::io::ErrorKind::HostUnreachable
             | std::io::ErrorKind::AddrNotAvailable
             | std::io::ErrorKind::TimedOut
-    )
+    ) {
+        return true;
+    }
+    #[cfg(unix)]
+    if matches!(err.raw_os_error(), Some(libc::EAFNOSUPPORT | libc::ENETDOWN)) {
+        return true;
+    }
+    #[cfg(windows)]
+    if matches!(err.raw_os_error(), Some(10047 | 10050)) {
+        return true;
+    }
+    false
 }
 
 /// Local wrapper around `outline_net::connect_tcp_socket` that layers the

@@ -314,6 +314,7 @@ impl OwfTcpWriter {
     pub(super) async fn abort_without_open(&mut self) {
         self.pending_open = None;
         self.finished = true;
+        self.terminal.mark_open_sent();
         match self.sink.take() {
             Some(WriterSink::H1 { h1_guard }) => {
                 h1_guard.abort_for_migration();
@@ -353,6 +354,12 @@ impl OwfTcpWriter {
         {
             bail!("OWF resume stream must flush OPEN and await OPEN_OK before sending DATA");
         }
+        let res = self.send_chunk_inner(payload).await;
+        self.finished = res.is_err();
+        res
+    }
+
+    async fn send_chunk_inner(&mut self, payload: &[u8]) -> Result<()> {
         let open_frame = self.pending_open.take();
         if open_frame.is_none() && payload.is_empty() {
             return Ok(());
@@ -378,9 +385,6 @@ impl OwfTcpWriter {
         if let Some(guard) = open_guard.as_mut() {
             guard.armed = false;
             self.terminal.mark_open_sent();
-            if res.is_ok() {
-                self.finished = false;
-            }
         }
         if res.is_err() {
             self.finished = true;
@@ -392,6 +396,14 @@ impl OwfTcpWriter {
     /// sending (`MAX_H1_POST_PAYLOAD` on H1, `H2_DATA_PAYLOAD_MAX - 3` on H2/H3),
     /// avoiding per-packet framing overhead while bounding scratch size.
     pub async fn send_chunks(&mut self, chunks: &[Bytes]) -> Result<()> {
+        if self.finished {
+            return Err(self.terminal.writer_error("OWF writer already closed", None));
+        }
+        if matches!(self.pending_open, Some(OwfFrame::Open(OwfOpenMode::Resume { .. })))
+            && chunks.iter().any(|c| !c.is_empty())
+        {
+            bail!("OWF resume stream must flush OPEN and await OPEN_OK before sending DATA");
+        }
         let batch_cap = match self.sink.as_ref() {
             Some(WriterSink::H1 { .. }) => MAX_H1_POST_PAYLOAD,
             _ => H2_DATA_PAYLOAD_MAX - 3,
@@ -408,18 +420,21 @@ impl OwfTcpWriter {
                 continue;
             }
             if !scratch.is_empty() && scratch.len() + chunk.len() > batch_cap {
-                self.send_chunk(&scratch).await?;
+                self.send_chunk_inner(&scratch).await?;
+                self.finished = true;
                 scratch.clear();
             }
             if chunk.len() >= batch_cap {
-                self.send_chunk(chunk).await?;
+                self.send_chunk_inner(chunk).await?;
+                self.finished = true;
             } else {
                 scratch.extend_from_slice(chunk);
             }
         }
         if !scratch.is_empty() {
-            self.send_chunk(&scratch).await?;
+            self.send_chunk_inner(&scratch).await?;
         }
+        self.finished = false;
         Ok(())
     }
 
@@ -461,11 +476,8 @@ impl OwfTcpWriter {
         };
         let h1_guard = Arc::clone(h1_guard);
         let prev_finished = self.finished;
-        for (idx, post_bytes) in posts.into_iter().enumerate() {
-            if idx > 0 {
-                // Any cancellation after sending the first post leaves a partial chunk on the wire.
-                self.finished = true;
-            }
+        self.finished = true;
+        for post_bytes in posts {
             h1_guard
                 .send_post(post_bytes, false)
                 .await
@@ -559,9 +571,14 @@ impl OwfTcpWriter {
             return Err(self.terminal.writer_error("OWF H3 writer sink closed", None));
         };
         if !buf.is_empty() {
+            let mut partial_guard = PartialWriteGuard {
+                finished: &mut self.finished,
+                armed: true,
+            };
             match send_half.send_data(buf).await {
                 Ok(()) => {
                     *guard = Some(send_half);
+                    partial_guard.armed = false;
                     Ok(())
                 },
                 Err(err) => {
@@ -712,6 +729,9 @@ impl OwfTcpWriter {
     /// Sends `OwfFrame::Fin` and cleanly finishes the uplink stream.
     pub async fn finish(&mut self) -> Result<()> {
         if self.finished {
+            if matches!(self.sink.as_ref(), Some(WriterSink::H2 { .. })) {
+                self.sink.take();
+            }
             return Ok(());
         }
         if self.pending_open.is_some()
@@ -745,8 +765,8 @@ impl OwfTcpWriter {
                 let mut guard = h3_guard.send_half.lock().await;
                 let Some(mut send_half) = guard.take() else {
                     return match self.terminal.get() {
-                        Some(OwfTerminalCause::CleanFin) | None => Ok(()),
-                        Some(_) => {
+                        Some(OwfTerminalCause::CleanFin) => Ok(()),
+                        Some(_) | None => {
                             Err(self.terminal.writer_error("OWF H3 writer sink closed", None))
                         },
                     };
@@ -787,7 +807,11 @@ impl OwfTcpWriter {
     /// `END_STREAM` on the HTTP/2 request stream, the caller must therefore
     /// also finish or drop the paired reader.
     pub async fn retire_for_migration(&mut self) -> Result<()> {
+        self.terminal.mark_open_sent();
         if self.finished {
+            if matches!(self.sink.as_ref(), Some(WriterSink::H2 { .. })) {
+                self.sink.take();
+            }
             return Ok(());
         }
         self.finished = true;

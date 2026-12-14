@@ -84,6 +84,9 @@ struct ActiveOwfUdp {
     dgram_gate: Arc<AtomicBool>,
     #[cfg(feature = "h3")]
     h3_dgram: Option<(quinn::Connection, u64)>,
+    issued_session: Arc<OnceLock<SessionId>>,
+    resume_store: UdpResumeStore,
+    resume_key: Option<String>,
     reader_task: SyncMutex<Option<AbortOnDrop>>,
 }
 
@@ -125,6 +128,7 @@ pub struct OwfUdpTransport {
     down_rx: Mutex<mpsc::Receiver<crate::carrier_queue::Queued<Result<Bytes>>>>,
     pending_err: SyncMutex<Option<anyhow::Error>>,
     closed: AtomicBool,
+    retired: AtomicBool,
 }
 
 impl OwfUdpTransport {
@@ -167,6 +171,7 @@ impl OwfUdpTransport {
             down_rx: Mutex::new(rx),
             pending_err: SyncMutex::new(None),
             closed: AtomicBool::new(false),
+            retired: AtomicBool::new(false),
         }
     }
 
@@ -296,11 +301,26 @@ impl OwfUdpTransport {
             }
         };
         if raced_close {
+            if self.retired.load(Ordering::Acquire) {
+                let _ = active.writer.lock().await.retire_for_migration().await;
+                let task = active.reader_task.lock().take();
+                if let Some(task) = task {
+                    let reader_handle = task.into_inner();
+                    reader_handle.abort();
+                    let _ = reader_handle.await;
+                }
+                bail!(WsClosed);
+            }
             if active.default_target.get().is_some() {
                 let _ = tokio::time::timeout(Duration::from_secs(2), async {
                     active.writer.lock().await.finish().await
                 })
                 .await;
+                if let (Some(key), Some(sid)) =
+                    (active.resume_key.as_deref(), active.issued_session.get().copied())
+                {
+                    active.resume_store.owf().forget_owf_udp_if_id(key, sid);
+                }
             } else {
                 active.writer.lock().await.abort_without_open().await;
             }
@@ -543,6 +563,11 @@ impl OwfUdpTransport {
                     active.writer.lock().await.finish().await
                 })
                 .await;
+                if let (Some(key), Some(sid)) =
+                    (active.resume_key.as_deref(), active.issued_session.get().copied())
+                {
+                    active.resume_store.owf().forget_owf_udp_if_id(key, sid);
+                }
             } else {
                 active.writer.lock().await.abort_without_open().await;
             }
@@ -557,6 +582,7 @@ impl OwfUdpTransport {
     /// aborting and awaiting the background reader task so H2 `frame_tx` is
     /// dropped across both halves and the server observes `END_STREAM` immediately.
     pub async fn retire_for_migration(&self) -> Result<()> {
+        self.retired.store(true, Ordering::Release);
         self.closed.store(true, Ordering::Release);
         drop(self.down_tx.lock().take());
         let active = self.session.lock().take();
@@ -587,6 +613,7 @@ pub async fn connect_owf_udp(options: OwfUdpDialOptions<'_>) -> Result<Connected
         down_rx: Mutex::new(rx),
         pending_err: SyncMutex::new(None),
         closed: AtomicBool::new(false),
+        retired: AtomicBool::new(false),
     };
     Ok(ConnectedOwfUdp {
         transport,
@@ -762,7 +789,11 @@ async fn open_active_owf_udp(
         DialState::Fresh(connected) => (connected, None),
     };
 
-    let mut lifetime = UpstreamTransportGuard::new("owf", "udp");
+    let source_label = match options.source {
+        DialSource::Traffic => "traffic",
+        DialSource::Probe => "probe_dns",
+    };
+    let mut lifetime = UpstreamTransportGuard::new(source_label, "udp");
     if let Some(binding) = options.uplink_binding {
         UpstreamTransportGuard::attach_uplink_binding(&mut lifetime, binding);
     }
@@ -814,6 +845,10 @@ async fn open_active_owf_udp(
         None => None,
     };
 
+    let issued_session = reader.shared_issued_session();
+    let resume_store = options.resume_store;
+    let resume_key = options.resume_key;
+
     let reader_task = spawn_owf_udp_reader(
         reader,
         #[cfg(feature = "h3")]
@@ -824,8 +859,8 @@ async fn open_active_owf_udp(
         Arc::clone(&dgram_gate),
         options.home_affinity,
         options.on_session_id_fn,
-        options.resume_store,
-        options.resume_key,
+        resume_store.clone(),
+        resume_key.clone(),
         resumed_dgram_ok,
         down_tx,
     );
@@ -841,6 +876,9 @@ async fn open_active_owf_udp(
             dgram_gate,
             #[cfg(feature = "h3")]
             h3_dgram,
+            issued_session,
+            resume_store,
+            resume_key,
             reader_task: SyncMutex::new(Some(reader_task)),
         },
         downgraded_from: connected.downgraded_from,
@@ -1024,10 +1062,23 @@ fn spawn_owf_udp_reader(
                     }
                 },
                 Ok(None) => {
+                    if let (Some(key), Some(sid)) =
+                        (resume_key.as_deref(), reader.issued_session_id())
+                    {
+                        resume_store.owf().forget_owf_udp_if_id(key, sid);
+                    }
                     let _ = down_tx.send_control(Err(anyhow::Error::from(WsClosed))).await;
                     return;
                 },
                 Err(err) => {
+                    if (crate::is_owf_server_reset(&err)
+                        || crate::is_owf_upstream_reset(&err)
+                        || crate::is_owf_protocol_reset(&err))
+                        && let (Some(key), Some(sid)) =
+                            (resume_key.as_deref(), reader.issued_session_id())
+                    {
+                        resume_store.owf().forget_owf_udp_if_id(key, sid);
+                    }
                     let _ = down_tx.send_control(Err(err)).await;
                     return;
                 },
