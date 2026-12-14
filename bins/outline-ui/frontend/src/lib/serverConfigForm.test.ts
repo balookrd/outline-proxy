@@ -214,5 +214,21 @@ describe('serverConfigForm', () => {
     const tooLargeReplay = structuredClone(base);
     tooLargeReplay.sessionResumption.downlink_buffer_bytes = 2 * 1024 * 1024 + 1;
     expect(validateSharedSettings(tooLargeReplay)).toMatch(/downlink_buffer_bytes|2097152|2 MiB/i);
+
+    const queryPath = structuredClone(base);
+    queryPath.endpoints = [{ path: '/api/sync?x=1', kind: 'owf', padded: true, cookie_name: '' }];
+    expect(validateSharedSettings(queryPath)).toMatch(/\?|query|owf/i);
+
+    const fragPath = structuredClone(base);
+    fragPath.endpoints = [{ path: '/api/sync#h', kind: 'owf', padded: true, cookie_name: '' }];
+    expect(validateSharedSettings(fragPath)).toMatch(/#|fragment/i);
+
+    const dotSegOwf = structuredClone(base);
+    dotSegOwf.endpoints = [{ path: '/api/../sync', kind: 'owf', padded: true, cookie_name: '' }];
+    expect(validateSharedSettings(dotSegOwf)).toMatch(/dot|segment|\.\./i);
+
+    const unpaddedOwf = structuredClone(base);
+    unpaddedOwf.endpoints = [{ path: '/api/sync', kind: 'owf', padded: false, cookie_name: '' }];
+    expect(validateSharedSettings(unpaddedOwf)).toMatch(/padded/i);
   });
 });

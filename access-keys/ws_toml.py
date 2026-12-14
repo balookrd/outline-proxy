@@ -381,8 +381,22 @@ def build_config(user: User, nodes: Sequence[str], server: ServerConfig) -> str 
         "",
     ]
 
+    from collections import Counter
+    name_counts = Counter(node_name(node) for node, _ in chains)
+
     for node, wires in chains:
         primary, fallbacks = wires[0], wires[1:]
+        base_name = node_name(node)
+        if name_counts[base_name] > 1:
+            raw_node = node.strip()
+            if raw_node.startswith("[") and "]:" in raw_node:
+                port = raw_node.rsplit("]:", 1)[1]
+            else:
+                head, sep, tail = raw_node.rpartition(":")
+                port = tail if sep and ":" not in head and tail.isdigit() else "443"
+            uplink_name = f"{base_name}:{port}"
+        else:
+            uplink_name = base_name
         # Keep OWF locked in as the primary carrier so clients do not randomly
         # boot onto legacy VLESS/SS fallback wires or reroll across incompatible
         # resumption planes on a timer.
@@ -390,7 +404,7 @@ def build_config(user: User, nodes: Sequence[str], server: ServerConfig) -> str 
         lines.extend(
             [
                 "[[outline.uplinks]]",
-                f"name = {quote(node_name(node))}",
+                f"name = {quote(uplink_name)}",
                 f"group = {quote(GROUP)}",
                 "weight = 1.0",
                 # Anti-DPI reroll across the idle wires of this uplink.

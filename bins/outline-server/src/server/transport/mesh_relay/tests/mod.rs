@@ -134,7 +134,7 @@ async fn wait_for_active_relays(metrics: &Arc<Metrics>, want: u32) {
 async fn an_unparsable_open_header_does_not_stop_the_accept_loop() {
     let harness = MeshHomeHarness::new().await;
     let id = SessionId::from_bytes([1u8; 16]);
-    let _upstream = park_test_session(harness.registry(), id, "beerloga").await;
+    let _upstream = park_test_session(harness.registry(), id, "client-b").await;
 
     // Version 0xFF: a header this build rejects, exactly as a peer on a newer
     // wire version would send. Waiting for the home to close the stream pins the
@@ -145,7 +145,7 @@ async fn an_unparsable_open_header_does_not_stop_the_accept_loop() {
         .expect("the home must close a relay stream whose OPEN it cannot parse");
 
     // A well-formed relay opened afterwards must still be served.
-    let _session = harness.serve_v5_ok(v5_header(id), "beerloga").await;
+    let _session = harness.serve_v5_ok(v5_header(id), "client-b").await;
     wait_for_active_relays(harness.metrics(), 1).await;
     assert!(!harness.home.is_finished(), "the accept loop must outlive a per-stream failure");
 }
@@ -158,7 +158,7 @@ async fn an_unparsable_open_header_does_not_stop_the_accept_loop() {
 async fn a_v4_open_is_refused_and_the_edge_serves_locally() {
     let harness = MeshHomeHarness::new().await;
     let id = SessionId::from_bytes([2u8; 16]);
-    let _upstream = park_test_session(harness.registry(), id, "beerloga").await;
+    let _upstream = park_test_session(harness.registry(), id, "client-b").await;
 
     // A well-formed OPEN of this build, re-stamped with the retired version
     // byte: the home must not misparse it into some other shape.
@@ -179,7 +179,7 @@ async fn a_v4_open_is_refused_and_the_edge_serves_locally() {
     // the current version — the refusal cost continuity on that carrier, nothing
     // more.
     assert!(harness.registry().has_park(id), "a refused v4 OPEN must not consume the park");
-    let _session = harness.serve_v5_ok(v5_header(id), "beerloga").await;
+    let _session = harness.serve_v5_ok(v5_header(id), "client-b").await;
     assert!(!harness.home.is_finished(), "refusing a v4 OPEN must not stop the accept loop");
 }
 
@@ -211,12 +211,12 @@ async fn relay_streams_past_the_cap_are_refused() {
     let harness = MeshHomeHarness::with_registry_and_cap(test_registry(), 1).await;
     let first_id = SessionId::from_bytes([3u8; 16]);
     let second_id = SessionId::from_bytes([4u8; 16]);
-    let _first_upstream = park_test_session(harness.registry(), first_id, "beerloga").await;
-    let _second_upstream = park_test_session(harness.registry(), second_id, "beerloga").await;
+    let _first_upstream = park_test_session(harness.registry(), first_id, "client-b").await;
+    let _second_upstream = park_test_session(harness.registry(), second_id, "client-b").await;
 
     // The single permit goes to the first relay, which idles on its parked
     // upstream and holds the permit for the rest of the test.
-    let _first = harness.serve_v5_ok(v5_header(first_id), "beerloga").await;
+    let _first = harness.serve_v5_ok(v5_header(first_id), "client-b").await;
     wait_for_active_relays(harness.metrics(), 1).await;
 
     let (_send, mut recv) = open_relay(&harness.edge_conn, &v5_header(second_id).encode()).await;
@@ -785,7 +785,7 @@ impl MeshHomeHarness {
     /// Opens a relay and reports the outcome, sending the USER frame only if
     /// the home acked (as a real edge does).
     async fn serve_v5(&self, header: OpenHeader) -> V5Outcome {
-        self.serve_v5_with_user(header, "beerloga").await
+        self.serve_v5_with_user(header, "client-b").await
     }
 
     async fn serve_v5_with_user(&self, header: OpenHeader, user: &str) -> V5Outcome {
@@ -926,7 +926,7 @@ async fn has_park_reports_a_committed_park() {
     let id = SessionId::from_bytes([3u8; 16]);
     assert!(!registry.has_park(id), "no park yet");
 
-    let _upstream = park_test_session(&registry, id, "beerloga").await;
+    let _upstream = park_test_session(&registry, id, "client-b").await;
 
     assert!(registry.has_park(id), "a committed park must be visible");
 }
@@ -946,12 +946,12 @@ async fn has_park_reports_an_in_flight_reservation() {
 async fn has_park_does_not_consume_the_park() {
     let registry = test_registry();
     let id = SessionId::from_bytes([5u8; 16]);
-    let _upstream = park_test_session(&registry, id, "beerloga").await;
+    let _upstream = park_test_session(&registry, id, "client-b").await;
 
     assert!(registry.has_park(id));
     assert!(registry.has_park(id), "the probe must be read-only");
 
-    let outcome = registry.take_for_resume(id, "beerloga").await;
+    let outcome = registry.take_for_resume(id, "client-b").await;
     assert!(matches!(outcome, ResumeOutcome::Hit(_)), "the park must still be takeable");
 }
 
@@ -972,7 +972,7 @@ async fn v5_home_refuses_when_no_park_exists() {
 async fn v5_home_refuses_when_the_user_does_not_own_the_park() {
     let harness = MeshHomeHarness::new().await;
     let id = SessionId::from_bytes([7u8; 16]);
-    let _upstream = park_test_session(harness.registry(), id, "beerloga").await;
+    let _upstream = park_test_session(harness.registry(), id, "client-b").await;
 
     let outcome = harness.serve_v5_with_user(v5_header(id), "cloud").await;
 
@@ -984,9 +984,9 @@ async fn v5_home_refuses_when_the_user_does_not_own_the_park() {
 async fn v5_home_splices_plaintext_to_the_parked_upstream() {
     let harness = MeshHomeHarness::new().await;
     let id = SessionId::from_bytes([8u8; 16]);
-    let mut upstream = park_test_session(harness.registry(), id, "beerloga").await;
+    let mut upstream = park_test_session(harness.registry(), id, "client-b").await;
 
-    let mut session = harness.serve_v5_ok(v5_header(id), "beerloga").await;
+    let mut session = harness.serve_v5_ok(v5_header(id), "client-b").await;
 
     // Uplink: what the edge writes as plaintext reaches the parked upstream verbatim.
     session.edge_write(b"GET / HTTP/1.1\r\n\r\n").await;
@@ -1003,13 +1003,13 @@ async fn v5_home_replays_the_ring_suffix_before_new_downlink() {
     let id = SessionId::from_bytes([9u8; 16]);
     // 12 plaintext bytes already sent, client acked the first 5.
     let _upstream =
-        park_test_session_with_ring(harness.registry(), id, "beerloga", b"HELLO-WORLD!").await;
+        park_test_session_with_ring(harness.registry(), id, "client-b", b"HELLO-WORLD!").await;
 
     let mut header = v5_header(id);
     header.symmetric_replay = true;
     header.client_down_acked = 5;
 
-    let mut session = harness.serve_v5_ok(header, "beerloga").await;
+    let mut session = harness.serve_v5_ok(header, "client-b").await;
 
     assert_eq!(
         session.edge_read(7).await,
@@ -1121,7 +1121,7 @@ fn park_ss_udp_stream(registry: &OrphanRegistry, id: SessionId, owner: &str) {
 async fn v5_home_refuses_udp_framing_on_a_byte_stream_park() {
     let harness = MeshHomeHarness::new().await;
     let id = SessionId::from_bytes([20u8; 16]);
-    let _upstream = park_test_session(harness.registry(), id, "beerloga").await;
+    let _upstream = park_test_session(harness.registry(), id, "client-b").await;
 
     let outcome_seen = harness.serve_v5(v5_udp_header(id)).await;
 
@@ -1153,7 +1153,7 @@ async fn v5_home_refuses_udp_framing_on_a_byte_stream_park() {
 async fn v5_home_refuses_a_park_of_the_wrong_kind() {
     let harness = MeshHomeHarness::new().await;
     let id = SessionId::from_bytes([21u8; 16]);
-    park_ss_udp_stream(harness.registry(), id, "beerloga");
+    park_ss_udp_stream(harness.registry(), id, "client-b");
 
     let outcome_seen = harness.serve_v5(v5_header(id)).await;
 
@@ -1189,12 +1189,12 @@ async fn v5_home_splices_an_ss_park_onto_a_vless_relay() {
     let harness = MeshHomeHarness::new().await;
     let id = SessionId::from_bytes([41u8; 16]);
     // Parked by the SS path: `ParkedProtocol::Ss`.
-    let mut upstream = park_test_session(harness.registry(), id, "beerloga").await;
+    let mut upstream = park_test_session(harness.registry(), id, "client-b").await;
 
     // Same id, same user, but the edge terminated VLESS.
     let mut header = v5_header(id);
     header.protocol = MeshProtocol::Vless;
-    let mut session = harness.serve_v5_ok(header, "beerloga").await;
+    let mut session = harness.serve_v5_ok(header, "client-b").await;
 
     session.edge_write(b"GET / HTTP/1.1\r\n\r\n").await;
     assert_eq!(upstream.read(18).await, b"GET / HTTP/1.1\r\n\r\n");
@@ -1221,7 +1221,7 @@ async fn v5_home_splices_an_ss_park_onto_a_vless_relay() {
 async fn v5_home_refuses_a_cross_protocol_relay_for_another_user() {
     let harness = MeshHomeHarness::new().await;
     let id = SessionId::from_bytes([42u8; 16]);
-    let _upstream = park_test_session(harness.registry(), id, "beerloga").await;
+    let _upstream = park_test_session(harness.registry(), id, "client-b").await;
 
     let mut header = v5_header(id);
     header.protocol = MeshProtocol::Vless;
@@ -1252,7 +1252,7 @@ async fn v5_relay_outcomes_are_counted_on_every_path() {
 
     // Miss: a park exists but belongs to someone else.
     let stolen = SessionId::from_bytes([23u8; 16]);
-    let _stolen_upstream = park_test_session(harness.registry(), stolen, "beerloga").await;
+    let _stolen_upstream = park_test_session(harness.registry(), stolen, "client-b").await;
     let rejected_owner = harness.serve_v5_with_user(v5_header(stolen), "cloud").await;
     assert_eq!(rejected_owner.close_reason(), Some(CloseReason::NoSession));
 
@@ -1260,8 +1260,8 @@ async fn v5_relay_outcomes_are_counted_on_every_path() {
     // recorded when the splice ends — that is when its `close` label is known —
     // so the carrier is ended before the counters are read.
     let served = SessionId::from_bytes([24u8; 16]);
-    let _served_upstream = park_test_session(harness.registry(), served, "beerloga").await;
-    let session = harness.serve_v5_ok(v5_header(served), "beerloga").await;
+    let _served_upstream = park_test_session(harness.registry(), served, "client-b").await;
+    let session = harness.serve_v5_ok(v5_header(served), "client-b").await;
     wait_for_active_relays(harness.metrics(), 1).await;
     session.close_with_carrier_ended().await;
     wait_for_active_relays(harness.metrics(), 0).await;
@@ -1282,14 +1282,14 @@ async fn a_relay_outcome_is_labelled_with_how_its_carrier_closed() {
     let harness = MeshHomeHarness::new().await;
 
     let switched = SessionId::from_bytes([38u8; 16]);
-    let _switched_upstream = park_test_session(harness.registry(), switched, "beerloga").await;
-    let carrier = harness.serve_v5_ok(v5_header(switched), "beerloga").await;
+    let _switched_upstream = park_test_session(harness.registry(), switched, "client-b").await;
+    let carrier = harness.serve_v5_ok(v5_header(switched), "client-b").await;
     carrier.close_with_carrier_ended().await;
     wait_for_active_relays(harness.metrics(), 0).await;
 
     let finished = SessionId::from_bytes([39u8; 16]);
-    let mut finished_upstream = park_test_session(harness.registry(), finished, "beerloga").await;
-    let done = harness.serve_v5_ok(v5_header(finished), "beerloga").await;
+    let mut finished_upstream = park_test_session(harness.registry(), finished, "client-b").await;
+    let done = harness.serve_v5_ok(v5_header(finished), "client-b").await;
     done.close_with_client_done();
     assert!(finished_upstream.saw_eof().await);
     wait_for_active_relays(harness.metrics(), 0).await;
@@ -1313,10 +1313,10 @@ async fn a_relay_outcome_is_labelled_with_how_its_carrier_closed() {
 async fn a_v5_session_can_be_resumed_twice() {
     let harness = MeshHomeHarness::new().await;
     let id = SessionId::from_bytes([25u8; 16]);
-    let mut upstream = park_test_session(harness.registry(), id, "beerloga").await;
+    let mut upstream = park_test_session(harness.registry(), id, "client-b").await;
 
     // First carrier.
-    let mut first = harness.serve_v5_ok(v5_header(id), "beerloga").await;
+    let mut first = harness.serve_v5_ok(v5_header(id), "client-b").await;
     first.edge_write(b"first").await;
     assert_eq!(upstream.read(5).await, b"first");
     upstream.write(b"one").await;
@@ -1327,7 +1327,7 @@ async fn a_v5_session_can_be_resumed_twice() {
     wait_for_park(harness.registry(), id).await;
 
     // Second carrier: the same upstream socket, still live.
-    let mut second = harness.serve_v5_ok(v5_header(id), "beerloga").await;
+    let mut second = harness.serve_v5_ok(v5_header(id), "client-b").await;
     second.edge_write(b"second").await;
     assert_eq!(
         upstream.read(6).await,
@@ -1351,8 +1351,8 @@ async fn a_v5_session_can_be_resumed_twice() {
 async fn a_failed_splice_does_not_present_as_a_clean_close() {
     let harness = MeshHomeHarness::new().await;
     let id = SessionId::from_bytes([26u8; 16]);
-    let upstream = park_test_session(harness.registry(), id, "beerloga").await;
-    let session = harness.serve_v5_ok(v5_header(id), "beerloga").await;
+    let upstream = park_test_session(harness.registry(), id, "client-b").await;
+    let session = harness.serve_v5_ok(v5_header(id), "client-b").await;
 
     // The target dies with an RST, so the home's upstream read fails.
     upstream.abort();
@@ -1370,8 +1370,8 @@ async fn a_failed_splice_does_not_present_as_a_clean_close() {
 async fn a_clean_upstream_eof_still_finishes_the_relay_stream() {
     let harness = MeshHomeHarness::new().await;
     let id = SessionId::from_bytes([27u8; 16]);
-    let mut upstream = park_test_session(harness.registry(), id, "beerloga").await;
-    let session = harness.serve_v5_ok(v5_header(id), "beerloga").await;
+    let mut upstream = park_test_session(harness.registry(), id, "client-b").await;
+    let session = harness.serve_v5_ok(v5_header(id), "client-b").await;
 
     upstream.write(b"done").await;
     drop(upstream); // ordinary close: FIN, not RST
@@ -1393,8 +1393,8 @@ async fn a_clean_upstream_eof_still_finishes_the_relay_stream() {
 async fn an_uplink_fault_after_a_clean_upstream_eof_still_finishes() {
     let harness = MeshHomeHarness::new().await;
     let id = SessionId::from_bytes([28u8; 16]);
-    let mut upstream = park_test_session(harness.registry(), id, "beerloga").await;
-    let mut session = harness.serve_v5_ok(v5_header(id), "beerloga").await;
+    let mut upstream = park_test_session(harness.registry(), id, "client-b").await;
+    let mut session = harness.serve_v5_ok(v5_header(id), "client-b").await;
 
     let response = b"HTTP/1.1 200 OK\r\ncontent-length: 4\r\n\r\ndone";
     upstream.write(response).await;
@@ -1433,8 +1433,8 @@ async fn a_carrier_switch_mid_downlink_loses_no_bytes() {
     let registry = ringless_registry();
     let harness = MeshHomeHarness::with_registry(Arc::clone(&registry)).await;
     let id = SessionId::from_bytes([29u8; 16]);
-    let upstream = park_test_session(&registry, id, "beerloga").await;
-    let mut first = harness.serve_v5_ok(v5_header(id), "beerloga").await;
+    let upstream = park_test_session(&registry, id, "client-b").await;
+    let mut first = harness.serve_v5_ok(v5_header(id), "client-b").await;
 
     let payload = flood_payload(0x00);
     // The far end only writes here; the home's own read half stays untouched.
@@ -1466,7 +1466,7 @@ async fn a_carrier_switch_mid_downlink_loses_no_bytes() {
 
     // Second carrier: the remainder must continue exactly where the first left
     // off — no hole, no duplicate.
-    let mut second = harness.serve_v5_ok(v5_header(id), "beerloga").await;
+    let mut second = harness.serve_v5_ok(v5_header(id), "client-b").await;
     let rest = second.edge_read(payload.len() - delivered.len()).await;
     assert_eq!(
         [delivered, rest].concat(),
@@ -1492,8 +1492,8 @@ async fn a_cancelled_uplink_write_accounts_for_every_byte_the_socket_took() {
     let registry = ringless_registry();
     let harness = MeshHomeHarness::with_registry(Arc::clone(&registry)).await;
     let id = SessionId::from_bytes([30u8; 16]);
-    let upstream = park_test_session_with_tiny_buffers(&registry, id, "beerloga").await;
-    let V5Session { mut send, mut recv, .. } = harness.serve_v5_ok(v5_header(id), "beerloga").await;
+    let upstream = park_test_session_with_tiny_buffers(&registry, id, "client-b").await;
+    let V5Session { mut send, mut recv, .. } = harness.serve_v5_ok(v5_header(id), "client-b").await;
 
     let (mut peer_reader, mut peer_writer) = upstream.split();
     // The target keeps answering into a mesh stream the edge never reads, so the
@@ -1533,7 +1533,7 @@ async fn a_cancelled_uplink_write_accounts_for_every_byte_the_socket_took() {
         .expect("stopping the edge downlink half");
 
     wait_for_park(&registry, id).await;
-    let ResumeOutcome::Hit(Parked::Tcp(parked)) = registry.take_for_resume(id, "beerloga").await
+    let ResumeOutcome::Hit(Parked::Tcp(parked)) = registry.take_for_resume(id, "client-b").await
     else {
         panic!("the re-parked tcp session must be takeable");
     };
@@ -1562,7 +1562,7 @@ async fn a_cancelled_uplink_write_accounts_for_every_byte_the_socket_took() {
 async fn a_malformed_user_frame_is_refused_and_counted() {
     let harness = MeshHomeHarness::new().await;
     let id = SessionId::from_bytes([31u8; 16]);
-    let _upstream = park_test_session(harness.registry(), id, "beerloga").await;
+    let _upstream = park_test_session(harness.registry(), id, "client-b").await;
 
     let outcome_seen = harness.serve_v5_raw_user(v5_header(id), &[0u8]).await;
 
@@ -1818,8 +1818,8 @@ async fn a_cancelled_uplink_chunk_write_counts_only_what_the_socket_took() {
 async fn a_client_done_close_does_not_park_and_finishes_the_upstream() {
     let harness = MeshHomeHarness::new().await;
     let id = SessionId::from_bytes([32u8; 16]);
-    let mut upstream = park_test_session(harness.registry(), id, "beerloga").await;
-    let session = harness.serve_v5_ok(v5_header(id), "beerloga").await;
+    let mut upstream = park_test_session(harness.registry(), id, "client-b").await;
+    let session = harness.serve_v5_ok(v5_header(id), "client-b").await;
 
     session.close_with_client_done();
 
@@ -1839,8 +1839,8 @@ async fn a_client_done_close_does_not_park_and_finishes_the_upstream() {
 async fn a_carrier_ended_close_still_parks() {
     let harness = MeshHomeHarness::new().await;
     let id = SessionId::from_bytes([33u8; 16]);
-    let _upstream = park_test_session(harness.registry(), id, "beerloga").await;
-    let session = harness.serve_v5_ok(v5_header(id), "beerloga").await;
+    let _upstream = park_test_session(harness.registry(), id, "client-b").await;
+    let session = harness.serve_v5_ok(v5_header(id), "client-b").await;
 
     session.close_with_carrier_ended().await;
 
@@ -1855,16 +1855,16 @@ async fn a_carrier_ended_close_still_parks() {
 async fn the_home_reports_the_acked_uplink_offset_to_the_edge() {
     let harness = MeshHomeHarness::new().await;
     let id = SessionId::from_bytes([34u8; 16]);
-    let mut upstream = park_test_session(harness.registry(), id, "beerloga").await;
+    let mut upstream = park_test_session(harness.registry(), id, "client-b").await;
 
-    let mut first = harness.serve_v5_ok(v5_header(id), "beerloga").await;
+    let mut first = harness.serve_v5_ok(v5_header(id), "client-b").await;
     assert_eq!(first.acked_uplink_offset(), 0, "nothing had reached the upstream yet");
     first.edge_write(b"twelve bytes").await;
     assert_eq!(upstream.read(12).await, b"twelve bytes");
     first.close_with_carrier_ended().await;
     wait_for_park(harness.registry(), id).await;
 
-    let second = harness.serve_v5_ok(v5_header(id), "beerloga").await;
+    let second = harness.serve_v5_ok(v5_header(id), "client-b").await;
 
     assert_eq!(
         second.acked_uplink_offset(),
@@ -1880,9 +1880,9 @@ async fn the_home_reports_the_acked_uplink_offset_to_the_edge() {
 async fn a_resume_replays_uplink_from_the_acked_offset_without_duplicating() {
     let harness = MeshHomeHarness::new().await;
     let id = SessionId::from_bytes([35u8; 16]);
-    let mut upstream = park_test_session(harness.registry(), id, "beerloga").await;
+    let mut upstream = park_test_session(harness.registry(), id, "client-b").await;
 
-    let mut first = harness.serve_v5_ok(v5_header(id), "beerloga").await;
+    let mut first = harness.serve_v5_ok(v5_header(id), "client-b").await;
     first.edge_write(b"AAAABBBB").await;
     assert_eq!(upstream.read(8).await, b"AAAABBBB");
     first.close_with_carrier_ended().await;
@@ -1890,7 +1890,7 @@ async fn a_resume_replays_uplink_from_the_acked_offset_without_duplicating() {
 
     // The resuming edge still holds the whole request body and replays only the
     // suffix the target never took.
-    let mut second = harness.serve_v5_ok(v5_header(id), "beerloga").await;
+    let mut second = harness.serve_v5_ok(v5_header(id), "client-b").await;
     let acked = second.acked_uplink_offset();
     second.edge_write_from_offset(b"AAAABBBBCCCC", acked).await;
 
@@ -1908,11 +1908,11 @@ async fn a_resume_replays_uplink_from_the_acked_offset_without_duplicating() {
 async fn no_ack_prefix_capability_means_no_continuity_prologue() {
     let harness = MeshHomeHarness::new().await;
     let id = SessionId::from_bytes([36u8; 16]);
-    let mut upstream = park_test_session(harness.registry(), id, "beerloga").await;
+    let mut upstream = park_test_session(harness.registry(), id, "client-b").await;
 
     let mut header = v5_header(id);
     header.ack_prefix = false;
-    let mut session = harness.serve_v5_ok(header, "beerloga").await;
+    let mut session = harness.serve_v5_ok(header, "client-b").await;
 
     upstream.write(b"HTTP/1.1 200 OK\r\n\r\n").await;
     assert_eq!(
@@ -1964,8 +1964,8 @@ fn a_client_done_close_never_reparks() {
 async fn a_client_done_close_still_drains_the_request_body() {
     let harness = MeshHomeHarness::new().await;
     let id = SessionId::from_bytes([37u8; 16]);
-    let upstream = park_test_session_with_tiny_buffers(harness.registry(), id, "beerloga").await;
-    let V5Session { mut send, mut recv, .. } = harness.serve_v5_ok(v5_header(id), "beerloga").await;
+    let upstream = park_test_session_with_tiny_buffers(harness.registry(), id, "client-b").await;
+    let V5Session { mut send, mut recv, .. } = harness.serve_v5_ok(v5_header(id), "client-b").await;
 
     let (mut peer_reader, mut peer_writer) = upstream.split();
     let target = tokio::spawn(async move {
@@ -2054,9 +2054,9 @@ async fn the_home_routes_plaintext_datagrams_without_decrypting() {
     let harness = MeshHomeHarness::new().await;
     let id = SessionId::from_bytes([31u8; 16]);
     let mut target = spawn_udp_echo().await;
-    park_test_udp_session(&harness, id, "beerloga", &[target.addr]).await;
+    park_test_udp_session(&harness, id, "client-b", &[target.addr]).await;
 
-    let mut session = harness.serve_v5_ok(v5_udp_header(id), "beerloga").await;
+    let mut session = harness.serve_v5_ok(v5_udp_header(id), "client-b").await;
     session.edge_send_datagram(&socks5_wrap(target.addr, b"ping")).await;
 
     assert_eq!(target.next_source().await.ip(), Ipv4Addr::LOCALHOST);
@@ -2083,9 +2083,9 @@ async fn the_home_leaves_per_user_udp_accounting_to_the_edge() {
     let harness = MeshHomeHarness::new().await;
     let id = SessionId::from_bytes([43u8; 16]);
     let mut target = spawn_udp_echo().await;
-    park_test_udp_session(&harness, id, "beerloga", &[target.addr]).await;
+    park_test_udp_session(&harness, id, "client-b", &[target.addr]).await;
 
-    let mut session = harness.serve_v5_ok(v5_udp_header(id), "beerloga").await;
+    let mut session = harness.serve_v5_ok(v5_udp_header(id), "client-b").await;
     session.edge_send_datagram(&socks5_wrap(target.addr, b"ping")).await;
     let _ = target.next_source().await;
     assert_eq!(session.edge_recv_datagram().await, socks5_wrap(target.addr, b"ping"));
@@ -2112,7 +2112,7 @@ async fn the_home_leaves_per_user_udp_accounting_to_the_edge() {
         "outline_ss_udp_response_datagrams_total",
     ] {
         assert_eq!(
-            per_user_total(&rendered, family, "beerloga"),
+            per_user_total(&rendered, family, "client-b"),
             0,
             "{family} must stay empty for a user this node only relays:\n{rendered}",
         );
@@ -2127,9 +2127,9 @@ async fn datagram_boundaries_survive_the_mesh() {
     let harness = MeshHomeHarness::new().await;
     let id = SessionId::from_bytes([32u8; 16]);
     let target = spawn_udp_echo().await;
-    park_test_udp_session(&harness, id, "beerloga", &[target.addr]).await;
+    park_test_udp_session(&harness, id, "client-b", &[target.addr]).await;
 
-    let mut session = harness.serve_v5_ok(v5_udp_header(id), "beerloga").await;
+    let mut session = harness.serve_v5_ok(v5_udp_header(id), "client-b").await;
     session.edge_send_datagram(&socks5_wrap(target.addr, b"first")).await;
     session.edge_send_datagram(&socks5_wrap(target.addr, b"second")).await;
 
@@ -2151,11 +2151,11 @@ async fn a_udp_session_reattaches_its_parked_nat_keys() {
     let harness = MeshHomeHarness::new().await;
     let id = SessionId::from_bytes([33u8; 16]);
     let mut target = spawn_udp_echo().await;
-    let keys = park_test_udp_session(&harness, id, "beerloga", &[target.addr]).await;
+    let keys = park_test_udp_session(&harness, id, "client-b", &[target.addr]).await;
     let parked_port = nat_socket_port(&harness, &keys[0]);
     let entries_before = harness.nat_table().len();
 
-    let mut session = harness.serve_v5_ok(v5_udp_header(id), "beerloga").await;
+    let mut session = harness.serve_v5_ok(v5_udp_header(id), "client-b").await;
     session
         .edge_send_datagram(&socks5_wrap(target.addr, b"resumed"))
         .await;
@@ -2182,9 +2182,9 @@ async fn a_resumed_session_may_still_reach_a_brand_new_target() {
     let id = SessionId::from_bytes([35u8; 16]);
     let parked_target = spawn_udp_echo().await;
     let fresh_target = spawn_udp_echo().await;
-    park_test_udp_session(&harness, id, "beerloga", &[parked_target.addr]).await;
+    park_test_udp_session(&harness, id, "client-b", &[parked_target.addr]).await;
 
-    let mut session = harness.serve_v5_ok(v5_udp_header(id), "beerloga").await;
+    let mut session = harness.serve_v5_ok(v5_udp_header(id), "client-b").await;
     session
         .edge_send_datagram(&socks5_wrap(fresh_target.addr, b"hello"))
         .await;
@@ -2214,9 +2214,9 @@ async fn a_datagram_cannot_reach_another_sessions_nat_entry() {
     let other_id = SessionId::from_bytes([99u8; 16]);
     let mine = spawn_udp_echo().await;
     let mut shared = spawn_udp_echo().await;
-    park_test_udp_session(&harness, id, "beerloga", &[mine.addr]).await;
+    park_test_udp_session(&harness, id, "client-b", &[mine.addr]).await;
     // Another session of the same user, already talking to the same target.
-    let theirs = udp_nat_key("beerloga", other_id, shared.addr);
+    let theirs = udp_nat_key("client-b", other_id, shared.addr);
     harness
         .nat_table()
         .get_or_create(theirs.clone(), ServerSessionId::Generate, Arc::clone(harness.metrics()))
@@ -2224,7 +2224,7 @@ async fn a_datagram_cannot_reach_another_sessions_nat_entry() {
         .expect("binding the other session's NAT entry");
     let foreign_port = nat_socket_port(&harness, &theirs);
 
-    let mut session = harness.serve_v5_ok(v5_udp_header(id), "beerloga").await;
+    let mut session = harness.serve_v5_ok(v5_udp_header(id), "client-b").await;
     session.edge_send_datagram(&socks5_wrap(shared.addr, b"mine")).await;
 
     assert_ne!(
@@ -2250,7 +2250,7 @@ async fn a_datagram_cannot_reach_another_users_nat_entry() {
     let id = SessionId::from_bytes([44u8; 16]);
     let mine = spawn_udp_echo().await;
     let mut shared = spawn_udp_echo().await;
-    park_test_udp_session(&harness, id, "beerloga", &[mine.addr]).await;
+    park_test_udp_session(&harness, id, "client-b", &[mine.addr]).await;
     // Another *user*, under this very session id, already talking to the target
     // our datagram will name — so only `user_id` separates the two keys.
     let theirs = udp_nat_key("someone-else", id, shared.addr);
@@ -2261,7 +2261,7 @@ async fn a_datagram_cannot_reach_another_users_nat_entry() {
         .expect("binding the other user's NAT entry");
     let foreign_port = nat_socket_port(&harness, &theirs);
 
-    let mut session = harness.serve_v5_ok(v5_udp_header(id), "beerloga").await;
+    let mut session = harness.serve_v5_ok(v5_udp_header(id), "client-b").await;
     session.edge_send_datagram(&socks5_wrap(shared.addr, b"mine")).await;
 
     assert_ne!(
@@ -2287,7 +2287,7 @@ async fn a_relayed_session_never_reattaches_a_foreign_nat_key() {
     let id = SessionId::from_bytes([36u8; 16]);
     let mine = spawn_udp_echo().await;
     let theirs = spawn_udp_echo().await;
-    let ours = udp_nat_key("beerloga", id, mine.addr);
+    let ours = udp_nat_key("client-b", id, mine.addr);
     let foreign = udp_nat_key("someone-else", id, theirs.addr);
     for key in [&ours, &foreign] {
         harness
@@ -2300,16 +2300,16 @@ async fn a_relayed_session_never_reattaches_a_foreign_nat_key() {
         id,
         Parked::SsUdpStream(ParkedSsUdpStream {
             nat_keys: vec![ours.clone(), foreign.clone()],
-            owner: Arc::from("beerloga"),
+            owner: Arc::from("client-b"),
         }),
     );
 
-    let session = harness.serve_v5_ok(v5_udp_header(id), "beerloga").await;
+    let session = harness.serve_v5_ok(v5_udp_header(id), "client-b").await;
     session.close_with_carrier_ended().await;
     wait_for_park(harness.registry(), id).await;
 
     let ResumeOutcome::Hit(Parked::SsUdpStream(reparked)) =
-        harness.registry().take_for_resume(id, "beerloga").await
+        harness.registry().take_for_resume(id, "client-b").await
     else {
         panic!("the relayed ss-udp session must be re-parked");
     };
@@ -2333,7 +2333,7 @@ async fn a_udp_park_with_no_key_for_the_attested_user_is_refused() {
         id,
         Parked::SsUdpStream(ParkedSsUdpStream {
             nat_keys: vec![udp_nat_key("someone-else", id, target.addr)],
-            owner: Arc::from("beerloga"),
+            owner: Arc::from("client-b"),
         }),
     );
 
@@ -2354,17 +2354,17 @@ async fn a_relayed_udp_session_is_reparked_for_the_next_carrier() {
     let harness = MeshHomeHarness::new().await;
     let id = SessionId::from_bytes([38u8; 16]);
     let mut target = spawn_udp_echo().await;
-    let keys = park_test_udp_session(&harness, id, "beerloga", &[target.addr]).await;
+    let keys = park_test_udp_session(&harness, id, "client-b", &[target.addr]).await;
     let parked_port = nat_socket_port(&harness, &keys[0]);
 
-    let mut first = harness.serve_v5_ok(v5_udp_header(id), "beerloga").await;
+    let mut first = harness.serve_v5_ok(v5_udp_header(id), "client-b").await;
     first.edge_send_datagram(&socks5_wrap(target.addr, b"one")).await;
     assert_eq!(target.next_source().await.port(), parked_port);
     let _ = first.edge_recv_datagram().await;
     first.close_with_carrier_ended().await;
     wait_for_park(harness.registry(), id).await;
 
-    let mut second = harness.serve_v5_ok(v5_udp_header(id), "beerloga").await;
+    let mut second = harness.serve_v5_ok(v5_udp_header(id), "client-b").await;
     second.edge_send_datagram(&socks5_wrap(target.addr, b"two")).await;
 
     assert_eq!(
@@ -2383,9 +2383,9 @@ async fn a_finished_udp_client_leaves_no_park() {
     let harness = MeshHomeHarness::new().await;
     let id = SessionId::from_bytes([39u8; 16]);
     let mut target = spawn_udp_echo().await;
-    park_test_udp_session(&harness, id, "beerloga", &[target.addr]).await;
+    park_test_udp_session(&harness, id, "client-b", &[target.addr]).await;
 
-    let mut session = harness.serve_v5_ok(v5_udp_header(id), "beerloga").await;
+    let mut session = harness.serve_v5_ok(v5_udp_header(id), "client-b").await;
     session.edge_send_datagram(&socks5_wrap(target.addr, b"last")).await;
     let _ = target.next_source().await;
     let _ = session.edge_recv_datagram().await;
@@ -2403,9 +2403,9 @@ async fn a_relayed_udp_session_reports_a_zero_acked_offset() {
     let harness = MeshHomeHarness::new().await;
     let id = SessionId::from_bytes([40u8; 16]);
     let target = spawn_udp_echo().await;
-    park_test_udp_session(&harness, id, "beerloga", &[target.addr]).await;
+    park_test_udp_session(&harness, id, "client-b", &[target.addr]).await;
 
-    let session = harness.serve_v5_ok(v5_udp_header(id), "beerloga").await;
+    let session = harness.serve_v5_ok(v5_udp_header(id), "client-b").await;
 
     assert_eq!(session.acked_uplink_offset(), 0);
 }
@@ -2420,7 +2420,7 @@ async fn a_udp_framed_vless_relay_is_refused_before_the_park_is_touched() {
     let harness = MeshHomeHarness::new().await;
     let id = SessionId::from_bytes([41u8; 16]);
     let target = spawn_udp_echo().await;
-    park_test_udp_session(&harness, id, "beerloga", &[target.addr]).await;
+    park_test_udp_session(&harness, id, "client-b", &[target.addr]).await;
 
     let mut header = v5_udp_header(id);
     header.protocol = MeshProtocol::Vless;
@@ -2455,7 +2455,7 @@ async fn a_udp_framed_vless_relay_is_refused_before_the_park_is_touched() {
 async fn a_park_swapped_between_the_two_phases_is_refused_without_being_consumed() {
     let harness = MeshHomeHarness::new().await;
     let id = SessionId::from_bytes([45u8; 16]);
-    let _upstream = park_test_session(harness.registry(), id, "beerloga").await;
+    let _upstream = park_test_session(harness.registry(), id, "client-b").await;
 
     // The swap: `park` overwrites the entry under the id, which is what a park
     // expiring and the same client re-establishing a *differently shaped*
@@ -2463,12 +2463,12 @@ async fn a_park_swapped_between_the_two_phases_is_refused_without_being_consumed
     // relay must be refused long before anything routes a datagram.
     let registry = Arc::clone(harness.registry());
     let outcome_seen = harness
-        .serve_v5_between_the_phases(v5_header(id), "beerloga", async {
+        .serve_v5_between_the_phases(v5_header(id), "client-b", async {
             registry.park(
                 id,
                 Parked::SsUdpStream(ParkedSsUdpStream {
                     nat_keys: Vec::new(),
-                    owner: Arc::from("beerloga"),
+                    owner: Arc::from("client-b"),
                 }),
             );
         })
@@ -2501,16 +2501,16 @@ async fn a_park_swapped_between_the_two_phases_is_refused_without_being_consumed
 async fn a_park_that_expires_between_the_two_phases_is_counted_as_a_missing_one() {
     let harness = MeshHomeHarness::new().await;
     let id = SessionId::from_bytes([46u8; 16]);
-    let _upstream = park_test_session(harness.registry(), id, "beerloga").await;
+    let _upstream = park_test_session(harness.registry(), id, "client-b").await;
 
     let registry = Arc::clone(harness.registry());
     let outcome_seen = harness
-        .serve_v5_between_the_phases(v5_header(id), "beerloga", async {
+        .serve_v5_between_the_phases(v5_header(id), "client-b", async {
             // Whoever takes it first wins; here it is a concurrent direct resume
             // on the home itself, which is also how a real park leaves the
             // registry between the phases.
             assert!(matches!(
-                registry.take_for_resume(id, "beerloga").await,
+                registry.take_for_resume(id, "client-b").await,
                 ResumeOutcome::Hit(_)
             ));
         })
@@ -2538,9 +2538,9 @@ async fn a_burst_of_datagrams_stays_framed_under_concurrent_relays() {
     let harness = MeshHomeHarness::new().await;
     let id = SessionId::from_bytes([42u8; 16]);
     let target = spawn_udp_echo().await;
-    park_test_udp_session(&harness, id, "beerloga", &[target.addr]).await;
+    park_test_udp_session(&harness, id, "client-b", &[target.addr]).await;
 
-    let mut session = harness.serve_v5_ok(v5_udp_header(id), "beerloga").await;
+    let mut session = harness.serve_v5_ok(v5_udp_header(id), "client-b").await;
     for index in 0..BURST {
         session
             .edge_send_datagram(&socks5_wrap(target.addr, format!("packet-{index:04}").as_bytes()))
@@ -2678,10 +2678,10 @@ async fn a_mesh_downlink_fault_never_reparks_a_relayed_mux() {
     let registry = ringless_registry();
     let harness = MeshHomeHarness::with_registry(Arc::clone(&registry)).await;
     let id = SessionId::from_bytes([46u8; 16]);
-    let upstream = park_test_mux_session(&registry, id, "beerloga").await;
+    let upstream = park_test_mux_session(&registry, id, "client-b").await;
 
     let V5Session { mut send, mut recv, .. } = harness
-        .serve_v5_ok_as(v5_vless_header(id), "beerloga", MeshShape::VlessMux)
+        .serve_v5_ok_as(v5_vless_header(id), "client-b", MeshShape::VlessMux)
         .await;
     wait_for_active_relays(harness.metrics(), 1).await;
 
@@ -2822,7 +2822,7 @@ async fn stale_home_affinity_setup_reopens_mesh_stream_on_attach_fresh() {
         target_addr.port(),
     ));
     let halves = setup
-        .attach_fresh("beerloga", &kind)
+        .attach_fresh("client-b", &kind)
         .await
         .expect("reopened home-affinity stream must attach cleanly");
     let crate::server::transport::upstream_source::UpstreamWriter::Mesh { mut send, .. } =

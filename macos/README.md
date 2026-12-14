@@ -207,3 +207,7 @@ next to it as `<dmg-name>.sha256`.
 | `.github/workflows/macos-nightly-release.yml` | Push to `main` touching `macos/**`, `bins/outline-client/**`, `crates/**`, `vendor/**`, `Cargo.toml`, `Cargo.lock`, `.cargo/**`; manual dispatch | Builds `OutlineProxy-nightly-<sha8>-macOS-Universal.dmg` and updates the rolling `macos-nightly` release |
 | `.github/workflows/tag-release.yml` | Push of a unified `v*` tag | Builds `OutlineProxy-v<version>-macOS-Universal.dmg` alongside the other platforms, writes `SHA256SUMS.txt`, generates release notes with `git-cliff` and publishes a unified GitHub release |
 | `.github/workflows/release.yml` | Manual (`workflow_dispatch`) | Bumps the unified CalVer version across workspace manifests and commits `release: cut v...` to `main` |
+
+## Device ID (`device_id`)
+
+`DeviceIdStore` derives a stable 16-character lowercase hex `device_id` (first 8 bytes of SHA-256 over the persistent host/platform UUID) and injects `device_id = "..."` into the top-level TOML passed to `outline-client` (unless the user config already defines `device_id`). OWF carriers send this value inside the `OPEN` frame so the server's `DeviceTracker` can report per-device active counts and payload metrics without leaking hardware identifiers.

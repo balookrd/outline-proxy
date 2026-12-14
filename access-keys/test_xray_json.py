@@ -263,8 +263,8 @@ class BuildConfigTest(unittest.TestCase):
         vnext1 = second["settings"]["vnext"][0]
         self.assertEqual(vnext1["address"], "2001:db8::1")
         self.assertEqual(vnext1["port"], 9443)
-        self.assertEqual(second["streamSettings"]["tlsSettings"]["serverName"], "2001:db8::1")
-        self.assertEqual(second["streamSettings"]["xhttpSettings"]["host"], "2001:db8::1")
+        self.assertNotIn("serverName", second["streamSettings"]["tlsSettings"])
+        self.assertEqual(second["streamSettings"]["xhttpSettings"]["host"], "[2001:db8::1]")
 
     def test_ipv4_nodes_produce_distinct_tags(self):
         doc = gen.build_config(
@@ -276,6 +276,18 @@ class BuildConfigTest(unittest.TestCase):
         self.assertEqual(len(proxy_tags), len(set(proxy_tags)))
         self.assertTrue(any(t.startswith("198.51.100.10-") for t in proxy_tags))
         self.assertTrue(any(t.startswith("198.51.100.11-") for t in proxy_tags))
+        self.assertNotIn("serverName", doc["outbounds"][0]["streamSettings"]["tlsSettings"])
+
+    def test_same_host_different_ports_produces_distinct_tags(self):
+        doc = gen.build_config(
+            make_user(),
+            ("cloud1.example.com:443", "cloud1.example.com:8443"),
+            make_server(),
+        )
+        proxy_tags = [o["tag"] for o in doc["outbounds"] if o["protocol"] == "vless"]
+        self.assertEqual(len(proxy_tags), len(set(proxy_tags)))
+        self.assertIn("cloud1-443-xhttp-h3", proxy_tags)
+        self.assertIn("cloud1-8443-xhttp-h3", proxy_tags)
 
 
 class GoldenJsonTest(unittest.TestCase):

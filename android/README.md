@@ -551,3 +551,7 @@ The Rust core needs a few `cfg(android)` adaptations as features are added:
 - `outline-tun` has two device paths: `/dev/net/tun` + `TUNSETIFF` (needs
   root) on desktop, and attaching to an already-open fd (`RunOptions.tun_fd`),
   the one `VpnService` hands over, without root.
+
+## Device ID (`device_id`)
+
+`DeviceIdStore` derives a stable 16-character lowercase hex `device_id` (first 8 bytes of SHA-256 over `Settings.Secure.ANDROID_ID`, or a persisted random fallback) and injects `device_id = "..."` into the generated top-level TOML before passing it to `outline-android` (unless already present). OWF sessions include `device_id` in the `OPEN` frame for `DeviceTracker` telemetry on the server.

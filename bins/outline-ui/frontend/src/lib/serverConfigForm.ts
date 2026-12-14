@@ -715,10 +715,31 @@ export function validateEndpoints(eps: EditableEndpoint[]): string | null {
     if (!p) return `Endpoint #${i + 1}: path cannot be empty.`;
     if (!p.startsWith('/')) return `Endpoint #${i + 1}: path "${p}" must start with '/'.`;
     if (/\s/.test(p)) return `Endpoint #${i + 1}: path "${p}" cannot contain spaces.`;
+    if (/[?#\u0000-\u001f\u007f]/.test(p)) {
+      return `Endpoint #${i + 1}: path "${p}" cannot contain ?, #, or control characters.`;
+    }
     if (/[{}*]/.test(p)) return `Endpoint #${i + 1}: path "${p}" cannot contain matchit characters ({, }, *).`;
     if (ep.kind === 'owf') {
       if (p === '/') return `Endpoint #${i + 1}: OWF endpoint path cannot be '/'.`;
       if (p.endsWith('/')) return `Endpoint #${i + 1}: OWF endpoint path "${p}" cannot have a trailing '/'.`;
+      for (const seg of p.split('/')) {
+        const low = seg.toLowerCase();
+        if (
+          seg === '.' ||
+          seg === '..' ||
+          low === '%2e' ||
+          low === '%2e%2e' ||
+          low === '.%2e' ||
+          low === '%2e.' ||
+          low.includes('%2f') ||
+          low.includes('%5c')
+        ) {
+          return `Endpoint #${i + 1}: OWF endpoint path "${p}" cannot contain dot-segments or encoded separators.`;
+        }
+      }
+      if (ep.padded === false) {
+        return `Endpoint #${i + 1}: OWF endpoint cannot have padded = false.`;
+      }
       const cookie = (ep.cookie_name ?? '').trim();
       if (cookie) {
         if (!RFC6265_COOKIE_NAME_RE.test(cookie)) {

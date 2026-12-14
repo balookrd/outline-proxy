@@ -7,7 +7,9 @@ writing in `generate_keys`, so this module stays free of I/O.
 
 from __future__ import annotations
 
+import ipaddress
 import os
+from collections import Counter
 from collections.abc import Sequence
 
 from config_model import ServerConfig, User, endpoints_of_kind
@@ -42,8 +44,22 @@ def _split_node_host_port(node: str) -> tuple[str, int]:
     return raw, PORT
 
 
+def _is_ip_literal(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host.strip("[]"))
+        return True
+    except ValueError:
+        return False
+
+
 def _tls_settings(host: str, alpn: list[str]) -> dict:
+    if _is_ip_literal(host):
+        return {"alpn": alpn, "fingerprint": "chrome"}
     return {"serverName": host, "alpn": alpn, "fingerprint": "chrome"}
+
+
+def _format_xhttp_host(host: str) -> str:
+    return f"[{host}]" if ":" in host and not host.startswith("[") else host
 
 
 def _vless_outbound(tag: str, host: str, port: int, vless_id: str, stream: dict) -> dict:
@@ -89,13 +105,17 @@ def build_outbounds(
     proxies: list[dict] = []
     legs = _XHTTP_LEGS if alpn_has_h3 else tuple(leg for leg in _XHTTP_LEGS if leg[0] != "h3")
 
+    tag_counts = Counter(node_tag(node) for node in nodes)
+
     if xhttp_path:
         for alpn, mode, suffix in legs:
             for node in nodes:
                 host, port = _split_node_host_port(node)
+                base_tag = node_tag(node)
+                effective_tag = f"{base_tag}-{port}" if tag_counts[base_tag] > 1 else base_tag
                 proxies.append(
                     _vless_outbound(
-                        f"{node_tag(node)}-{suffix}",
+                        f"{effective_tag}-{suffix}",
                         host,
                         port,
                         vless_id,
@@ -105,7 +125,7 @@ def build_outbounds(
                             "tlsSettings": _tls_settings(host, [alpn]),
                             "xhttpSettings": {
                                 "path": xhttp_path,
-                                "host": host,
+                                "host": _format_xhttp_host(host),
                                 "mode": mode,
                             },
                         },

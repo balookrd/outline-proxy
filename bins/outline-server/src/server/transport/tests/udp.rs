@@ -1096,7 +1096,7 @@ fn spawn_fake_udp_home(endpoint: MeshEndpoint, answer: UdpHomeAnswer) -> FakeUdp
 async fn udp_edge_relays_plaintext_datagrams_preserving_boundaries() -> Result<()> {
     const SLOT: usize = 4;
     let (harness, mut home) =
-        UdpEdgeHarness::with_credentials("beerloga", "edge-secret", UdpHomeAnswer::Park).await;
+        UdpEdgeHarness::with_credentials("client-b", "edge-secret", UdpHomeAnswer::Park).await;
     let edge = harness.open_relay().await.expect("the home holds a park");
     let (client, _downlink, relay) = harness.spawn_relay::<SLOT>(edge);
 
@@ -1106,7 +1106,7 @@ async fn udp_edge_relays_plaintext_datagrams_preserving_boundaries() -> Result<(
 
     assert_eq!(
         home.user_frame().await.user,
-        "beerloga",
+        "client-b",
         "the edge attests the user it authenticated, which is what lets the home own the park",
     );
     assert_eq!(
@@ -1126,7 +1126,7 @@ async fn udp_edge_relays_plaintext_datagrams_preserving_boundaries() -> Result<(
 async fn udp_edge_keeps_the_nat_on_the_home() -> Result<()> {
     const SLOT: usize = 5;
     let (harness, mut home) =
-        UdpEdgeHarness::with_credentials("beerloga", "edge-secret", UdpHomeAnswer::Park).await;
+        UdpEdgeHarness::with_credentials("client-b", "edge-secret", UdpHomeAnswer::Park).await;
     let edge = harness.open_relay().await.expect("the home holds a park");
     let (client, _downlink, relay) = harness.spawn_relay::<SLOT>(edge);
 
@@ -1161,7 +1161,7 @@ async fn udp_edge_keeps_the_nat_on_the_home() -> Result<()> {
 async fn udp_edge_seals_the_homes_plaintext_response_for_the_client() -> Result<()> {
     const SLOT: usize = 6;
     let (harness, mut home) =
-        UdpEdgeHarness::with_credentials("beerloga", "edge-secret", UdpHomeAnswer::Park).await;
+        UdpEdgeHarness::with_credentials("client-b", "edge-secret", UdpHomeAnswer::Park).await;
     let edge = harness.open_relay().await.expect("the home holds a park");
     let (client, mut downlink, relay) = harness.spawn_relay::<SLOT>(edge);
 
@@ -1197,7 +1197,7 @@ async fn udp_edge_seals_the_homes_plaintext_response_for_the_client() -> Result<
 async fn udp_edge_drops_a_datagram_from_a_user_it_did_not_attest() -> Result<()> {
     const SLOT: usize = 7;
     let (harness, mut home) =
-        UdpEdgeHarness::with_credentials("beerloga", "edge-secret", UdpHomeAnswer::Park).await;
+        UdpEdgeHarness::with_credentials("client-b", "edge-secret", UdpHomeAnswer::Park).await;
     let edge = harness.open_relay().await.expect("the home holds a park");
     let (client, _downlink, relay) = harness.spawn_relay::<SLOT>(edge);
 
@@ -1205,7 +1205,7 @@ async fn udp_edge_drops_a_datagram_from_a_user_it_did_not_attest() -> Result<()>
     client.send(harness.client_packet(target, b"first")).await?;
     assert_eq!(
         home.user_frame().await.user,
-        "beerloga",
+        "client-b",
         "the first authenticated datagram is what the carrier attests",
     );
     assert_eq!(home.datagrams_received(1).await, vec![socks5_wrap(target, b"first")]);
@@ -1241,7 +1241,7 @@ async fn udp_edge_drops_a_datagram_from_a_user_it_did_not_attest() -> Result<()>
 #[tokio::test]
 async fn an_admitted_udp_relay_echoes_the_presented_id() {
     let (harness, _home) =
-        UdpEdgeHarness::with_credentials("beerloga", "edge-secret", UdpHomeAnswer::Park).await;
+        UdpEdgeHarness::with_credentials("client-b", "edge-secret", UdpHomeAnswer::Park).await;
     let edge = harness.open_relay().await.expect("the home holds a park");
     let local = harness.local_resume();
     assert!(
@@ -1267,7 +1267,7 @@ async fn an_admitted_udp_relay_echoes_the_presented_id() {
 #[tokio::test]
 async fn a_refused_udp_relay_echoes_a_local_id() {
     let (harness, _home) =
-        UdpEdgeHarness::with_credentials("beerloga", "edge-secret", UdpHomeAnswer::NoSession).await;
+        UdpEdgeHarness::with_credentials("client-b", "edge-secret", UdpHomeAnswer::NoSession).await;
     let edge = harness.open_relay().await;
     assert!(edge.is_none(), "the fixture must actually refuse, or this proves nothing");
 
