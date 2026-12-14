@@ -190,12 +190,12 @@ function defaultResponse(call: RecordedCall): MockHandlerResult {
   let m = /^\/ss\/dashboard\/api\/clusters\/([^/]+)\/users/.exec(pathname);
   if (m && MUTATING_METHODS.has(method)) {
     const cluster = decodeURIComponent(m[1]);
-    return makeClusterMutationResponse(cluster === 'exit-a+exit-b' ? ['nuxt', 'exit-b'] : ['cloud1', 'cloud2']);
+    return makeClusterMutationResponse(cluster === 'exit-a+exit-b' ? ['exit-a', 'exit-b'] : ['cloud1', 'cloud2']);
   }
   m = /^\/ss\/dashboard\/api\/clusters\/([^/]+)\/config$/.exec(pathname);
   if (m && method === 'PATCH') {
     const cluster = decodeURIComponent(m[1]);
-    return makeClusterMutationResponse(cluster === 'exit-a+exit-b' ? ['nuxt', 'exit-b'] : ['cloud1', 'cloud2']);
+    return makeClusterMutationResponse(cluster === 'exit-a+exit-b' ? ['exit-a', 'exit-b'] : ['cloud1', 'cloud2']);
   }
   m = /^\/ss\/dashboard\/api\/clusters\/([^/]+)\/access-keys\/regenerate$/.exec(pathname);
   if (m && method === 'POST') {

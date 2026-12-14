@@ -310,13 +310,13 @@ fn wire_failover_no_advance_when_primary_healthy() -> Result<(), BoxError> {
 /// passes, in
 /// `crates/outline-tun/src/tcp/engine/tests/wire_fallback.rs::tun_tcp_falls_back_to_a_sibling_wire_before_leaving_the_uplink`.
 ///
-/// Topology: `nuxt` (declared first, so it is the default active uplink with
+/// Topology: `exit-a` (declared first, so it is the default active uplink with
 /// no runtime history yet) has a dead primary wire and one live fallback wire
 /// on `server_a`; `exit-c` has a healthy primary of its own on `server_b`. If
 /// a regression ever turned "primary wire dead" into "uplink dead" (i.e. made
 /// `dial_over_wires`'s per-wire failure escape as an uplink-level runtime
 /// failure), the connect loop would cross over to `exit-c` instead of trying
-/// `nuxt`'s fallback wire — exactly the failure mode `e2e_chunk0_cross_uplink.rs`
+/// `exit-a`'s fallback wire — exactly the failure mode `e2e_chunk0_cross_uplink.rs`
 /// exercises deliberately for an uplink with *no* fallback wire.
 #[test]
 fn dead_primary_wire_does_not_flap_to_a_sibling_uplink() -> Result<(), BoxError> {
@@ -342,12 +342,12 @@ fn dead_primary_wire_does_not_flap_to_a_sibling_uplink() -> Result<(), BoxError>
         ServerProcess::start(&server_b_cfg_path, &dir.path().join("server-b.log"), server_b_addr)?;
     server_b.wait_ready(Duration::from_secs(15))?;
 
-    // `nuxt`'s primary is a dead endpoint; its only fallback lands on
+    // `exit-a`'s primary is a dead endpoint; its only fallback lands on
     // `server_a`. `exit-c`'s primary is live on its own server, `server_b`, and
     // has no fallback — it must never be dialed at all.
     let dead = RejectingListener::start()?;
-    let nuxt = UplinkSpec::new(
-        "nuxt",
+    let exit_a = UplinkSpec::new(
+        "exit-a",
         Wire::SsWs {
             tcp_url: format!("ws://{}{PATH_SS_TCP}", dead.addr()),
             udp_url: None,
@@ -380,7 +380,11 @@ fn dead_primary_wire_does_not_flap_to_a_sibling_uplink() -> Result<(), BoxError>
         ClientConfig::new(socks, &dir.path().join("c.state.toml"), ProbeSpec::disabled())
             .with_control(control, CONTROL_TOKEN)
             .with_metrics(metrics)
-            .group(GroupSpec::new("active_passive", "global").uplink(nuxt).uplink(exit_c))
+            .group(
+                GroupSpec::new("active_passive", "global")
+                    .uplink(exit_a)
+                    .uplink(exit_c),
+            )
             .render();
     let client_cfg_path = write_file(dir.path(), "client.toml", &client_cfg)?;
     let mut client = ProxyProcess::start(&client_cfg_path, &dir.path().join("client.log"))?;
@@ -388,7 +392,7 @@ fn dead_primary_wire_does_not_flap_to_a_sibling_uplink() -> Result<(), BoxError>
         .wait_ready(socks.port(), Duration::from_secs(15))
         .map_err(|e| format!("{e}\nclient log:\n{}", client.logs().unwrap_or_default()))?;
 
-    // First round-trip: `nuxt`'s dead primary wire fails inside
+    // First round-trip: `exit-a`'s dead primary wire fails inside
     // `dial_over_wires`, its fallback wire succeeds, and the flow completes —
     // it must never have reached `exit-c`.
     socks5_echo_roundtrip(socks.port(), echo.tcp_addr(), b"dead-primary-payload").map_err(|e| {
@@ -401,31 +405,31 @@ fn dead_primary_wire_does_not_flap_to_a_sibling_uplink() -> Result<(), BoxError>
     })?;
 
     // A couple more sessions to make the wire advance deterministic, then
-    // confirm both that the wire moved within `nuxt` and that `nuxt` (not
+    // confirm both that the wire moved within `exit-a` and that `exit-a` (not
     // `exit-c`) is still the group's active TCP uplink.
     let _ = socks5_echo_attempt(socks.port(), echo.tcp_addr());
     let topo = poll_topology(
         control,
         CONTROL_TOKEN,
-        |t| t.tcp_active_wire(GROUP, "nuxt") == Some(1),
+        |t| t.tcp_active_wire(GROUP, "exit-a") == Some(1),
         Duration::from_secs(10),
     )?;
     assert_eq!(
-        topo.tcp_active_wire(GROUP, "nuxt"),
+        topo.tcp_active_wire(GROUP, "exit-a"),
         Some(1),
-        "active wire did not advance to nuxt's fallback; topology:\n{}\nclient log:\n{}",
+        "active wire did not advance to exit-a's fallback; topology:\n{}\nclient log:\n{}",
         topo.raw(),
         client.logs().unwrap_or_default()
     );
     assert_eq!(
         topo.global_active_uplink(GROUP).as_deref(),
-        Some("nuxt"),
-        "a broken carrier costs one wire, not the server: the active uplink must stay nuxt; \
+        Some("exit-a"),
+        "a broken carrier costs one wire, not the server: the active uplink must stay exit-a; \
          topology:\n{}",
         topo.raw()
     );
 
-    // Traffic still flows on nuxt's fallback wire after the switch.
+    // Traffic still flows on exit-a's fallback wire after the switch.
     socks5_echo_roundtrip(socks.port(), echo.tcp_addr(), b"after-switch")?;
 
     // Metric corroboration, mirroring the reasoning in
@@ -433,33 +437,33 @@ fn dead_primary_wire_does_not_flap_to_a_sibling_uplink() -> Result<(), BoxError>
     // outcome (`record_wire_outcome`, feeding `tcp_active_wire` above) while a
     // fallback is left to try. It never calls `report_runtime_failure` for an
     // intermediate wire failure — only the caller does, and only once the
-    // whole chain is exhausted. So `nuxt`'s dead primary must leave
-    // `runtime_failures_total{uplink="nuxt"}` at zero, and `exit-c` — never
+    // whole chain is exhausted. So `exit-a`'s dead primary must leave
+    // `runtime_failures_total{uplink="exit-a"}` at zero, and `exit-c` — never
     // dialed at all — must have zero selections.
     let m = metrics_scrape(metrics)?;
-    let nuxt_runtime_failures =
-        m.sum("outline_ws_uplink_runtime_failures_total", &[("uplink", "nuxt")]);
+    let primary_runtime_failures =
+        m.sum("outline_ws_uplink_runtime_failures_total", &[("uplink", "exit-a")]);
     assert_eq!(
-        nuxt_runtime_failures,
+        primary_runtime_failures,
         0.0,
         "one broken wire must not flap the uplink out of the candidate set: \
-         got {nuxt_runtime_failures} runtime failures on nuxt\n{}",
+         got {primary_runtime_failures} runtime failures on exit-a\n{}",
         m.raw()
     );
     let exit_c_selections = m.sum("outline_ws_uplink_selected_total", &[("uplink", "exit-c")]);
     assert_eq!(
         exit_c_selections,
         0.0,
-        "exit-c must never have been dialed while nuxt still had a fallback wire\n{}",
+        "exit-c must never have been dialed while exit-a still had a fallback wire\n{}",
         m.raw()
     );
-    let nuxt_wire_idx = m.sum(
+    let primary_wire_idx = m.sum(
         "outline_ws_uplink_active_wire_index",
-        &[("uplink", "nuxt"), ("transport", "tcp")],
+        &[("uplink", "exit-a"), ("transport", "tcp")],
     );
     assert!(
-        nuxt_wire_idx >= 1.0,
-        "active_wire_index gauge expected >=1, got {nuxt_wire_idx}"
+        primary_wire_idx >= 1.0,
+        "active_wire_index gauge expected >=1, got {primary_wire_idx}"
     );
 
     client.stop()?;

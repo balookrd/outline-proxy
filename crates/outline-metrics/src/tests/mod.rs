@@ -209,7 +209,7 @@ fn render_prometheus_reports_admin_disabled_uplinks_as_zero() {
     init();
 
     let mut snapshot = empty_snapshot();
-    let live = snapshot_uplink("nuxt");
+    let live = snapshot_uplink("exit-a");
     let mut switched_off = snapshot_uplink("exit-c");
     switched_off.admin_disabled = true;
     snapshot.uplinks = vec![live, switched_off];
@@ -217,7 +217,7 @@ fn render_prometheus_reports_admin_disabled_uplinks_as_zero() {
     let rendered = render_prometheus(&[snapshot]).expect("render metrics");
 
     assert!(
-        rendered.contains("outline_ws_uplink_enabled{group=\"main\",uplink=\"nuxt\"} 1"),
+        rendered.contains("outline_ws_uplink_enabled{group=\"main\",uplink=\"exit-a\"} 1"),
         "enabled uplink must report 1:\n{rendered}"
     );
     assert!(
@@ -240,7 +240,7 @@ fn render_prometheus_exports_active_wire_rtt_age_gauge() {
     init();
 
     let mut snapshot = empty_snapshot();
-    let mut stale = snapshot_uplink("sebek");
+    let mut stale = snapshot_uplink("node-b");
     // The measured value has expired out of the EWMA field, but the age is
     // exactly what an operator needs at that moment — "nobody has measured
     // this wire in 40 minutes" — so it must still be published.
@@ -256,7 +256,7 @@ fn render_prometheus_exports_active_wire_rtt_age_gauge() {
         .lines()
         .find(|l| {
             l.starts_with("outline_ws_uplink_active_wire_rtt_age_seconds{")
-                && l.contains("uplink=\"sebek\"")
+                && l.contains("uplink=\"node-b\"")
                 && l.contains("transport=\"tcp\"")
         })
         .expect("age gauge present even though the measurement itself expired");
@@ -278,7 +278,7 @@ fn render_prometheus_exports_uplink_cert_expiry_gauge() {
     init();
 
     let mut snapshot = empty_snapshot();
-    let mut with_cert = snapshot_uplink("nuxt");
+    let mut with_cert = snapshot_uplink("exit-a");
     // 2126-05-09 15:45:52 UTC = 4_934_015_152 s, supplied in milliseconds.
     with_cert.cert_not_after_unix_ms = Some(4_934_015_152_000);
     with_cert.cert_endpoint = Some("edge.example:5443".to_string());
@@ -292,7 +292,7 @@ fn render_prometheus_exports_uplink_cert_expiry_gauge() {
         .lines()
         .find(|l| {
             l.starts_with("outline_ws_uplink_cert_expiry_timestamp_seconds{")
-                && l.contains("uplink=\"nuxt\"")
+                && l.contains("uplink=\"exit-a\"")
         })
         .expect("cert-expiry gauge present for the uplink with a certificate");
     assert!(
@@ -468,7 +468,7 @@ fn render_prometheus_exports_transport_connect_metrics() {
 fn render_prometheus_exports_traffic_metrics_with_uplink_labels() {
     let _guard = test_guard();
     init();
-    add_bytes("tcp", "up", "main", "nuxt", 128);
+    add_bytes("tcp", "up", "main", "exit-a", 128);
     add_bytes("udp", "down", "main", "exit-c", 256);
     add_bytes("tcp", "down", DIRECT_GROUP_LABEL, DIRECT_UPLINK_LABEL, 512);
     add_probe_bytes("main", "primary", "tcp", "http", "up", 64);
@@ -479,7 +479,7 @@ fn render_prometheus_exports_traffic_metrics_with_uplink_labels() {
     record_runtime_failure_signature("tcp", "main", "primary", "read_failed");
     record_runtime_failure_other_detail("tcp", "main", "primary", "failed_to_read_chunk");
     record_payload_integrity_error("udp", "main", "exit-c", "decrypt_failed");
-    add_udp_datagram("up", "main", "nuxt");
+    add_udp_datagram("up", "main", "exit-a");
     add_udp_datagram("down", "main", "exit-c");
     add_udp_datagram("down", DIRECT_GROUP_LABEL, DIRECT_UPLINK_LABEL);
     record_dropped_oversized_udp_packet("up", "socks_client");
@@ -487,7 +487,7 @@ fn render_prometheus_exports_traffic_metrics_with_uplink_labels() {
 
     let rendered = render_prometheus(&[empty_snapshot()]).expect("render metrics");
     assert!(rendered.contains(
-        "outline_ws_bytes_total{direction=\"up\",group=\"main\",protocol=\"tcp\",uplink=\"nuxt\"} 128"
+        "outline_ws_bytes_total{direction=\"up\",group=\"main\",protocol=\"tcp\",uplink=\"exit-a\"} 128"
     ));
     assert!(rendered.contains(
         "outline_ws_bytes_total{direction=\"down\",group=\"main\",protocol=\"udp\",uplink=\"exit-c\"} 256"
@@ -520,7 +520,7 @@ fn render_prometheus_exports_traffic_metrics_with_uplink_labels() {
         "outline_ws_uplink_payload_integrity_errors_total{cause=\"decrypt_failed\",group=\"main\",transport=\"udp\",uplink=\"exit-c\"} 1"
     ));
     assert!(rendered.contains(
-        "outline_ws_udp_datagrams_total{direction=\"up\",group=\"main\",uplink=\"nuxt\"} 1"
+        "outline_ws_udp_datagrams_total{direction=\"up\",group=\"main\",uplink=\"exit-a\"} 1"
     ));
     assert!(rendered.contains(
         "outline_ws_udp_datagrams_total{direction=\"down\",group=\"main\",uplink=\"exit-c\"} 1"
@@ -542,7 +542,7 @@ fn render_prometheus_exports_uplink_fingerprint_profile_strategy_info() {
 
     let mut stable = snapshot_uplink("exit-c");
     stable.fingerprint_profile_strategy = "per_host_stable".to_string();
-    let off = snapshot_uplink("nuxt"); // default = "none"
+    let off = snapshot_uplink("exit-a"); // default = "none"
 
     let rendered = render_prometheus(&[UplinkManagerSnapshot {
         group: "main".to_string(),
@@ -584,13 +584,13 @@ fn render_prometheus_exports_uplink_fingerprint_profile_strategy_info() {
         "outline_ws_uplink_fingerprint_profile_strategy_info{group=\"main\",strategy=\"process_stable\",uplink=\"exit-c\"} 0"
     ));
     assert!(rendered.contains(
-        "outline_ws_uplink_fingerprint_profile_strategy_info{group=\"main\",strategy=\"none\",uplink=\"nuxt\"} 1"
+        "outline_ws_uplink_fingerprint_profile_strategy_info{group=\"main\",strategy=\"none\",uplink=\"exit-a\"} 1"
     ));
     assert!(rendered.contains(
-        "outline_ws_uplink_fingerprint_profile_strategy_info{group=\"main\",strategy=\"per_host_stable\",uplink=\"nuxt\"} 0"
+        "outline_ws_uplink_fingerprint_profile_strategy_info{group=\"main\",strategy=\"per_host_stable\",uplink=\"exit-a\"} 0"
     ));
     assert!(rendered.contains(
-        "outline_ws_uplink_fingerprint_profile_strategy_info{group=\"main\",strategy=\"process_stable\",uplink=\"nuxt\"} 0"
+        "outline_ws_uplink_fingerprint_profile_strategy_info{group=\"main\",strategy=\"process_stable\",uplink=\"exit-a\"} 0"
     ));
 }
 
@@ -764,7 +764,7 @@ fn render_prometheus_clears_previous_global_active_uplink() {
         tcp_active_reason: None,
         udp_active_uplink: None,
         udp_active_reason: None,
-        uplinks: vec![snapshot_uplink("exit-c"), snapshot_uplink("nuxt")],
+        uplinks: vec![snapshot_uplink("exit-c"), snapshot_uplink("exit-a")],
         sticky_routes: Vec::new(),
         sticky_routes_total: 0,
         sticky_routes_by_uplink: Vec::new(),
@@ -781,13 +781,13 @@ fn render_prometheus_clears_previous_global_active_uplink() {
         generated_at_unix_ms: 0,
         load_balancing_mode: "active_passive".to_string(),
         routing_scope: "global".to_string(),
-        global_active_uplink: Some("nuxt".to_string()),
+        global_active_uplink: Some("exit-a".to_string()),
         global_active_reason: None,
         tcp_active_uplink: None,
         tcp_active_reason: None,
         udp_active_uplink: None,
         udp_active_reason: None,
-        uplinks: vec![snapshot_uplink("exit-c"), snapshot_uplink("nuxt")],
+        uplinks: vec![snapshot_uplink("exit-c"), snapshot_uplink("exit-a")],
         sticky_routes: Vec::new(),
         sticky_routes_total: 0,
         sticky_routes_by_uplink: Vec::new(),
@@ -804,7 +804,8 @@ fn render_prometheus_clears_previous_global_active_uplink() {
             .contains("outline_ws_global_active_uplink_info{group=\"main\",uplink=\"exit-c\"} 0")
     );
     assert!(
-        rendered.contains("outline_ws_global_active_uplink_info{group=\"main\",uplink=\"nuxt\"} 1")
+        rendered
+            .contains("outline_ws_global_active_uplink_info{group=\"main\",uplink=\"exit-a\"} 1")
     );
 }
 
@@ -813,7 +814,7 @@ fn render_prometheus_exports_mode_downgrade_state() {
     let _guard = test_guard();
     init();
 
-    let mut uplink = snapshot_uplink("nuxt");
+    let mut uplink = snapshot_uplink("exit-a");
     uplink.h3_tcp_downgrade_until_ms = Some(45_000);
     uplink.tcp_mode_capped_to = Some("xhttp_h2".to_string());
 
@@ -842,13 +843,13 @@ fn render_prometheus_exports_mode_downgrade_state() {
 
     assert!(
         rendered.contains(
-            "outline_ws_uplink_mode_downgrade_remaining_seconds{group=\"main\",transport=\"tcp\",uplink=\"nuxt\"}",
+            "outline_ws_uplink_mode_downgrade_remaining_seconds{group=\"main\",transport=\"tcp\",uplink=\"exit-a\"}",
         ),
         "remaining_seconds gauge missing in:\n{rendered}"
     );
     assert!(
         rendered.contains(
-            "outline_ws_uplink_mode_downgrade_capped_to_info{group=\"main\",mode=\"xhttp_h2\",transport=\"tcp\",uplink=\"nuxt\"} 1",
+            "outline_ws_uplink_mode_downgrade_capped_to_info{group=\"main\",mode=\"xhttp_h2\",transport=\"tcp\",uplink=\"exit-a\"} 1",
         ),
         "active cap label not set to 1 in:\n{rendered}"
     );
@@ -857,13 +858,13 @@ fn render_prometheus_exports_mode_downgrade_state() {
     // missed".
     assert!(
         rendered.contains(
-            "outline_ws_uplink_mode_downgrade_capped_to_info{group=\"main\",mode=\"ws_h3\",transport=\"tcp\",uplink=\"nuxt\"} 0",
+            "outline_ws_uplink_mode_downgrade_capped_to_info{group=\"main\",mode=\"ws_h3\",transport=\"tcp\",uplink=\"exit-a\"} 0",
         ),
         "non-active cap label not zeroed in:\n{rendered}"
     );
     assert!(
         rendered.contains(
-            "outline_ws_uplink_mode_downgrade_capped_to_info{group=\"main\",mode=\"quic\",transport=\"tcp\",uplink=\"nuxt\"} 0",
+            "outline_ws_uplink_mode_downgrade_capped_to_info{group=\"main\",mode=\"quic\",transport=\"tcp\",uplink=\"exit-a\"} 0",
         ),
         "non-active cap label not zeroed in:\n{rendered}"
     );
@@ -874,7 +875,7 @@ fn render_prometheus_clears_previous_mode_downgrade_window() {
     let _guard = test_guard();
     init();
 
-    let mut downgraded = snapshot_uplink("nuxt");
+    let mut downgraded = snapshot_uplink("exit-a");
     downgraded.h3_tcp_downgrade_until_ms = Some(30_000);
     downgraded.tcp_mode_capped_to = Some("xhttp_h2".to_string());
 
@@ -912,7 +913,7 @@ fn render_prometheus_clears_previous_mode_downgrade_window() {
         tcp_active_reason: None,
         udp_active_uplink: None,
         udp_active_reason: None,
-        uplinks: vec![snapshot_uplink("nuxt")],
+        uplinks: vec![snapshot_uplink("exit-a")],
         sticky_routes: Vec::new(),
         sticky_routes_total: 0,
         sticky_routes_by_uplink: Vec::new(),
@@ -1087,7 +1088,7 @@ fn uplink_close_classification_active_vs_inactive_vs_unknown() {
     );
 
     record_uplink_connection_close("g1", "tcp", "exit-c", "active");
-    record_uplink_connection_close("g1", "tcp", "nuxt", "inactive");
+    record_uplink_connection_close("g1", "tcp", "exit-a", "inactive");
 
     // Group running in `PerUplink` scope (no global) with split TCP/UDP.
     set_per_uplink_active_uplink("g2", "tcp", Some("alpha"));
@@ -1107,7 +1108,7 @@ fn uplink_close_classification_active_vs_inactive_vs_unknown() {
         "outline_ws_uplink_connection_close_total{classification=\"active\",group=\"g1\",transport=\"tcp\",uplink=\"exit-c\"} 1"
     ), "active close missing in:\n{rendered}");
     assert!(rendered.contains(
-        "outline_ws_uplink_connection_close_total{classification=\"inactive\",group=\"g1\",transport=\"tcp\",uplink=\"nuxt\"} 1"
+        "outline_ws_uplink_connection_close_total{classification=\"inactive\",group=\"g1\",transport=\"tcp\",uplink=\"exit-a\"} 1"
     ), "inactive close missing in:\n{rendered}");
     assert!(rendered.contains(
         "outline_ws_uplink_connection_close_total{classification=\"active\",group=\"g2\",transport=\"udp\",uplink=\"beta\"} 1"
@@ -1222,7 +1223,7 @@ fn a_disabled_uplink_publishes_no_loss_series() {
     init();
 
     let mut snapshot = empty_snapshot();
-    let mut live = snapshot_uplink("nuxt");
+    let mut live = snapshot_uplink("exit-a");
     live.tcp_carrier_loss_ratio = Some(0.02);
     live.tcp_carrier_loss_packets = Some(10_000);
     let mut switched_off = snapshot_uplink("exit-b");
@@ -1236,7 +1237,7 @@ fn a_disabled_uplink_publishes_no_loss_series() {
 
     assert!(
         rendered.contains(
-            "outline_ws_uplink_carrier_loss_ratio{group=\"main\",transport=\"tcp\",uplink=\"nuxt\"} 0.02"
+            "outline_ws_uplink_carrier_loss_ratio{group=\"main\",transport=\"tcp\",uplink=\"exit-a\"} 0.02"
         ),
         "an uplink still in service must keep publishing its loss:\n{rendered}"
     );
@@ -1260,7 +1261,7 @@ fn a_disabled_uplink_publishes_no_loss_series() {
 
 #[test]
 fn render_prometheus_clears_previous_carrier_loss_series() {
-    // First scrape reports a measured loss ratio for `nuxt`. Second scrape
+    // First scrape reports a measured loss ratio for `exit-a`. Second scrape
     // has no qualifying window (e.g. traffic went idle). The stale gauge
     // must disappear, not linger at its last value — a lingering value
     // would misreport a currently-unmeasured uplink as still lossy.
@@ -1268,14 +1269,14 @@ fn render_prometheus_clears_previous_carrier_loss_series() {
     init();
 
     let mut snapshot = empty_snapshot();
-    let mut lossy = snapshot_uplink("nuxt");
+    let mut lossy = snapshot_uplink("exit-a");
     lossy.udp_carrier_loss_ratio = Some(0.05);
     lossy.udp_carrier_loss_packets = Some(5_000);
     snapshot.uplinks.push(lossy);
     render_prometheus(&[snapshot]).expect("render first metrics");
 
     let mut clean = empty_snapshot();
-    clean.uplinks.push(snapshot_uplink("nuxt"));
+    clean.uplinks.push(snapshot_uplink("exit-a"));
     let rendered = render_prometheus(&[clean]).expect("render second metrics");
 
     assert!(
@@ -1332,13 +1333,13 @@ fn render_prometheus_clears_a_resolved_loss_elevated_episode() {
     init();
 
     let mut snapshot = empty_snapshot();
-    let mut elevated = snapshot_uplink("nuxt");
+    let mut elevated = snapshot_uplink("exit-a");
     elevated.udp_loss_elevated_ms = Some(30_000);
     snapshot.uplinks.push(elevated);
     render_prometheus(&[snapshot]).expect("render first metrics");
 
     let mut resolved = empty_snapshot();
-    resolved.uplinks.push(snapshot_uplink("nuxt"));
+    resolved.uplinks.push(snapshot_uplink("exit-a"));
     let rendered = render_prometheus(&[resolved]).expect("render second metrics");
 
     assert!(

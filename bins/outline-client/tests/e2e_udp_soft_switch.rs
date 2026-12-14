@@ -1,7 +1,7 @@
 //! (G) End-to-end SS-UDP soft switch across a 2-node mesh cluster with
 //! `warm_standby_udp = 1`.
 //!
-//! Reproduces the live `gw-1` (`exit-b -> nuxt`) scenario on real `outline-server`
+//! Reproduces the live `gw-1` (`exit-b -> exit-a`) scenario on real `outline-server`
 //! and `outline-client` binaries:
 //! - Two clustered `outline-server` nodes (`shard_id` 1 and 2) connected over
 //!   the QUIC mesh with `[session_resumption] enabled = true`.

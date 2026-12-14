@@ -190,7 +190,7 @@ pub(crate) fn make_uplink(name: &str, url: &str) -> UplinkConfig {
 /// fallbacks. Callers push their own fallbacks.
 pub(crate) fn sample_uplink_config() -> UplinkConfig {
     UplinkConfig {
-        name: "nuxt".to_string(),
+        name: "exit-a".to_string(),
         transport: UplinkTransport::Vless,
         tcp_ws_url: None,
         tcp_xhttp_url: None,
@@ -1256,7 +1256,7 @@ async fn snapshot_process_stable_yields_same_profile_for_all_uplinks() {
     a.fingerprint_profile = Some(FingerprintProfileStrategy::ProcessStable);
     let mut b = make_uplink("garage", "wss://garage.example.com/SECRET/tcp");
     b.fingerprint_profile = Some(FingerprintProfileStrategy::ProcessStable);
-    let mut c = make_uplink("nuxt", "wss://nuxt.example.com/different/tcp");
+    let mut c = make_uplink("exit-a", "wss://exit-a.example.com/different/tcp");
     c.fingerprint_profile = Some(FingerprintProfileStrategy::ProcessStable);
 
     let manager =
@@ -1973,17 +1973,19 @@ async fn standby_tcp_keepalive_sends_ping_and_preserves_pool_entry() {
 fn deduplicate_attempted_uplink_names_preserves_order_without_duplicates() {
     use crate::manager::deduplicate_attempted_uplink_names;
 
-    let result =
-        deduplicate_attempted_uplink_names(["nuxt", "edge-a", "nuxt"].iter().copied(), "edge-a");
-    assert_eq!(result, vec!["nuxt", "edge-a"]);
+    let result = deduplicate_attempted_uplink_names(
+        ["exit-a", "edge-a", "exit-a"].iter().copied(),
+        "edge-a",
+    );
+    assert_eq!(result, vec!["exit-a", "edge-a"]);
 }
 
 #[test]
 fn deduplicate_attempted_uplink_names_includes_current_when_not_seen() {
     use crate::manager::deduplicate_attempted_uplink_names;
 
-    let result = deduplicate_attempted_uplink_names(["nuxt"].iter().copied(), "edge-a");
-    assert_eq!(result, vec!["nuxt", "edge-a"]);
+    let result = deduplicate_attempted_uplink_names(["exit-a"].iter().copied(), "edge-a");
+    assert_eq!(result, vec!["exit-a", "edge-a"]);
 }
 
 // ── Silent transport fallback wiring ────────────────────────────────────────
