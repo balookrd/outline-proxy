@@ -1516,3 +1516,46 @@ fn validate_owf_dial_url_rejects_dot_segments_encoded_slashes_and_braces() {
         );
     }
 }
+
+#[test]
+fn toml_deserialization_rejects_raw_owf_url_dot_segments() {
+    for bad_url in [
+        "https://example.com:443/api/../sync",
+        "https://example.com:443/api/./sync",
+        "https://example.com:443/api/%2e%2e/sync",
+        "https://example.com:443/api/%2E/sync",
+    ] {
+        let primary_toml = format!(
+            r#"
+[[outline.uplinks]]
+name = "owf-dot"
+transport = "owf"
+owf_url = "{bad_url}"
+owf_secret = "{OWF_SECRET_B64}"
+"#
+        );
+        assert!(
+            toml::from_str::<crate::config::schema::ConfigFile>(&primary_toml).is_err(),
+            "primary uplink raw owf_url {bad_url:?} must be rejected at TOML deserialization"
+        );
+
+        let fallback_toml = format!(
+            r#"
+[[outline.uplinks]]
+name = "owf-fb-dot"
+transport = "owf"
+owf_url = "https://example.com:443/api/v1/sync"
+owf_secret = "{OWF_SECRET_B64}"
+
+  [[outline.uplinks.fallbacks]]
+  transport = "owf"
+  owf_url = "{bad_url}"
+  owf_secret = "{OWF_SECRET_B64}"
+"#
+        );
+        assert!(
+            toml::from_str::<crate::config::schema::ConfigFile>(&fallback_toml).is_err(),
+            "fallback raw owf_url {bad_url:?} must be rejected at TOML deserialization"
+        );
+    }
+}

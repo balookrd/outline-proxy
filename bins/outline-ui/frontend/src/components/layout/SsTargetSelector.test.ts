@@ -18,7 +18,7 @@ describe('SsTargetSelector', () => {
       'cluster:exit-a+exit-b',
     );
     expect(screen.getByRole('option', { name: 'cloud1' })).toHaveValue('instance:cloud1');
-    expect(screen.getByRole('option', { name: 'nuxt' })).toHaveValue('instance:nuxt');
+    expect(screen.getByRole('option', { name: 'exit-a' })).toHaveValue('instance:exit-a');
     expect(ssTargetState.target).toEqual({ kind: 'cluster', name: 'cloud' });
   });
 

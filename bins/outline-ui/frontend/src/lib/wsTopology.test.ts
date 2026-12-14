@@ -205,22 +205,22 @@ describe('uplinkRole — dashboard.html uplinkRole() (:1020-1026)', () => {
 });
 
 describe('single_exit presentation (active_active + cluster_resume_enabled)', () => {
-  const exitUplink = baseUplink({ name: 'garage-bee', active_global: true });
-  const ingressUplink = baseUplink({ name: 'nuxt-msk', active_global: false });
+  const exitUplink = baseUplink({ name: 'exit-a', active_global: true });
+  const ingressUplink = baseUplink({ name: 'edge-a-msk', active_global: false });
   const downUplink = baseUplink({ name: 'exit-b-msk', tcp_healthy: false, udp_healthy: false });
   const disabledUplink = baseUplink({ name: 'exit-b-bee', admin_disabled: true });
   const singleExitGroup = baseGroup({
     load_balancing_mode: 'active_active',
     routing_scope: 'per_flow',
     cluster_resume_enabled: true,
-    global_active_uplink: 'garage-bee',
+    global_active_uplink: 'exit-a',
     uplinks: [exitUplink, ingressUplink, downUplink, disabledUplink],
   });
 
   it('detects active_active cluster group with pinned exit', () => {
     expect(isSingleExitGroup(singleExitGroup)).toBe(true);
     expect(
-      isSingleExitGroup(baseGroup({ load_balancing_mode: 'active_passive', cluster_resume_enabled: true, global_active_uplink: 'garage-bee' })),
+      isSingleExitGroup(baseGroup({ load_balancing_mode: 'active_passive', cluster_resume_enabled: true, global_active_uplink: 'exit-a' })),
     ).toBe(false);
     expect(
       isSingleExitGroup(baseGroup({ load_balancing_mode: 'active_active', cluster_resume_enabled: true, global_active_uplink: null, uplinks: [ingressUplink] })),

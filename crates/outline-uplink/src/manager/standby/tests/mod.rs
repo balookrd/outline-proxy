@@ -23,7 +23,7 @@ use crate::types::{TransportKind, UplinkCandidate, UplinkManager};
 /// shared H3 carrier collapses.
 fn h3_uplink() -> UplinkConfig {
     UplinkConfig {
-        name: "nuxt".to_string(),
+        name: "exit-a".to_string(),
         transport: UplinkTransport::Ss,
         tcp_ws_url: Some(Url::parse("wss://live.example.com/primary/tcp").unwrap()),
         tcp_xhttp_url: None,

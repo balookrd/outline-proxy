@@ -110,7 +110,7 @@ export function makeSsInstances(): InstancesResponse {
     instances: [
       { name: 'cloud1', public_host: 'cloud1.fleet.example', mesh_addr: '10.0.0.1:9443', cluster: 'cloud' },
       { name: 'cloud2', public_host: 'cloud2.fleet.example', mesh_addr: '10.0.0.2:9443', cluster: 'cloud' },
-      { name: 'nuxt', public_host: 'nuxt.fleet.example', mesh_addr: '10.0.0.3:9443', cluster: 'exit-a+exit-b' },
+      { name: 'exit-a', public_host: 'exit-a.fleet.example', mesh_addr: '10.0.0.3:9443', cluster: 'exit-a+exit-b' },
       { name: 'exit-b', public_host: 'exit-b.fleet.example', mesh_addr: '10.0.0.4:9443', cluster: 'exit-a+exit-b' },
     ],
     clusters: [
@@ -123,8 +123,8 @@ export function makeSsInstances(): InstancesResponse {
       {
         name: 'exit-a+exit-b',
         source: 'discovered',
-        members: ['nuxt', 'exit-b'],
-        subscription_nodes: ['nuxt.fleet.example', 'exit-b.fleet.example'],
+        members: ['exit-a', 'exit-b'],
+        subscription_nodes: ['exit-a.fleet.example', 'exit-b.fleet.example'],
       },
     ],
     refresh_interval_secs: 5,
@@ -168,7 +168,7 @@ export function makeSingleUsers(): User[] {
 }
 
 export function makeClusterUsersResponse(cluster = 'cloud'): ClusterUsersResponse {
-  const members = cluster === 'exit-a+exit-b' ? ['nuxt', 'exit-b'] : ['cloud1', 'cloud2'];
+  const members = cluster === 'exit-a+exit-b' ? ['exit-a', 'exit-b'] : ['cloud1', 'cloud2'];
   const alice: ClusterUser = {
     id: 'alice',
     enabled: true,
@@ -436,7 +436,7 @@ export function makeClusterConfigResponse(
   cluster = 'cloud',
   overrides: Partial<ClusterConfigResponse> = {},
 ): ClusterConfigResponse {
-  const members = cluster === 'exit-a+exit-b' ? ['nuxt', 'exit-b'] : ['cloud1', 'cloud2'];
+  const members = cluster === 'exit-a+exit-b' ? ['exit-a', 'exit-b'] : ['cloud1', 'cloud2'];
   const c1 = makeServerConfig({
     cluster: {
       enabled: true,
@@ -510,7 +510,7 @@ export function makeRegenerateReport(): RegenerateReport {
 }
 
 export function makeClusterRegenerateResponse(cluster = 'cloud'): ClusterRegenerateResponse {
-  const members = cluster === 'exit-a+exit-b' ? ['nuxt', 'exit-b'] : ['cloud1', 'cloud2'];
+  const members = cluster === 'exit-a+exit-b' ? ['exit-a', 'exit-b'] : ['cloud1', 'cloud2'];
   return clone({
     ok: true,
     cluster,

@@ -8,6 +8,32 @@ use outline_transport::TransportMode;
 use outline_uplink::{LoadBalancingMode, RoutingScope, UplinkTransport};
 use shadowsocks_crypto::CipherKind;
 
+fn deserialize_opt_owf_url<'de, D>(deserializer: D) -> std::result::Result<Option<Url>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let Some(raw) = Option::<String>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if let Some((_, after_scheme)) = trimmed.split_once("://") {
+        let before_qf = after_scheme.split(['?', '#']).next().unwrap_or("");
+        if let Some((_, raw_path)) = before_qf.split_once('/') {
+            for seg in raw_path.split('/') {
+                let low = seg.to_ascii_lowercase();
+                if matches!(seg, "." | "..")
+                    || matches!(low.as_str(), "%2e" | "%2e%2e" | ".%2e" | "%2e.")
+                {
+                    return Err(serde::de::Error::custom(format!(
+                        "`owf_url` path must not contain dot-segments ({seg:?})"
+                    )));
+                }
+            }
+        }
+    }
+    Url::parse(trimmed).map(Some).map_err(serde::de::Error::custom)
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ConfigFile {
@@ -35,6 +61,7 @@ pub(crate) struct ConfigFile {
     pub(super) ss_ws_url: Option<Url>,
     pub(super) ss_xhttp_url: Option<Url>,
     pub(super) ss_mode: Option<TransportMode>,
+    #[serde(default, deserialize_with = "deserialize_opt_owf_url")]
     pub(super) owf_url: Option<Url>,
     pub(super) owf_mode: Option<TransportMode>,
     pub(super) owf_secret: Option<String>,
@@ -224,6 +251,7 @@ pub(crate) struct OutlineSection {
     pub(super) ss_ws_url: Option<Url>,
     pub(super) ss_xhttp_url: Option<Url>,
     pub(super) ss_mode: Option<TransportMode>,
+    #[serde(default, deserialize_with = "deserialize_opt_owf_url")]
     pub(super) owf_url: Option<Url>,
     pub(super) owf_mode: Option<TransportMode>,
     pub(super) owf_secret: Option<String>,
@@ -462,6 +490,7 @@ pub(crate) struct UplinkSection {
     pub(crate) ss_ws_url: Option<Url>,
     pub(crate) ss_xhttp_url: Option<Url>,
     pub(crate) ss_mode: Option<TransportMode>,
+    #[serde(default, deserialize_with = "deserialize_opt_owf_url")]
     pub(crate) owf_url: Option<Url>,
     pub(crate) owf_mode: Option<TransportMode>,
     pub(crate) owf_secret: Option<String>,
@@ -608,6 +637,7 @@ pub(crate) struct FallbackSection {
     pub(crate) ss_ws_url: Option<Url>,
     pub(crate) ss_xhttp_url: Option<Url>,
     pub(crate) ss_mode: Option<TransportMode>,
+    #[serde(default, deserialize_with = "deserialize_opt_owf_url")]
     pub(crate) owf_url: Option<Url>,
     pub(crate) owf_mode: Option<TransportMode>,
     pub(crate) owf_secret: Option<String>,
