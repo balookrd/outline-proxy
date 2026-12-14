@@ -310,3 +310,24 @@ owf_mode   = "xhttp_h1"
     let escaped = crate::config_generator::escape_toml("a\\b\"c\nd\re\tf\u{0008}\u{000c}\u{0001}");
     assert_eq!(escaped, "a\\\\b\\\"c\\nd\\re\\tf\\b\\f\\u0001");
 }
+
+#[test]
+fn test_generate_strips_utf8_bom_before_apply_mode_configuration() {
+    let profile = ServerProfile {
+        id: "bom".into(),
+        name: "BOM".into(),
+        transport: "owf".into(),
+        link: "".into(),
+        padding_enabled: true,
+        tcp_only: false,
+        raw_toml_override: "\u{feff}[outline]\n[[outline.uplinks]]\nname = \"a\"\n".into(),
+        config_url: "".into(),
+        cached_toml: "".into(),
+        updated_at: 0.0,
+    };
+    let rendered = ConfigGenerator::generate(&profile, false, 1080, false);
+    assert!(
+        !rendered.contains('\u{feff}'),
+        "ConfigGenerator must strip UTF-8 BOM before apply_mode_configuration:\n{rendered}"
+    );
+}

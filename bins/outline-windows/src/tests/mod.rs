@@ -5,3 +5,4 @@ mod process_controller;
 mod profile_store;
 mod proxy_manager;
 mod updater;
+mod version;

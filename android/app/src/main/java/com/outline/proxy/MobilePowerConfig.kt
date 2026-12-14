@@ -28,9 +28,10 @@ object MobilePowerConfig {
     private const val BROWSER_QUIC_IDLE_SECS = 30L
 
     fun sanitize(toml: String): String {
-        if (toml.isBlank()) return toml
+        val cleanToml = toml.removePrefix("\uFEFF")
+        if (cleanToml.isBlank()) return cleanToml
 
-        val lines = toml.lines()
+        val lines = cleanToml.lines()
         val sections = mutableListOf<Section>()
         var currentHeader: String? = null
         var currentLines = mutableListOf<String>()

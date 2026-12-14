@@ -121,7 +121,8 @@ impl ConfigGenerator {
 
 /// Applies mode adjustments (SOCKS5 vs TUN, port, Wintun adapter name) to an existing TOML config.
 fn apply_mode_configuration(toml: &str, tun_enabled: bool, socks_port: u16) -> String {
-    let lines = toml.lines();
+    let clean_toml = toml.strip_prefix('\u{feff}').unwrap_or(toml);
+    let lines = clean_toml.lines();
 
     if !tun_enabled {
         // Strip any [tun] and [tun.*] sections completely so it doesn't attempt to open Wintun without admin privileges

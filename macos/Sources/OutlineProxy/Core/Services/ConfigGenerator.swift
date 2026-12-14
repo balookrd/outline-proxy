@@ -96,7 +96,8 @@ public enum ConfigGenerator {
     }
 
     private static func applyModeConfiguration(to toml: String, mode: ProxyMode, socksPort: Int) -> String {
-        let lines = toml.components(separatedBy: .newlines)
+        let cleanToml = toml.hasPrefix("\u{FEFF}") ? String(toml.dropFirst()) : toml
+        let lines = cleanToml.components(separatedBy: .newlines)
 
         if mode == .socks5 {
             // Strip any [tun] and [tun.*] sections completely so it doesn't attempt to open utun without root

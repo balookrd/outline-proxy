@@ -950,7 +950,7 @@ pub fn normalize_subscription_payload(raw: &str) -> Result<String> {
         let decoded_trimmed = decoded.strip_prefix('\u{feff}').unwrap_or(decoded).trim();
         if !decoded_trimmed.is_empty() && !is_html_or_xml_response(decoded_trimmed) {
             if looks_like_toml_config(decoded_trimmed) {
-                return Ok(decoded.to_string());
+                return Ok(decoded.strip_prefix('\u{feff}').unwrap_or(decoded).to_string());
             }
             if let Some(profiles) = extract_share_links(decoded_trimmed)? {
                 return Ok(build_toml_from_links(&profiles));
