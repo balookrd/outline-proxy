@@ -2928,14 +2928,15 @@ Inline-форма (`tcp_ws_url` и т. п. прямо на `[outline]`) не
 
 Ближайший `notAfter` среди endpoint'ов аплинка отдаётся двумя путями:
 
-- Prometheus: `outline_ws_uplink_cert_expiry_timestamp_seconds{group,uplink}`
-  — срок как Unix-таймстамп в секундах. Отсутствует до первой проверки и
+- Prometheus: `outline_ws_uplink_cert_expiry_timestamp_seconds{group,uplink,endpoint}`
+  — срок как Unix-таймстамп в секундах с лейблом `endpoint` (`host:port` или
+  `[ipv6]:port` самого скорого сертификата). Отсутствует до первой проверки и
   для аплинков без TLS-endpoint. Алерт настраивайте
   со своим порогом, например
   `outline_ws_uplink_cert_expiry_timestamp_seconds - time() < 14 * 86400`.
 - Control API: `GET /control/topology` отдаёт у каждого аплинка
-  `cert_not_after_unix_ms` (Unix-миллисекунды); поле отсутствует до
-  первой проверки и у аплинков без TLS-endpoint.
+  `cert_not_after_unix_ms` (Unix-миллисекунды) и `cert_endpoint` (`host:port`);
+  поля отсутствуют до первой проверки и у аплинков без TLS-endpoint.
 
 Проверка собирается с фичей `metrics` (она включает
 `outline-uplink/cert-check`, а та тянет X.509-парсер через

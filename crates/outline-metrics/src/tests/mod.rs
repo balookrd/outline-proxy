@@ -81,6 +81,7 @@ fn snapshot_uplink(name: &str) -> UplinkSnapshot {
         last_checked_ago_ms: None,
         last_error: None,
         cert_not_after_unix_ms: None,
+        cert_endpoint: None,
         standby_tcp_ready: 0,
         standby_udp_ready: 0,
         tcp_consecutive_failures: 0,
@@ -280,6 +281,7 @@ fn render_prometheus_exports_uplink_cert_expiry_gauge() {
     let mut with_cert = snapshot_uplink("nuxt");
     // 2126-05-09 15:45:52 UTC = 4_934_015_152 s, supplied in milliseconds.
     with_cert.cert_not_after_unix_ms = Some(4_934_015_152_000);
+    with_cert.cert_endpoint = Some("edge.example:5443".to_string());
     snapshot.uplinks.push(with_cert);
     // An uplink with no measured certificate (e.g. plain Shadowsocks).
     snapshot.uplinks.push(snapshot_uplink("exit-c"));
@@ -293,6 +295,10 @@ fn render_prometheus_exports_uplink_cert_expiry_gauge() {
                 && l.contains("uplink=\"nuxt\"")
         })
         .expect("cert-expiry gauge present for the uplink with a certificate");
+    assert!(
+        line.contains("endpoint=\"edge.example:5443\""),
+        "cert-expiry gauge must include endpoint label, got: {line}"
+    );
     // Exported in seconds, not milliseconds. Parse the value so the assertion
     // is robust to integer-vs-float text formatting of the gauge.
     let value: f64 = line.rsplit(' ').next().unwrap().parse().expect("numeric gauge value");

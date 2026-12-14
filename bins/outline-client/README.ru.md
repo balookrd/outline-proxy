@@ -179,7 +179,7 @@ tun2udp + tun2tcp"]
 
 - метрики Prometheus
 - совместимость с внешними дашбордами Grafana (`outline-client-dashboard.json`, `outline-client-hang-diagnostics.json`)
-- контроль срока TLS-сертификатов аплинков: gauge `outline_ws_uplink_cert_expiry_timestamp_seconds` и поле `cert_not_after_unix_ms` у каждого аплинка в `GET /control/topology`
+- контроль срока TLS-сертификатов аплинков: gauge `outline_ws_uplink_cert_expiry_timestamp_seconds{group,uplink,endpoint}` и поля `cert_not_after_unix_ms` / `cert_endpoint` у каждого аплинка в `GET /control/topology`
 - systemd-юниты с песочницей (см. [systemd](#systemd))
 - Linux `fwmark` / `SO_MARK`
 - Unix-маркировка DSCP на egress (`dscp` / `direct_dscp`, `0..=63`, RFC 2474)

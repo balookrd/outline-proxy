@@ -394,7 +394,7 @@ pub(super) fn build(registry: &Registry) -> UplinkFields {
         "notAfter of the soonest-expiring TLS certificate among an uplink's \
          endpoints, as a Unix timestamp in seconds. Absent until the first \
          cert check completes or for uplinks with no TLS endpoint.",
-        ["group", "uplink"]
+        ["group", "uplink", "endpoint"]
     );
     let uplink_cooldown_seconds = register_labeled!(
         registry,

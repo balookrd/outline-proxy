@@ -134,8 +134,9 @@ impl Metrics {
                 .with_label_values(&[group, &uplink.name])
                 .set(if uplink.admin_disabled { 0 } else { 1 });
             if let Some(cert_not_after_ms) = uplink.cert_not_after_unix_ms {
+                let endpoint = uplink.cert_endpoint.as_deref().unwrap_or("");
                 self.uplink_cert_expiry_timestamp_seconds
-                    .with_label_values(&[group, &uplink.name])
+                    .with_label_values(&[group, &uplink.name, endpoint])
                     .set((cert_not_after_ms / 1000) as f64);
             }
             if let Some(tcp_healthy) = uplink.tcp_healthy {

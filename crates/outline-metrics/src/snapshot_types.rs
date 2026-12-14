@@ -214,6 +214,12 @@ pub struct UplinkSnapshot {
     /// expired cert silently breaks the uplink.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cert_not_after_unix_ms: Option<u64>,
+    /// `host:port` (or `[ipv6]:port`) of the endpoint whose TLS certificate
+    /// backs `cert_not_after_unix_ms`. Exposed as the `endpoint` label on
+    /// `outline_ws_uplink_cert_expiry_timestamp_seconds` so alerts name the
+    /// exact expiring certificate instead of only the uplink alias.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cert_endpoint: Option<String>,
     pub standby_tcp_ready: usize,
     pub standby_udp_ready: usize,
     pub tcp_consecutive_failures: u32,
