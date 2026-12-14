@@ -254,7 +254,11 @@ public final class ServersWindowController: NSWindowController, NSTableViewDataS
         }
 
         let lower = text.lowercased()
-        if lower.hasPrefix("http://") {
+        let normalizedText = lower.hasPrefix("outline://https://")
+            ? String(text.dropFirst("outline://".count))
+            : text
+        let normalizedLower = normalizedText.lowercased()
+        if normalizedLower.hasPrefix("http://") {
             showWarningAlert(
                 title: "Небезопасный URL подписки",
                 message: "Подписки по незащищённому протоколу http:// не поддерживаются. Используйте URL, начинающийся с https://."
@@ -262,8 +266,8 @@ public final class ServersWindowController: NSWindowController, NSTableViewDataS
             return
         }
 
-        if lower.hasPrefix("https://") {
-            guard let parsed = URL(string: text), let host = parsed.host, !host.isEmpty else {
+        if normalizedLower.hasPrefix("https://") {
+            guard let parsed = URL(string: normalizedText), let host = parsed.host, !host.isEmpty else {
                 showWarningAlert(
                     title: "Некорректный URL подписки",
                     message: "Проверьте адрес подписки https:// — не удалось распознать домен или IP-адрес сервера."
@@ -274,7 +278,7 @@ public final class ServersWindowController: NSWindowController, NSTableViewDataS
                 name: "Подписка",
                 transport: "vless",
                 link: "",
-                configUrl: text
+                configUrl: normalizedText
             )
             ProfileStore.shared.addProfile(profile)
             Task { [weak self] in

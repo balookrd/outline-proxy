@@ -217,7 +217,7 @@ public struct ServerProfile: Identifiable, Codable, Equatable, Sendable {
                 }
             }
         }
-        return resolveBasePath(urlPath: components.path, queryPath: queryPathRaw) != nil
+        return resolveBasePath(urlPath: components.percentEncodedPath, queryPath: queryPathRaw) != nil
     }
 
     private static func trimBrackets(_ host: String) -> String {

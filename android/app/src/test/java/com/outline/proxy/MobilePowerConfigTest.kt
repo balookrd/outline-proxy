@@ -96,4 +96,11 @@ class MobilePowerConfigTest {
         )
         assertTrue(shortIdle.contains("idle_timeout_secs = 50"))
     }
+
+    @Test
+    fun `strips utf8 bom before sanitizing toml`() {
+        val sanitized = MobilePowerConfig.sanitize("\uFEFF[quic]\nkeepalive_secs = 10\n")
+        assertFalse(sanitized.contains("\uFEFF"))
+        assertTrue(sanitized.startsWith("[quic]"))
+    }
 }

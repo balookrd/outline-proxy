@@ -18,7 +18,7 @@ public enum SubscriptionFetcher {
         request.timeoutInterval = 15
         request.setValue("OutlineProxy-macOS/1.0", forHTTPHeaderField: "User-Agent")
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (bytesStream, response) = try await URLSession.shared.bytes(for: request)
         guard let httpResponse = response as? HTTPURLResponse, (200...299).contains(httpResponse.statusCode) else {
             let code = (response as? HTTPURLResponse)?.statusCode ?? 0
             throw NSError(domain: "SubscriptionFetcher", code: 2, userInfo: [
@@ -26,10 +26,22 @@ public enum SubscriptionFetcher {
             ])
         }
 
-        guard data.count <= maxResponseBytes else {
+        if let contentLengthStr = httpResponse.value(forHTTPHeaderField: "Content-Length"),
+           let contentLength = Int(contentLengthStr),
+           contentLength > maxResponseBytes {
             throw NSError(domain: "SubscriptionFetcher", code: 4, userInfo: [
                 NSLocalizedDescriptionKey: "Размер файла конфигурации превышает лимит \(maxResponseBytes / 1024) КБ"
             ])
+        }
+
+        var data = Data()
+        for try await byte in bytesStream {
+            if data.count >= maxResponseBytes {
+                throw NSError(domain: "SubscriptionFetcher", code: 4, userInfo: [
+                    NSLocalizedDescriptionKey: "Размер файла конфигурации превышает лимит \(maxResponseBytes / 1024) КБ"
+                ])
+            }
+            data.append(byte)
         }
 
         guard let content = String(data: data, encoding: .utf8) else {
@@ -85,7 +97,8 @@ public enum SubscriptionFetcher {
 
     /// Normalizes a subscription response body (TOML or plain/Base64 `.txt` list of share links) into valid TOML.
     public static func normalizeSubscriptionBody(_ content: String) -> String? {
-        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanContent = content.hasPrefix("\u{FEFF}") ? String(content.dropFirst()) : content
+        let trimmed = cleanContent.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
 
         let lower = trimmed.lowercased()
@@ -94,7 +107,7 @@ public enum SubscriptionFetcher {
         }
 
         if looksLikeTomlConfig(trimmed) {
-            return content
+            return cleanContent
         }
 
         if let links = extractShareLinks(from: trimmed) {

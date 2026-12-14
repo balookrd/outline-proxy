@@ -385,3 +385,15 @@ fn test_settings_reconnect_after_update_serialization() {
         serde_json::from_str(&serialized).expect("deserialize with flag");
     assert!(deserialized.reconnect_after_update);
 }
+
+#[test]
+fn test_normalize_subscription_base64_toml_strips_utf8_bom() {
+    use base64::Engine as _;
+    let raw = "\u{feff}[outline]\n[[outline.uplinks]]\nname = \"b\"\n";
+    let b64 = base64::engine::general_purpose::STANDARD.encode(raw.as_bytes());
+    let norm = crate::profile_store::normalize_subscription_body(&b64).expect("base64 TOML");
+    assert!(
+        !norm.contains('\u{feff}'),
+        "base64-decoded TOML must have UTF-8 BOM stripped:\n{norm}"
+    );
+}

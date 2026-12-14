@@ -757,11 +757,11 @@ private fun ProfileEditorDialog(
             ServerProfile.deriveName(src).orEmpty()
         }
         val base = initial.copy(
-            name = derivedName,
+            name = derivedName.trim(),
             transport = transport,
-            owfLink = owfLink,
-            vlessLink = vlessLink,
-            ssLink = ssLink,
+            owfLink = owfLink.trim(),
+            vlessLink = vlessLink.trim(),
+            ssLink = ssLink.trim(),
             paddingEnabled = if (isOwf) true else paddingEnabled,
             tcpOnly = tcpOnly,
             rawTomlOverride = rawOverride,

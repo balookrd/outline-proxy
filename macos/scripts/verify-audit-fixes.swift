@@ -437,6 +437,21 @@ func testSubscriptionNormalizationAndConfigGenerator() {
             if ServerProfile.from(link: matchingPathLink) == nil {
                 fail("ServerProfile.from(link:) must accept valid owf:// link with matching path/sni/host/cookie")
             }
+
+            // 10. R5-14 percentEncodedPath (%25) & R5-06 UTF-8 BOM stripping
+            let encodedPercentLink = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/api%25sync/v1?path=%2Fapi%2525sync%2Fv1"
+            if ServerProfile.from(link: encodedPercentLink) == nil {
+                fail("ServerProfile.from(link:) must compare percentEncodedPath for %25")
+            }
+            let bomRawToml = "\u{FEFF}[outline]\n[[outline.uplinks]]\nname = \"bom\"\n"
+            let bomProfile = ServerProfile(name: "bom", transport: "owf", link: matchingPathLink, rawTomlOverride: bomRawToml)
+            let generatedBom = ConfigGenerator.generateConfig(for: bomProfile, mode: .socks5, socksPort: 1080)
+            if generatedBom.contains("\u{FEFF}") {
+                fail("ConfigGenerator.generateConfig must strip UTF-8 BOM before applyModeConfiguration:\n\(generatedBom)")
+            }
+            if let normBom = SubscriptionFetcher.normalizeSubscriptionBody(bomRawToml), normBom.contains("\u{FEFF}") {
+                fail("SubscriptionFetcher.normalizeSubscriptionBody must strip UTF-8 BOM:\n\(normBom)")
+            }
         }
     }
     """#
