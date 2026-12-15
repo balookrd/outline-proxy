@@ -1,0 +1,76 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 009f030..982087d 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -339,11 +339,16 @@ where
+     }
+ }
+ 
++const RECV_STOPPED_BIT: u64 = 1 << 63;
++
+ /// Quinn-backed receive stream
+ ///
+ /// Implements a [`quic::RecvStream`] backed by a [`quinn::RecvStream`].
+ pub struct RecvStream {
+     stream: Option<quinn::RecvStream>,
++    // Low 62 bits hold the QUIC stream ID; bit 63 records whether `stop_sending`
++    // dropped an in-flight `read_chunk_fut`.
++    id_and_stopped: u64,
+     read_chunk_fut: ReadChunkFuture,
+ }
+ 
+@@ -357,8 +362,11 @@ type ReadChunkFuture = ReusableBoxFuture<
+ 
+ impl RecvStream {
+     fn new(stream: quinn::RecvStream) -> Self {
++        let num: u64 = stream.id().into();
++        let _: StreamId = num.try_into().expect("invalid stream id");
+         Self {
+             stream: Some(stream),
++            id_and_stopped: num,
+             // Should only allocate once the first time it's used
+             read_chunk_fut: ReusableBoxFuture::new(async { unreachable!() }),
+         }
+@@ -373,6 +381,9 @@ impl quic::RecvStream for RecvStream {
+         &mut self,
+         cx: &mut task::Context<'_>,
+     ) -> Poll<Result<Option<Self::Buf>, StreamErrorIncoming>> {
++        if self.id_and_stopped & RECV_STOPPED_BIT != 0 {
++            return Poll::Ready(Ok(None));
++        }
+         if let Some(mut stream) = self.stream.take() {
+             self.read_chunk_fut.set(async move {
+                 let chunk = stream.read_chunk(usize::MAX, true).await;
+@@ -389,18 +400,24 @@ impl quic::RecvStream for RecvStream {
+ 
+     #[cfg_attr(feature = "tracing", instrument(skip_all, level = "trace"))]
+     fn stop_sending(&mut self, error_code: u64) {
+-        self.stream
+-            .as_mut()
+-            .unwrap()
+-            .stop(VarInt::from_u64(error_code).expect("invalid error_code"))
+-            .ok();
++        if let Some(stream) = self.stream.as_mut() {
++            stream
++                .stop(VarInt::from_u64(error_code).expect("invalid error_code"))
++                .ok();
++        } else if self.id_and_stopped & RECV_STOPPED_BIT == 0 {
++            // `quinn::RecvStream` is currently moved into an in-flight `read_chunk_fut`
++            // from a Pending `poll_data` call. Replacing the future drops the inner
++            // `quinn::RecvStream`, which issues `STOP_SENDING` cleanly without panicking.
++            self.id_and_stopped |= RECV_STOPPED_BIT;
++            self.read_chunk_fut.set(async { unreachable!() });
++        }
+     }
+ 
+     #[cfg_attr(feature = "tracing", instrument(skip_all, level = "trace"))]
+     fn recv_id(&self) -> StreamId {
+-        let num: u64 = self.stream.as_ref().unwrap().id().into();
+-
+-        num.try_into().expect("invalid stream id")
++        (self.id_and_stopped & !RECV_STOPPED_BIT)
++            .try_into()
++            .expect("invalid stream id")
+     }
+ }
+ 

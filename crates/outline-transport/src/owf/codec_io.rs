@@ -106,9 +106,13 @@ enum ReaderSource {
     },
     #[cfg(feature = "h3")]
     H3 {
-        recv_half: h3::client::RequestStream<
-            <h3_quinn::BidiStream<Bytes> as h3::quic::BidiStream<Bytes>>::RecvStream,
-            Bytes,
+        recv_half: Option<
+            Box<
+                h3::client::RequestStream<
+                    <h3_quinn::BidiStream<Bytes> as h3::quic::BidiStream<Bytes>>::RecvStream,
+                    Bytes,
+                >,
+            >,
         >,
         h3_guard: Arc<H3StreamLifetime>,
         aborted: bool,
@@ -982,7 +986,11 @@ impl OwfTcpReader {
         resume: OwfReaderResumeInit,
     ) -> Self {
         Self::from_source(
-            ReaderSource::H3 { recv_half, h3_guard, aborted: false },
+            ReaderSource::H3 {
+                recv_half: Some(Box::new(recv_half)),
+                h3_guard,
+                aborted: false,
+            },
             read_buf,
             is_udp,
             resume,
@@ -1015,7 +1023,10 @@ impl OwfTcpReader {
                     return;
                 }
                 *aborted = true;
-                recv_half.stop_sending(h3::error::Code::H3_REQUEST_CANCELLED);
+                // Drop `recv_half` instead of calling `stop_sending`: `quinn::RecvStream::drop`
+                // issues `STOP_SENDING` cleanly without touching `h3-quinn`'s inner `Option`
+                // after a cancelled `poll_data()` (e.g. `timeout_at` on OPEN_OK / replay).
+                let _ = recv_half.take();
                 if let Some(mut send_half) = h3_guard.send_half.lock().await.take() {
                     let _ = send_half.send_data(reset_bytes).await;
                     let _ =
@@ -1043,7 +1054,7 @@ impl OwfTcpReader {
                     return;
                 }
                 *aborted = true;
-                recv_half.stop_sending(h3::error::Code::H3_REQUEST_CANCELLED);
+                let _ = recv_half.take();
                 if let Some(mut send_half) = h3_guard.send_half.lock().await.take() {
                     let _ =
                         crate::h3::vendored::finish_send_side_without_grease(&mut send_half).await;
@@ -1087,18 +1098,23 @@ impl OwfTcpReader {
                 }
             },
             #[cfg(feature = "h3")]
-            ReaderSource::H3 { recv_half, .. } => loop {
-                match recv_half.recv_data().await {
-                    Ok(Some(mut chunk)) => {
-                        let remaining = chunk.remaining();
-                        if remaining > 0 {
-                            return Ok(Some(chunk.copy_to_bytes(remaining)));
-                        }
-                    },
-                    Ok(None) => return Ok(None),
-                    Err(err) => {
-                        return Err(anyhow!(err)).context(label).context(OwfCarrierBroken);
-                    },
+            ReaderSource::H3 { recv_half, .. } => {
+                let Some(recv_half) = recv_half.as_mut() else {
+                    return Ok(None);
+                };
+                loop {
+                    match recv_half.recv_data().await {
+                        Ok(Some(mut chunk)) => {
+                            let remaining = chunk.remaining();
+                            if remaining > 0 {
+                                return Ok(Some(chunk.copy_to_bytes(remaining)));
+                            }
+                        },
+                        Ok(None) => return Ok(None),
+                        Err(err) => {
+                            return Err(anyhow!(err)).context(label).context(OwfCarrierBroken);
+                        },
+                    }
                 }
             },
         }

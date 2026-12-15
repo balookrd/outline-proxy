@@ -323,3 +323,171 @@ async fn owf_h3_pool_timeout_is_tagged_as_l4_connect_error() {
         "expected L4ConnectError in error chain, got: {err:#}"
     );
 }
+
+#[cfg(feature = "h3")]
+#[tokio::test]
+async fn owf_h3_open_ok_timeout_does_not_panic_on_stop_sending() {
+    use std::net::Ipv4Addr;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use http::{Response, StatusCode};
+    use outline_wire::TargetAddr;
+    use outline_wire::owf::{
+        build_accept_marker_frame as try_build_accept_marker_frame, verify_cookie_headers,
+    };
+    use url::Url;
+
+    use crate::DnsCache;
+    use crate::config::TransportMode;
+    use crate::dial_plan::DialNetworkOptions;
+    use crate::guards::AbortOnDrop;
+    use crate::owf::{DialSource, OwfCookieCache, OwfDialOptions, connect_owf_tcp};
+
+    let auth_key = crate::owf::tests::test_auth_key();
+    let (cert_der, server_config) = crate::owf::tests::test_quic_server_config();
+    crate::tls::install_test_tls_root(cert_der);
+
+    let udp = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("udp bind");
+    let port = udp.local_addr().unwrap().port();
+    let endpoint = quinn::Endpoint::new(
+        quinn::EndpointConfig::default(),
+        Some(server_config),
+        udp,
+        Arc::new(quinn::TokioRuntime),
+    )
+    .expect("quinn server endpoint");
+
+    let auth_srv = auth_key.clone();
+    let _srv = AbortOnDrop::new(tokio::spawn(async move {
+        while let Some(incoming) = endpoint.accept().await {
+            let auth = auth_srv.clone();
+            tokio::spawn(async move {
+                let conn = incoming.await.expect("quic accept");
+                let mut h3_conn = h3::server::Connection::new(h3_quinn::Connection::new(conn))
+                    .await
+                    .expect("h3 conn");
+                while let Ok(Some(resolver)) = h3_conn.accept().await {
+                    let auth = auth.clone();
+                    let (req, mut stream) = resolver.resolve_request().await.expect("resolve");
+                    let now_sec = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap()
+                        .as_secs();
+                    let (_user, nonce) = verify_cookie_headers(
+                        req.headers(),
+                        "sid",
+                        &format!("localhost:{port}"),
+                        "/owf-open-ok-timeout",
+                        now_sec,
+                        std::iter::once(&auth),
+                    )
+                    .expect("valid cookie");
+                    let resp = Response::builder().status(StatusCode::OK).body(()).unwrap();
+                    stream.send_response(resp).await.expect("send_response");
+                    let marker = try_build_accept_marker_frame(&auth, &nonce, &[0u8; 4]).unwrap();
+                    stream.send_data(marker).await.expect("send marker");
+                    // Keep the H3 stream open without sending OPEN_OK so the client's
+                    // wait_for_open_ok_with_deadline cancels `recv_data()` while Pending.
+                    tokio::spawn(async move {
+                        let _keep_stream = stream;
+                        tokio::time::sleep(Duration::from_secs(30)).await;
+                    });
+                }
+            });
+        }
+    }));
+
+    let url = Url::parse(&format!("https://localhost:{port}/owf-open-ok-timeout")).unwrap();
+    let dns = DnsCache::default();
+    let cache = OwfCookieCache::new();
+    let mut conn = connect_owf_tcp(OwfDialOptions {
+        cache: &dns,
+        url: &url,
+        mode: TransportMode::XhttpH3,
+        source: DialSource::Traffic,
+        network: DialNetworkOptions::default(),
+        target: TargetAddr::Domain("example.com".into(), 443),
+        auth_key: &auth_key,
+        cookie_name: "sid",
+        cookie_cache: Some(&cache),
+        resume_capable: true,
+        home_affinity: None,
+        device_id: None,
+        resume: Some((outline_wire::SessionId::from_bytes([1u8; 16]), 0)),
+        on_session_id: None,
+    })
+    .await
+    .expect("connect_owf_tcp");
+    conn.writer.flush_pending_open().await.expect("flush_pending_open");
+
+    let err = conn
+        .reader
+        .consume_ack_prefix_with_timeout(Duration::from_millis(150))
+        .await
+        .expect_err("OPEN_OK must time out without panicking");
+    let msg = format!("{err:#}");
+    assert!(msg.contains("OPEN_OK timed out"), "expected OPEN_OK timeout error, got: {msg}");
+}
+
+#[cfg(feature = "h3")]
+#[tokio::test]
+async fn h3_quinn_recv_stream_stop_sending_and_id_while_poll_data_pending() {
+    use std::net::Ipv4Addr;
+    use std::sync::Arc;
+    use std::task::{Context, Poll};
+    use std::time::Duration;
+
+    use crate::guards::AbortOnDrop;
+    use bytes::Bytes;
+    use h3::quic::{BidiStream as _, OpenStreams as _, RecvStream as _};
+
+    let (cert_der, server_config) = crate::owf::tests::test_quic_server_config();
+    crate::tls::install_test_tls_root(cert_der);
+
+    let udp = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("udp bind");
+    let addr = udp.local_addr().unwrap();
+    let server_ep = quinn::Endpoint::new(
+        quinn::EndpointConfig::default(),
+        Some(server_config),
+        udp,
+        Arc::new(quinn::TokioRuntime),
+    )
+    .expect("server endpoint");
+
+    let _srv = AbortOnDrop::new(tokio::spawn(async move {
+        if let Some(incoming) = server_ep.accept().await {
+            let conn = incoming.await.expect("accept");
+            if let Ok((_send, _recv)) = conn.accept_bi().await {
+                tokio::time::sleep(Duration::from_secs(10)).await;
+            }
+        }
+    }));
+
+    let client_cfg = crate::quic::h3_quic_client_config();
+    let mut client_ep =
+        quinn::Endpoint::client((Ipv4Addr::LOCALHOST, 0).into()).expect("client endpoint");
+    client_ep.set_default_client_config(client_cfg);
+    let conn = client_ep
+        .connect(addr, "localhost")
+        .expect("connect")
+        .await
+        .expect("handshake");
+
+    let mut opener = h3_quinn::Connection::new(conn);
+    let bidi: h3_quinn::BidiStream<Bytes> = std::future::poll_fn(|cx| opener.poll_open_bidi(cx))
+        .await
+        .expect("open_bidi");
+    let (_send, mut recv) = bidi.split();
+
+    let waker = futures_util::task::noop_waker();
+    let mut cx = Context::from_waker(&waker);
+    // First poll_data moves the inner quinn::RecvStream into read_chunk_fut and returns Pending.
+    assert!(matches!(recv.poll_data(&mut cx), Poll::Pending));
+
+    // Must not panic while poll_data is Pending (h3-quinn 0.0.10 panicked on unwrap() here).
+    let _id = recv.recv_id();
+    recv.stop_sending(h3::error::Code::H3_REQUEST_CANCELLED.value());
+    // Subsequent poll_data after stop_sending must not hit unreachable!().
+    assert!(matches!(recv.poll_data(&mut cx), Poll::Ready(Ok(None))));
+}
