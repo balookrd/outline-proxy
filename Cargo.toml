@@ -121,6 +121,7 @@ debug = 1
 # HTTP/3 WebSocket path depends on these patched copies — do not drop.
 [patch.crates-io]
 h3 = { path = "vendor/h3" }
+h3-quinn = { path = "vendor/h3-quinn" }
 # outline-transport builds the patched hyper API (`ext::HeaderCaseMap`, see
 # PATCHES.md) to write xhttp_h1 header names in the browser's case.
 hyper = { path = "vendor/hyper" }

@@ -3,12 +3,12 @@
 Single source of truth for the local patches applied to the vendored crates.
 *Русская версия: [PATCHES.ru.md](PATCHES.ru.md).*
 
-The monorepo vendors and patches six upstream crates: `h3` and `sockudo-ws`
-for WebSocket over HTTP/3 (RFC 9220) and for the H3 write / shutdown fixes
+The monorepo vendors and patches seven upstream crates: `h3`, `h3-quinn` and `sockudo-ws`
+for WebSocket over HTTP/3 (RFC 9220) and for the H3 write / shutdown / cancellation fixes
 below; `quinn-proto`, `quinn-udp`, `rustls` and `hyper` so that the client's QUIC
 transport parameters, socket DSCP cmsgs, TLS ClientHello and HTTP/1.1 header
 case match the configured profile and OS routing policy. The patched copies live
-in `vendor/h3`, `vendor/sockudo-ws`, `vendor/quinn-proto`, `vendor/quinn-udp`,
+in `vendor/h3`, `vendor/h3-quinn`, `vendor/sockudo-ws`, `vendor/quinn-proto`, `vendor/quinn-udp`,
 `vendor/rustls` and `vendor/hyper`, wired in through `[patch.crates-io]` in the
 root `Cargo.toml` (and `android/rust/Cargo.toml`). The `.patch` files in the
 repository root are review and maintenance artifacts; builds use the vendored
@@ -17,6 +17,7 @@ copies.
 Regenerated against:
 
 - `h3` — crates.io `h3 0.0.8`.
+- `h3-quinn` — crates.io `h3-quinn 0.0.10`.
 - `sockudo-ws` — GitHub tag `v1.7.5` (commit `7819745`), in raw upstream
   git formatting (see the note below).
 - `quinn-proto` — crates.io `quinn-proto 0.11.19`.
@@ -29,6 +30,7 @@ Regenerated against:
 | File | Covers |
 |------|--------|
 | [`h3-0.0.8.patch`](h3-0.0.8.patch) | all `vendor/h3` deviations from upstream `h3 0.0.8` |
+| [`h3-quinn-0.0.10.patch`](h3-quinn-0.0.10.patch) | all `vendor/h3-quinn` deviations from upstream `h3-quinn 0.0.10` (`src/` only) |
 | [`sockudo-ws-1.7.5.patch`](sockudo-ws-1.7.5.patch) | all `vendor/sockudo-ws` deviations from GitHub tag `v1.7.5` (`src/` and `Cargo.toml`) |
 | [`quinn-proto-0.11.19.patch`](quinn-proto-0.11.19.patch) | all `vendor/quinn-proto` deviations from upstream `quinn-proto 0.11.19` (`src/` and `Cargo.toml`) |
 | [`quinn-udp-0.5.16.patch`](quinn-udp-0.5.16.patch) | all `vendor/quinn-udp` deviations from upstream `quinn-udp 0.5.16` (`src/` and `Cargo.toml`) |
@@ -605,6 +607,32 @@ Changes carried by `quinn-udp-0.5.16.patch`:
 Conformance check: apply `quinn-udp-0.5.16.patch` to a clean copy of crates.io
 `0.5.16` (retained file set) and compare with `diff -r` — empty.
 
+## h3-quinn (0.0.10)
+
+Baseline — crates.io `h3-quinn 0.0.10`. Retained files: `Cargo.toml`, `LICENSE`,
+`README.md`, `src/` (`Cargo.lock` omitted). Public API is unchanged
+(behaviour-only patch; no separate gate module is needed).
+
+Changes carried by `h3-quinn-0.0.10.patch`:
+
+- `safe-stop-sending-and-recv-id` (`src/lib.rs`) — upstream
+  `RecvStream::poll_data()` moves the inner `quinn::RecvStream` out of
+  `self.stream` (leaving `None`) into `self.read_chunk_fut` for the duration of
+  any `Poll::Pending` read. If `stop_sending()` or `recv_id()` is called while
+  a read is `Pending` (for example after `timeout_at` cancels `recv_data()`, or
+  when `h3::FrameStream` polls ahead to `Pending` after buffered bytes),
+  upstream panics on `self.stream.as_mut().unwrap()` /
+  `self.stream.as_ref().unwrap()`. The patch packs the 62-bit stream ID and a
+  `RECV_STOPPED_BIT` flag into `id_and_stopped: u64` in `RecvStream::new()` for
+  `recv_id()`, and in `stop_sending()` when `self.stream` is `None` sets
+  `RECV_STOPPED_BIT` and replaces `self.read_chunk_fut` with an idle future,
+  dropping the inner `quinn::RecvStream` so `quinn` issues `STOP_SENDING`
+  cleanly; subsequent `poll_data()` returns `Poll::Ready(Ok(None))` instead of
+  hitting `unreachable!()`.
+
+Conformance check: apply `h3-quinn-0.0.10.patch` to a clean copy of crates.io
+`0.0.10` (retained file set) and compare with `diff -r` — empty.
+
 ## Regenerating
 
 To rebuild the patch artifacts after changing vendored source:
@@ -616,7 +644,7 @@ To rebuild the patch artifacts after changing vendored source:
   and `vendor/sockudo-ws/Cargo.toml` over the tree and take
   `git diff -- Cargo.toml src` as the patch (both already in raw upstream
   formatting); check as above.
-- `quinn-proto` / `quinn-udp` / `rustls` / `hyper` — unpack the clean crate from crates.io into a fresh
+- `h3-quinn` / `quinn-proto` / `quinn-udp` / `rustls` / `hyper` — unpack the clean crate from crates.io into a fresh
   throwaway git repository (keeping only the vendored file set), commit it, copy the
   vendored files over it and take `git diff` as the patch; check by applying it with
   `patch -p1` to another clean copy and comparing with `diff -r` (empty).
