@@ -19,6 +19,20 @@ class AutomationState(context: Context) {
         get() = prefs.getBoolean(KEY_PAUSED_WIFI, false)
         set(value) = prefs.edit().putBoolean(KEY_PAUSED_WIFI, value).apply()
 
+    /** Whether the tunnel was paused due to a watched foreground application. */
+    var pausedByApp: Boolean
+        get() = prefs.getBoolean(KEY_PAUSED_APP, false)
+        set(value) = prefs.edit().putBoolean(KEY_PAUSED_APP, value).apply()
+
+    /** Package name of the foreground application that triggered auto-pause. */
+    var pausedByAppPackage: String?
+        get() = prefs.getString(KEY_PAUSED_APP_PACKAGE, null)
+        set(value) = prefs.edit().putString(KEY_PAUSED_APP_PACKAGE, value).apply()
+
+    /** True if any automation pause reason is currently active. */
+    val isPausedAny: Boolean
+        get() = pausedByAirplane || pausedByWifi || pausedByApp
+
     /**
      * If the user explicitly hit "Connect" while connected to this SSID,
      * auto-pause is suppressed until the device moves to a different network.
@@ -53,7 +67,9 @@ class AutomationState(context: Context) {
         prefs.edit()
             .putBoolean(KEY_PAUSED_AIRPLANE, false)
             .putBoolean(KEY_PAUSED_WIFI, false)
+            .putBoolean(KEY_PAUSED_APP, false)
             .remove(KEY_PAUSED_WIFI_SSID)
+            .remove(KEY_PAUSED_APP_PACKAGE)
             .apply()
     }
 
@@ -71,6 +87,8 @@ class AutomationState(context: Context) {
         const val KEY_PAUSED_AIRPLANE = "paused_by_airplane"
         const val KEY_PAUSED_WIFI = "paused_by_wifi"
         const val KEY_PAUSED_WIFI_SSID = "paused_wifi_ssid"
+        const val KEY_PAUSED_APP = "paused_by_app"
+        const val KEY_PAUSED_APP_PACKAGE = "paused_by_app_package"
         const val KEY_OVERRIDE_SSID = "manual_override_ssid"
         const val KEY_MANUAL_OVERRIDE_ACTIVE = "manual_override_active"
         const val KEY_LAST_SEEN_SSID = "last_seen_ssid"

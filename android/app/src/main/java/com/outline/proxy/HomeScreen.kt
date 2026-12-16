@@ -290,11 +290,19 @@ private fun StatusCard(
                         val context = LocalContext.current
                         val autoState = remember { AutomationState(context) }
                         val autoConfig = remember { AutomationStore(context).load() }
-                        val isPaused = !connected && (autoState.pausedByAirplane || autoState.pausedByWifi)
+                        val isPaused = !connected && autoState.isPausedAny
                         val dots = connectingDots(active = connecting)
                         val statusText = when {
                             !connected -> when {
                                 autoState.pausedByAirplane -> stringResource(R.string.status_paused_airplane)
+                                autoState.pausedByApp -> {
+                                    val appLabel = UsageAccessHelper.resolveAppLabel(context, autoState.pausedByAppPackage)
+                                    if (appLabel != null) {
+                                        stringResource(R.string.status_paused_app_named, appLabel)
+                                    } else {
+                                        stringResource(R.string.status_paused_app)
+                                    }
+                                }
                                 autoState.pausedByWifi -> {
                                     val currentSsid = LinkProbe.currentWifiSsid(context)
                                     if (currentSsid != null) {

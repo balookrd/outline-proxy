@@ -78,6 +78,7 @@ class OutlineVpnService : VpnService() {
     private enum class PauseReason {
         AIRPLANE_MODE,
         WIFI_NETWORK,
+        APP_FOREGROUND,
     }
 
     /**
@@ -107,6 +108,14 @@ class OutlineVpnService : VpnService() {
     /** Drives the periodic refresh of the ongoing tunnel notification. */
     private val notifScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private var notifJob: Job? = null
+
+    /** Periodic foreground-app monitor for app-triggered auto-pause (screen-ON only). */
+    private var appAutoPauseJob: Job? = null
+    private val foregroundTracker = ForegroundAppTracker()
+    @Volatile
+    private var lastUsageQueryWallMs: Long = 0L
+    @Volatile
+    private var lastWatchedAppSeenMs: Long? = null
 
     /** Background scope for off-main-thread FFI operations (start, stop) to prevent ANR. */
     private val serviceScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
@@ -156,6 +165,8 @@ class OutlineVpnService : VpnService() {
         private const val WIFI_LOST_DEBOUNCE_MS = 3_000L
         private const val WIFI_SSID_RETRY_DELAY_MS = 1_500L
         private const val BOOT_GRACE_PERIOD_MS = 25_000L
+        private const val INITIAL_USAGE_LOOKBACK_MS = 60_000L
+        private const val USAGE_QUERY_OVERLAP_MS = 250L
 
         @Volatile
         private var isTunnelActive: Boolean = false
@@ -268,6 +279,7 @@ class OutlineVpnService : VpnService() {
         when (intent?.action) {
             ACTION_DISCONNECT -> {
                 cancelBootGraceRetry()
+                stopAppAutoPauseMonitor()
                 KeepAliveState(this).shouldRun = false
                 val autoState = AutomationState(this)
                 autoState.clearPauseFlags()
@@ -332,14 +344,17 @@ class OutlineVpnService : VpnService() {
                     unregisterWifiAutomationCallback()
                     val autoState = AutomationState(this)
                     if (autoState.pausedByWifi) {
-                        autoState.clearPauseFlags()
-                        if (KeepAliveState(this).shouldRun) {
-                            resumeTunnel()
-                        }
+                        resumeFromPause(PauseReason.WIFI_NETWORK)
+                    } else {
+                        startServiceForeground(currentNotification())
                     }
-                    startServiceForeground(currentNotification())
                 }
-                return if (isActive()) START_STICKY else START_NOT_STICKY
+                val autoState = AutomationState(this)
+                if ((!autoConfig.appAutoPauseEnabled || autoConfig.autoPausePackages.isEmpty()) && autoState.pausedByApp) {
+                    resumeFromPause(PauseReason.APP_FOREGROUND)
+                }
+                syncAppAutoPauseMonitor()
+                return if (isActive() || autoState.isPausedAny) START_STICKY else START_NOT_STICKY
             }
             ACTION_STANDBY -> {
                 // Persistent-notification mode wants the banner up even with the
@@ -435,10 +450,11 @@ class OutlineVpnService : VpnService() {
         }
         if (wifiAction == AutomationAction.RESUME_TUNNEL) {
             Log.i(TAG, "ensure: clearing wifi pause state")
-            autoState.clearPauseFlags()
+            autoState.pausedByWifi = false
+            autoState.pausedWifiSsid = null
         }
 
-        val isPaused = autoState.pausedByAirplane || autoState.pausedByWifi
+        val isPaused = autoState.isPausedAny
         val decision = KeepAlivePolicy.decide(
             shouldRun = state.shouldRun,
             coreAlive = isActive(),
@@ -604,6 +620,7 @@ class OutlineVpnService : VpnService() {
                 seedLinkGrace()
                 startNotificationUpdates()
                 registerNetworkCallback()
+                syncAppAutoPauseMonitor()
             } catch (e: Exception) {
                 Log.e(TAG, "failed to start client", e)
                 val failures = state.recordFailure()
@@ -871,6 +888,7 @@ class OutlineVpnService : VpnService() {
      * button) or stops the service outright (the default, unchanged behaviour).
      */
     private fun disconnect() {
+        stopAppAutoPauseMonitor()
         val keepStandby = KeepAliveState(this).persistentNotification
         teardownTunnel()
         if (keepStandby) {
@@ -899,7 +917,7 @@ class OutlineVpnService : VpnService() {
      */
     override fun onTaskRemoved(rootIntent: Intent?) {
         val autoState = AutomationState(this)
-        val isPaused = autoState.pausedByAirplane || autoState.pausedByWifi
+        val isPaused = autoState.isPausedAny
         if (KeepAliveState(this).shouldRun && !isPaused) {
             WatchdogAlarm.schedule(this, TASK_REMOVED_DELAY_MS)
         }
@@ -908,11 +926,12 @@ class OutlineVpnService : VpnService() {
 
     override fun onDestroy() {
         cancelBootGraceRetry()
+        stopAppAutoPauseMonitor()
         unregisterScreenReceiver()
         unregisterAirplaneReceiver()
         unregisterWifiAutomationCallback()
         val autoState = AutomationState(this)
-        val isPaused = autoState.pausedByAirplane || autoState.pausedByWifi
+        val isPaused = autoState.isPausedAny
         // A deliberate disconnect clears shouldRun first, so this only fires
         // when something else killed us.
         if (KeepAliveState(this).shouldRun && !isPaused) {
@@ -945,6 +964,7 @@ class OutlineVpnService : VpnService() {
                     Intent.ACTION_SCREEN_OFF -> {
                         isScreenInteractive = false
                         stopNotificationUpdates()
+                        stopAppAutoPauseMonitor()
                         cancelWifiSsidRetry()
                     }
                     Intent.ACTION_SCREEN_ON -> {
@@ -959,6 +979,7 @@ class OutlineVpnService : VpnService() {
                                 evaluateWifiAutomation()
                             }
                         }
+                        syncAppAutoPauseMonitor()
                     }
                 }
             }
@@ -1015,7 +1036,7 @@ class OutlineVpnService : VpnService() {
         Log.i(TAG, "airplane mode changed (on=$isAirplaneOn) -> action=$action")
         when (action) {
             AutomationAction.PAUSE_TUNNEL -> pauseTunnel(PauseReason.AIRPLANE_MODE)
-            AutomationAction.RESUME_TUNNEL -> resumeTunnel()
+            AutomationAction.RESUME_TUNNEL -> resumeFromPause(PauseReason.AIRPLANE_MODE)
             AutomationAction.DO_NOTHING -> Unit
         }
     }
@@ -1234,7 +1255,7 @@ class OutlineVpnService : VpnService() {
             }
             AutomationAction.RESUME_TUNNEL -> {
                 Log.i(TAG, "wifi automation: resuming tunnel outside trusted Wi-Fi (SSID: $ssid)")
-                resumeTunnel()
+                resumeFromPause(PauseReason.WIFI_NETWORK)
             }
             AutomationAction.DO_NOTHING -> Unit
         }
@@ -1256,19 +1277,133 @@ class OutlineVpnService : VpnService() {
                 val autoConfig = AutomationStore(this).load()
                 getPausedWifiStatus(extra, autoConfig.wifiMode)
             }
+            PauseReason.APP_FOREGROUND -> {
+                autoState.pausedByApp = true
+                autoState.pausedByAppPackage = extra
+                getPausedAppStatus(extra)
+            }
         }
         WatchdogAlarm.cancel(this)
         teardownTunnel()
         startServiceForeground(
             buildNotification(running = false, status = statusText),
         )
+        syncAppAutoPauseMonitor()
     }
 
-    private fun resumeTunnel() {
-        Log.i(TAG, "resuming tunnel from automation pause")
+    private fun resumeFromPause(reason: PauseReason) {
         val autoState = AutomationState(this)
-        autoState.clearPauseFlags()
-        ensureTunnel()
+        when (reason) {
+            PauseReason.AIRPLANE_MODE -> autoState.pausedByAirplane = false
+            PauseReason.WIFI_NETWORK -> {
+                autoState.pausedByWifi = false
+                autoState.pausedWifiSsid = null
+            }
+            PauseReason.APP_FOREGROUND -> {
+                autoState.pausedByApp = false
+                autoState.pausedByAppPackage = null
+                lastWatchedAppSeenMs = null
+            }
+        }
+        if (!autoState.isPausedAny && KeepAliveState(this).shouldRun) {
+            Log.i(TAG, "resuming tunnel from $reason pause")
+            ensureTunnel()
+        } else {
+            Log.i(TAG, "cleared $reason pause, keeping tunnel paused (remaining=${autoState.isPausedAny})")
+            startServiceForeground(currentNotification())
+        }
+    }
+
+    private fun getPausedAppStatus(packageName: String?): String {
+        val label = UsageAccessHelper.resolveAppLabel(this, packageName)
+        return if (label != null) {
+            getString(R.string.status_paused_app_named, label)
+        } else {
+            getString(R.string.status_paused_app)
+        }
+    }
+
+    private fun syncAppAutoPauseMonitor() {
+        val autoConfig = AutomationStore(this).load()
+        val autoState = AutomationState(this)
+        val shouldWatch = isScreenInteractive &&
+            autoConfig.appAutoPauseEnabled &&
+            autoConfig.autoPausePackages.isNotEmpty() &&
+            UsageAccessHelper.hasUsageAccess(this) &&
+            (isActive() || autoState.pausedByApp || KeepAliveState(this).shouldRun)
+        if (!shouldWatch) {
+            stopAppAutoPauseMonitor()
+            return
+        }
+        if (appAutoPauseJob?.isActive == true) return
+        lastUsageQueryWallMs = 0L
+        foregroundTracker.reset()
+        appAutoPauseJob = serviceScope.launch {
+            while (this.isActive && isScreenInteractive) {
+                evaluateAppAutoPauseTick()
+                val pausedByApp = AutomationState(this@OutlineVpnService).pausedByApp
+                delay(AutomationPolicy.appAutoPausePollIntervalMs(pausedByApp))
+            }
+        }
+    }
+
+    private fun stopAppAutoPauseMonitor() {
+        appAutoPauseJob?.cancel()
+        appAutoPauseJob = null
+    }
+
+    private suspend fun evaluateAppAutoPauseTick() {
+        val autoConfig = AutomationStore(this).load()
+        val autoState = AutomationState(this)
+        if (!autoConfig.appAutoPauseEnabled || autoConfig.autoPausePackages.isEmpty()) {
+            stopAppAutoPauseMonitor()
+            return
+        }
+        if (!UsageAccessHelper.hasUsageAccess(this)) {
+            stopAppAutoPauseMonitor()
+            return
+        }
+        val nowWall = System.currentTimeMillis()
+        val fromWall = if (lastUsageQueryWallMs == 0L) {
+            nowWall - INITIAL_USAGE_LOOKBACK_MS
+        } else {
+            (lastUsageQueryWallMs - USAGE_QUERY_OVERLAP_MS).coerceAtLeast(0L)
+        }
+        lastUsageQueryWallMs = nowWall
+        val events = UsageAccessHelper.queryForegroundEvents(this, fromWall, nowWall)
+        foregroundTracker.onEvents(events)
+        val fgPkg = foregroundTracker.currentPackage
+        val nowMono = android.os.SystemClock.elapsedRealtime()
+        if (fgPkg != null && autoConfig.autoPausePackages.contains(fgPkg)) {
+            lastWatchedAppSeenMs = nowMono
+        }
+        val otherPause = autoState.pausedByAirplane || autoState.pausedByWifi
+        val action = AutomationPolicy.decideAppAutoPause(
+            appAutoPauseEnabled = autoConfig.appAutoPauseEnabled,
+            autoPausePackages = autoConfig.autoPausePackages,
+            foregroundPackage = fgPkg,
+            tunnelActive = isActive(),
+            pausedByApp = autoState.pausedByApp,
+            otherPauseActive = otherPause,
+            userIntentShouldRun = KeepAliveState(this).shouldRun,
+            nowMs = nowMono,
+            lastWatchedSeenMs = lastWatchedAppSeenMs,
+        )
+        when (action) {
+            AutomationAction.PAUSE_TUNNEL -> {
+                Log.i(TAG, "app auto-pause: pausing tunnel for foreground app $fgPkg")
+                withContext(Dispatchers.Main) {
+                    pauseTunnel(PauseReason.APP_FOREGROUND, fgPkg)
+                }
+            }
+            AutomationAction.RESUME_TUNNEL -> {
+                Log.i(TAG, "app auto-pause: resuming tunnel after leaving watched app")
+                withContext(Dispatchers.Main) {
+                    resumeFromPause(PauseReason.APP_FOREGROUND)
+                }
+            }
+            AutomationAction.DO_NOTHING -> Unit
+        }
     }
 
     private fun getPausedWifiStatus(ssid: String?, wifiMode: WifiRuleMode): String {
@@ -1291,7 +1426,7 @@ class OutlineVpnService : VpnService() {
         ensureNotificationChannels()
         val autoConfig = AutomationStore(this).load()
         val autoState = AutomationState(this)
-        val isPaused = autoState.pausedByAirplane || autoState.pausedByWifi
+        val isPaused = autoState.isPausedAny
         val shouldRun = KeepAliveState(this).shouldRun
         val needsLocation = shouldRun && !isPaused && autoConfig.wifiAutomationEnabled &&
             autoConfig.wifiMode != WifiRuleMode.PAUSE_ALL_WIFI &&
@@ -1518,6 +1653,7 @@ class OutlineVpnService : VpnService() {
             val autoState = AutomationState(this)
             val pausedStatus = when {
                 autoState.pausedByAirplane -> getString(R.string.status_paused_airplane)
+                autoState.pausedByApp -> getPausedAppStatus(autoState.pausedByAppPackage)
                 autoState.pausedByWifi -> {
                     val currentSsid = currentWifiSsid
                         ?: LinkProbe.currentWifiSsid(this)

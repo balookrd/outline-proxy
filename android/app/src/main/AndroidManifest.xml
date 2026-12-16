@@ -41,6 +41,13 @@
          denying this costs a label and nothing else. The keep-alive checklist
          offers it alongside the other grants. -->
     <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+    <!-- Optional: lets the app auto-pause the VPN when a user-selected app
+         (e.g. an airline or bank app that blocks any active VpnService) is in
+         the foreground. Uses UsageStatsManager instead of AccessibilityService
+         to stay clear of sensitive sideload/anti-fraud permissions. -->
+    <uses-permission
+        android:name="android.permission.PACKAGE_USAGE_STATS"
+        tools:ignore="ProtectedPermissions" />
     <uses-permission
         android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"
         tools:ignore="BatteryLife" />

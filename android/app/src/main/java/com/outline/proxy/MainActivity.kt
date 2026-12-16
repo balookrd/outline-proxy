@@ -287,6 +287,7 @@ class MainActivity : ComponentActivity() {
                 } else if (showRules) {
                     WifiAutomationScreen(
                         store = AutomationStore(this@MainActivity),
+                        loadApps = { loadNetworkApps(this@MainActivity) },
                         onBack = { showRules = false },
                     )
                 } else if (showExternal) {

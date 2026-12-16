@@ -46,6 +46,7 @@ android/
       LinkProbe.kt / LinkInfo.kt / LinkQuality.kt  # link readout on the home screen
       KeepAlivePolicy.kt / KeepAliveState.kt / KeepAliveScreen.kt
       AutomationPolicy.kt / AutomationStore.kt / AutomationState.kt / WifiAutomationScreen.kt
+      ForegroundAppTracker.kt / UsageAccessHelper.kt  # app-triggered auto-pause via UsageStatsManager
       OutlineTileService.kt / QuickConnectActivity.kt  # quick-settings tile, shortcut
       UpdateChecker.kt / ReleaseNotes.kt       # GitHub update check & APK download
       UpdateSchedule.kt / UpdateStore.kt / UpdateCoordinator.kt / UpdateWorker.kt / UpdateNotification.kt  # startup & weekly checks
@@ -355,6 +356,7 @@ The **Network Rules** screen (accessed via quick links on the Home screen) autom
 - **Pause on selected networks**: automatically pauses on designated trusted networks (e.g. home, office) and connects elsewhere.
 - **Connect only on selected networks**: activates the tunnel only when connected to designated networks and disconnects elsewhere.
 - **Manual override**: if the user taps "Connect" while on a paused network, the tunnel stays connected on that network until disconnecting or switching networks.
+- **Auto-pause for selected apps**: temporarily tears down the `VpnService` (removing `tun0` and `TRANSPORT_VPN` from the system) while a chosen app is in the foreground, and restores the tunnel 5 seconds after leaving it. Designed for apps (such as airline or banking apps) that refuse to run whenever any Android VPN is active even if excluded via split tunneling. Uses `UsageStatsManager` (`PACKAGE_USAGE_STATS`) instead of `AccessibilityService`, polls only while the screen is on (1 s active / 2 s paused), and stops polling completely when the screen turns off.
 
 ### What the home screen says about the link
 

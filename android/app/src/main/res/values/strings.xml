@@ -200,6 +200,8 @@
     <string name="status_paused_wifi">Paused · Trusted Wi-Fi</string>
     <string name="status_paused_wifi_named">Paused · %1$s</string>
     <string name="status_paused_wifi_all">Paused · Wi-Fi</string>
+    <string name="status_paused_app">Paused · App</string>
+    <string name="status_paused_app_named">Paused · %1$s</string>
     <string name="status_connected_override">Connected · Override</string>
     <string name="btn_return_to_pause">Pause</string>
     <string name="home_link_rules">Network Rules</string>
@@ -228,6 +230,14 @@
     <string name="auto_wifi_add_manual_hint">Network name (SSID)</string>
     <string name="auto_wifi_btn_add">Add</string>
     <string name="auto_wifi_empty_list">No networks added. Add your home or office Wi-Fi above.</string>
+    <string name="auto_app_enabled">Auto-pause for selected apps</string>
+    <string name="auto_app_enabled_desc">Temporarily disconnect the VPN while a selected app is open (for apps that block any active VPN), then resume 5s after leaving. Pauses polling when screen is off.</string>
+    <string name="auto_app_perm_title">Usage access required</string>
+    <string name="auto_app_perm_desc">Android requires Usage Access so Outline Proxy can detect when a selected app is in the foreground. Checked only while the screen is on.</string>
+    <string name="auto_app_perm_btn">Grant Usage Access</string>
+    <string name="auto_app_select_btn">Selected apps (%1$d)</string>
+    <string name="auto_app_picker_title">Auto-pause apps</string>
+    <string name="auto_app_picker_desc">VPN will temporarily disconnect while any checked app is on screen and reconnect 5 seconds after you leave it.</string>
     <string name="auto_wifi_permission_title">Location permission required</string>
     <string name="auto_wifi_permission_desc">Android requires location permission to read the Wi-Fi network name (SSID). Outline Proxy never tracks or shares your location.</string>
     <string name="auto_wifi_permission_btn">Allow location</string>

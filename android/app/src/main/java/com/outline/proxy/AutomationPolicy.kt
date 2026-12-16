@@ -265,4 +265,66 @@ object AutomationPolicy {
             }
         }
     }
+
+    /** Grace window after leaving a watched app before resuming the tunnel. */
+    const val APP_RESUME_GRACE_MS = 5_000L
+
+    /** Polling interval while screen is ON and tunnel is active (1s). */
+    const val APP_POLL_ACTIVE_MS = 1_000L
+
+    /** Polling interval while screen is ON and tunnel is already paused by app (2s). */
+    const val APP_POLL_PAUSED_MS = 2_000L
+
+    /** Adaptive polling interval to minimize battery impact while screen is interactive. */
+    fun appAutoPausePollIntervalMs(pausedByApp: Boolean): Long =
+        if (pausedByApp) APP_POLL_PAUSED_MS else APP_POLL_ACTIVE_MS
+
+    /**
+     * Pure decision rule for app-triggered auto-pause.
+     *
+     * Pauses immediately when a watched app is in the foreground; resumes only
+     * after [resumeGraceMs] of continuous absence, and only if no other pause
+     * reason (Wi-Fi / airplane mode) is active and the user still intends the
+     * tunnel to run.
+     */
+    fun decideAppAutoPause(
+        appAutoPauseEnabled: Boolean,
+        autoPausePackages: Set<String>,
+        foregroundPackage: String?,
+        tunnelActive: Boolean,
+        pausedByApp: Boolean,
+        otherPauseActive: Boolean,
+        userIntentShouldRun: Boolean,
+        nowMs: Long,
+        lastWatchedSeenMs: Long?,
+        resumeGraceMs: Long = APP_RESUME_GRACE_MS,
+    ): AutomationAction {
+        if (!appAutoPauseEnabled || autoPausePackages.isEmpty()) {
+            return if (pausedByApp && userIntentShouldRun && !otherPauseActive) {
+                AutomationAction.RESUME_TUNNEL
+            } else {
+                AutomationAction.DO_NOTHING
+            }
+        }
+
+        val inWatchedApp = foregroundPackage != null && autoPausePackages.contains(foregroundPackage)
+        if (inWatchedApp) {
+            if (pausedByApp) return AutomationAction.DO_NOTHING
+            return if (tunnelActive || (userIntentShouldRun && !otherPauseActive)) {
+                AutomationAction.PAUSE_TUNNEL
+            } else {
+                AutomationAction.DO_NOTHING
+            }
+        }
+
+        if (!pausedByApp || !userIntentShouldRun || otherPauseActive) {
+            return AutomationAction.DO_NOTHING
+        }
+        val lastSeen = lastWatchedSeenMs ?: return AutomationAction.RESUME_TUNNEL
+        return if (nowMs - lastSeen >= resumeGraceMs) {
+            AutomationAction.RESUME_TUNNEL
+        } else {
+            AutomationAction.DO_NOTHING
+        }
+    }
 }
