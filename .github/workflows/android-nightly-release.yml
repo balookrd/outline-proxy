@@ -39,6 +39,6 @@ jobs:
       prerelease: true
       make_latest: false
       release_name: Android Nightly
-      version_name: 0.1.0-nightly
+      version_name: nightly
       rolling_tag: true
     secrets: inherit

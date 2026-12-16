@@ -124,6 +124,12 @@ jobs:
           set -euo pipefail
           export BUILD_GIT_SHA="${BUILD_GIT_SHA:0:8}"
 
+          if [[ "$BUILD_VERSION_NAME" == "nightly" ]]; then
+            ws_ver=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+            export BUILD_VERSION_NAME="${ws_ver:-0.1.0}-nightly.${BUILD_GIT_SHA}"
+          fi
+          echo "versionName: $BUILD_VERSION_NAME"
+
           # versionCode decides what Android accepts as an upgrade, and the two
           # channels cannot share a counter: `github.run_number` is per-workflow,
           # so nightly and tag releases both start at 1. Offsetting one channel
