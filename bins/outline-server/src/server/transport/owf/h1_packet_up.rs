@@ -32,6 +32,7 @@ use hyper::body::Frame;
 use outline_wire::xhttp::is_valid_session_id;
 use parking_lot::Mutex;
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc};
+use tracing::debug;
 
 use super::super::unmatched_route_response;
 use super::super::xhttp::{XhttpRegistryLimits, session_idle_eviction};
@@ -516,10 +517,34 @@ pub(in crate::server) async fn owf_h1_get_handler(
     let Ok(Path(stream_id)) = path_res else {
         return unmatched_route_response(&state.parent, peer_addr, uri, request).await;
     };
-    if request.method() != Method::GET || request.version() != Version::HTTP_11 {
+    if request.method() != Method::GET {
+        state
+            .parent
+            .services
+            .tcp_server
+            .metrics
+            .record_owf_auth_reject("h1", "method");
+        debug!(%peer_addr, carrier = "h1", reason = "method", "OWF H1 GET auth rejected");
+        return unmatched_route_response(&state.parent, peer_addr, uri, request).await;
+    }
+    if request.version() != Version::HTTP_11 {
+        state
+            .parent
+            .services
+            .tcp_server
+            .metrics
+            .record_owf_auth_reject("h1", "version");
+        debug!(%peer_addr, carrier = "h1", reason = "version", "OWF H1 GET auth rejected");
         return unmatched_route_response(&state.parent, peer_addr, uri, request).await;
     }
     if !is_valid_session_id(&stream_id) {
+        state
+            .parent
+            .services
+            .tcp_server
+            .metrics
+            .record_owf_auth_reject("h1", "stream_id");
+        debug!(%peer_addr, carrier = "h1", reason = "stream_id", "OWF H1 GET auth rejected");
         return unmatched_route_response(&state.parent, peer_addr, uri, request).await;
     }
 
@@ -528,11 +553,25 @@ pub(in crate::server) async fn owf_h1_get_handler(
         return unmatched_route_response(&state.parent, peer_addr, uri, request).await;
     };
     let Some(authority) = extract_authority(request.uri(), request.headers()) else {
+        state
+            .parent
+            .services
+            .tcp_server
+            .metrics
+            .record_owf_auth_reject("h1", "authority");
+        debug!(%peer_addr, carrier = "h1", reason = "authority", "OWF H1 GET auth rejected");
         return unmatched_route_response(&state.parent, peer_addr, uri, request).await;
     };
     let Some((user, cookie_nonce)) =
         verify_request_cookie(request.headers(), &route, authority, &state.base_path)
     else {
+        state
+            .parent
+            .services
+            .tcp_server
+            .metrics
+            .record_owf_auth_reject("h1", "cookie");
+        debug!(%peer_addr, carrier = "h1", reason = "cookie", "OWF H1 GET auth rejected");
         return unmatched_route_response(&state.parent, peer_addr, uri, request).await;
     };
     let user = user.clone();
@@ -546,6 +585,13 @@ pub(in crate::server) async fn owf_h1_get_handler(
                 .tcp_server
                 .metrics
                 .record_xhttp_session_rejected(Protocol::XhttpH1, "max_relay_tasks");
+            state
+                .parent
+                .services
+                .tcp_server
+                .metrics
+                .record_owf_auth_reject("h1", "capacity");
+            debug!(%peer_addr, carrier = "h1", reason = "capacity", "OWF H1 GET auth rejected");
             return unmatched_route_response(&state.parent, peer_addr, uri, request).await;
         },
     };
@@ -565,11 +611,30 @@ pub(in crate::server) async fn owf_h1_get_handler(
                 .tcp_server
                 .metrics
                 .record_xhttp_session_rejected(Protocol::XhttpH1, reason);
+            state
+                .parent
+                .services
+                .tcp_server
+                .metrics
+                .record_owf_auth_reject("h1", "h1_session");
+            debug!(
+                %peer_addr,
+                carrier = "h1",
+                reason = "h1_session",
+                detail = reason,
+                "OWF H1 GET session creation rejected"
+            );
             return unmatched_route_response(&state.parent, peer_addr, uri, request).await;
         },
     };
 
     let marker = build_random_accept_marker(&user.auth_key, &cookie_nonce);
+    state.parent.services.tcp_server.metrics.add_owf_frame_bytes(
+        "h1",
+        "down",
+        "pad",
+        marker.len() as u64,
+    );
     let (tx, rx) = mpsc::channel::<Bytes>(OWF_DOWNLINK_CHANNEL_CAPACITY);
     let get_guard = OwfH1GetGuard {
         session: Arc::clone(&session),
@@ -621,13 +686,43 @@ pub(in crate::server) async fn owf_h1_post_handler(
     let Ok(Path((stream_id, seq_str))) = path_res else {
         return unmatched_route_response(&state.parent, peer_addr, uri, request).await;
     };
-    if request.method() != Method::POST || request.version() != Version::HTTP_11 {
+    if request.method() != Method::POST {
+        state
+            .parent
+            .services
+            .tcp_server
+            .metrics
+            .record_owf_auth_reject("h1", "method");
+        debug!(%peer_addr, carrier = "h1", reason = "method", "OWF H1 POST auth rejected");
+        return unmatched_route_response(&state.parent, peer_addr, uri, request).await;
+    }
+    if request.version() != Version::HTTP_11 {
+        state
+            .parent
+            .services
+            .tcp_server
+            .metrics
+            .record_owf_auth_reject("h1", "version");
+        debug!(%peer_addr, carrier = "h1", reason = "version", "OWF H1 POST auth rejected");
         return unmatched_route_response(&state.parent, peer_addr, uri, request).await;
     }
     if !is_valid_session_id(&stream_id) {
+        state
+            .parent
+            .services
+            .tcp_server
+            .metrics
+            .record_owf_auth_reject("h1", "stream_id");
+        debug!(%peer_addr, carrier = "h1", reason = "stream_id", "OWF H1 POST auth rejected");
         return unmatched_route_response(&state.parent, peer_addr, uri, request).await;
     }
     let Some(seq) = seq_str.parse::<u64>().ok() else {
+        state
+            .parent
+            .services
+            .tcp_server
+            .metrics
+            .record_owf_auth_reject("h1", "stream_id");
         return unmatched_route_response(&state.parent, peer_addr, uri, request).await;
     };
 
@@ -636,18 +731,45 @@ pub(in crate::server) async fn owf_h1_post_handler(
         return unmatched_route_response(&state.parent, peer_addr, uri, request).await;
     };
     let Some(authority) = extract_authority(request.uri(), request.headers()) else {
+        state
+            .parent
+            .services
+            .tcp_server
+            .metrics
+            .record_owf_auth_reject("h1", "authority");
+        debug!(%peer_addr, carrier = "h1", reason = "authority", "OWF H1 POST auth rejected");
         return unmatched_route_response(&state.parent, peer_addr, uri, request).await;
     };
     let Some((user, _)) =
         verify_request_cookie(request.headers(), &route, authority, &state.base_path)
     else {
+        state
+            .parent
+            .services
+            .tcp_server
+            .metrics
+            .record_owf_auth_reject("h1", "cookie");
+        debug!(%peer_addr, carrier = "h1", reason = "cookie", "OWF H1 POST auth rejected");
         return unmatched_route_response(&state.parent, peer_addr, uri, request).await;
     };
 
     let Some(session) = state.registry.get(&state.base_path, &stream_id) else {
+        state
+            .parent
+            .services
+            .tcp_server
+            .metrics
+            .record_owf_auth_reject("h1", "h1_session");
+        debug!(%peer_addr, carrier = "h1", reason = "h1_session", "OWF H1 POST unknown session");
         return unmatched_route_response(&state.parent, peer_addr, uri, request).await;
     };
     if session.is_closed() || session.owner_user_id != user.id {
+        state
+            .parent
+            .services
+            .tcp_server
+            .metrics
+            .record_owf_auth_reject("h1", "h1_session");
         return unmatched_route_response(&state.parent, peer_addr, uri, request).await;
     }
 

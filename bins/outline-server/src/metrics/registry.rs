@@ -26,6 +26,23 @@ const WS_DATA_CHANNEL_FILL_BUCKETS: &[f64] =
 // the band where a datagram-carried UDP packet starts or stops fitting.
 const QUIC_PATH_MTU_BUCKETS: &[f64] =
     &[1200.0, 1250.0, 1280.0, 1300.0, 1350.0, 1380.0, 1400.0, 1420.0, 1440.0, 1452.0, 1500.0];
+const OWF_BROKEN_BYTES_BUCKETS: &[f64] = &[
+    64.0,
+    256.0,
+    1024.0,
+    4096.0,
+    16384.0,
+    32768.0,
+    65536.0,
+    262144.0,
+    1048576.0,
+    10485760.0,
+    104857600.0,
+];
+const OWF_BROKEN_DURATION_BUCKETS: &[f64] =
+    &[0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0, 900.0];
+const OWF_RECORD_SIZE_BUCKETS: &[f64] =
+    &[64.0, 128.0, 256.0, 512.0, 1024.0, 2048.0, 4096.0, 8192.0, 16384.0, 32768.0];
 
 pub(super) fn build_recorder(idle_timeout: Duration) -> (PrometheusRecorder, PrometheusHandle) {
     let recorder = PrometheusBuilder::new()
@@ -59,6 +76,21 @@ pub(super) fn build_recorder(idle_timeout: Duration) -> (PrometheusRecorder, Pro
             QUIC_PATH_MTU_BUCKETS,
         )
         .expect("invalid QUIC path MTU bucket config")
+        .set_buckets_for_metric(
+            Matcher::Full("outline_ss_owf_broken_session_bytes".into()),
+            OWF_BROKEN_BYTES_BUCKETS,
+        )
+        .expect("invalid OWF broken session bytes bucket config")
+        .set_buckets_for_metric(
+            Matcher::Full("outline_ss_owf_broken_session_duration_seconds".into()),
+            OWF_BROKEN_DURATION_BUCKETS,
+        )
+        .expect("invalid OWF broken session duration bucket config")
+        .set_buckets_for_metric(
+            Matcher::Full("outline_ss_owf_record_size_bytes".into()),
+            OWF_RECORD_SIZE_BUCKETS,
+        )
+        .expect("invalid OWF record size bucket config")
         // Only evict idle histograms. Counters in Prometheus are monotonic
         // by contract: evicting and re-creating one between scrapes appears
         // to PromQL as a `rate()` reset, dropping every accumulated value.
@@ -441,5 +473,37 @@ pub(super) fn register_descriptions() {
         "Subset of TLS handshake failures where the cert resolver returned None, broken down by the rejected SNI. \
          Special label values: <none> (no SNI sent), <invalid> (non-ASCII/control bytes), <long> (>253 chars), \
          <overflow> (cardinality cap reached)."
+    );
+    describe_counter!(
+        "outline_ss_owf_auth_reject_total",
+        "OWF requests rejected before session start (and served the HTTP fallback), \
+         by carrier (h3 / h2 / h1) and reason (method / version / authority / cookie / \
+         stream_id / capacity / h1_session)."
+    );
+    describe_counter!(
+        "outline_ss_owf_session_close_total",
+        "Authenticated OWF sessions closed, by carrier (h3 / h2 / h1) and cause \
+         (clean / silent_eof / reset_after_open / unsupported_version / protocol_error / \
+         resource_limit / carrier_broken / upstream_error)."
+    );
+    describe_histogram!(
+        "outline_ss_owf_broken_session_bytes",
+        "Payload bytes transferred on OWF sessions that ended abnormally (silent_eof / \
+         protocol_error / carrier_broken), by carrier and direction (up / down)."
+    );
+    describe_histogram!(
+        "outline_ss_owf_broken_session_duration_seconds",
+        "Lifetime of OWF sessions that ended abnormally (silent_eof / protocol_error / \
+         carrier_broken), by carrier."
+    );
+    describe_counter!(
+        "outline_ss_owf_frame_bytes_total",
+        "OWF wire bytes on the server by carrier (h3 / h2 / h1), direction (up / down) \
+         and kind (payload / pad), including accept-marker padding."
+    );
+    describe_histogram!(
+        "outline_ss_owf_record_size_bytes",
+        "Distribution of OWF wire record/chunk sizes in bytes on the server by carrier \
+         (h3 / h2 / h1) and direction (up / down), for tuning padding and shaping."
     );
 }

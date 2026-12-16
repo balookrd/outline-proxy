@@ -39,7 +39,9 @@ use super::codec_io::{
 use super::cookie_cache::global_cookie_cache;
 #[cfg(feature = "h3")]
 use super::error::{
-    OwfTerminalState, is_h3_goaway_or_closing, tag_endpoint_unreachable_if_l4, warn_config_rejected,
+    OwfTerminalState, classify_owf_dial_stage, classify_owf_fallback_reason, fp_family_label,
+    http_status_class, is_h3_goaway_or_closing, tag_endpoint_unreachable_if_l4,
+    warn_config_rejected,
 };
 use super::h2_dialer::connect_owf_h2_or_fallback;
 #[cfg(feature = "h3")]
@@ -59,7 +61,10 @@ use crate::resumption::SessionId;
 #[cfg(feature = "h3")]
 use crate::xhttp_mode_cache::{self, ModeNamespace};
 #[cfg(feature = "h3")]
-use crate::{OwfConfigRejected, TransportOperation, find_typed, request_headers::HttpVersion};
+use crate::{
+    OwfConfigRejectKind, OwfConfigRejected, TransportOperation, find_typed,
+    request_headers::HttpVersion,
+};
 
 #[cfg(feature = "h3")]
 struct H3AcceptStream<'a, S>(&'a mut h3::client::RequestStream<S, bytes::Bytes>);
@@ -96,9 +101,11 @@ pub(in crate::owf) async fn connect_owf_h3_or_fallback(
 ) -> Result<(ConnectedOwfTcp, TransportMode)> {
     let mut connect_guard =
         crate::TransportConnectGuard::new(options.source.as_metric_source(), "h3");
+    let fp_label = fp_family_label(crate::fingerprint_profile::select(options.url));
     match Box::pin(connect_owf_h3(&options, cookie_name, is_udp)).await {
         Ok(connected) => {
             connect_guard.finish("success");
+            outline_metrics::record_owf_dial("h3", fp_label, "ok");
             if options.source == DialSource::Traffic {
                 xhttp_mode_cache::record_success_for_mark(
                     ModeNamespace::Owf,
@@ -112,9 +119,11 @@ pub(in crate::owf) async fn connect_owf_h3_or_fallback(
         },
         Err(err) => {
             drop(connect_guard);
+            outline_metrics::record_owf_dial("h3", fp_label, classify_owf_dial_stage(&err));
             if find_typed::<OwfConfigRejected>(&err).is_some() {
                 return Err(err);
             }
+            outline_metrics::record_owf_fallback("h3", "h2", classify_owf_fallback_reason(&err));
             warn!(
                 url = %options.url,
                 error = %format!("{err:#}"),
@@ -153,7 +162,10 @@ pub(in crate::owf) async fn connect_owf_h3(
 ) -> Result<ConnectedOwfTcp> {
     let parsed = parse_owf_url(options.url)?;
     if !parsed.use_tls {
-        return Err(anyhow!(OwfConfigRejected).context("owf/h3 requires an https URL"));
+        outline_metrics::record_owf_config_rejected("h3", "config", "none");
+        return Err(anyhow!(OwfConfigRejected)
+            .context(OwfConfigRejectKind::InvalidConfig)
+            .context("owf/h3 requires an https URL"));
     }
     let profile = crate::fingerprint_profile::select(options.url);
     let cookie_cache = match options.cookie_cache {
@@ -222,13 +234,20 @@ pub(in crate::owf) async fn connect_owf_h3(
                 .context("OWF h3 recv_response failed")?;
             let status = resp.status();
             if status != StatusCode::OK {
+                outline_metrics::record_owf_config_rejected(
+                    "h3",
+                    "http_status",
+                    http_status_class(status),
+                );
                 warn_config_rejected(
                     &url,
                     status,
                     resp.headers(),
                     "OWF h3 server returned non-200 status",
                 );
-                return Err(anyhow!("OWF h3 server returned {status}").context(OwfConfigRejected));
+                return Err(anyhow!("OWF h3 server returned {status}")
+                    .context(OwfConfigRejectKind::HttpStatus(status.as_u16()))
+                    .context(OwfConfigRejected));
             }
 
             let mut read_buf = BytesMut::new();
@@ -238,7 +257,7 @@ pub(in crate::owf) async fn connect_owf_h3(
                 &url,
                 status,
                 &resp_headers,
-                "OWF h3",
+                "h3",
                 &expected_tag,
                 &mut read_buf,
                 &mut h3_accept,

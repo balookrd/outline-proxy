@@ -1,17 +1,19 @@
 //! Shared OWF error classification, terminal state tracking, and rejection diagnostics.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::anyhow;
 use http::{HeaderMap, StatusCode};
 use outline_wire::owf::{OwfOpenStatus, OwfResetCode};
-use tracing::warn;
+use tracing::{debug, warn};
 use url::Url;
 
 use super::http_date::parse_http_date_unix;
+use crate::fingerprint_profile::{Profile, TlsFingerprint};
 use crate::{
-    OwfCarrierBroken, OwfServerReset, OwfUpstreamReset, TargetConnectRejected, WsClosed, find_typed,
+    OwfCarrierBroken, OwfH1FlowCapReached, OwfProtocolReset, OwfServerReset, OwfUpstreamReset,
+    TargetConnectRejected, WsClosed, find_typed,
 };
 
 pub(in crate::owf) fn tag_endpoint_unreachable_if_l4(err: anyhow::Error) -> anyhow::Error {
@@ -53,17 +55,87 @@ pub(in crate::owf) enum OwfTerminalCause {
     CleanFin,
     UpstreamReset,
     ServerReset(OwfResetCode),
+    ProtocolReset,
     TargetRejected(OwfOpenStatus),
+    CarrierBroken,
 }
 
-#[derive(Default)]
+impl OwfTerminalCause {
+    pub(in crate::owf) const fn metric_label(self) -> &'static str {
+        match self {
+            Self::CleanFin => "clean_fin",
+            Self::UpstreamReset => "upstream_reset",
+            Self::ServerReset(_) => "server_reset",
+            Self::ProtocolReset => "protocol_reset",
+            Self::TargetRejected(_) => "target_rejected",
+            Self::CarrierBroken => "carrier_broken",
+        }
+    }
+
+    pub(in crate::owf) const fn is_broken(self) -> bool {
+        matches!(self, Self::CarrierBroken | Self::ProtocolReset)
+    }
+}
+
 pub(in crate::owf) struct OwfTerminalState {
     cause: parking_lot::Mutex<Option<OwfTerminalCause>>,
     open_sent: AtomicBool,
     open_notify: tokio::sync::Notify,
+    bytes_up: AtomicU64,
+    bytes_down: AtomicU64,
+    started_at: Instant,
+    close_recorded: AtomicBool,
+}
+
+impl Default for OwfTerminalState {
+    fn default() -> Self {
+        Self {
+            cause: parking_lot::Mutex::new(None),
+            open_sent: AtomicBool::new(false),
+            open_notify: tokio::sync::Notify::new(),
+            bytes_up: AtomicU64::new(0),
+            bytes_down: AtomicU64::new(0),
+            started_at: Instant::now(),
+            close_recorded: AtomicBool::new(false),
+        }
+    }
 }
 
 impl OwfTerminalState {
+    pub(in crate::owf) fn add_bytes_up(&self, n: u64) {
+        if n > 0 {
+            self.bytes_up.fetch_add(n, Ordering::Relaxed);
+        }
+    }
+
+    pub(in crate::owf) fn add_bytes_down(&self, n: u64) {
+        if n > 0 {
+            self.bytes_down.fetch_add(n, Ordering::Relaxed);
+        }
+    }
+
+    pub(in crate::owf) fn record_stream_closed(&self, carrier: &'static str) {
+        if self.close_recorded.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let cause = self.get();
+        let cause_label = cause.map_or("dropped", OwfTerminalCause::metric_label);
+        outline_metrics::record_owf_stream_close(carrier, cause_label);
+        if cause.is_some_and(OwfTerminalCause::is_broken) {
+            let bytes_up = self.bytes_up.load(Ordering::Relaxed);
+            let bytes_down = self.bytes_down.load(Ordering::Relaxed);
+            let duration = self.started_at.elapsed();
+            outline_metrics::record_owf_broken_stream(carrier, bytes_up, bytes_down, duration);
+            debug!(
+                carrier,
+                cause = cause_label,
+                bytes_up,
+                bytes_down,
+                duration_ms = duration.as_millis() as u64,
+                "OWF client stream ended abnormally"
+            );
+        }
+    }
     pub(in crate::owf) fn mark_open_sent(&self) {
         if !self.open_sent.swap(true, Ordering::Release) {
             self.open_notify.notify_waiters();
@@ -106,11 +178,14 @@ impl OwfTerminalState {
             Some(OwfTerminalCause::ServerReset(code)) => {
                 anyhow!("{context}: OWF server reset ({code:?})").context(OwfServerReset(code))
             },
+            Some(OwfTerminalCause::ProtocolReset) => {
+                anyhow!("{context}: OWF protocol error reset").context(OwfProtocolReset)
+            },
             Some(OwfTerminalCause::TargetRejected(status)) => {
                 anyhow!("{context}: OWF OPEN_OK rejected ({status:?})")
                     .context(TargetConnectRejected(status))
             },
-            None => match raw_err {
+            Some(OwfTerminalCause::CarrierBroken) | None => match raw_err {
                 Some(err) => err.context(context.to_owned()).context(OwfCarrierBroken),
                 None => anyhow!("{context}").context(OwfCarrierBroken),
             },
@@ -144,13 +219,97 @@ pub(in crate::owf) fn warn_config_rejected(
     let server_unix_sec = date_raw.and_then(parse_http_date_unix);
     let skew_secs = server_unix_sec.map(|s| s as i64 - client_unix_sec as i64);
 
+    let status_class = http_status_class(status);
+    let hint = if status != StatusCode::OK {
+        "possible DPI/middlebox response, wrong path, or auth fallback; check HTTP status, clock and owf_secret"
+    } else {
+        "check system clock and owf_secret"
+    };
+
     warn!(
         %url,
         %status,
+        status_class,
         server_date = ?date_raw,
         ?server_unix_sec,
         client_unix_sec,
         ?skew_secs,
-        "{reason}: check system clock and owf_secret"
+        "{reason}: {hint}"
     );
+}
+
+pub(in crate::owf) const fn http_status_class(status: StatusCode) -> &'static str {
+    match status.as_u16() {
+        200..=299 => "2xx",
+        300..=399 => "3xx",
+        400..=499 => "4xx",
+        500..=599 => "5xx",
+        _ => "other",
+    }
+}
+
+pub(in crate::owf) const fn fp_family_label(profile: Option<&Profile>) -> &'static str {
+    match profile {
+        Some(p) => match p.tls {
+            TlsFingerprint::Chromium => "chrome",
+            TlsFingerprint::Firefox => "firefox",
+            TlsFingerprint::Safari => "safari",
+        },
+        None => "default",
+    }
+}
+
+pub(in crate::owf) fn classify_owf_dial_stage(err: &anyhow::Error) -> &'static str {
+    if find_typed::<OwfH1FlowCapReached>(err).is_some() {
+        return "h1_cap";
+    }
+    let msg = format!("{err:#}").to_ascii_lowercase();
+    if msg.contains("returned ") && msg.contains("owf ") {
+        return "http_status";
+    }
+    if msg.contains("accept_tag") {
+        return "accept_tag";
+    }
+    if msg.contains("open_ok") {
+        return "open_ok";
+    }
+    if msg.contains("tls")
+        || msg.contains("certificate")
+        || msg.contains("handshake")
+        || msg.contains("alpn")
+        || msg.contains("unexpected eof")
+    {
+        return "tls";
+    }
+    if find_typed::<crate::L4ConnectError>(err).is_some() {
+        return "l4";
+    }
+    if msg.contains("timed out") || msg.contains("timeout") {
+        return "timeout";
+    }
+    "other"
+}
+
+pub(in crate::owf) fn classify_owf_fallback_reason(err: &anyhow::Error) -> &'static str {
+    let msg = format!("{err:#}").to_ascii_lowercase();
+    if msg.contains("accept_tag") {
+        return "accept_tag";
+    }
+    if msg.contains("goaway") || msg.contains("go_away") || msg.contains("refused stream") {
+        return "goaway";
+    }
+    if msg.contains("tls")
+        || msg.contains("certificate")
+        || msg.contains("handshake")
+        || msg.contains("alpn")
+    {
+        return "tls";
+    }
+    if find_typed::<crate::L4ConnectError>(err).is_some() {
+        return "l4";
+    }
+    if msg.contains("timed out") || msg.contains("timeout") {
+        return "timeout";
+    }
+    "other"
 }

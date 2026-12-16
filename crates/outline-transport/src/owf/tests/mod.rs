@@ -1,3 +1,4 @@
+mod diagnostics;
 mod udp;
 
 use std::net::Ipv4Addr;

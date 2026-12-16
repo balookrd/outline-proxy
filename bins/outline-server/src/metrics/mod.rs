@@ -931,6 +931,103 @@ impl Metrics {
         }
     }
 
+    // ── OWF DPI diagnostics ──────────────────────────────────────────────────
+
+    /// Counts an OWF request rejected prior to session start (and routed to fallback).
+    pub(crate) fn record_owf_auth_reject(&self, carrier: &'static str, reason: &'static str) {
+        with_local_recorder(&self.recorder, || {
+            counter!(
+                "outline_ss_owf_auth_reject_total",
+                "carrier" => carrier,
+                "reason" => reason,
+            )
+            .increment(1);
+        });
+    }
+
+    /// Counts an authenticated OWF session close by carrier and classified cause.
+    pub(crate) fn record_owf_session_close(&self, carrier: &'static str, cause: &'static str) {
+        with_local_recorder(&self.recorder, || {
+            counter!(
+                "outline_ss_owf_session_close_total",
+                "carrier" => carrier,
+                "cause" => cause,
+            )
+            .increment(1);
+        });
+    }
+
+    /// Records byte volume and lifetime histograms for an abnormally terminated OWF session.
+    pub(crate) fn record_owf_broken_session(
+        &self,
+        carrier: &'static str,
+        bytes_up: u64,
+        bytes_down: u64,
+        duration: Duration,
+    ) {
+        with_local_recorder(&self.recorder, || {
+            histogram!(
+                "outline_ss_owf_broken_session_bytes",
+                "carrier" => carrier,
+                "direction" => "up",
+            )
+            .record(bytes_up as f64);
+            histogram!(
+                "outline_ss_owf_broken_session_bytes",
+                "carrier" => carrier,
+                "direction" => "down",
+            )
+            .record(bytes_down as f64);
+            histogram!(
+                "outline_ss_owf_broken_session_duration_seconds",
+                "carrier" => carrier,
+            )
+            .record(duration.as_secs_f64());
+        });
+    }
+
+    /// Adds OWF frame bytes on the server by carrier, direction (`up` / `down`), and kind (`payload` / `pad`).
+    pub(crate) fn add_owf_frame_bytes(
+        &self,
+        carrier: &'static str,
+        direction: &'static str,
+        kind: &'static str,
+        bytes: u64,
+    ) {
+        if bytes == 0 {
+            return;
+        }
+        with_local_recorder(&self.recorder, || {
+            counter!(
+                "outline_ss_owf_frame_bytes_total",
+                "carrier" => carrier,
+                "direction" => direction,
+                "kind" => kind,
+            )
+            .increment(bytes);
+        });
+    }
+
+    /// Observes the wire size of one OWF record/chunk on the server by carrier and direction.
+    pub(crate) fn record_owf_record_size(
+        &self,
+        carrier: &'static str,
+        direction: &'static str,
+        bytes: usize,
+    ) {
+        if bytes == 0 {
+            return;
+        }
+        with_local_recorder(&self.recorder, || {
+            histogram!(
+                "outline_ss_owf_record_size_bytes",
+                "carrier" => carrier,
+                "direction" => direction,
+            )
+            .record(bytes as f64);
+        });
+    }
+
     #[cfg(test)]
     pub(crate) fn orphan_udp_dropped(&self) -> u64 {
         self.orphan_udp_dropped_count.load(Ordering::Relaxed)

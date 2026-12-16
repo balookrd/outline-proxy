@@ -207,3 +207,28 @@ fn owf_upstream_reset_is_classified_as_per_target_without_carrier_reset() {
     assert_eq!(classify_runtime_failure_cause(&err), "target_reset");
     assert_eq!(classify_runtime_failure_signature(&err), "owf_upstream_reset");
 }
+
+#[test]
+fn owf_config_rejected_signatures_separate_http_status_from_accept_tag() {
+    use outline_transport::{OwfConfigRejectKind, OwfConfigRejected};
+
+    let http_err = anyhow::anyhow!("OWF h2 server returned 451")
+        .context(OwfConfigRejectKind::HttpStatus(451))
+        .context(OwfConfigRejected);
+    assert!(is_try_again_close(&http_err));
+    assert_eq!(classify_runtime_failure_cause(&http_err), "config");
+    assert_eq!(classify_runtime_failure_signature(&http_err), "owf_http_rejected");
+
+    let tag_err = anyhow::anyhow!("OWF h3 accept_tag verification failed")
+        .context(OwfConfigRejectKind::AcceptTagMismatch)
+        .context(OwfConfigRejected);
+    assert_eq!(classify_runtime_failure_signature(&tag_err), "owf_accept_tag_mismatch");
+
+    let eof_err = anyhow::anyhow!("OWF h3 response ended before accept_tag")
+        .context(OwfConfigRejectKind::AcceptTagEof)
+        .context(OwfConfigRejected);
+    assert_eq!(classify_runtime_failure_signature(&eof_err), "owf_accept_tag_eof");
+
+    let plain_err = anyhow::anyhow!("invalid owf url").context(OwfConfigRejected);
+    assert_eq!(classify_runtime_failure_signature(&plain_err), "owf_config_rejected");
+}

@@ -3,6 +3,7 @@ use prometheus::Registry;
 
 mod core;
 mod macros;
+mod owf;
 mod probe;
 mod process;
 mod transport;
@@ -18,6 +19,7 @@ impl Metrics {
         let p = probe::build(&registry);
         let proc = process::build(&registry);
         let t = transport::build(&registry);
+        let o = owf::build(&registry);
         #[cfg(feature = "tun")]
         let tun = tun::build(&registry);
 
@@ -116,6 +118,19 @@ impl Metrics {
             h3_carriers_reaped_total: t.h3_carriers_reaped_total,
             h3_carriers_dialed_total: t.h3_carriers_dialed_total,
             quic_dial_hedges_total: t.quic_dial_hedges_total,
+            owf_dial_total: o.owf_dial_total,
+            owf_fallback_total: o.owf_fallback_total,
+            owf_config_rejected_total: o.owf_config_rejected_total,
+            owf_stream_close_total: o.owf_stream_close_total,
+            owf_broken_stream_bytes: o.owf_broken_stream_bytes,
+            owf_broken_stream_duration_seconds: o.owf_broken_stream_duration_seconds,
+            owf_h2_pool_carriers: o.owf_h2_pool_carriers,
+            owf_h2_carriers_dialed_total: o.owf_h2_carriers_dialed_total,
+            owf_h2_redials_total: o.owf_h2_redials_total,
+            owf_h1_flow_cap_rejected_total: o.owf_h1_flow_cap_rejected_total,
+            owf_h1_post_errors_total: o.owf_h1_post_errors_total,
+            owf_frame_bytes_total: o.owf_frame_bytes_total,
+            owf_record_size_bytes: o.owf_record_size_bytes,
             #[cfg(feature = "tun")]
             tun_packets_total: tun.tun_packets_total,
             #[cfg(feature = "tun")]

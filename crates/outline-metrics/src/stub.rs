@@ -267,6 +267,38 @@ pub fn record_warm_standby_refill(
 }
 pub fn record_metrics_http_request(_path: &'static str, _status: u16) {}
 
+// ── OWF ───────────────────────────────────────────────────────────────────────
+
+pub fn record_owf_dial(_carrier: &'static str, _fp: &'static str, _stage: &'static str) {}
+pub fn record_owf_fallback(_from: &'static str, _to: &'static str, _reason: &'static str) {}
+pub fn record_owf_config_rejected(
+    _carrier: &'static str,
+    _reason: &'static str,
+    _status_class: &'static str,
+) {
+}
+pub fn record_owf_stream_close(_carrier: &'static str, _cause: &'static str) {}
+pub fn record_owf_broken_stream(
+    _carrier: &'static str,
+    _bytes_up: u64,
+    _bytes_down: u64,
+    _duration: Duration,
+) {
+}
+pub fn set_owf_h2_pool_carriers(_active: usize, _idle: usize) {}
+pub fn record_owf_h2_carrier_dialed(_result: &'static str) {}
+pub fn record_owf_h2_redial(_reason: &'static str) {}
+pub fn record_owf_h1_flow_cap_rejected() {}
+pub fn record_owf_h1_post_error(_reason: &'static str) {}
+pub fn add_owf_frame_bytes(
+    _carrier: &'static str,
+    _direction: &'static str,
+    _kind: &'static str,
+    _bytes: u64,
+) {
+}
+pub fn record_owf_record_size(_carrier: &'static str, _direction: &'static str, _bytes: usize) {}
+
 // ── TUN ───────────────────────────────────────────────────────────────────────
 
 pub fn record_tun_packet(

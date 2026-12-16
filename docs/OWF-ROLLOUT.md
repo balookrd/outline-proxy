@@ -271,6 +271,54 @@ Verify the telemetry checklist before moving to the next client node:
    (`counter`) and `outline_ss_user_active_devices{user}` (`gauge`) Prometheus
    series, and exposes the live snapshot at `GET /control/devices`.
 
+### 4.4. OWF DPI diagnostics & telemetry
+
+To diagnose DPI throttling/resets, active probing, and masking overhead, OWF
+exports low-cardinality Prometheus metrics on both sides:
+
+- **Client (`outline-client`):**
+  - `outline_ws_owf_dial_total{carrier,fp,stage}` — dial outcomes by carrier
+    (`h3`/`h2`/`h1`), browser fingerprint family (`chrome`/`firefox`/`safari`/`default`),
+    and stage (`ok`, `l4`, `tls`, `http_status`, `accept_tag`, `open_ok`,
+    `h1_cap`, `timeout`, `other`).
+  - `outline_ws_owf_fallback_total{from,to,reason}` — carrier-ladder fallbacks
+    (`h3→h2`, `h2→h1`) by classified reason (`timeout`, `l4`, `tls`, `goaway`,
+    `accept_tag`, `other`).
+  - `outline_ws_owf_config_rejected_total{carrier,reason,status_class}` —
+    separates `http_status` (with `2xx`/`3xx`/`4xx`/`5xx` bucket) from
+    `accept_tag_mismatch`/`accept_tag_eof`/`config`; reflected in
+    `outline_ws_uplink_runtime_failure_signatures_total` as distinct signatures
+    `owf_http_rejected`, `owf_accept_tag_mismatch`, `owf_accept_tag_eof`, and
+    `owf_config_rejected`.
+  - `outline_ws_owf_stream_close_total{carrier,cause}`,
+    `outline_ws_owf_broken_stream_bytes{carrier,direction}`, and
+    `outline_ws_owf_broken_stream_duration_seconds{carrier}` — stream close
+    causes and byte/lifetime histograms for abnormally terminated streams
+    (`carrier_broken`/`protocol_reset`) to expose DPI byte/time cutoffs.
+  - `outline_ws_owf_h2_pool_carriers{state}`,
+    `outline_ws_owf_h2_carriers_dialed_total{result}`,
+    `outline_ws_owf_h2_redials_total{reason}` — `owf_h2` carrier-pool health.
+  - `outline_ws_owf_h1_flow_cap_rejected_total` and
+    `outline_ws_owf_h1_post_errors_total{reason}` — `owf_h1` (`packet-up`)
+    diagnostics.
+  - `outline_ws_owf_frame_bytes_total{carrier,direction,kind}` and
+    `outline_ws_owf_record_size_bytes{carrier,direction}` — `payload`/`pad`/`cover`
+    wire byte breakdown (including `EarlyShaper` and UDP frames) and wire record
+    size distribution for masking tuning.
+- **Server (`outline-server`):**
+  - `outline_ss_owf_auth_reject_total{carrier,reason}` — pre-session rejections
+    routed to HTTP fallback (`method`, `version`, `authority`, `cookie`,
+    `stream_id`, `capacity`, `h1_session`), exposing active probing or header
+    tampering.
+  - `outline_ss_owf_session_close_total{carrier,cause}`,
+    `outline_ss_owf_broken_session_bytes{carrier,direction}`, and
+    `outline_ss_owf_broken_session_duration_seconds{carrier}` — session close
+    causes and byte/lifetime histograms for abnormal closes (`silent_eof`,
+    `protocol_error`, `carrier_broken`, etc.).
+  - `outline_ss_owf_frame_bytes_total{carrier,direction,kind}` and
+    `outline_ss_owf_record_size_bytes{carrier,direction}` — `payload` vs `pad`
+    bytes (including `accept_marker` and UDP) and wire record size distribution.
+
 ---
 
 ## 5. Instant rollback to `VLESS` (< 30 seconds)

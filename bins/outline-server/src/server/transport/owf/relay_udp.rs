@@ -273,10 +273,11 @@ pub(in crate::server) async fn recv_h3_datagram(
     }
 }
 
-pub(in crate::server) async fn send_stream_udp_frame(
+async fn send_stream_udp_frame(
     sink: &mut OwfDownlinkSink,
     target_opt: Option<TargetAddr>,
     payload: Bytes,
+    metrics: (&crate::metrics::Metrics, &'static str),
 ) -> Result<(), ()> {
     if udp_frame_body_len(target_opt.as_ref(), payload.len()) > MAX_FRAME_LEN {
         debug!(
@@ -285,11 +286,19 @@ pub(in crate::server) async fn send_stream_udp_frame(
         );
         return Ok(());
     }
+    let payload_len = payload.len() as u64;
+    let pad_len = draw_owf_pad_len();
     let frame = OwfFrame::Udp { target: target_opt, payload };
     let records =
-        OwfFrameEncoder::pack_h2_frames(&[frame], H2_DATA_PAYLOAD_MAX, draw_owf_pad_len())
-            .map_err(|_| ())?;
-    sink.send_records(records).await
+        OwfFrameEncoder::pack_h2_frames(&[frame], H2_DATA_PAYLOAD_MAX, pad_len).map_err(|_| ())?;
+    let (m, carrier) = metrics;
+    for rec in &records {
+        m.record_owf_record_size(carrier, "down", rec.len());
+    }
+    sink.send_records(records).await?;
+    m.add_owf_frame_bytes(carrier, "down", "payload", payload_len);
+    m.add_owf_frame_bytes(carrier, "down", "pad", pad_len as u64);
+    Ok(())
 }
 
 pub(super) enum OwfUdpMode {
@@ -398,7 +407,12 @@ pub(in crate::server) async fn send_downlink_udp_target(
         }
     }
 
-    send_stream_udp_frame(sink, target_opt, payload).await?;
+    let sink_carrier = match sink {
+        OwfDownlinkSink::H3 { .. } => "h3",
+        OwfDownlinkSink::H2(_) => "h2",
+        OwfDownlinkSink::H1 { .. } => "h1",
+    };
+    send_stream_udp_frame(sink, target_opt, payload, (&udp_ctx.metrics, sink_carrier)).await?;
     udp_out_counter.increment(payload_len);
     if let Some(d) = device_entry {
         d.record_down(payload_len);
@@ -1084,11 +1098,21 @@ pub(super) async fn run_owf_udp_session(
             chunk_opt = uplink.next_chunk() => {
                 match chunk_opt {
                     Some(Ok(bytes)) => {
+                        let carrier = super::relay_tcp::owf_carrier_label(protocol);
+                        udp_ctx.metrics.record_owf_record_size(carrier, "up", bytes.len());
                         uplink_buf.extend_from_slice(&bytes);
                         let mut loop_exit = None;
                         loop {
                             match decoder.decode(&mut uplink_buf) {
-                                Ok(Some(OwfFrame::Pad(_))) => continue,
+                                Ok(Some(OwfFrame::Pad(pad_len))) => {
+                                    udp_ctx.metrics.add_owf_frame_bytes(
+                                        super::relay_tcp::owf_carrier_label(protocol),
+                                        "up",
+                                        "pad",
+                                        pad_len as u64,
+                                    );
+                                    continue;
+                                },
                                 Ok(Some(OwfFrame::Udp { target, payload })) => {
                                     last_activity = Instant::now();
                                     if let Some(len) = resolve_queue
@@ -1103,6 +1127,12 @@ pub(super) async fn run_owf_udp_session(
                                         .await
                                     {
                                         udp_in_counter.increment(len as u64);
+                                        udp_ctx.metrics.add_owf_frame_bytes(
+                                            carrier,
+                                            "up",
+                                            "payload",
+                                            len as u64,
+                                        );
                                         if let Some(d) = device_entry.as_deref() {
                                             d.record_up(len as u64);
                                         }
@@ -1120,7 +1150,15 @@ pub(super) async fn run_owf_udp_session(
                                     // Ensure trailing invalid frames in the same buffer fail before closing.
                                     while !uplink_buf.is_empty() {
                                         match decoder.decode(&mut uplink_buf) {
-                                            Ok(Some(OwfFrame::Pad(_))) => continue,
+                                            Ok(Some(OwfFrame::Pad(pad_len))) => {
+                                    udp_ctx.metrics.add_owf_frame_bytes(
+                                        super::relay_tcp::owf_carrier_label(protocol),
+                                        "up",
+                                        "pad",
+                                        pad_len as u64,
+                                    );
+                                    continue;
+                                },
                                             Ok(None) => {
                                                 if !uplink_buf.is_empty() {
                                                     loop_exit = Some(UdpRelayExit::AbortedOrReset {
@@ -1187,6 +1225,29 @@ pub(super) async fn run_owf_udp_session(
             }
         }
     };
+
+    let carrier = super::relay_tcp::owf_carrier_label(protocol);
+    let owf_close_cause = match exit {
+        UdpRelayExit::CleanFinOrIdle | UdpRelayExit::ServerShutdown => "clean",
+        UdpRelayExit::CarrierBroken => "carrier_broken",
+        UdpRelayExit::AbortedOrReset { send_protocol_error: true } => "protocol_error",
+        UdpRelayExit::AbortedOrReset { send_protocol_error: false } => "upstream_error",
+    };
+    udp_ctx.metrics.record_owf_session_close(carrier, owf_close_cause);
+    if matches!(
+        exit,
+        UdpRelayExit::CarrierBroken | UdpRelayExit::AbortedOrReset { send_protocol_error: true }
+    ) {
+        let dur = started_at.elapsed();
+        udp_ctx.metrics.record_owf_broken_session(carrier, 0, 0, dur);
+        debug!(
+            user = %user.id,
+            carrier,
+            cause = owf_close_cause,
+            duration_ms = dur.as_millis() as u64,
+            "OWF server UDP session ended abnormally"
+        );
+    }
 
     let result = match exit {
         UdpRelayExit::AbortedOrReset { .. } => "error",
