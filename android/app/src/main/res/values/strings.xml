@@ -233,8 +233,9 @@
     <string name="auto_app_enabled">Auto-pause for selected apps</string>
     <string name="auto_app_enabled_desc">Temporarily disconnect the VPN while a selected app is open (for apps that block any active VPN), then resume 5s after leaving. Pauses polling when screen is off.</string>
     <string name="auto_app_perm_title">Usage access required</string>
-    <string name="auto_app_perm_desc">Android requires Usage Access so Outline Proxy can detect when a selected app is in the foreground. Checked only while the screen is on.</string>
+    <string name="auto_app_perm_desc">Android requires Usage Access so Outline Proxy can detect when a selected app is in the foreground. Checked only while the screen is on.\n\nIf the toggle is blocked (“Restricted setting” on Android 13+/Honor/Samsung): tap the blocked switch once, open App Info below → tap ⋮ (or scroll to the bottom) → “Allow restricted settings”, then return to Usage Access.</string>
     <string name="auto_app_perm_btn">Grant Usage Access</string>
+    <string name="auto_app_details_btn">Open App Info</string>
     <string name="auto_app_select_btn">Selected apps (%1$d)</string>
     <string name="auto_app_picker_title">Auto-pause apps</string>
     <string name="auto_app_picker_desc">VPN will temporarily disconnect while any checked app is on screen and reconnect 5 seconds after you leave it.</string>

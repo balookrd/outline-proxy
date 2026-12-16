@@ -490,6 +490,13 @@ fun WifiAutomationScreen(
                                     ) {
                                         Text(stringResource(R.string.auto_app_perm_btn))
                                     }
+                                    Spacer(Modifier.height(6.dp))
+                                    OutlinedButton(
+                                        onClick = { UsageAccessHelper.openAppDetailsSettings(context) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(stringResource(R.string.auto_app_details_btn))
+                                    }
                                 }
                             }
                         }

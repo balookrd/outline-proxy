@@ -54,6 +54,18 @@ object UsageAccessHelper {
     }
 
     /**
+     * Opens the system App Info screen so users on Android 13+ (including Honor/Samsung)
+     * can tap "⋮ -> Allow restricted settings" for sideloaded APKs.
+     */
+    fun openAppDetailsSettings(context: Context) {
+        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.fromParts("package", context.packageName, null)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(intent) }
+    }
+
+    /**
      * Queries foreground transition events in `[fromWallMs, toWallMs]`.
      * Returns an empty list if permission is missing or the system service is unavailable.
      */
