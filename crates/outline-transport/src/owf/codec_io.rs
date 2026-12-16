@@ -70,6 +70,18 @@ enum WriterKind {
     H3,
 }
 
+impl WriterKind {
+    #[allow(dead_code)]
+    const fn carrier_label(self) -> &'static str {
+        match self {
+            Self::H1 => "h1",
+            Self::H2 => "h2",
+            #[cfg(feature = "h3")]
+            Self::H3 => "h3",
+        }
+    }
+}
+
 #[cfg(feature = "h3")]
 pub(in crate::owf) struct H3StreamLifetime {
     pub(in crate::owf) _send_request: h3::client::SendRequest<h3_quinn::OpenStreams, Bytes>,
@@ -117,6 +129,17 @@ enum ReaderSource {
         h3_guard: Arc<H3StreamLifetime>,
         aborted: bool,
     },
+}
+
+impl ReaderSource {
+    const fn carrier_label(&self) -> &'static str {
+        match self {
+            Self::H1 { .. } => "h1",
+            Self::H2 { .. } => "h2",
+            #[cfg(feature = "h3")]
+            Self::H3 { .. } => "h3",
+        }
+    }
 }
 
 pub(in crate::owf) struct OwfOpenInit {
@@ -443,6 +466,7 @@ impl OwfTcpWriter {
     }
 
     async fn send_h1_chunk(&mut self, open_frame: Option<&OwfFrame>, payload: &[u8]) -> Result<()> {
+        let mut pad_bytes = 0u64;
         let posts = {
             let mut rng = rand::rng();
             let mut out = Vec::new();
@@ -459,6 +483,7 @@ impl OwfTcpWriter {
                     let pad_len = rng.random_range(0..=OWF_PAD_MAX);
                     if pad_len > 0 && current.len() + 3 + pad_len <= MAX_H1_POST_PAYLOAD + 300 {
                         try_encode_frame_into(&OwfFrame::Pad(pad_len), &mut current)?;
+                        pad_bytes += pad_len as u64;
                     }
                     out.push(current.split().freeze());
                 }
@@ -468,6 +493,7 @@ impl OwfTcpWriter {
             let pad_len = rng.random_range(0..=OWF_PAD_MAX);
             if pad_len > 0 {
                 try_encode_frame_into(&OwfFrame::Pad(pad_len), &mut current)?;
+                pad_bytes += pad_len as u64;
             }
             if !current.is_empty() {
                 out.push(current.freeze());
@@ -482,16 +508,23 @@ impl OwfTcpWriter {
         let prev_finished = self.finished;
         self.finished = true;
         for post_bytes in posts {
+            let post_len = post_bytes.len();
             h1_guard
                 .send_post(post_bytes, false)
                 .await
                 .map_err(|err| self.terminal.writer_error("OWF H1 send_post failed", Some(err)))?;
+            outline_metrics::record_owf_record_size("h1", "up", post_len);
         }
         self.finished = prev_finished;
+        self.terminal.add_bytes_up(payload.len() as u64);
+        outline_metrics::add_owf_frame_bytes("h1", "up", "payload", payload.len() as u64);
+        outline_metrics::add_owf_frame_bytes("h1", "up", "pad", pad_bytes);
         Ok(())
     }
 
     async fn send_h2_chunk(&mut self, open_frame: Option<&OwfFrame>, payload: &[u8]) -> Result<()> {
+        let mut cover_bytes = 0u64;
+        let mut pad_bytes = 0u64;
         let records = {
             let mut rng = rand::rng();
             let mut out = Vec::new();
@@ -501,16 +534,19 @@ impl OwfTcpWriter {
                     self.shaper = None;
                 }
                 for cover_pad in plan.covers {
+                    cover_bytes += cover_pad as u64;
                     out.extend(OwfFrameEncoder::pack_h2_record(None, &[], cover_pad)?);
                 }
                 if plan.pieces.is_empty() || payload.is_empty() {
                     let pad_len = rng.random_range(0..=OWF_PAD_MAX);
+                    pad_bytes += pad_len as u64;
                     out.extend(OwfFrameEncoder::pack_h2_record(open_frame, &[], pad_len)?);
                 } else {
                     let mut offset = 0usize;
                     for (idx, piece_len) in plan.pieces.into_iter().enumerate() {
                         let prefix = if idx == 0 { open_frame } else { None };
                         let pad_len = rng.random_range(0..=OWF_PAD_MAX);
+                        pad_bytes += pad_len as u64;
                         let slice = &payload[offset..offset + piece_len];
                         offset += piece_len;
                         out.extend(OwfFrameEncoder::pack_h2_record(prefix, slice, pad_len)?);
@@ -518,6 +554,7 @@ impl OwfTcpWriter {
                 }
             } else {
                 let pad_len = rng.random_range(0..=OWF_PAD_MAX);
+                pad_bytes += pad_len as u64;
                 out.extend(OwfFrameEncoder::pack_h2_record(open_frame, payload, pad_len)?);
             }
             out
@@ -539,15 +576,21 @@ impl OwfTcpWriter {
                 .send(Ok(Frame::data(bytes)), len)
                 .await
                 .map_err(|_| terminal.writer_error("OWF H2 request body closed", None))?;
+            outline_metrics::record_owf_record_size("h2", "up", len);
             partial_guard.armed = true;
         }
         partial_guard.armed = false;
         *partial_guard.finished = prev_finished;
+        self.terminal.add_bytes_up(payload.len() as u64);
+        outline_metrics::add_owf_frame_bytes("h2", "up", "payload", payload.len() as u64);
+        outline_metrics::add_owf_frame_bytes("h2", "up", "pad", pad_bytes);
+        outline_metrics::add_owf_frame_bytes("h2", "up", "cover", cover_bytes);
         Ok(())
     }
 
     #[cfg(feature = "h3")]
     async fn send_h3_chunk(&mut self, open_frame: Option<&OwfFrame>, payload: &[u8]) -> Result<()> {
+        let mut pad_bytes = 0u64;
         let buf = {
             let mut rng = rand::rng();
             let mut out = BytesMut::new();
@@ -563,6 +606,7 @@ impl OwfTcpWriter {
             let pad_len = rng.random_range(0..=OWF_PAD_MAX);
             if pad_len > 0 {
                 try_encode_frame_into(&OwfFrame::Pad(pad_len), &mut out)?;
+                pad_bytes = pad_len as u64;
             }
             out.freeze()
         };
@@ -575,6 +619,7 @@ impl OwfTcpWriter {
             return Err(self.terminal.writer_error("OWF H3 writer sink closed", None));
         };
         if !buf.is_empty() {
+            let buf_len = buf.len();
             let mut partial_guard = PartialWriteGuard {
                 finished: &mut self.finished,
                 armed: true,
@@ -583,6 +628,15 @@ impl OwfTcpWriter {
                 Ok(()) => {
                     *guard = Some(send_half);
                     partial_guard.armed = false;
+                    outline_metrics::record_owf_record_size("h3", "up", buf_len);
+                    self.terminal.add_bytes_up(payload.len() as u64);
+                    outline_metrics::add_owf_frame_bytes(
+                        "h3",
+                        "up",
+                        "payload",
+                        payload.len() as u64,
+                    );
+                    outline_metrics::add_owf_frame_bytes("h3", "up", "pad", pad_bytes);
                     Ok(())
                 },
                 Err(err) => {
@@ -618,6 +672,8 @@ impl OwfTcpWriter {
 
         let open_frame = self.pending_open.take();
         let had_open = open_frame.is_some();
+        let payload_len = payload.len() as u64;
+        let carrier = self.kind.carrier_label();
         let udp_frame = OwfFrame::Udp { target, payload };
         let pad_len = rand::rng().random_range(0..=OWF_PAD_MAX);
 
@@ -642,9 +698,14 @@ impl OwfTcpWriter {
                 let Some(WriterSink::H1 { h1_guard }) = self.sink.as_ref() else {
                     return Err(self.terminal.writer_error("OWF H1 writer sink missing", None));
                 };
+                let post_bytes = current.freeze();
+                let post_len = post_bytes.len();
                 Arc::clone(h1_guard)
-                    .send_post(current.freeze(), false)
+                    .send_post(post_bytes, false)
                     .await
+                    .map(|()| {
+                        outline_metrics::record_owf_record_size("h1", "up", post_len);
+                    })
                     .map_err(|err| {
                         self.terminal.writer_error("OWF H1 UDP send_post failed", Some(err))
                     })
@@ -673,6 +734,7 @@ impl OwfTcpWriter {
                         .send(Ok(Frame::data(bytes)), len)
                         .await
                         .map_err(|_| terminal.writer_error("OWF H2 request body closed", None))?;
+                    outline_metrics::record_owf_record_size("h2", "up", len);
                     partial_guard.armed = true;
                 }
                 partial_guard.armed = false;
@@ -696,9 +758,12 @@ impl OwfTcpWriter {
                 let Some(mut send_half) = guard.take() else {
                     return Err(self.terminal.writer_error("OWF H3 writer sink closed", None));
                 };
-                match send_half.send_data(current.freeze()).await {
+                let chunk = current.freeze();
+                let chunk_len = chunk.len();
+                match send_half.send_data(chunk).await {
                     Ok(()) => {
                         *guard = Some(send_half);
+                        outline_metrics::record_owf_record_size("h3", "up", chunk_len);
                         Ok(())
                     },
                     Err(err) => {
@@ -719,7 +784,11 @@ impl OwfTcpWriter {
                 self.finished = false;
             }
         }
-        if res.is_err() {
+        if res.is_ok() {
+            self.terminal.add_bytes_up(payload_len);
+            outline_metrics::add_owf_frame_bytes(carrier, "up", "payload", payload_len);
+            outline_metrics::add_owf_frame_bytes(carrier, "up", "pad", pad_len as u64);
+        } else {
             self.finished = true;
         }
         res
@@ -876,7 +945,7 @@ impl OwfTcpReader {
             OwfResetCode::Abort | OwfResetCode::ResourceLimit => {
                 self.terminal.set(OwfTerminalCause::ServerReset(code));
             },
-            OwfResetCode::ProtocolError => {},
+            OwfResetCode::ProtocolError => self.terminal.set(OwfTerminalCause::ProtocolReset),
         }
     }
     /// Returns `true` if the stream observed a clean `FIN`/EOF.
@@ -1081,6 +1150,7 @@ impl OwfTcpReader {
             #[cfg(feature = "h3")]
             ReaderSource::H3 { .. } => "OWF H3 response recv_data failed",
         };
+        let carrier = self.source.carrier_label();
         match &mut self.source {
             ReaderSource::H1 { body, .. } | ReaderSource::H2 { body, .. } => loop {
                 match body.frame().await {
@@ -1088,10 +1158,12 @@ impl OwfTcpReader {
                         if let Some(data) = frame.data_ref()
                             && !data.is_empty()
                         {
+                            outline_metrics::record_owf_record_size(carrier, "down", data.len());
                             return Ok(Some(data.clone()));
                         }
                     },
                     Some(Err(err)) => {
+                        self.terminal.set(OwfTerminalCause::CarrierBroken);
                         return Err(anyhow!(err)).context(label).context(OwfCarrierBroken);
                     },
                     None => return Ok(None),
@@ -1107,11 +1179,13 @@ impl OwfTcpReader {
                         Ok(Some(mut chunk)) => {
                             let remaining = chunk.remaining();
                             if remaining > 0 {
+                                outline_metrics::record_owf_record_size(carrier, "down", remaining);
                                 return Ok(Some(chunk.copy_to_bytes(remaining)));
                             }
                         },
                         Ok(None) => return Ok(None),
                         Err(err) => {
+                            self.terminal.set(OwfTerminalCause::CarrierBroken);
                             return Err(anyhow!(err)).context(label).context(OwfCarrierBroken);
                         },
                     }
@@ -1132,7 +1206,15 @@ impl OwfTcpReader {
         }
         loop {
             match self.decoder.decode(&mut self.read_buf) {
-                Ok(Some(OwfFrame::Pad(_))) => continue,
+                Ok(Some(OwfFrame::Pad(pad_len))) => {
+                    outline_metrics::add_owf_frame_bytes(
+                        self.source.carrier_label(),
+                        "down",
+                        "pad",
+                        pad_len as u64,
+                    );
+                    continue;
+                },
                 Ok(Some(OwfFrame::OpenOk(open_ok))) => {
                     self.open_ok_received = true;
                     match open_ok.status {
@@ -1236,6 +1318,7 @@ impl OwfTcpReader {
                         self.read_buf.extend_from_slice(&chunk);
                     },
                     Ok(Ok(None)) => {
+                        self.terminal.set(OwfTerminalCause::CarrierBroken);
                         self.pending_terminal_err = Some(
                             anyhow::Error::new(OwfCarrierBroken)
                                 .context("OWF response ended before OPEN_OK"),
@@ -1247,6 +1330,7 @@ impl OwfTcpReader {
                             .unwrap_or_else(|| anyhow!("OWF stream aborted")));
                     },
                     Ok(Err(err)) => {
+                        self.terminal.set(OwfTerminalCause::CarrierBroken);
                         self.pending_terminal_err = Some(err.context(OwfCarrierBroken));
                         self.abort_stream_no_reset().await;
                         return Err(self
@@ -1255,6 +1339,7 @@ impl OwfTcpReader {
                             .unwrap_or_else(|| anyhow!("OWF stream aborted")));
                     },
                     Err(_elapsed) => {
+                        self.terminal.set(OwfTerminalCause::CarrierBroken);
                         self.pending_terminal_err = Some(
                             anyhow::Error::new(OwfCarrierBroken).context("OWF OPEN_OK timed out"),
                         );
@@ -1345,8 +1430,23 @@ impl OwfTcpReader {
         let mut out = Vec::with_capacity(remaining);
         while remaining > 0 {
             match self.decoder.decode(&mut self.read_buf) {
-                Ok(Some(OwfFrame::Pad(_))) => continue,
+                Ok(Some(OwfFrame::Pad(pad_len))) => {
+                    outline_metrics::add_owf_frame_bytes(
+                        self.source.carrier_label(),
+                        "down",
+                        "pad",
+                        pad_len as u64,
+                    );
+                    continue;
+                },
                 Ok(Some(OwfFrame::Data(chunk))) => {
+                    self.terminal.add_bytes_down(chunk.len() as u64);
+                    outline_metrics::add_owf_frame_bytes(
+                        self.source.carrier_label(),
+                        "down",
+                        "payload",
+                        chunk.len() as u64,
+                    );
                     if chunk.len() <= remaining {
                         out.extend_from_slice(&chunk);
                         remaining -= chunk.len();
@@ -1484,11 +1584,24 @@ impl OwfTcpReader {
         }
         loop {
             match self.decoder.decode(&mut self.read_buf) {
-                Ok(Some(OwfFrame::Pad(_))) => {
+                Ok(Some(OwfFrame::Pad(pad_len))) => {
+                    outline_metrics::add_owf_frame_bytes(
+                        self.source.carrier_label(),
+                        "down",
+                        "pad",
+                        pad_len as u64,
+                    );
                     self.maybe_shrink_read_buf();
                     continue;
                 },
                 Ok(Some(OwfFrame::Udp { target, payload })) => {
+                    self.terminal.add_bytes_down(payload.len() as u64);
+                    outline_metrics::add_owf_frame_bytes(
+                        self.source.carrier_label(),
+                        "down",
+                        "payload",
+                        payload.len() as u64,
+                    );
                     self.maybe_shrink_read_buf();
                     return Ok(Some((target, payload)));
                 },
@@ -1514,6 +1627,7 @@ impl OwfTcpReader {
                 Ok(None) => match self.recv_raw_chunk().await.map_err(OwfUdpReadError::Plain)? {
                     Some(chunk) => self.read_buf.extend_from_slice(&chunk),
                     None => {
+                        self.terminal.set(OwfTerminalCause::CarrierBroken);
                         return Err(OwfUdpReadError::Plain(
                             anyhow!("OWF UDP response stream ended before FIN")
                                 .context(OwfCarrierBroken),
@@ -1585,11 +1699,24 @@ impl OwfTcpReader {
 
         loop {
             match self.decoder.decode(&mut self.read_buf) {
-                Ok(Some(OwfFrame::Pad(_))) => {
+                Ok(Some(OwfFrame::Pad(pad_len))) => {
+                    outline_metrics::add_owf_frame_bytes(
+                        self.source.carrier_label(),
+                        "down",
+                        "pad",
+                        pad_len as u64,
+                    );
                     self.maybe_shrink_read_buf();
                     continue;
                 },
                 Ok(Some(OwfFrame::Data(data))) => {
+                    self.terminal.add_bytes_down(data.len() as u64);
+                    outline_metrics::add_owf_frame_bytes(
+                        self.source.carrier_label(),
+                        "down",
+                        "payload",
+                        data.len() as u64,
+                    );
                     self.maybe_shrink_read_buf();
                     return Ok(Some(data));
                 },
@@ -1626,11 +1753,13 @@ impl OwfTcpReader {
                         self.read_buf.extend_from_slice(&chunk);
                     },
                     None => {
+                        self.terminal.set(OwfTerminalCause::CarrierBroken);
                         return Err(anyhow!("OWF response stream ended before FIN")
                             .context(OwfCarrierBroken));
                     },
                 },
                 Err(err) => {
+                    self.terminal.set(OwfTerminalCause::ProtocolReset);
                     self.pending_terminal_err = Some(anyhow!(err).context("OWF decode failed"));
                     self.abort_stream_with_reset(OwfResetCode::ProtocolError).await;
                     return Err(self
@@ -1640,5 +1769,11 @@ impl OwfTcpReader {
                 },
             }
         }
+    }
+}
+
+impl Drop for OwfTcpReader {
+    fn drop(&mut self) {
+        self.terminal.record_stream_closed(self.source.carrier_label());
     }
 }

@@ -267,6 +267,55 @@ curl -fsS -X POST http://127.0.0.1:9191/control/apply \
    `outline_ss_user_active_devices{user}` (`gauge`), а также JSON-снимок на
    `GET /control/devices`.
 
+### 4.4. Диагностика DPI и телеметрия OWF
+
+Для анализа DPI-блокировок, активного зондирования и тюнинга маскировки OWF
+экспортирует low-cardinality метрики на обеих сторонах:
+
+- **Клиент (`outline-client`):**
+  - `outline_ws_owf_dial_total{carrier,fp,stage}` — исход дозвона по носителю
+    (`h3`/`h2`/`h1`), профилю отпечатка (`chrome`/`firefox`/`safari`/`default`)
+    и фазе отказа (`ok`, `l4`, `tls`, `http_status`, `accept_tag`, `open_ok`,
+    `h1_cap`, `timeout`, `other`).
+  - `outline_ws_owf_fallback_total{from,to,reason}` — переходы по лестнице
+    носителей (`h3→h2`, `h2→h1`) с причиной (`timeout`, `l4`, `tls`, `goaway`,
+    `accept_tag`, `other`).
+  - `outline_ws_owf_config_rejected_total{carrier,reason,status_class}` —
+    разделение отказов `http_status` (с классом кода `2xx`/`3xx`/`4xx`/`5xx`) и
+    `accept_tag_mismatch`/`accept_tag_eof`/`config`; в
+    `outline_ws_uplink_runtime_failure_signatures_total` им соответствуют
+    отдельные сигнатуры `owf_http_rejected`, `owf_accept_tag_mismatch`,
+    `owf_accept_tag_eof` и `owf_config_rejected`.
+  - `outline_ws_owf_stream_close_total{carrier,cause}`,
+    `outline_ws_owf_broken_stream_bytes{carrier,direction}` и
+    `outline_ws_owf_broken_stream_duration_seconds{carrier}` — причины закрытия
+    потоков и распределение объёма/времени жизни до аварийного обрыва
+    (`carrier_broken`/`protocol_reset`) для выявления пороговых сбросов DPI.
+  - `outline_ws_owf_h2_pool_carriers{state}`,
+    `outline_ws_owf_h2_carriers_dialed_total{result}`,
+    `outline_ws_owf_h2_redials_total{reason}` — состояние пула `owf_h2`.
+  - `outline_ws_owf_h1_flow_cap_rejected_total` и
+    `outline_ws_owf_h1_post_errors_total{reason}` — диагностика `owf_h1`
+    (`packet-up`).
+  - `outline_ws_owf_frame_bytes_total{carrier,direction,kind}` и
+    `outline_ws_owf_record_size_bytes{carrier,direction}` — соотношение байт
+    `payload`/`pad`/`cover` (включая `EarlyShaper` и UDP-фреймы) и распределение
+    размеров wire-записей для тюнинга маскировки.
+- **Сервер (`outline-server`):**
+  - `outline_ss_owf_auth_reject_total{carrier,reason}` — отброшенные до старта
+    сессии запросы (`method`, `version`, `authority`, `cookie`, `stream_id`,
+    `capacity`, `h1_session`), ушедшие в HTTP-fallback (сигнал активного
+    зондирования или порчи заголовков).
+  - `outline_ss_owf_session_close_total{carrier,cause}`,
+    `outline_ss_owf_broken_session_bytes{carrier,direction}` и
+    `outline_ss_owf_broken_session_duration_seconds{carrier}` — причины и
+    характеристики аварийного завершения сессий (`silent_eof`, `protocol_error`,
+    `carrier_broken` и др.).
+  - `outline_ss_owf_frame_bytes_total{carrier,direction,kind}` и
+    `outline_ss_owf_record_size_bytes{carrier,direction}` — учёт байт
+    `payload` и `pad` (включая `accept_marker` и UDP) и распределение размеров
+    wire-записей.
+
 ---
 
 ## 5. Процедура мгновенного отката на `VLESS` (< 30 секунд)

@@ -26,6 +26,8 @@ mod counter_cache;
 pub use counter_cache::FailoverCounter;
 
 #[cfg(feature = "prometheus")]
+mod owf;
+#[cfg(feature = "prometheus")]
 mod process;
 #[cfg(feature = "prometheus")]
 mod registration;
@@ -44,10 +46,17 @@ mod tun;
 #[cfg(all(feature = "prometheus", feature = "tun"))]
 use prometheus::IntGauge;
 #[cfg(feature = "prometheus")]
-use prometheus::{Gauge, GaugeVec, HistogramVec, IntCounterVec, IntGaugeVec, Registry};
+use prometheus::{Gauge, GaugeVec, HistogramVec, IntCounter, IntCounterVec, IntGaugeVec, Registry};
 #[cfg(feature = "prometheus")]
 use std::sync::LazyLock;
 
+#[cfg(feature = "prometheus")]
+pub use self::owf::{
+    add_owf_frame_bytes, record_owf_broken_stream, record_owf_config_rejected, record_owf_dial,
+    record_owf_fallback, record_owf_h1_flow_cap_rejected, record_owf_h1_post_error,
+    record_owf_h2_carrier_dialed, record_owf_h2_redial, record_owf_record_size,
+    record_owf_stream_close, set_owf_h2_pool_carriers,
+};
 #[cfg(feature = "prometheus")]
 pub use self::process::{init, update_process_memory};
 #[cfg(feature = "prometheus")]
@@ -279,6 +288,19 @@ struct Metrics {
     soft_switch_total: IntCounterVec,
     uplink_reselect_total: IntCounterVec,
     resume_lookup_total: IntCounterVec,
+    owf_dial_total: IntCounterVec,
+    owf_fallback_total: IntCounterVec,
+    owf_config_rejected_total: IntCounterVec,
+    owf_stream_close_total: IntCounterVec,
+    owf_broken_stream_bytes: HistogramVec,
+    owf_broken_stream_duration_seconds: HistogramVec,
+    owf_h2_pool_carriers: IntGaugeVec,
+    owf_h2_carriers_dialed_total: IntCounterVec,
+    owf_h2_redials_total: IntCounterVec,
+    owf_h1_flow_cap_rejected_total: IntCounter,
+    owf_h1_post_errors_total: IntCounterVec,
+    owf_frame_bytes_total: IntCounterVec,
+    owf_record_size_bytes: HistogramVec,
 }
 
 // ── Stub (prometheus feature disabled) ────────────────────────────────────

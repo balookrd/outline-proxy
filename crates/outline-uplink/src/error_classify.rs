@@ -3,10 +3,10 @@ use std::io::ErrorKind;
 
 use anyhow::Error;
 use outline_transport::{
-    DownstreamThrottle, OversizedUdpDatagram, OwfConfigRejected, OwfH1FlowCapReached,
-    OwfServerReset, OwfUpstreamReset, TargetConnectRejected, TransportOperation, TryAgain,
-    WsClosed, contains_any, find_io_error_kind, find_typed, is_transport_level_disconnect,
-    lower_error,
+    DownstreamThrottle, OversizedUdpDatagram, OwfConfigRejectKind, OwfConfigRejected,
+    OwfH1FlowCapReached, OwfServerReset, OwfUpstreamReset, TargetConnectRejected,
+    TransportOperation, TryAgain, WsClosed, contains_any, find_io_error_kind, find_typed,
+    is_transport_level_disconnect, lower_error,
 };
 use outline_wire::ss2022::Ss2022Error;
 use shadowsocks_crypto::CryptoError;
@@ -178,7 +178,12 @@ pub(crate) fn classify_runtime_failure_signature(error: &Error) -> &'static str 
         return "target_connect_rejected";
     }
     if find_typed::<OwfConfigRejected>(error).is_some() {
-        return "owf_config_rejected";
+        return match find_typed::<OwfConfigRejectKind>(error) {
+            Some(OwfConfigRejectKind::HttpStatus(_)) => "owf_http_rejected",
+            Some(OwfConfigRejectKind::AcceptTagMismatch) => "owf_accept_tag_mismatch",
+            Some(OwfConfigRejectKind::AcceptTagEof) => "owf_accept_tag_eof",
+            Some(OwfConfigRejectKind::InvalidConfig) | None => "owf_config_rejected",
+        };
     }
     if find_typed::<OwfH1FlowCapReached>(error).is_some() {
         return "owf_h1_flow_cap";

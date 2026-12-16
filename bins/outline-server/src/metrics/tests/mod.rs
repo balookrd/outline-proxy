@@ -636,3 +636,41 @@ fn quic_path_sample_renders_mtu_histogram_and_black_hole_counters() {
         help_line(&rendered, metric);
     }
 }
+
+#[test]
+fn owf_dpi_diagnostic_metrics_render_in_prometheus() {
+    let metrics = Metrics::new(&test_config());
+    metrics.record_owf_auth_reject("h3", "cookie");
+    metrics.record_owf_auth_reject("h1", "method");
+    metrics.record_owf_session_close("h2", "carrier_broken");
+    metrics.record_owf_broken_session("h2", 16384, 32768, std::time::Duration::from_secs(60));
+    metrics.add_owf_frame_bytes("h2", "down", "pad", 256);
+    metrics.add_owf_frame_bytes("h2", "down", "payload", 4096);
+    metrics.record_owf_record_size("h2", "down", 4352);
+    metrics.record_owf_record_size("h3", "up", 1024);
+
+    let rendered = metrics.render_prometheus();
+    for line in [
+        "outline_ss_owf_auth_reject_total{carrier=\"h3\",reason=\"cookie\"} 1",
+        "outline_ss_owf_auth_reject_total{carrier=\"h1\",reason=\"method\"} 1",
+        "outline_ss_owf_session_close_total{carrier=\"h2\",cause=\"carrier_broken\"} 1",
+        "outline_ss_owf_broken_session_bytes_bucket{carrier=\"h2\",direction=\"up\",le=\"16384\"} 1",
+        "outline_ss_owf_broken_session_duration_seconds_bucket{carrier=\"h2\",le=\"60\"} 1",
+        "outline_ss_owf_frame_bytes_total{carrier=\"h2\",direction=\"down\",kind=\"pad\"} 256",
+        "outline_ss_owf_frame_bytes_total{carrier=\"h2\",direction=\"down\",kind=\"payload\"} 4096",
+        "outline_ss_owf_record_size_bytes_bucket{carrier=\"h2\",direction=\"down\",le=\"8192\"} 1",
+        "outline_ss_owf_record_size_bytes_bucket{carrier=\"h3\",direction=\"up\",le=\"1024\"} 1",
+    ] {
+        assert!(rendered.contains(line), "missing `{line}` in:\n{rendered}");
+    }
+    for metric in [
+        "outline_ss_owf_auth_reject_total",
+        "outline_ss_owf_session_close_total",
+        "outline_ss_owf_broken_session_bytes",
+        "outline_ss_owf_broken_session_duration_seconds",
+        "outline_ss_owf_frame_bytes_total",
+        "outline_ss_owf_record_size_bytes",
+    ] {
+        help_line(&rendered, metric);
+    }
+}

@@ -1612,3 +1612,49 @@ fn transport_connects_preinitializes_traffic_and_probe_sources() {
         );
     }
 }
+
+#[test]
+fn owf_dpi_diagnostic_metrics_render_with_expected_labels() {
+    let _guard = test_guard();
+    init();
+    record_owf_dial("h3", "chrome", "ok");
+    record_owf_dial("h2", "firefox", "tls");
+    record_owf_fallback("h3", "h2", "timeout");
+    record_owf_config_rejected("h2", "http_status", "4xx");
+    record_owf_stream_close("h3", "carrier_broken");
+    record_owf_broken_stream("h3", 16384, 32768, std::time::Duration::from_secs(30));
+    set_owf_h2_pool_carriers(2, 1);
+    record_owf_h2_carrier_dialed("ok");
+    record_owf_h2_redial("accept_tag_timeout");
+    record_owf_h1_flow_cap_rejected();
+    record_owf_h1_post_error("timeout");
+    add_owf_frame_bytes("h2", "up", "pad", 128);
+    add_owf_frame_bytes("h2", "up", "cover", 256);
+    add_owf_frame_bytes("h2", "up", "payload", 1024);
+    record_owf_record_size("h2", "up", 1408);
+    record_owf_record_size("h3", "down", 512);
+
+    let rendered = render_prometheus(&[empty_snapshot()]).expect("render metrics");
+    for needle in [
+        "outline_ws_owf_dial_total{carrier=\"h3\",fp=\"chrome\",stage=\"ok\"}",
+        "outline_ws_owf_dial_total{carrier=\"h2\",fp=\"firefox\",stage=\"tls\"}",
+        "outline_ws_owf_fallback_total{from=\"h3\",reason=\"timeout\",to=\"h2\"}",
+        "outline_ws_owf_config_rejected_total{carrier=\"h2\",reason=\"http_status\",status_class=\"4xx\"}",
+        "outline_ws_owf_stream_close_total{carrier=\"h3\",cause=\"carrier_broken\"}",
+        "outline_ws_owf_broken_stream_bytes_bucket{carrier=\"h3\",direction=\"up\",le=\"16384\"}",
+        "outline_ws_owf_broken_stream_duration_seconds_bucket{carrier=\"h3\",le=\"30\"}",
+        "outline_ws_owf_h2_pool_carriers{state=\"active\"} 2",
+        "outline_ws_owf_h2_pool_carriers{state=\"idle\"} 1",
+        "outline_ws_owf_h2_carriers_dialed_total{result=\"ok\"}",
+        "outline_ws_owf_h2_redials_total{reason=\"accept_tag_timeout\"}",
+        "outline_ws_owf_h1_flow_cap_rejected_total",
+        "outline_ws_owf_h1_post_errors_total{reason=\"timeout\"}",
+        "outline_ws_owf_frame_bytes_total{carrier=\"h2\",direction=\"up\",kind=\"pad\"}",
+        "outline_ws_owf_frame_bytes_total{carrier=\"h2\",direction=\"up\",kind=\"cover\"}",
+        "outline_ws_owf_frame_bytes_total{carrier=\"h2\",direction=\"up\",kind=\"payload\"}",
+        "outline_ws_owf_record_size_bytes_bucket{carrier=\"h2\",direction=\"up\",le=\"2048\"}",
+        "outline_ws_owf_record_size_bytes_bucket{carrier=\"h3\",direction=\"down\",le=\"512\"}",
+    ] {
+        assert!(rendered.contains(needle), "missing `{needle}` in rendered metrics");
+    }
+}

@@ -21,7 +21,10 @@ use super::codec_io::{
     OwfTcpWriter,
 };
 use super::cookie_cache::{fresh_cookie_header, global_cookie_cache};
-use super::error::{OwfTerminalState, tag_endpoint_unreachable_if_l4, warn_config_rejected};
+use super::error::{
+    OwfTerminalState, classify_owf_dial_stage, classify_owf_fallback_reason, fp_family_label,
+    http_status_class, tag_endpoint_unreachable_if_l4, warn_config_rejected,
+};
 use super::h2_pool::{OwfH2Body, PooledOwfH2Carrier};
 use super::tcp::{
     ConnectedOwfTcp, DialSource, OwfDialOptions, build_owf_post_headers, parse_owf_url,
@@ -32,7 +35,7 @@ use crate::dns::resolve_host_with_preference;
 use crate::request_headers::HttpVersion;
 use crate::resumption::SessionId;
 use crate::xhttp_mode_cache::{self, ModeNamespace};
-use crate::{OwfConfigRejected, TransportOperation, find_typed};
+use crate::{OwfConfigRejectKind, OwfConfigRejected, TransportOperation, find_typed};
 
 pub(in crate::owf) async fn connect_owf_h2_or_fallback(
     options: OwfDialOptions<'_>,
@@ -42,9 +45,11 @@ pub(in crate::owf) async fn connect_owf_h2_or_fallback(
 ) -> Result<(ConnectedOwfTcp, TransportMode)> {
     let mut connect_guard =
         crate::TransportConnectGuard::new(options.source.as_metric_source(), "h2");
+    let fp_label = fp_family_label(crate::fingerprint_profile::select(options.url));
     match Box::pin(connect_owf_h2(&options, cookie_name, is_udp)).await {
         Ok(connected) => {
             connect_guard.finish("success");
+            outline_metrics::record_owf_dial("h2", fp_label, "ok");
             if !via_h3_fallback && options.source == DialSource::Traffic {
                 xhttp_mode_cache::record_success_for_mark(
                     ModeNamespace::Owf,
@@ -58,11 +63,13 @@ pub(in crate::owf) async fn connect_owf_h2_or_fallback(
         },
         Err(err) => {
             drop(connect_guard);
+            outline_metrics::record_owf_dial("h2", fp_label, classify_owf_dial_stage(&err));
             if find_typed::<OwfConfigRejected>(&err).is_some()
                 || find_typed::<crate::L4ConnectError>(&err).is_some()
             {
                 return Err(err);
             }
+            outline_metrics::record_owf_fallback("h2", "h1", classify_owf_fallback_reason(&err));
             warn!(
                 url = %options.url,
                 error = %format!("{err:#}"),
@@ -255,13 +262,20 @@ pub(in crate::owf) async fn connect_owf_h2(
                 .context("OWF h2 send_request failed")?;
             let status = resp.status();
             if status != StatusCode::OK {
+                outline_metrics::record_owf_config_rejected(
+                    "h2",
+                    "http_status",
+                    http_status_class(status),
+                );
                 warn_config_rejected(
                     &url,
                     status,
                     resp.headers(),
                     "OWF h2 server returned non-200 status",
                 );
-                return Err(anyhow!("OWF h2 server returned {status}").context(OwfConfigRejected));
+                return Err(anyhow!("OWF h2 server returned {status}")
+                    .context(OwfConfigRejectKind::HttpStatus(status.as_u16()))
+                    .context(OwfConfigRejected));
             }
 
             let resp_headers = resp.headers().clone();
@@ -271,7 +285,7 @@ pub(in crate::owf) async fn connect_owf_h2(
                 &url,
                 status,
                 &resp_headers,
-                "OWF h2",
+                "h2",
                 &expected_tag,
                 &mut read_buf,
                 &mut body,
@@ -376,11 +390,12 @@ pub(in crate::owf) async fn connect_owf_h2(
             };
 
             if !reused.is_alive() {
+                outline_metrics::record_owf_h2_redial("dead");
                 return Ok(Step::Redial(reused, addrs, idx));
             }
 
             let budget = crate::dial_timeouts::reused_h3_open_floor();
-            let reason = match timeout(
+            let (reason, redial_metric) = match timeout(
                 budget,
                 open_h2_on(
                     acquired.carrier,
@@ -396,9 +411,17 @@ pub(in crate::owf) async fn connect_owf_h2(
                 Ok(Err(err)) if reused.is_alive() && !super::error::is_h2_goaway(&err) => {
                     return Err(err);
                 },
-                Ok(Err(err)) => format!("{err:#}"),
-                Err(_) => format!("no OWF accept_tag within {budget:?}"),
+                Ok(Err(err)) => {
+                    let metric_reason = if super::error::is_h2_goaway(&err) {
+                        "goaway"
+                    } else {
+                        "other"
+                    };
+                    (format!("{err:#}"), metric_reason)
+                },
+                Err(_) => (format!("no OWF accept_tag within {budget:?}"), "accept_tag_timeout"),
             };
+            outline_metrics::record_owf_h2_redial(redial_metric);
             warn!(
                 url = %options.url,
                 carrier = reused.id(),

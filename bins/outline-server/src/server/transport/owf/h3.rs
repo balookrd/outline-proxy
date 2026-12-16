@@ -4,6 +4,7 @@ use std::{net::SocketAddr, sync::Arc, time::SystemTime};
 
 use anyhow::{Context, Result, anyhow};
 use axum::http::{self, HeaderValue, Method, StatusCode, Version, header};
+use tracing::debug;
 
 use super::super::h3_datagram::H3DatagramRoute;
 use super::super::h3_fallback_handle;
@@ -56,17 +57,34 @@ pub(in crate::server) async fn owf_h3_handle(
     peer_addr: SocketAddr,
     datagrams: H3ConnectionDatagrams,
 ) -> Result<()> {
-    if request.method() != Method::POST || request.version() != Version::HTTP_3 {
+    if request.method() != Method::POST {
+        ctx.services.tcp_server.metrics.record_owf_auth_reject("h3", "method");
+        debug!(%peer_addr, carrier = "h3", reason = "method", "OWF auth rejected");
+        return reject_to_h3_fallback(request, stream, ctx, peer_addr).await;
+    }
+    if request.version() != Version::HTTP_3 {
+        ctx.services
+            .tcp_server
+            .metrics
+            .record_owf_auth_reject("h3", "version");
+        debug!(%peer_addr, carrier = "h3", reason = "version", "OWF auth rejected");
         return reject_to_h3_fallback(request, stream, ctx, peer_addr).await;
     }
 
     let path = request.uri().path();
     let Some(authority) = extract_authority(request.uri(), request.headers()) else {
+        ctx.services
+            .tcp_server
+            .metrics
+            .record_owf_auth_reject("h3", "authority");
+        debug!(%peer_addr, carrier = "h3", reason = "authority", "OWF auth rejected");
         return reject_to_h3_fallback(request, stream, ctx, peer_addr).await;
     };
     let Some((user, cookie_nonce)) =
         verify_request_cookie(request.headers(), &route, authority, path)
     else {
+        ctx.services.tcp_server.metrics.record_owf_auth_reject("h3", "cookie");
+        debug!(%peer_addr, carrier = "h3", reason = "cookie", "OWF auth rejected");
         return reject_to_h3_fallback(request, stream, ctx, peer_addr).await;
     };
     let user = user.clone();
@@ -78,11 +96,20 @@ pub(in crate::server) async fn owf_h3_handle(
                 .tcp_server
                 .metrics
                 .record_xhttp_session_rejected(Protocol::XhttpH3, "max_relay_tasks");
+            ctx.services
+                .tcp_server
+                .metrics
+                .record_owf_auth_reject("h3", "capacity");
+            debug!(%peer_addr, carrier = "h3", reason = "capacity", "OWF auth rejected");
             return reject_to_h3_fallback(request, stream, ctx, peer_addr).await;
         },
     };
 
     let marker = build_random_accept_marker(&user.auth_key, &cookie_nonce);
+    ctx.services
+        .tcp_server
+        .metrics
+        .add_owf_frame_bytes("h3", "down", "pad", marker.len() as u64);
     let mut response = http::Response::builder()
         .status(StatusCode::OK)
         .body(())

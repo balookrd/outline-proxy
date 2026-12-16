@@ -7,8 +7,8 @@ use http_body_util::BodyExt;
 use outline_wire::owf::{AcceptMarkerCheck, verify_accept_marker_prefix};
 use url::Url;
 
-use super::error::warn_config_rejected;
-use crate::OwfConfigRejected;
+use super::error::{http_status_class, warn_config_rejected};
+use crate::{OwfConfigRejectKind, OwfConfigRejected};
 
 pub(in crate::owf) trait AcceptTagSource {
     async fn next_chunk(&mut self, buf: &mut BytesMut) -> Result<bool>;
@@ -41,7 +41,7 @@ pub(in crate::owf) async fn read_and_verify_accept_marker<S: AcceptTagSource>(
     url: &Url,
     status: StatusCode,
     resp_headers: &HeaderMap,
-    carrier_label: &str,
+    carrier: &'static str,
     expected_tag: &[u8; 16],
     read_buf: &mut BytesMut,
     source: &mut S,
@@ -49,28 +49,41 @@ pub(in crate::owf) async fn read_and_verify_accept_marker<S: AcceptTagSource>(
     loop {
         match verify_accept_marker_prefix(read_buf, expected_tag) {
             AcceptMarkerCheck::Verified { consumed } => {
+                outline_metrics::add_owf_frame_bytes(carrier, "down", "pad", consumed as u64);
                 let _ = read_buf.split_to(consumed);
                 return Ok(());
             },
             AcceptMarkerCheck::Rejected => {
+                outline_metrics::record_owf_config_rejected(
+                    carrier,
+                    "accept_tag_mismatch",
+                    http_status_class(status),
+                );
                 warn_config_rejected(
                     url,
                     status,
                     resp_headers,
-                    &format!("{carrier_label} accept_tag verification rejected"),
+                    &format!("OWF {carrier} accept_tag verification rejected"),
                 );
-                return Err(anyhow!("{carrier_label} accept_tag verification failed")
+                return Err(anyhow!("OWF {carrier} accept_tag verification failed")
+                    .context(OwfConfigRejectKind::AcceptTagMismatch)
                     .context(OwfConfigRejected));
             },
             AcceptMarkerCheck::NeedMore => {
                 if !source.next_chunk(read_buf).await? {
+                    outline_metrics::record_owf_config_rejected(
+                        carrier,
+                        "accept_tag_eof",
+                        http_status_class(status),
+                    );
                     warn_config_rejected(
                         url,
                         status,
                         resp_headers,
-                        &format!("{carrier_label} response ended before accept_tag"),
+                        &format!("OWF {carrier} response ended before accept_tag"),
                     );
-                    return Err(anyhow!("{carrier_label} response ended before accept_tag")
+                    return Err(anyhow!("OWF {carrier} response ended before accept_tag")
+                        .context(OwfConfigRejectKind::AcceptTagEof)
                         .context(OwfConfigRejected));
                 }
             },

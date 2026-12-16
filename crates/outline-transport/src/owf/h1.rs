@@ -28,7 +28,10 @@ use tracing::debug;
 use super::accept_tag::read_and_verify_accept_marker;
 use super::codec_io::{OwfOpenInit, OwfReaderResumeInit, OwfTcpReader, OwfTcpWriter};
 use super::cookie_cache::fresh_cookie_header;
-use super::error::{OwfTerminalState, tag_endpoint_unreachable_if_l4, warn_config_rejected};
+use super::error::{
+    OwfTerminalState, classify_owf_dial_stage, fp_family_label, http_status_class,
+    tag_endpoint_unreachable_if_l4, warn_config_rejected,
+};
 use super::tcp::{ConnectedOwfTcp, OwfDialOptions, parse_owf_url};
 use crate::dial_timeouts::fresh_connect_timeout;
 use crate::dns::resolve_host_with_preference;
@@ -38,7 +41,10 @@ use crate::request_headers::{
     CarrierSlots, HttpVersion, RequestKind, browser_headers, h1_browser_case,
 };
 use crate::xhttp::stream::BoxedIo;
-use crate::{OwfConfigRejected, OwfH1FlowCapReached, TransportOperation, connect_tcp_socket};
+use crate::{
+    OwfConfigRejectKind, OwfConfigRejected, OwfH1FlowCapReached, TransportOperation,
+    connect_tcp_socket,
+};
 
 /// Maximum concurrent OWF HTTP/1.1 `packet-up` flows per server `(host, port, fwmark)`.
 /// Each H1 flow holds 2 TLS sockets, keeping total sockets per server <= 12 (well below
@@ -105,11 +111,17 @@ async fn acquire_h1_flow_permit(
     let sem = semaphore_for_server(host, port, mark);
     match timeout(OWF_H1_FLOW_ACQUIRE_TIMEOUT, sem.acquire_owned()).await {
         Ok(Ok(permit)) => Ok(permit),
-        Ok(Err(_)) => Err(anyhow!("OWF H1 flow semaphore closed").context(OwfH1FlowCapReached)),
-        Err(_) => Err(anyhow!(
-            "OWF H1 concurrent flow cap ({OWF_H1_MAX_CONCURRENT_FLOWS}) reached for {host}:{port}"
-        )
-        .context(OwfH1FlowCapReached)),
+        Ok(Err(_)) => {
+            outline_metrics::record_owf_h1_flow_cap_rejected();
+            Err(anyhow!("OWF H1 flow semaphore closed").context(OwfH1FlowCapReached))
+        },
+        Err(_) => {
+            outline_metrics::record_owf_h1_flow_cap_rejected();
+            Err(anyhow!(
+                "OWF H1 concurrent flow cap ({OWF_H1_MAX_CONCURRENT_FLOWS}) reached for {host}:{port}"
+            )
+            .context(OwfH1FlowCapReached))
+        },
     }
 }
 
@@ -168,26 +180,36 @@ impl OwfH1UplinkSender {
         *req.headers_mut() = headers;
         crate::hyper_vendored::set_h1_header_case(&mut req, self.profile);
 
-        timeout(H1_POST_TIMEOUT, async {
-            let resp = self
-                .send
-                .send_request(req)
-                .await
-                .context("OWF H1 POST send_request failed")?;
+        match timeout(H1_POST_TIMEOUT, async {
+            let resp = self.send.send_request(req).await.map_err(|e| {
+                outline_metrics::record_owf_h1_post_error("io");
+                anyhow!(e).context("OWF H1 POST send_request failed")
+            })?;
             let status = resp.status();
             if !status.is_success() {
+                outline_metrics::record_owf_h1_post_error("http_status");
                 anyhow::bail!("OWF H1 POST seq={seq} returned {status}");
             }
             http_body_util::Limited::new(resp.into_body(), H1_MAX_POST_RESPONSE_BYTES)
                 .collect()
                 .await
-                .map_err(|e| anyhow!("OWF H1 POST seq={seq} response body failed: {e}"))?;
+                .map_err(|e| {
+                    outline_metrics::record_owf_h1_post_error("body");
+                    anyhow!("OWF H1 POST seq={seq} response body failed: {e}")
+                })?;
             Ok::<_, anyhow::Error>(())
         })
         .await
-        .with_context(|| {
-            format!("OWF H1 POST seq={seq} timed out after {}s", H1_POST_TIMEOUT.as_secs())
-        })??;
+        {
+            Ok(res) => res?,
+            Err(_) => {
+                outline_metrics::record_owf_h1_post_error("timeout");
+                anyhow::bail!(
+                    "OWF H1 POST seq={seq} timed out after {}s",
+                    H1_POST_TIMEOUT.as_secs()
+                );
+            },
+        }
         Ok(())
     }
 
@@ -292,6 +314,20 @@ impl OwfH1FlowLifetime {
 }
 
 pub(super) async fn connect_owf_h1_with_kind(
+    options: &OwfDialOptions<'_>,
+    cookie_name: &str,
+    is_udp: bool,
+) -> Result<ConnectedOwfTcp> {
+    let fp_label = fp_family_label(crate::fingerprint_profile::select(options.url));
+    let res = connect_owf_h1_inner(options, cookie_name, is_udp).await;
+    match &res {
+        Ok(_) => outline_metrics::record_owf_dial("h1", fp_label, "ok"),
+        Err(err) => outline_metrics::record_owf_dial("h1", fp_label, classify_owf_dial_stage(err)),
+    }
+    res
+}
+
+async fn connect_owf_h1_inner(
     options: &OwfDialOptions<'_>,
     cookie_name: &str,
     is_udp: bool,
@@ -402,13 +438,20 @@ pub(super) async fn connect_owf_h1_with_kind(
             .context("OWF H1 GET send_request failed")?;
         let status = resp.status();
         if status != StatusCode::OK {
+            outline_metrics::record_owf_config_rejected(
+                "h1",
+                "http_status",
+                http_status_class(status),
+            );
             warn_config_rejected(
                 options.url,
                 status,
                 resp.headers(),
                 "OWF h1 server returned non-200 status",
             );
-            return Err(anyhow!("OWF h1 server returned {status}").context(OwfConfigRejected));
+            return Err(anyhow!("OWF h1 server returned {status}")
+                .context(OwfConfigRejectKind::HttpStatus(status.as_u16()))
+                .context(OwfConfigRejected));
         }
 
         let resp_headers = resp.headers().clone();
@@ -418,7 +461,7 @@ pub(super) async fn connect_owf_h1_with_kind(
             options.url,
             status,
             &resp_headers,
-            "OWF h1",
+            "h1",
             &expected_tag,
             &mut read_buf,
             &mut body,

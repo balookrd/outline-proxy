@@ -116,6 +116,34 @@ impl fmt::Display for OwfConfigRejected {
 
 impl std::error::Error for OwfConfigRejected {}
 
+/// Detailed reason attached alongside [`OwfConfigRejected`] so telemetry and
+/// diagnostics can separate DPI/middlebox HTTP responses from clock/secret
+/// mismatches and local configuration errors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OwfConfigRejectKind {
+    /// Server or middlebox returned a non-200 HTTP status code.
+    HttpStatus(u16),
+    /// Server returned `200 OK`, but the leading `PAD` accept-tag did not match.
+    AcceptTagMismatch,
+    /// Server returned `200 OK`, but the response body ended before the accept-tag.
+    AcceptTagEof,
+    /// Local OWF URL / `?fp=` / scheme configuration is invalid.
+    InvalidConfig,
+}
+
+impl fmt::Display for OwfConfigRejectKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::HttpStatus(code) => write!(f, "owf_http_status_{code}"),
+            Self::AcceptTagMismatch => f.write_str("owf_accept_tag_mismatch"),
+            Self::AcceptTagEof => f.write_str("owf_accept_tag_eof"),
+            Self::InvalidConfig => f.write_str("owf_invalid_config"),
+        }
+    }
+}
+
+impl std::error::Error for OwfConfigRejectKind {}
+
 /// Typed marker placed in an `anyhow` error chain when an OWF carrier stream
 /// breaks mid-session without an explicit `OwfFrame::Fin` or `OwfFrame::Reset`.
 ///

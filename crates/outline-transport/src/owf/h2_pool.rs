@@ -293,18 +293,29 @@ async fn dial(
     mark: crate::SocketMark,
     cache_key: OwfH2Key,
 ) -> Result<SharedOwfH2Connection> {
-    let (send_request, conn, loss_probe) = timeout(
+    let (send_request, conn, loss_probe) = match timeout(
         fresh_connect_timeout(),
         h2_handshake_conn::<OwfH2Body>(server_addr, host, use_tls, mark),
     )
     .await
-    .map_err(|_| {
-        anyhow::anyhow!(
-            "OWF h2 fresh connect timed out after {}s to {server_addr}",
-            fresh_connect_timeout().as_secs()
-        )
-        .context(crate::L4ConnectError)
-    })??;
+    {
+        Ok(Ok(parts)) => {
+            outline_metrics::record_owf_h2_carrier_dialed("ok");
+            parts
+        },
+        Ok(Err(err)) => {
+            outline_metrics::record_owf_h2_carrier_dialed("error");
+            return Err(err);
+        },
+        Err(_) => {
+            outline_metrics::record_owf_h2_carrier_dialed("timeout");
+            return Err(anyhow::anyhow!(
+                "OWF h2 fresh connect timed out after {}s to {server_addr}",
+                fresh_connect_timeout().as_secs()
+            )
+            .context(crate::L4ConnectError));
+        },
+    };
 
     let id = registry().next_id();
     let closed = Arc::new(AtomicBool::new(false));
@@ -382,6 +393,19 @@ pub(crate) async fn gc() {
             let _ = registry().remove_if(key, |carrier| carrier.active() == 0).await;
         }
     }
+
+    let mut active = 0usize;
+    let mut idle = 0usize;
+    for (_, carrier) in registry().entries().await {
+        if carrier.is_open() {
+            if carrier.active() > 0 {
+                active += 1;
+            } else {
+                idle += 1;
+            }
+        }
+    }
+    outline_metrics::set_owf_h2_pool_carriers(active, idle);
 }
 
 #[cfg(test)]

@@ -303,26 +303,56 @@ pub(in crate::server) async fn send_open_ok_with_optional_data(
     }
 }
 
+pub(super) const fn owf_carrier_label(protocol: Protocol) -> &'static str {
+    match protocol {
+        Protocol::XhttpH3 => "h3",
+        Protocol::XhttpH2 => "h2",
+        _ => "h1",
+    }
+}
+
 pub(in crate::server) async fn send_downlink_data(
     sink: &mut OwfDownlinkSink,
     shaper: &mut Option<EarlyShaper>,
     data: &[u8],
 ) -> Result<(), ()> {
+    send_downlink_data_counted(sink, shaper, data, None).await.map(|_| ())
+}
+
+async fn send_downlink_data_counted(
+    sink: &mut OwfDownlinkSink,
+    shaper: &mut Option<EarlyShaper>,
+    data: &[u8],
+    metrics: Option<(&crate::metrics::Metrics, &'static str)>,
+) -> Result<u64, ()> {
     if let Some(shaper) = shaper.as_mut().filter(|s| s.is_active()) {
         let plan = shaper.plan(data.len(), &mut draw_in(&mut rand::rng()));
         let mut offset = 0usize;
+        let mut pad_bytes = 0u64;
         for piece_len in plan.pieces {
             let slice = &data[offset..offset + piece_len];
             offset += piece_len;
-            let records =
-                OwfFrameEncoder::pack_h2_record(None, slice, draw_owf_pad_len()).map_err(|_| ())?;
+            let pad_len = draw_owf_pad_len();
+            pad_bytes += pad_len as u64;
+            let records = OwfFrameEncoder::pack_h2_record(None, slice, pad_len).map_err(|_| ())?;
+            if let Some((m, carrier)) = metrics {
+                for rec in &records {
+                    m.record_owf_record_size(carrier, "down", rec.len());
+                }
+            }
             sink.send_records(records).await?;
         }
-        Ok(())
+        Ok(pad_bytes)
     } else {
-        let records =
-            OwfFrameEncoder::pack_h2_record(None, data, draw_owf_pad_len()).map_err(|_| ())?;
-        sink.send_records(records).await
+        let pad_len = draw_owf_pad_len();
+        let records = OwfFrameEncoder::pack_h2_record(None, data, pad_len).map_err(|_| ())?;
+        if let Some((m, carrier)) = metrics {
+            for rec in &records {
+                m.record_owf_record_size(carrier, "down", rec.len());
+            }
+        }
+        sink.send_records(records).await?;
+        Ok(pad_len as u64)
     }
 }
 
@@ -613,6 +643,8 @@ pub(in crate::server) async fn run_owf_session(
     datagram_route: Option<H3DatagramRoute>,
 ) {
     let tcp_ctx = &services.tcp_server;
+    let carrier = owf_carrier_label(protocol);
+    let session_started_at = Instant::now();
     tcp_ctx.metrics.record_tcp_authenticated_session(
         Arc::clone(&user.id),
         protocol,
@@ -631,10 +663,23 @@ pub(in crate::server) async fn run_owf_session(
     } = match read_initial_open(&mut uplink, &mut uplink_buf, &mut decoder).await {
         Ok(open) => open,
         Err(InitialOpenError::SilentEof) => {
+            let dur = session_started_at.elapsed();
+            tcp_ctx.metrics.record_owf_session_close(carrier, "silent_eof");
+            tcp_ctx.metrics.record_owf_broken_session(carrier, 0, 0, dur);
+            debug!(
+                %peer_addr,
+                user = %user.id,
+                carrier,
+                cause = "silent_eof",
+                duration_ms = dur.as_millis() as u64,
+                "OWF session closed before OPEN"
+            );
             sink.finish().await;
             return;
         },
         Err(InitialOpenError::ResetAfterOpen(open_mode)) => {
+            tcp_ctx.metrics.record_owf_session_close(carrier, "reset_after_open");
+            debug!(%peer_addr, user = %user.id, carrier, cause = "reset_after_open", "OWF session reset before relay");
             if let OwfOpenMode::Resume { session_id, .. } = open_mode {
                 services.orphan_registry.remove_if_owned(session_id, &user.id);
             }
@@ -642,10 +687,25 @@ pub(in crate::server) async fn run_owf_session(
             return;
         },
         Err(InitialOpenError::UnsupportedVersion) => {
+            tcp_ctx
+                .metrics
+                .record_owf_session_close(carrier, "unsupported_version");
+            debug!(%peer_addr, user = %user.id, carrier, cause = "unsupported_version", "OWF session unsupported version");
             send_open_error_and_finish(sink, OwfOpenStatus::UnsupportedVersion).await;
             return;
         },
         Err(InitialOpenError::ProtocolError(open_mode)) => {
+            let dur = session_started_at.elapsed();
+            tcp_ctx.metrics.record_owf_session_close(carrier, "protocol_error");
+            tcp_ctx.metrics.record_owf_broken_session(carrier, 0, 0, dur);
+            debug!(
+                %peer_addr,
+                user = %user.id,
+                carrier,
+                cause = "protocol_error",
+                duration_ms = dur.as_millis() as u64,
+                "OWF session protocol error during initial OPEN"
+            );
             if let Some(OwfOpenMode::Resume { session_id, .. }) = open_mode {
                 services.orphan_registry.remove_if_owned(session_id, &user.id);
             }
@@ -653,6 +713,8 @@ pub(in crate::server) async fn run_owf_session(
             return;
         },
         Err(InitialOpenError::ResourceLimit(open_mode)) => {
+            tcp_ctx.metrics.record_owf_session_close(carrier, "resource_limit");
+            debug!(%peer_addr, user = %user.id, carrier, cause = "resource_limit", "OWF session resource limit during initial OPEN");
             if let Some(OwfOpenMode::Resume { session_id, .. }) = open_mode {
                 services.orphan_registry.remove_if_owned(session_id, &user.id);
             }
@@ -1419,6 +1481,7 @@ pub(in crate::server::transport) trait OwfUplinkTarget {
     async fn write_data(&mut self, data: &[u8]) -> Result<(), ()>;
     async fn shutdown_target(&mut self);
     async fn send_reset(&mut self, code: OwfResetCode);
+    fn record_pad(&mut self, _pad_len: usize) {}
 }
 
 struct LocalUplinkTarget<'a> {
@@ -1426,14 +1489,20 @@ struct LocalUplinkTarget<'a> {
     sink: &'a mut OwfDownlinkSink,
     tcp_in_counter: &'a metrics::Counter,
     device_entry: Option<&'a DeviceEntry>,
+    metrics: &'a crate::metrics::Metrics,
+    carrier: &'static str,
+    bytes_up: &'a mut u64,
 }
 
 impl OwfUplinkTarget for LocalUplinkTarget<'_> {
     async fn write_data(&mut self, data: &[u8]) -> Result<(), ()> {
         self.tcp_write.write_all(data).await.map_err(|_| ())?;
-        self.tcp_in_counter.increment(data.len() as u64);
+        let len = data.len() as u64;
+        *self.bytes_up += len;
+        self.tcp_in_counter.increment(len);
+        self.metrics.add_owf_frame_bytes(self.carrier, "up", "payload", len);
         if let Some(d) = self.device_entry {
-            d.record_up(data.len() as u64);
+            d.record_up(len);
         }
         Ok(())
     }
@@ -1444,6 +1513,11 @@ impl OwfUplinkTarget for LocalUplinkTarget<'_> {
 
     async fn send_reset(&mut self, code: OwfResetCode) {
         let _ = send_reset_bytes(self.sink, code).await;
+    }
+
+    fn record_pad(&mut self, pad_len: usize) {
+        self.metrics
+            .add_owf_frame_bytes(self.carrier, "up", "pad", pad_len as u64);
     }
 }
 
@@ -1459,7 +1533,10 @@ pub(in crate::server::transport) async fn drain_owf_tcp_uplink_frames(
     let mut mutual_fin = false;
     loop {
         match decoder.decode(uplink_buf) {
-            Ok(Some(OwfFrame::Pad(_))) => continue,
+            Ok(Some(OwfFrame::Pad(pad_len))) => {
+                target.record_pad(pad_len);
+                continue;
+            },
             Ok(Some(OwfFrame::Data(d))) => {
                 if *client_fin_received {
                     target.send_reset(OwfResetCode::ProtocolError).await;
@@ -1659,6 +1736,10 @@ async fn run_owf_tcp_post_open_ok(
         }
     }
 
+    let carrier = owf_carrier_label(protocol);
+    let relay_started_at = Instant::now();
+    let mut bytes_up = up_acked;
+    let mut bytes_down = 0u64;
     let idle_timeout = ws_keepalive_interval().saturating_mul(WS_PONG_DEADLINE_MULTIPLIER);
     let mut idle_deadline = Instant::now() + idle_timeout;
     let mut uplink_closed = false;
@@ -1691,14 +1772,35 @@ async fn run_owf_tcp_post_open_ok(
                     },
                     Ok(n) => {
                         idle_deadline = Instant::now() + idle_timeout;
-                        tcp_out_counter.increment(n as u64);
+                        let len = n as u64;
+                        bytes_down += len;
+                        tcp_out_counter.increment(len);
+                        services
+                            .tcp_server
+                            .metrics
+                            .add_owf_frame_bytes(carrier, "down", "payload", len);
                         if let Some(d) = device_entry.as_deref() {
-                            d.record_down(n as u64);
+                            d.record_down(len);
                         }
                         let data = read_buf.filled();
                         downlink_ring.push(data);
-                        if send_downlink_data(&mut sink, &mut shaper, data).await.is_err() {
-                            break TcpRelayExit::CarrierBroken;
+                        match send_downlink_data_counted(
+                            &mut sink,
+                            &mut shaper,
+                            data,
+                            Some((&services.tcp_server.metrics, carrier)),
+                        )
+                        .await
+                        {
+                            Ok(pad_bytes) => {
+                                services
+                                    .tcp_server
+                                    .metrics
+                                    .add_owf_frame_bytes(carrier, "down", "pad", pad_bytes);
+                            },
+                            Err(()) => {
+                                break TcpRelayExit::CarrierBroken;
+                            },
                         }
                     },
                     Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
@@ -1711,6 +1813,10 @@ async fn run_owf_tcp_post_open_ok(
             chunk_opt = uplink.next_chunk(), if !uplink_closed => {
                 match chunk_opt {
                     Some(Ok(bytes)) => {
+                        services
+                            .tcp_server
+                            .metrics
+                            .record_owf_record_size(carrier, "up", bytes.len());
                         uplink_buf.extend_from_slice(&bytes);
                         let prev_fin = client_fin_received;
                         let mut target = LocalUplinkTarget {
@@ -1718,6 +1824,9 @@ async fn run_owf_tcp_post_open_ok(
                             sink: &mut sink,
                             tcp_in_counter,
                             device_entry: device_entry.as_deref(),
+                            metrics: &services.tcp_server.metrics,
+                            carrier,
+                            bytes_up: &mut bytes_up,
                         };
                         let step = drain_owf_tcp_uplink_frames(
                             &mut decoder,
@@ -1778,10 +1887,15 @@ async fn run_owf_tcp_post_open_ok(
 
     match exit {
         TcpRelayExit::CleanMutualFin => {
+            services.tcp_server.metrics.record_owf_session_close(carrier, "clean");
             drop(live_guard);
             sink.finish().await;
         },
         TcpRelayExit::AbortedOrReset => {
+            services
+                .tcp_server
+                .metrics
+                .record_owf_session_close(carrier, "upstream_error");
             drop(live_guard);
             if let Some(id) = active_session_id {
                 services.orphan_registry.remove_if_owned(id, &user.id);
@@ -1790,6 +1904,27 @@ async fn run_owf_tcp_post_open_ok(
         },
         TcpRelayExit::CarrierBroken | TcpRelayExit::ServerShutdown => {
             let is_shutdown = matches!(exit, TcpRelayExit::ServerShutdown);
+            if is_shutdown {
+                services.tcp_server.metrics.record_owf_session_close(carrier, "clean");
+            } else {
+                let dur = relay_started_at.elapsed();
+                services
+                    .tcp_server
+                    .metrics
+                    .record_owf_session_close(carrier, "carrier_broken");
+                services
+                    .tcp_server
+                    .metrics
+                    .record_owf_broken_session(carrier, bytes_up, bytes_down, dur);
+                debug!(
+                    user = %user.id,
+                    carrier,
+                    bytes_up,
+                    bytes_down,
+                    duration_ms = dur.as_millis() as u64,
+                    "OWF server TCP carrier broken"
+                );
+            }
             if !(client_fin_received && server_fin_sent)
                 && let Some(guard) = live_guard.take()
             {
