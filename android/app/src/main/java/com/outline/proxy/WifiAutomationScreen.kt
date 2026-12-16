@@ -7,6 +7,7 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -15,19 +16,27 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -38,12 +47,15 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.toMutableStateList
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -63,6 +75,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 @Composable
 fun WifiAutomationScreen(
     store: AutomationStore,
+    loadApps: suspend () -> List<AppInfo> = { emptyList() },
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -70,6 +83,9 @@ fun WifiAutomationScreen(
     var wifiEnabled by remember { mutableStateOf(initial.wifiAutomationEnabled) }
     var wifiMode by remember { mutableStateOf(initial.wifiMode) }
     val ssids = remember { initial.trustedSsids.toMutableStateList() }
+    var appAutoPauseEnabled by remember { mutableStateOf(initial.appAutoPauseEnabled) }
+    val autoPausePackages = remember { initial.autoPausePackages.toMutableStateList() }
+    var showAppPicker by remember { mutableStateOf(false) }
 
     var refresh by remember { mutableIntStateOf(0) }
     var newSsid by remember { mutableStateOf("") }
@@ -92,6 +108,7 @@ fun WifiAutomationScreen(
     val hasLocationPermission = LinkProbe.canReadWifiSsid(context)
     val hasBackgroundLocationPermission = LinkProbe.canReadWifiSsidInBackground(context)
     val isLocationServicesOn = LinkProbe.isLocationServicesEnabled(context)
+    val hasUsageAccess = UsageAccessHelper.hasUsageAccess(context)
     val currentSsid = LinkProbe.currentWifiSsid(context)
 
     fun persist() {
@@ -101,9 +118,21 @@ fun WifiAutomationScreen(
                 wifiAutomationEnabled = wifiEnabled,
                 wifiMode = wifiMode,
                 trustedSsids = ssids.toSet(),
+                appAutoPauseEnabled = appAutoPauseEnabled,
+                autoPausePackages = autoPausePackages.toSet(),
             ),
         )
         OutlineVpnService.requestCheckAutomation(context)
+    }
+
+    if (showAppPicker) {
+        AppAutoPausePickerScreen(
+            selected = autoPausePackages,
+            loadApps = loadApps,
+            onChange = { persist() },
+            onBack = { showAppPicker = false },
+        )
+        return
     }
 
     SubScreen(
@@ -403,8 +432,194 @@ fun WifiAutomationScreen(
                     }
                 }
             }
+
+            // App-triggered auto-pause card
+            SectionCard(modifier = Modifier.padding(top = 4.dp, bottom = 16.dp)) {
+                Column {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                stringResource(R.string.auto_app_enabled),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                stringResource(R.string.auto_app_enabled_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 2.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Switch(
+                            checked = appAutoPauseEnabled,
+                            onCheckedChange = {
+                                appAutoPauseEnabled = it
+                                persist()
+                            },
+                        )
+                    }
+
+                    if (appAutoPauseEnabled) {
+                        if (!hasUsageAccess) {
+                            Spacer(Modifier.height(12.dp))
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f),
+                                border = outlineCardBorder(),
+                            ) {
+                                Column(modifier = Modifier.padding(12.dp)) {
+                                    Text(
+                                        stringResource(R.string.auto_app_perm_title),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        stringResource(R.string.auto_app_perm_desc),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(top = 4.dp, bottom = 10.dp),
+                                    )
+                                    Button(
+                                        onClick = { UsageAccessHelper.openUsageAccessSettings(context) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(stringResource(R.string.auto_app_perm_btn))
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.height(12.dp))
+                        OutlinedButton(
+                            onClick = { showAppPicker = true },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(
+                                Icons.Filled.Apps,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.auto_app_select_btn, autoPausePackages.size))
+                        }
+                    }
+                }
+            }
         }
     }
+    }
+}
+
+@Composable
+private fun AppAutoPausePickerScreen(
+    selected: MutableList<String>,
+    loadApps: suspend () -> List<AppInfo>,
+    onChange: () -> Unit,
+    onBack: () -> Unit,
+) {
+    var apps by remember { mutableStateOf<List<AppInfo>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var query by remember { mutableStateOf("") }
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(Unit) {
+        apps = withContext(Dispatchers.IO) { loadApps() }
+        loading = false
+    }
+
+    SubScreen(
+        title = stringResource(R.string.auto_app_picker_title),
+        icon = Icons.Filled.Apps,
+        onBack = onBack,
+    ) {
+        if (loading) {
+            Text(stringResource(R.string.split_loading_apps), modifier = Modifier.padding(top = 16.dp))
+        } else {
+            Text(
+                stringResource(R.string.auto_app_picker_desc),
+                modifier = Modifier.padding(top = 4.dp, start = 4.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                singleLine = true,
+                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                trailingIcon = {
+                    if (query.isNotEmpty()) {
+                        IconButton(onClick = { query = "" }) {
+                            Icon(Icons.Filled.Clear, contentDescription = stringResource(R.string.a11y_clear_search))
+                        }
+                    }
+                },
+                placeholder = { Text(stringResource(R.string.split_search)) },
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+            )
+            val visible = apps
+                .filter {
+                    it.label.contains(query, ignoreCase = true) ||
+                        it.packageName.contains(query, ignoreCase = true)
+                }
+                .sortedWith(
+                    compareByDescending<AppInfo> { selected.contains(it.packageName) }
+                        .thenBy { it.label.lowercase() },
+                )
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxWidth().weight(1f).padding(top = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                items(visible, key = { it.packageName }) { app ->
+                    val checked = selected.contains(app.packageName)
+                    SectionCard(padding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().clickable {
+                                if (checked) selected.remove(app.packageName) else selected.add(app.packageName)
+                                onChange()
+                            },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = {
+                                    if (it) {
+                                        if (!selected.contains(app.packageName)) selected.add(app.packageName)
+                                    } else {
+                                        selected.remove(app.packageName)
+                                    }
+                                    onChange()
+                                },
+                            )
+                            val icon by rememberAppIcon(app.packageName, 40.dp)
+                            Box(modifier = Modifier.size(40.dp)) {
+                                icon?.let {
+                                    Image(
+                                        bitmap = it,
+                                        contentDescription = null,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.padding(start = 12.dp)) {
+                                Text(app.label)
+                                Text(
+                                    app.packageName,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

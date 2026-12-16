@@ -46,6 +46,7 @@ android/
       LinkProbe.kt / LinkInfo.kt / LinkQuality.kt  # сведения о канале на главном экране
       KeepAlivePolicy.kt / KeepAliveState.kt / KeepAliveScreen.kt
       AutomationPolicy.kt / AutomationStore.kt / AutomationState.kt / WifiAutomationScreen.kt
+      ForegroundAppTracker.kt / UsageAccessHelper.kt  # автопауза по приложениям через UsageStatsManager
       OutlineTileService.kt / QuickConnectActivity.kt  # плитка быстрых настроек, ярлык
       UpdateChecker.kt / ReleaseNotes.kt       # проверка обновлений и загрузка APK
       UpdateSchedule.kt / UpdateStore.kt / UpdateCoordinator.kt / UpdateWorker.kt / UpdateNotification.kt  # проверка при старте и раз в неделю
@@ -358,6 +359,7 @@ OWF по умолчанию стартует с `xhttp_h3`). Это касает
 - **Отключать в выбранных сетях**: приостанавливает VPN в доверенных сетях (дом, офис) и автоматически поднимает туннель в остальных сетях.
 - **Включать только в выбранных сетях**: активирует туннель только при подключении к указанным сетям и отключает в остальных.
 - **Ручной оверрайд (в обход паузы)**: при нажатии «Подключить» на сети, где активна пауза, VPN остаётся включённым на этой сети до ручного отключения или смены сети.
+- **Автопауза по приложениям**: временно закрывает `VpnService` (убирая из системы `tun0` и `TRANSPORT_VPN`), пока на экране открыто выбранное приложение, и восстанавливает туннель через 5 секунд после выхода. Предназначено для приложений (например, авиакомпаний и банков), которые блокируют работу при любом активном VPN на устройстве даже вне раздельного туннеля. Использует `UsageStatsManager` (`PACKAGE_USAGE_STATS`) без `AccessibilityService`, опрашивает систему только при включённом экране (раз в 1 с при активном туннеле и раз в 2 с на паузе) и полностью останавливается при выключении экрана.
 
 ### Что главный экран говорит о канале
 
