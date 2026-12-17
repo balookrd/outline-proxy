@@ -154,7 +154,7 @@ Per-component documentation lives next to each component:
 [server README](bins/outline-server/README.md) ·
 [client README](bins/outline-client/README.md) ·
 [dashboard UI README](bins/outline-ui/README.md) ·
-[Android client README](android/README.md) ·
+[Android client README](android/README.md) ([initial setup](android/SETUP.md)) ·
 [macOS client README](macos/README.md) ·
 [Windows client README](windows/README.md). More detail is under each
 `bins/*/docs/`: server architecture and session resumption, client uplink
@@ -245,7 +245,9 @@ release; download it and open it to install. An installed build can also fetch
 its own updates: tapping the version label at the bottom of the home screen
 checks the channel that build came from, downloads the APK into Downloads and
 hands it to the system installer. The app never installs anything itself, so it
-does not request the install permission.
+does not request the install permission. See
+[`android/SETUP.md`](android/SETUP.md) for a step-by-step initial setup and
+background-reliability guide.
 
 ## License
 

@@ -5,7 +5,7 @@
 
 # Outline Proxy — клиент для Android
 
-English version: [README.md](README.md).
+English version: [README.md](README.md). · Первичная настройка для пользователей: [SETUP.ru.md](SETUP.ru.md).
 
 VPN-клиент для Android поверх uplink-стека `outline-client` (padding, VLESS,
 SS, WS, TLS, failover). Rust-ядро переиспользуется без изменений; Android
@@ -29,6 +29,7 @@ SS, WS, TLS, failover). Rust-ядро переиспользуется без и
 
 ```
 android/
+  SETUP.md / SETUP.ru.md  # пользовательская инструкция по первичной настройке
   build-rust.sh    # собирает .so и UniFFI-биндинги Kotlin
   rust/            # outline-android: cdylib + UniFFI-обёртка над outline-client
     src/lib.rs       # start() / stop() / is_running()
