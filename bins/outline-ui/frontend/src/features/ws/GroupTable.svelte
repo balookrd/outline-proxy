@@ -26,6 +26,8 @@
     uplinkRowTone,
     uplinkRowLabel,
     uplinkRole,
+    uplinkRoleChipClass,
+    uplinkRoleTooltip,
     legWireChain,
     primaryRttMs,
     primaryLossRatio,
@@ -221,7 +223,8 @@
     {#each uplinks as uplink (uplink.name)}
       {@const tone = uplinkRowTone(uplink, group)}
       {@const role = uplinkRole(uplink, group)}
-      {@const roleHighlighted = singleExit ? Boolean(uplink.active_global) : isUplinkActive(uplink)}
+      {@const roleClass = uplinkRoleChipClass(uplink, group)}
+      {@const roleTip = uplinkRoleTooltip(uplink, group)}
       {@const tcp = legWireChain(uplink, 'tcp')}
       {@const udp = legWireChain(uplink, 'udp')}
       {@const ratio = primaryLossRatio(uplink)}
@@ -238,7 +241,7 @@
              (Topology.svelte) so the dot never drifts out of sync with the
              Status chip text just to the right. -->
         <div class="col-label"><span class="up-name"><StatusDot {tone} />{uplink.name}</span></div>
-        <div><span class="chip {roleHighlighted ? 'info' : ''}">{role}</span></div>
+        <div><span class="chip {roleClass}" title={roleTip}>{role}</span></div>
         <div>
           <span class="chip {chipTone(tone)}"><span class="d"></span>{uplinkRowLabel(tone)}</span>
           {#if uplink.last_error}

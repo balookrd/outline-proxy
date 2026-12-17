@@ -13,6 +13,8 @@ import {
   uplinkRowTone,
   uplinkRowLabel,
   uplinkRole,
+  uplinkRoleChipClass,
+  uplinkRoleTooltip,
   parseWireMode,
   proxyLabel,
   legWireChain,
@@ -246,6 +248,24 @@ describe('single_exit presentation (active_active + cluster_resume_enabled)', ()
     expect(softButtonState('good', true, true)).toBe('active');
     expect(softButtonState('good', true, false)).toBe('live');
     expect(softButtonState('bad', true, false)).toBe('hidden');
+  });
+
+  it('marks allow_exit = false uplinks as no-exit (dashed) and emergency fallback (warn)', () => {
+    const noExitUplink = baseUplink({ name: 'garage-msk', active_global: false, allow_exit: false });
+    const fallbackUplink = baseUplink({ name: 'garage-bee', active_global: true, allow_exit: false });
+
+    expect(uplinkRole(noExitUplink, singleExitGroup)).toBe('no-exit');
+    expect(uplinkRoleChipClass(noExitUplink, singleExitGroup)).toBe('off no-exit');
+    expect(uplinkRoleTooltip(noExitUplink, singleExitGroup)).toContain('allow_exit = false');
+
+    expect(uplinkRole(fallbackUplink, singleExitGroup)).toBe('fallback');
+    expect(uplinkRoleChipClass(fallbackUplink, singleExitGroup)).toBe('warn');
+    expect(uplinkRoleTooltip(fallbackUplink, singleExitGroup)).toContain('Emergency fallback exit');
+
+    expect(uplinkRoleChipClass(exitUplink, singleExitGroup)).toBe('info');
+    expect(uplinkRoleTooltip(exitUplink, singleExitGroup)).toBeUndefined();
+    expect(uplinkRoleChipClass(ingressUplink, singleExitGroup)).toBe('');
+    expect(uplinkRoleTooltip(ingressUplink, singleExitGroup)).toBeUndefined();
   });
 });
 
