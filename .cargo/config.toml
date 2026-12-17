@@ -12,6 +12,12 @@ RANLIB = { value = "zig ranlib", force = true }
 # binaries log `arenas.page` against the kernel page size at startup.
 AARCH64_UNKNOWN_LINUX_MUSL_JEMALLOC_SYS_WITH_LG_PAGE = "12"
 AARCH64_UNKNOWN_LINUX_GNU_JEMALLOC_SYS_WITH_LG_PAGE = "12"
+# Pin jemalloc's page size for macOS Universal cross-builds (e.g. building
+# aarch64-apple-darwin on an x86_64 macos-15-intel runner): Apple Silicon uses
+# 16 KiB pages (2^14) where a 4 KiB jemalloc page fails to initialise, while
+# Intel macOS uses 4 KiB pages (2^12).
+AARCH64_APPLE_DARWIN_JEMALLOC_SYS_WITH_LG_PAGE = "14"
+X86_64_APPLE_DARWIN_JEMALLOC_SYS_WITH_LG_PAGE = "12"
 
 [alias]
 # --- outline-server (server) cross builds ---
