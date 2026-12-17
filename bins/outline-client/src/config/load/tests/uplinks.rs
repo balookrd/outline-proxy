@@ -52,6 +52,7 @@ fn ws_uplink_section(name: &str, url: &str, fallbacks: Vec<FallbackSection>) -> 
         carrier_downgrade: None,
         padding: None,
         shuffle_timer: None,
+        allow_exit: None,
     }
 }
 
@@ -96,6 +97,7 @@ fn vless_uplink_section(
         carrier_downgrade: None,
         padding: None,
         shuffle_timer: None,
+        allow_exit: None,
     }
 }
 
@@ -776,6 +778,7 @@ fn ss_xhttp_uplink_section(name: &str, xhttp_url: &str, mode: TransportMode) -> 
         carrier_downgrade: None,
         padding: None,
         shuffle_timer: None,
+        allow_exit: None,
     }
 }
 

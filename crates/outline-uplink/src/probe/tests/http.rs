@@ -129,6 +129,7 @@ fn make_test_owf_uplink(port: u16, mode: TransportMode) -> UplinkConfig {
         carrier_downgrade: true,
         padding: None,
         shuffle_timer: None,
+        allow_exit: true,
     }
 }
 

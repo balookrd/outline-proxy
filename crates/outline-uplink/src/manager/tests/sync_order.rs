@@ -151,6 +151,7 @@ fn uplink(name: &str) -> UplinkConfig {
         carrier_downgrade: false,
         padding: None,
         shuffle_timer: None,
+        allow_exit: true,
     }
 }
 
@@ -338,4 +339,62 @@ async fn sync_pick_returns_none_when_everything_is_down() {
         Instant::now(),
     );
     assert_eq!(pick, None);
+}
+
+#[tokio::test]
+async fn single_exit_sync_pick_prefers_allow_exit_and_falls_back_when_all_unhealthy() {
+    let mut nuxt = uplink("nuxt");
+    nuxt.tcp_ws_url = Some(Url::parse("wss://nuxt.example.com/tcp").unwrap());
+
+    let mut nuxt2 = uplink("nuxt2");
+    nuxt2.tcp_ws_url = Some(Url::parse("wss://nuxt2.example.com/tcp").unwrap());
+
+    let mut garage = uplink("garage");
+    garage.tcp_ws_url = Some(Url::parse("wss://garage.example.com/tcp").unwrap());
+    garage.weight = 100.0;
+    garage.allow_exit = false;
+
+    let cfg = LoadBalancingConfig {
+        mode: LoadBalancingMode::ActiveActive,
+        routing_scope: RoutingScope::PerFlow,
+        shared_resume: true,
+        single_exit: true,
+        reselect_at: vec![(3, 20)],
+        reselect_sync: true,
+        ..lb()
+    };
+    let mgr =
+        UplinkManager::new_for_test("cluster", vec![nuxt, nuxt2, garage], probe(), cfg).unwrap();
+    for idx in 0..mgr.uplinks().len() {
+        mgr.inner.with_status_mut(idx, |s| s.tcp.healthy = Some(true));
+    }
+
+    let now = Instant::now();
+    for day_key in 100..120 {
+        let pick = mgr.sync_pick(
+            SlotKey { day_key, slot: 0 },
+            TransportKind::Tcp,
+            RoutingScope::Global,
+            now,
+        );
+        assert!(
+            matches!(pick, Some(0) | Some(1)),
+            "day {day_key}: sync_pick must never choose allow_exit = false garage while preferred exits are healthy, got {pick:?}"
+        );
+    }
+
+    // When both preferred exits are down, soft fallback picks garage.
+    mgr.inner.with_status_mut(0, |s| s.tcp.healthy = Some(false));
+    mgr.inner.with_status_mut(1, |s| s.tcp.healthy = Some(false));
+    let fallback_pick = mgr.sync_pick(
+        SlotKey { day_key: 100, slot: 0 },
+        TransportKind::Tcp,
+        RoutingScope::Global,
+        now,
+    );
+    assert_eq!(
+        fallback_pick,
+        Some(2),
+        "sync_pick must fall back to garage when all allow_exit = true uplinks are unhealthy"
+    );
 }

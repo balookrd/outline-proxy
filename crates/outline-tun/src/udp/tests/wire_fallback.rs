@@ -179,6 +179,7 @@ fn three_wire_uplink(wire2_live_url: Url) -> UplinkConfig {
         carrier_downgrade: false,
         padding: None,
         shuffle_timer: None,
+        allow_exit: true,
     }
 }
 
@@ -462,6 +463,7 @@ fn tcp_only_primary_with_udp_fallback(wire1_udp_url: Url) -> UplinkConfig {
         carrier_downgrade: false,
         padding: None,
         shuffle_timer: None,
+        allow_exit: true,
     }
 }
 
@@ -603,6 +605,7 @@ fn single_wire_uplink(name: &str, udp_ws_url: Url) -> UplinkConfig {
         carrier_downgrade: false,
         padding: None,
         shuffle_timer: None,
+        allow_exit: true,
     }
 }
 
@@ -644,6 +647,7 @@ fn two_wire_uplink(name: &str, wire0_dead: Url, wire1_live: Url) -> UplinkConfig
         carrier_downgrade: false,
         padding: None,
         shuffle_timer: None,
+        allow_exit: true,
     }
 }
 

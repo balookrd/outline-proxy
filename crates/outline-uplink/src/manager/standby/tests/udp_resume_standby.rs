@@ -141,6 +141,7 @@ fn make_ss_udp_uplink(name: &str, url: &Url) -> UplinkConfig {
         carrier_downgrade: true,
         padding: None,
         shuffle_timer: None,
+        allow_exit: true,
     }
 }
 

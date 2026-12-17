@@ -336,6 +336,14 @@ pub struct UplinkConfig {
     /// between failures. See `UplinkSection::shuffle_timer` in the
     /// TOML schema for the operator-facing description.
     pub shuffle_timer: Option<Duration>,
+    /// Whether this uplink is eligible to be selected as the cluster exit
+    /// node in `single_exit` mode (`active_active` + `shared_resume`).
+    /// Defaults to `true`. When `false`, the uplink still carries ingress
+    /// traffic and relays sessions to the chosen exit over the mesh, and is
+    /// only used as an emergency fallback exit if every `allow_exit = true`
+    /// uplink is unhealthy (automatically failing back once any preferred
+    /// exit recovers).
+    pub allow_exit: bool,
 }
 
 impl UplinkConfig {
@@ -520,6 +528,7 @@ impl UplinkConfig {
             // probes use is never the target of a rotation, so the
             // interval is dropped on the wire-view side.
             shuffle_timer: None,
+            allow_exit: self.allow_exit,
         })
     }
 }

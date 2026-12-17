@@ -83,6 +83,7 @@ fn three_wire_uplink() -> UplinkConfig {
         carrier_downgrade: false,
         padding: None,
         shuffle_timer: None,
+        allow_exit: true,
     }
 }
 

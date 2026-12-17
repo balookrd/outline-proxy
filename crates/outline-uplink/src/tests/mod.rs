@@ -183,6 +183,7 @@ pub(crate) fn make_uplink(name: &str, url: &str) -> UplinkConfig {
         carrier_downgrade: true,
         padding: None,
         shuffle_timer: None,
+        allow_exit: true,
     }
 }
 
@@ -223,6 +224,7 @@ pub(crate) fn sample_uplink_config() -> UplinkConfig {
         carrier_downgrade: true,
         padding: None,
         shuffle_timer: None,
+        allow_exit: true,
     }
 }
 
@@ -2038,6 +2040,7 @@ fn make_ws_uplink_with_modes(
         carrier_downgrade: true,
         padding: None,
         shuffle_timer: None,
+        allow_exit: true,
     }
 }
 
@@ -2076,6 +2079,7 @@ fn make_vless_h3_uplink(name: &str, url: &str) -> UplinkConfig {
         carrier_downgrade: true,
         padding: None,
         shuffle_timer: None,
+        allow_exit: true,
     }
 }
 
@@ -2118,6 +2122,7 @@ fn make_ss_over_ws_uplink(name: &str) -> UplinkConfig {
         carrier_downgrade: true,
         padding: None,
         shuffle_timer: None,
+        allow_exit: true,
     }
 }
 
@@ -2252,6 +2257,7 @@ fn make_vless_xhttp_uplink_with_mode(
         carrier_downgrade: true,
         padding: None,
         shuffle_timer: None,
+        allow_exit: true,
     }
 }
 

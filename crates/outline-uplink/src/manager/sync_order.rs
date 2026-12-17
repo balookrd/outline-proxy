@@ -126,25 +126,44 @@ impl UplinkManager {
         scope: RoutingScope,
         now: Instant,
     ) -> Option<usize> {
+        let single_exit = self.single_exit_uplink();
         let order = self.sync_order(key);
         let previous = previous_slot_key(key, &self.inner.load_balancing.reselect_at);
-        let excluded = self.sync_order(previous).first().copied();
-        let excluded_host = if self.single_exit_uplink() {
+        let prev_order = self.sync_order(previous);
+        let excluded = if single_exit {
+            prev_order
+                .iter()
+                .copied()
+                .find(|&idx| self.inner.uplinks.get(idx).is_some_and(|u| u.allow_exit))
+                .or_else(|| prev_order.first().copied())
+        } else {
+            prev_order.first().copied()
+        };
+        let excluded_host = if single_exit {
             excluded
                 .and_then(|idx| self.inner.uplinks.get(idx))
                 .and_then(|u| Self::uplink_primary_host(u, gate))
         } else {
             None
         };
-        self.first_eligible(&order, gate, scope, now, excluded, excluded_host)
-            .or_else(|| self.first_eligible(&order, gate, scope, now, excluded, None))
-            .or_else(|| self.first_eligible(&order, gate, scope, now, None, None))
+        if single_exit
+            && let Some(pick) = self
+                .first_eligible(&order, gate, scope, now, excluded, excluded_host, true)
+                .or_else(|| self.first_eligible(&order, gate, scope, now, excluded, None, true))
+                .or_else(|| self.first_eligible(&order, gate, scope, now, None, None, true))
+        {
+            return Some(pick);
+        }
+        self.first_eligible(&order, gate, scope, now, excluded, excluded_host, false)
+            .or_else(|| self.first_eligible(&order, gate, scope, now, excluded, None, false))
+            .or_else(|| self.first_eligible(&order, gate, scope, now, None, None, false))
     }
 
     /// First index of `order` this node may actually use right now:
     /// administratively enabled, able to carry `gate` under `scope`, health-
     /// eligible and not cooling down. Mirrors the filter in
     /// `reselect::draw_reselect_candidate`, minus the weighting.
+    #[allow(clippy::too_many_arguments)]
     fn first_eligible(
         &self,
         order: &[usize],
@@ -153,12 +172,16 @@ impl UplinkManager {
         now: Instant,
         exclude: Option<usize>,
         exclude_host: Option<&str>,
+        require_allow_exit: bool,
     ) -> Option<usize> {
         order.iter().copied().find(|&index| {
             if exclude == Some(index) || !self.inner.admin_enabled(index) {
                 return false;
             }
             let uplink = &self.inner.uplinks[index];
+            if require_allow_exit && !uplink.allow_exit {
+                return false;
+            }
             if exclude_host.is_some_and(|eh| {
                 Self::uplink_primary_host(uplink, gate).is_some_and(|h| h.eq_ignore_ascii_case(eh))
             }) {

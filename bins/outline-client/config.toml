@@ -801,6 +801,7 @@ password = "Secret0"
 # vless_mode = "xhttp_h3"
 # shuffle_wires = true
 # shuffle_timer = "1h"
+# allow_exit = false  # optional (default true): in single_exit mode, keep this uplink ingress-only (mesh relay to an allowed exit) unless every allow_exit = true uplink is unhealthy, automatically failing back once any preferred exit recovers
 #
 # [[outline.uplinks.fallbacks]]
 # transport = "vless"

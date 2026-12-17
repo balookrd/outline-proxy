@@ -137,6 +137,7 @@ fn make_uplink(name: &str, addr: SocketAddr) -> UplinkConfig {
         carrier_downgrade: true,
         padding: None,
         shuffle_timer: None,
+        allow_exit: true,
     }
 }
 
@@ -279,6 +280,7 @@ fn make_ws_uplink_pointing_at(name: &str, redial_target: SocketAddr) -> UplinkCo
         carrier_downgrade: true,
         padding: None,
         shuffle_timer: None,
+        allow_exit: true,
     }
 }
 
@@ -1159,6 +1161,7 @@ async fn owf_soft_switch_retires_old_leg_without_fin_and_consumes_downlink_repla
         carrier_downgrade: true,
         padding: None,
         shuffle_timer: None,
+        allow_exit: true,
     };
 
     let primary = make_owf_uplink("primary", old_addr);
@@ -1588,6 +1591,7 @@ async fn run_relay_shared_resume_fails_over_cross_uplink_when_primary_redial_fai
         carrier_downgrade: true,
         padding: None,
         shuffle_timer: None,
+        allow_exit: true,
     };
 
     let primary = make_owf_uplink("primary", old_addr);
@@ -1919,6 +1923,7 @@ async fn run_owf_resume_truncated_scenario(shared_resume: bool) {
         carrier_downgrade: true,
         padding: None,
         shuffle_timer: None,
+        allow_exit: true,
     };
 
     let primary = make_owf_uplink("primary", primary_addr);

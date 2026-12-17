@@ -27,6 +27,7 @@ pub(super) fn load_groups(
         let probe = load_probe_config(outline.and_then(|o| o.probe.as_ref()))?;
         let load_balancing =
             load_balancing_config(outline.and_then(|o| o.load_balancing.as_ref()))?;
+        validate_single_exit_uplinks(super::DEFAULT_GROUP, &load_balancing, &uplinks)?;
         return Ok(vec![UplinkGroupConfig {
             name: super::DEFAULT_GROUP.to_string(),
             uplinks,
@@ -133,6 +134,7 @@ pub(super) fn load_groups(
         let merged_probe = merge_probe_section(probe_template.as_ref(), section.probe.as_ref());
         let probe = load_probe_config(merged_probe.as_ref())?;
         let load_balancing = load_balancing_config_from_group(section)?;
+        validate_single_exit_uplinks(name, &load_balancing, &bucket)?;
         groups.push(UplinkGroupConfig {
             name: name.clone(),
             uplinks: bucket,
@@ -143,6 +145,20 @@ pub(super) fn load_groups(
     }
 
     Ok(groups)
+}
+
+fn validate_single_exit_uplinks(
+    group_name: &str,
+    load_balancing: &outline_uplink::LoadBalancingConfig,
+    uplinks: &[UplinkConfig],
+) -> Result<()> {
+    if load_balancing.single_exit_enabled() && !uplinks.iter().any(|u| u.allow_exit) {
+        bail!(
+            "uplink group \"{group_name}\": at least one uplink must have allow_exit = true \
+             when single_exit is enabled"
+        );
+    }
+    Ok(())
 }
 
 fn parse_device_id(raw: Option<&str>) -> Result<Option<OwfDeviceId>> {

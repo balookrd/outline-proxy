@@ -605,6 +605,14 @@ pub(crate) struct UplinkSection {
     /// initial chain order at config load) — the two can be combined
     /// or set independently.
     pub(crate) shuffle_timer: Option<String>,
+    /// Whether this uplink is eligible to be selected as the cluster exit
+    /// node in `single_exit` mode (`active_active` + `shared_resume`).
+    /// Defaults to `true`. When `false`, the uplink still carries ingress
+    /// traffic and relays sessions to the chosen exit over the mesh, and is
+    /// only used as an emergency fallback exit if every `allow_exit = true`
+    /// uplink is unhealthy (automatically failing back once any preferred
+    /// exit recovers).
+    pub(crate) allow_exit: Option<bool>,
 }
 
 /// One `[[outline.uplinks.fallbacks]]` entry. Mirrors the wire-shape

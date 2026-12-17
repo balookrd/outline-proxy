@@ -479,6 +479,7 @@ async fn build_test_cluster_udp_manager_with_standby(
             carrier_downgrade: true,
             padding: None,
             shuffle_timer: None,
+            allow_exit: true,
         })
         .collect();
     build_test_cluster_udp_manager_with_configs(group, configs, warm_standby_udp)
@@ -829,6 +830,7 @@ fn test_owf_uplink_config(name: &str) -> UplinkConfig {
         carrier_downgrade: true,
         padding: None,
         shuffle_timer: None,
+        allow_exit: true,
     }
 }
 

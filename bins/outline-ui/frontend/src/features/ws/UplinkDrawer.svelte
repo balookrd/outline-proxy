@@ -479,6 +479,15 @@
       />
       <span class="hint">Periodic active wire reroll interval (e.g. 30s, 5m, 10m, 1h, 2d).</span>
     </div>
+    <div class="fieldrow">
+      <label for="uplink-allow-exit">Allow exit</label>
+      <select id="uplink-allow-exit" class="field-mono" bind:value={fields.allowExit}>
+        <option value="">— (default: true)</option>
+        <option value="true">true</option>
+        <option value="false">false (ingress-only, emergency fallback)</option>
+      </select>
+      <span class="hint">In single_exit mode, false keeps this node ingress-only unless all allowed exits fail.</span>
+    </div>
     {#if editing}
       <span class="hint">Every non-empty field above is sent, including unchanged ones — blank fields stay untouched on the server.</span>
     {/if}

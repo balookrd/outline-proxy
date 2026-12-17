@@ -63,6 +63,7 @@ impl TryFrom<ResolvedUplinkInput> for UplinkConfig {
             carrier_downgrade,
             padding,
             shuffle_timer,
+            allow_exit,
         } = input;
 
         let weight = weight.unwrap_or(1.0);
@@ -81,6 +82,7 @@ impl TryFrom<ResolvedUplinkInput> for UplinkConfig {
         // to the next wire (or the next uplink) without spending the
         // `mode_downgrade_secs` window per rank.
         let carrier_downgrade = carrier_downgrade.unwrap_or(true);
+        let allow_exit = allow_exit.unwrap_or(true);
         let shuffle_timer = shuffle_timer
             .map(|s| {
                 parse_human_duration("shuffle_timer", &s).map_err(|e| anyhow!("uplink {name}: {e}"))
@@ -167,6 +169,7 @@ impl TryFrom<ResolvedUplinkInput> for UplinkConfig {
             // dial in `effective_carrier_padding`, not at load time.
             padding,
             shuffle_timer,
+            allow_exit,
         };
 
         let fallbacks = resolve_fallbacks(&parent, &input_fallbacks)?;

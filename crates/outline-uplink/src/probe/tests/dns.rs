@@ -243,6 +243,7 @@ async fn owf_dns_probe_on_h1_succeeds_without_retaining_warm_slot() {
         carrier_downgrade: true,
         padding: None,
         shuffle_timer: None,
+        allow_exit: true,
     };
     let probe = crate::config::DnsProbeConfig {
         server: "1.1.1.1".to_string(),
@@ -412,6 +413,7 @@ async fn owf_dns_probe_failure_on_warm_slot_retries_or_preserves_carrier_ok_vs_r
         carrier_downgrade: true,
         padding: None,
         shuffle_timer: None,
+        allow_exit: true,
     };
     let probe_cfg = crate::config::ProbeConfig {
         interval: Duration::from_secs(10),
@@ -566,6 +568,7 @@ async fn owf_probe_h1_flow_cap_with_dns_probe_preserves_transport_ok() {
         carrier_downgrade: true,
         padding: None,
         shuffle_timer: None,
+        allow_exit: true,
     };
     let probe_cfg = crate::config::ProbeConfig {
         interval: Duration::from_secs(10),
@@ -794,6 +797,7 @@ async fn owf_dns_probe_warm_timeout_closes_stale_and_preserves_downgraded_from()
         carrier_downgrade: true,
         padding: None,
         shuffle_timer: None,
+        allow_exit: true,
     };
     let probe_cfg = crate::config::ProbeConfig {
         interval: Duration::from_secs(10),

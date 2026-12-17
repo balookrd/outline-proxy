@@ -635,6 +635,7 @@ export interface UplinkConfig extends WireConfig {
   shuffle_wires?: boolean | null;
   shuffle_timer?: string | null;
   padding?: boolean | null;
+  allow_exit?: boolean | null;
   /// `[[outline.uplinks.fallbacks]]`, in on-disk/priority order. Absent on
   /// an uplink with no fallbacks configured (not present in the TOML table
   /// at all — `table_to_json` only emits keys that exist on disk).

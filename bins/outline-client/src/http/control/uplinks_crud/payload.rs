@@ -65,6 +65,7 @@ pub(crate) struct UplinkPayload {
     pub(crate) shuffle_timer: Option<String>,
     pub(crate) carrier_downgrade: Option<bool>,
     pub(crate) padding: Option<bool>,
+    pub(crate) allow_exit: Option<bool>,
     /// Per-uplink fallback transports — the wire-shape list rendered as
     /// `[[outline.uplinks.fallbacks]]` in the TOML config. When set in a
     /// PATCH request, the payload **replaces** the entire fallbacks array
@@ -254,6 +255,9 @@ pub(super) fn payload_to_table(payload: &UplinkPayload) -> Table {
     }
     if let Some(v) = payload.padding {
         tbl.insert("padding", Item::Value(Value::from(v)));
+    }
+    if let Some(v) = payload.allow_exit {
+        tbl.insert("allow_exit", Item::Value(Value::from(v)));
     }
     if let Some(fallbacks) = payload.fallbacks.as_ref() {
         tbl.insert("fallbacks", Item::ArrayOfTables(fallbacks_to_array(fallbacks)));
@@ -796,6 +800,9 @@ pub(super) fn merge_patch_into_table(tbl: &mut Table, patch: &UplinkPayload) {
     }
     if let Some(v) = patch.padding {
         tbl.insert("padding", Item::Value(Value::from(v)));
+    }
+    if let Some(v) = patch.allow_exit {
+        tbl.insert("allow_exit", Item::Value(Value::from(v)));
     }
     if let Some(fallbacks) = patch.fallbacks.as_ref() {
         // PATCH semantics: a present `fallbacks` field replaces the whole

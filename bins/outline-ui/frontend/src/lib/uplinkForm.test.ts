@@ -176,6 +176,7 @@ describe('buildUplinkPayload — create, explicit mode', () => {
       shuffleWires: 'true',
       shuffleTimer: '15m',
       padding: 'true',
+      allowExit: 'false',
     };
     expect(buildUplinkPayload(fields, false, [])).toEqual({
       name: 'cloud1',
@@ -203,6 +204,7 @@ describe('buildUplinkPayload — create, explicit mode', () => {
       shuffle_wires: true,
       shuffle_timer: '15m',
       padding: true,
+      allow_exit: false,
       fallbacks: [],
     });
   });
@@ -335,6 +337,7 @@ describe('fieldsFromConfig', () => {
       shuffle_wires: false,
       shuffle_timer: '10m',
       padding: true,
+      allow_exit: false,
     };
     expect(fieldsFromConfig(cfg)).toEqual({
       name: '',
@@ -368,6 +371,7 @@ describe('fieldsFromConfig', () => {
       shuffleWires: 'false',
       shuffleTimer: '10m',
       padding: 'true',
+      allowExit: 'false',
     });
   });
 
@@ -390,6 +394,16 @@ describe('fieldsFromConfig', () => {
     expect(fieldsFromConfig({ transport: 'ss', padding: true }).padding).toBe('true');
     expect(fieldsFromConfig({ transport: 'ss' }).shuffleTimer).toBe('');
     expect(fieldsFromConfig({ transport: 'ss', shuffle_timer: '1h' }).shuffleTimer).toBe('1h');
+    expect(fieldsFromConfig({ transport: 'ss' }).allowExit).toBe('');
+    expect(fieldsFromConfig({ transport: 'ss', allow_exit: false }).allowExit).toBe('false');
+    expect(fieldsFromConfig({ transport: 'ss', allow_exit: true }).allowExit).toBe('true');
+    expect(buildUplinkPayload({ ...emptyUplinkFields(), name: 'x' }, false, [])).not.toHaveProperty('allow_exit');
+    expect(buildUplinkPayload({ ...emptyUplinkFields(), name: 'x', allowExit: 'false' }, false, [])).toMatchObject({
+      allow_exit: false,
+    });
+    expect(buildUplinkPayload({ ...emptyUplinkFields(), name: 'x', allowExit: 'true' }, false, [])).toMatchObject({
+      allow_exit: true,
+    });
   });
 
   it('link present ⇒ share-link mode, prefilled from config (Task 8b edit-mode detection)', () => {
@@ -443,6 +457,7 @@ describe('emptyUplinkFields', () => {
       shuffleWires: '',
       shuffleTimer: '',
       padding: '',
+      allowExit: '',
     });
   });
 });

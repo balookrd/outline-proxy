@@ -257,6 +257,7 @@ fn ss2022_test_uplink_manager(udp_ws_url: url::Url) -> outline_uplink::UplinkMan
         carrier_downgrade: true,
         padding: None,
         shuffle_timer: None,
+        allow_exit: true,
     };
     let probe = ProbeConfig {
         interval: Duration::from_secs(30),

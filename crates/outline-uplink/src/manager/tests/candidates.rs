@@ -94,6 +94,7 @@ fn dead_uplink(name: &str, weight: f64) -> UplinkConfig {
         carrier_downgrade: true,
         padding: None,
         shuffle_timer: None,
+        allow_exit: true,
     }
 }
 
@@ -1512,4 +1513,176 @@ async fn tick_warm_probe_keepalive_matches_warm_target_host() {
         "keepalive must never send Host: host-b.example to warm pipe for host-a.example: {app:?}"
     );
     assert_eq!(count_a, 2, "expected 2 Host: host-a.example keepalive requests, got {app:?}");
+}
+
+#[tokio::test]
+async fn single_exit_cold_start_and_restored_state_prefer_allow_exit_uplink() {
+    let mut lb = lb_global();
+    lb.mode = LoadBalancingMode::ActiveActive;
+    lb.routing_scope = RoutingScope::PerFlow;
+    lb.shared_resume = true;
+    lb.single_exit = true;
+
+    let mut garage = healthy_uplink("garage", 10.0);
+    garage.tcp_ws_url = Some(Url::parse("wss://garage.example.com/tcp").unwrap());
+    garage.allow_exit = false;
+
+    let mut nuxt = healthy_uplink("nuxt", 1.0);
+    nuxt.tcp_ws_url = Some(Url::parse("wss://nuxt.example.com/tcp").unwrap());
+
+    // Cold start must pick `nuxt` even though `garage` has higher weight.
+    let manager = UplinkManager::new_for_test(
+        "cluster",
+        vec![garage.clone(), nuxt.clone()],
+        probe_enabled(),
+        lb.clone(),
+    )
+    .unwrap();
+    assert_eq!(
+        manager.global_active_uplink_index().await,
+        Some(1),
+        "cold start must prefer allow_exit = true uplink over higher-weight allow_exit = false"
+    );
+
+    // Restored state pointing to a now-disallowed exit must be overridden by an allowed exit.
+    let restored = UplinkManager::new_with_state(
+        "cluster",
+        vec![garage, nuxt],
+        probe_enabled(),
+        lb,
+        std::sync::Arc::new(outline_transport::DnsCache::new(Duration::from_secs(60))),
+        None,
+        Some("garage".to_string()),
+        None,
+        None,
+        Vec::new(),
+    )
+    .unwrap();
+    assert_eq!(
+        restored.global_active_uplink_index().await,
+        Some(1),
+        "restored global pointing to allow_exit = false must yield to allow_exit = true"
+    );
+}
+
+#[tokio::test]
+async fn single_exit_soft_fallback_to_non_exit_and_automatic_failback_on_recovery() {
+    let mut lb = lb_global();
+    lb.mode = LoadBalancingMode::ActiveActive;
+    lb.routing_scope = RoutingScope::PerFlow;
+    lb.shared_resume = true;
+    lb.single_exit = true;
+
+    let mut nuxt = healthy_uplink("nuxt", 2.0);
+    nuxt.tcp_ws_url = Some(Url::parse("wss://nuxt.example.com/tcp").unwrap());
+
+    let mut nuxt2 = healthy_uplink("nuxt2", 1.0);
+    nuxt2.tcp_ws_url = Some(Url::parse("wss://nuxt2.example.com/tcp").unwrap());
+
+    let mut garage = healthy_uplink("garage", 5.0);
+    garage.tcp_ws_url = Some(Url::parse("wss://garage.example.com/tcp").unwrap());
+    garage.allow_exit = false;
+
+    let manager =
+        UplinkManager::new_for_test("cluster", vec![nuxt, nuxt2, garage], probe_enabled(), lb)
+            .unwrap();
+    manager.test_set_tcp_health(0, true, 30).await;
+    manager.test_set_tcp_health(1, true, 40).await;
+    manager.test_set_tcp_health(2, true, 10).await;
+    assert_eq!(manager.global_active_uplink_index().await, Some(0));
+
+    // When nuxt fails, failover must pick nuxt2 (allow_exit = true), NOT garage (faster/heavier).
+    manager.test_set_tcp_health(0, false, 30).await;
+    manager.reselect_single_exit_after_probe().await;
+    assert_eq!(
+        manager.global_active_uplink_index().await,
+        Some(1),
+        "must fail over to nuxt2 rather than allow_exit = false garage"
+    );
+
+    // When both nuxt and nuxt2 fail, soft fallback switches to garage.
+    manager.test_set_tcp_health(1, false, 40).await;
+    manager.reselect_single_exit_after_probe().await;
+    assert_eq!(
+        manager.global_active_uplink_index().await,
+        Some(2),
+        "soft fallback must use garage when all allow_exit = true uplinks are unhealthy"
+    );
+
+    // Seed pinned_home_id from garage while in emergency fallback.
+    let epoch_before = manager.current_home_affinity_epoch();
+    let garage_sid = outline_transport::SessionId::from_bytes([0xaa; 16]);
+    manager.record_issued_session_id_for_uplink(2, None, epoch_before, Some(garage_sid));
+    assert_eq!(manager.current_home_affinity(), Some(garage_sid));
+
+    // When nuxt2 recovers, automatic failback must return from garage to nuxt2
+    // and clear pinned_home_id so new sessions do not keep relaying back to garage.
+    manager.test_set_tcp_health(1, true, 40).await;
+    manager.reselect_single_exit_after_probe().await;
+    assert_eq!(
+        manager.global_active_uplink_index().await,
+        Some(1),
+        "must automatically fail back from non-exit garage to recovered allow_exit nuxt2"
+    );
+    assert_eq!(
+        manager.current_home_affinity(),
+        None,
+        "failback from non-exit must clear pinned_home_id so traffic leaves garage"
+    );
+    assert!(
+        manager.current_home_affinity_epoch() > epoch_before,
+        "failback must advance home_affinity epoch"
+    );
+
+    // When nuxt also recovers, no auto_failback between two allow_exit = true uplinks.
+    manager.test_set_tcp_health(0, true, 30).await;
+    manager.reselect_single_exit_after_probe().await;
+    assert_eq!(
+        manager.global_active_uplink_index().await,
+        Some(1),
+        "must stay on healthy allow_exit nuxt2 when nuxt recovers (no auto_failback)"
+    );
+}
+
+#[tokio::test]
+async fn single_exit_non_exit_cannot_seed_affinity_while_preferred_exit_is_alive() {
+    let mut lb = lb_global();
+    lb.mode = LoadBalancingMode::ActiveActive;
+    lb.routing_scope = RoutingScope::PerFlow;
+    lb.shared_resume = true;
+    lb.single_exit = true;
+
+    let mut nuxt = healthy_uplink("nuxt", 2.0);
+    nuxt.tcp_ws_url = Some(Url::parse("wss://nuxt.example.com/tcp").unwrap());
+
+    let mut nuxt2 = healthy_uplink("nuxt2", 1.0);
+    nuxt2.tcp_ws_url = Some(Url::parse("wss://nuxt2.example.com/tcp").unwrap());
+
+    let mut garage = healthy_uplink("garage", 1.0);
+    garage.tcp_ws_url = Some(Url::parse("wss://garage.example.com/tcp").unwrap());
+    garage.allow_exit = false;
+
+    let manager =
+        UplinkManager::new_for_test("cluster", vec![nuxt, nuxt2, garage], probe_enabled(), lb)
+            .unwrap();
+    // Mark current exit (nuxt) unhealthy, but nuxt2 (allow_exit = true) is still alive.
+    manager.test_set_tcp_health(0, false, 30).await;
+    manager.test_set_tcp_health(1, true, 40).await;
+    manager.test_set_tcp_health(2, true, 10).await;
+
+    assert!(
+        !manager.uplink_can_seed_exit_affinity(2),
+        "allow_exit = false uplink must not seed pinned_home_id while another allow_exit = true uplink is alive"
+    );
+    assert!(
+        manager.uplink_can_seed_exit_affinity(1),
+        "healthy allow_exit = true uplink may seed pinned_home_id when active exit host is down"
+    );
+
+    // Only when every allow_exit = true uplink is down may garage seed pinned_home_id.
+    manager.test_set_tcp_health(1, false, 40).await;
+    assert!(
+        manager.uplink_can_seed_exit_affinity(2),
+        "allow_exit = false uplink may seed pinned_home_id as emergency fallback when all preferred exits are down"
+    );
 }
