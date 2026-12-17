@@ -160,6 +160,7 @@ fn snapshot_fixture() -> Vec<UplinkManagerSnapshot> {
                 udp_active_wire_pin_remaining_ms: None,
                 shuffle_wires: false,
                 carrier_downgrade: true,
+                allow_exit: true,
                 padding_override: None,
                 shuffle_timer_secs: None,
                 tcp_wires_failed_in_round: 0,
@@ -276,6 +277,7 @@ fn snapshot_fixture() -> Vec<UplinkManagerSnapshot> {
                 udp_active_wire_pin_remaining_ms: None,
                 shuffle_wires: false,
                 carrier_downgrade: true,
+                allow_exit: true,
                 padding_override: None,
                 shuffle_timer_secs: None,
                 tcp_wires_failed_in_round: 0,
@@ -336,6 +338,7 @@ fn test_uplink(name: &str, addr: SocketAddr) -> UplinkConfig {
         carrier_downgrade: true,
         padding: None,
         shuffle_timer: None,
+        allow_exit: true,
     }
 }
 
@@ -1499,6 +1502,23 @@ fn topology_exposes_carrier_downgrade() {
     );
     assert_eq!(
         json["groups"][0]["uplinks"][1].get("carrier_downgrade"),
+        Some(&serde_json::json!(false))
+    );
+}
+
+#[test]
+fn topology_exposes_allow_exit() {
+    let mut snapshots = snapshot_fixture();
+    snapshots[0].uplinks[0].allow_exit = true;
+    snapshots[0].uplinks[1].allow_exit = false;
+    let topo = super::topology::build_instance_topology(&snapshots);
+    let json = serde_json::to_value(&topo).unwrap();
+    assert_eq!(
+        json["groups"][0]["uplinks"][0].get("allow_exit"),
+        Some(&serde_json::json!(true))
+    );
+    assert_eq!(
+        json["groups"][0]["uplinks"][1].get("allow_exit"),
         Some(&serde_json::json!(false))
     );
 }

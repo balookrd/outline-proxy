@@ -207,22 +207,28 @@ impl UplinkManager {
             name.and_then(|n| uplinks.iter().position(|u| u.name == n))
         };
         let single_exit = load_balancing.single_exit_enabled();
-        let restored_global = find(initial_global_active);
+        let is_admin_enabled = |u: &Uplink| !initial_disabled.iter().any(|n| n == &u.name);
+        let has_enabled_exit = uplinks.iter().any(|u| is_admin_enabled(u) && u.allow_exit);
+        let restored_global = find(initial_global_active)
+            .filter(|&idx| !single_exit || uplinks[idx].allow_exit || !has_enabled_exit);
         let initial_global = restored_global.or_else(|| {
             if !single_exit {
                 return None;
             }
-            uplinks
-                .iter()
-                .enumerate()
-                .filter(|(_, u)| !initial_disabled.iter().any(|n| n == &u.name))
-                .max_by(|(i_a, a), (i_b, b)| {
-                    a.weight
-                        .partial_cmp(&b.weight)
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                        .then_with(|| i_b.cmp(i_a))
-                })
-                .map(|(i, _)| i)
+            let pick_best = |require_allow_exit: bool| {
+                uplinks
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, u)| is_admin_enabled(u) && (!require_allow_exit || u.allow_exit))
+                    .max_by(|(i_a, a), (i_b, b)| {
+                        a.weight
+                            .partial_cmp(&b.weight)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                            .then_with(|| i_b.cmp(i_a))
+                    })
+                    .map(|(i, _)| i)
+            };
+            pick_best(true).or_else(|| pick_best(false))
         });
         let initial_global_reason = if restored_global.is_some() {
             Some("restored from state".to_string())

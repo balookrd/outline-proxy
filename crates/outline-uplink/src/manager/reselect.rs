@@ -365,20 +365,63 @@ impl UplinkManager {
         exclude: Option<usize>,
         rng: &mut R,
     ) -> Option<usize> {
-        let exclude_host = if self.single_exit_uplink() {
+        let single_exit = self.single_exit_uplink();
+        let exclude_host = if single_exit {
             exclude
                 .and_then(|idx| self.inner.uplinks.get(idx))
                 .and_then(|u| Self::uplink_primary_host(u, gate))
         } else {
             None
         };
+        if single_exit {
+            if let Some(host) = exclude_host
+                && let Some(picked) = self.draw_reselect_candidate_filtered(
+                    gate,
+                    scope,
+                    exclude,
+                    Some(host),
+                    true,
+                    rng,
+                )
+            {
+                return Some(picked);
+            }
+            if let Some(picked) =
+                self.draw_reselect_candidate_filtered(gate, scope, exclude, None, true, rng)
+            {
+                return Some(picked);
+            }
+            // Do not rotate off a healthy `allow_exit = true` uplink onto an
+            // `allow_exit = false` fallback: only fall back when no preferred
+            // exit uplink is eligible at all.
+            let now = Instant::now();
+            let any_preferred_exit_eligible =
+                self.inner.uplinks.iter().enumerate().any(|(index, uplink)| {
+                    uplink.allow_exit
+                        && self.inner.admin_enabled(index)
+                        && supports_transport_for_scope(uplink, gate, scope)
+                        && self.inner.with_status(index, |status| {
+                            selection_health(
+                                status,
+                                uplink,
+                                gate,
+                                now,
+                                scope,
+                                &self.inner.load_balancing,
+                            ) && !cooldown_active(status, gate, now)
+                        })
+                });
+            if any_preferred_exit_eligible {
+                return None;
+            }
+        }
         if let Some(host) = exclude_host
             && let Some(picked) =
-                self.draw_reselect_candidate_filtered(gate, scope, exclude, Some(host), rng)
+                self.draw_reselect_candidate_filtered(gate, scope, exclude, Some(host), false, rng)
         {
             return Some(picked);
         }
-        self.draw_reselect_candidate_filtered(gate, scope, exclude, None, rng)
+        self.draw_reselect_candidate_filtered(gate, scope, exclude, None, false, rng)
     }
 
     fn draw_reselect_candidate_filtered<R: RngExt + ?Sized>(
@@ -387,6 +430,7 @@ impl UplinkManager {
         scope: RoutingScope,
         exclude: Option<usize>,
         exclude_host: Option<&str>,
+        require_allow_exit: bool,
         rng: &mut R,
     ) -> Option<usize> {
         let now = Instant::now();
@@ -399,6 +443,7 @@ impl UplinkManager {
             });
             if exclude == Some(index)
                 || same_excluded_host
+                || (require_allow_exit && !uplink.allow_exit)
                 || !self.inner.admin_enabled(index)
                 || !supports_transport_for_scope(uplink, gate, scope)
             {

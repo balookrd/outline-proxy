@@ -103,6 +103,7 @@ async fn build_manager(
             carrier_downgrade: true,
             padding: None,
             shuffle_timer: None,
+            allow_exit: true,
         }],
         ProbeConfig {
             interval: Duration::from_secs(30),

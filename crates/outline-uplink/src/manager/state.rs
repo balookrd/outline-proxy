@@ -318,7 +318,26 @@ impl UplinkManager {
                 tcp_healthy && !tcp_cooled
             })
         });
-        !any_exit_alive
+        if any_exit_alive {
+            return false;
+        }
+        // Even when the selected exit host is down, a non-exit uplink must not
+        // seed `pinned_home_id` while any `allow_exit = true` uplink is alive.
+        if self.inner.uplinks.get(uplink_index).is_some_and(|u| !u.allow_exit) {
+            let any_preferred_exit_alive = self.inner.uplinks.iter().enumerate().any(|(idx, u)| {
+                u.allow_exit
+                    && self.inner.admin_enabled(idx)
+                    && self.inner.with_status(idx, |status| {
+                        let tcp_healthy = status.tcp.healthy != Some(false);
+                        let tcp_cooled = status.tcp.cooldown_until.is_some_and(|until| until > now);
+                        tcp_healthy && !tcp_cooled
+                    })
+            });
+            if any_preferred_exit_alive {
+                return false;
+            }
+        }
+        true
     }
 
     fn spawn_clear_foreign_standby_for(&self, seed_index: usize) {

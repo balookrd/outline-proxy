@@ -72,6 +72,7 @@ export interface UplinkFormFields extends WireFields {
   shuffleWires: '' | 'true' | 'false';
   shuffleTimer: string;
   padding: '' | 'true' | 'false';
+  allowExit: '' | 'true' | 'false';
 }
 
 // A `[[outline.uplinks.fallbacks]]` entry has no identity/weight of its own
@@ -138,6 +139,7 @@ export function emptyUplinkFields(): UplinkFormFields {
     shuffleWires: '',
     shuffleTimer: '',
     padding: '',
+    allowExit: '',
   };
 }
 
@@ -209,6 +211,7 @@ export function fieldsFromConfig(config: UplinkConfig | null | undefined): Uplin
     shuffleWires: cfg.shuffle_wires === true ? 'true' : cfg.shuffle_wires === false ? 'false' : '',
     shuffleTimer: typeof cfg.shuffle_timer === 'string' ? cfg.shuffle_timer : '',
     padding: cfg.padding === true ? 'true' : cfg.padding === false ? 'false' : '',
+    allowExit: cfg.allow_exit === true ? 'true' : cfg.allow_exit === false ? 'false' : '',
   };
 }
 
@@ -391,6 +394,9 @@ export function buildUplinkPayload(
   if (fields.shuffleWires !== '') out.shuffle_wires = fields.shuffleWires === 'true';
   if (fields.shuffleTimer.trim()) out.shuffle_timer = fields.shuffleTimer.trim();
   if (fields.padding !== '') out.padding = fields.padding === 'true';
+  if (fields.allowExit === 'true' || fields.allowExit === 'false') {
+    out.allow_exit = fields.allowExit === 'true';
+  }
   out.fallbacks = fallbacks.map(buildFallbackPayload);
   return out;
 }

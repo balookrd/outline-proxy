@@ -42,6 +42,7 @@ fn ws_uplink(name: &str, tcp_url: &str, udp_url: &str) -> UplinkConfig {
         carrier_downgrade: true,
         padding: None,
         shuffle_timer: None,
+        allow_exit: true,
     }
 }
 

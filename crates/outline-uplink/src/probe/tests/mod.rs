@@ -231,6 +231,7 @@ async fn owf_probe_with_ws_only_checks_reachability_and_fails_on_dead_port() {
         carrier_downgrade: true,
         padding: None,
         shuffle_timer: None,
+        allow_exit: true,
     };
     let probe = crate::config::ProbeConfig {
         interval: std::time::Duration::from_secs(30),

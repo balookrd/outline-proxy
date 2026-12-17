@@ -130,6 +130,7 @@ fn h3_uplink_on(port: u16) -> UplinkConfig {
         carrier_downgrade: true,
         padding: None,
         shuffle_timer: None,
+        allow_exit: true,
     }
 }
 
@@ -342,6 +343,7 @@ fn ss_uplink_with_dead_primary(
         carrier_downgrade: true,
         padding: None,
         shuffle_timer: None,
+        allow_exit: true,
     }
 }
 

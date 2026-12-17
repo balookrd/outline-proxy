@@ -1078,50 +1078,86 @@ impl UplinkManager {
         }
     }
 
-    /// Exit-slot failover for `single_exit` groups: keeps the current exit
-    /// uplink as long as it remains healthy (no automatic failback), and if it
-    /// fails, moves `active.global` first to another healthy uplink on the same
-    /// `primary_host`, else to the best healthy sibling by `failover_order`.
+    /// Exit-slot failover and non-exit failback for `single_exit` groups:
+    /// - Keeps the current exit uplink as long as it is healthy and has
+    ///   `allow_exit == true` (no automatic failback between preferred exits).
+    /// - If the current exit is a non-exit emergency fallback (`allow_exit == false`)
+    ///   and any `allow_exit == true` uplink is healthy, automatically fails back
+    ///   to the best healthy preferred exit (clearing `pinned_home_id` and standby
+    ///   pools via `SwitchIntent::OperatorSoft` so traffic leaves the fallback node).
+    /// - If the current exit is unhealthy (or unset), picks the best healthy
+    ///   `allow_exit == true` uplink by `failover_order`; only when every
+    ///   `allow_exit == true` uplink is unhealthy does it fall back to a healthy
+    ///   `allow_exit == false` uplink.
     pub(crate) async fn reselect_single_exit_after_probe(&self) {
         if !self.single_exit_uplink() {
             return;
         }
         let now = Instant::now();
         let current = self.global_active_uplink_index().await;
-        let mut candidates = self.build_candidate_states(TransportKind::Tcp, now);
+        let candidates = self.build_candidate_states(TransportKind::Tcp, now);
         if candidates.is_empty() {
             return;
         }
-        if let Some(active_idx) = current
-            && candidates.iter().any(|c| c.index == active_idx && c.healthy)
-        {
+        let current_healthy = current.is_some_and(|active_idx| {
+            candidates.iter().any(|c| c.index == active_idx && c.healthy)
+        });
+        let current_allows_exit =
+            current.is_some_and(|active_idx| self.inner.uplinks[active_idx].allow_exit);
+        let has_healthy_preferred_exit = candidates
+            .iter()
+            .any(|c| c.healthy && self.inner.uplinks[c.index].allow_exit);
+
+        if current_healthy && (current_allows_exit || !has_healthy_preferred_exit) {
             return;
         }
         if !candidates.iter().any(|c| c.healthy) {
             return;
         }
-        let failed_host = current
-            .and_then(|idx| self.inner.uplinks.get(idx))
-            .and_then(|u| Self::uplink_primary_host(u, TransportKind::Tcp));
-        candidates.sort_by(|left, right| {
+
+        let failback_from_non_exit =
+            current_healthy && !current_allows_exit && has_healthy_preferred_exit;
+        let using_non_exit_fallback = !has_healthy_preferred_exit;
+        let mut pool: Vec<CandidateState> = if has_healthy_preferred_exit {
+            candidates
+                .into_iter()
+                .filter(|c| self.inner.uplinks[c.index].allow_exit)
+                .collect()
+        } else {
+            candidates
+        };
+
+        let failed_host = if failback_from_non_exit {
+            None
+        } else {
+            current
+                .and_then(|idx| self.inner.uplinks.get(idx))
+                .and_then(|u| Self::uplink_primary_host(u, TransportKind::Tcp))
+        };
+        pool.sort_by(|left, right| {
             self.failover_order(left, right, TransportKind::Tcp, failed_host, now)
         });
-        let selected = candidates[0].index;
+        let selected = pool[0].index;
         if current == Some(selected) {
             return;
         }
-        let reason = if current.is_some() {
-            "failover: active exit uplink unhealthy"
+        let (reason, intent) = if failback_from_non_exit {
+            (
+                "failback: preferred exit uplink recovered",
+                crate::types::SwitchIntent::OperatorSoft,
+            )
+        } else if using_non_exit_fallback {
+            (
+                "failover: fallback to non-exit uplink (all exit uplinks unhealthy)",
+                crate::types::SwitchIntent::Failover,
+            )
+        } else if current.is_some() {
+            ("failover: active exit uplink unhealthy", crate::types::SwitchIntent::Failover)
         } else {
-            "initial single_exit selection"
+            ("initial single_exit selection", crate::types::SwitchIntent::Failover)
         };
-        self.set_active_uplink_index_for_transport(
-            TransportKind::Tcp,
-            selected,
-            reason,
-            crate::types::SwitchIntent::Failover,
-        )
-        .await;
+        self.set_active_uplink_index_for_transport(TransportKind::Tcp, selected, reason, intent)
+            .await;
     }
 
     async fn ordered_candidates(

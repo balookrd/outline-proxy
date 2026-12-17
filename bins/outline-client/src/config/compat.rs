@@ -198,6 +198,7 @@ fn synthesize_default_uplink(mut outline: OutlineSection) -> OutlineSection {
         // (inherits the global `[padding]` default).
         padding: None,
         shuffle_timer: None,
+        allow_exit: None,
     }]);
     outline
 }

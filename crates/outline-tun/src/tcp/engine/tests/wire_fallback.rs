@@ -102,6 +102,7 @@ fn ss_uplink(name: &str, primary_url: Url, fallbacks: Vec<FallbackTransport>) ->
         carrier_downgrade: true,
         padding: None,
         shuffle_timer: None,
+        allow_exit: true,
     }
 }
 

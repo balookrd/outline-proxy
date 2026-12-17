@@ -273,6 +273,7 @@ struct ControlUplinkTopology {
     admin_disabled: bool,
     /// Whether vertical carrier downgrade (H3 -> H2 -> H1) is enabled on this uplink.
     carrier_downgrade: bool,
+    allow_exit: bool,
 }
 
 fn is_none_strategy(s: &str) -> bool {
@@ -416,6 +417,7 @@ fn build_uplink_topology(
         udp_xhttp_submode_downgrade_active,
         weight: uplink.weight,
         carrier_downgrade: uplink.carrier_downgrade,
+        allow_exit: uplink.allow_exit,
         tcp_score_ms: uplink.tcp_score_ms,
         udp_score_ms: uplink.udp_score_ms,
         tcp_inflated_latency_ms: uplink.tcp_inflated_latency_ms,

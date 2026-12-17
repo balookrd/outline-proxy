@@ -327,6 +327,9 @@ pub struct UplinkSnapshot {
     /// clients reading the JSON would have to assume one of the two
     /// settings; making the field explicit removes the guess.
     pub carrier_downgrade: bool,
+    /// Whether this uplink is eligible to be selected as the cluster exit
+    /// node in `single_exit` mode (`active_active` + `shared_resume`).
+    pub allow_exit: bool,
     /// Per-uplink carrier-padding *override* (`[[outline.uplinks]] padding`):
     /// `Some(true)`/`Some(false)` force padding on/off for this uplink, `None`
     /// inherits the global `[padding] enabled` default. Surfaced so the

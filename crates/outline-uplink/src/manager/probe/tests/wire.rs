@@ -54,6 +54,7 @@ fn vless_xhttp_primary() -> UplinkConfig {
         carrier_downgrade: true,
         padding: None,
         shuffle_timer: None,
+        allow_exit: true,
     }
 }
 

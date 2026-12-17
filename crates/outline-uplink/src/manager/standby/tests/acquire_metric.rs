@@ -81,6 +81,7 @@ async fn manager_with_no_pool(
         carrier_downgrade: true,
         padding: None,
         shuffle_timer: None,
+        allow_exit: true,
     };
     // `warm_standby_tcp: 0` — nothing prewarms, so every take is a genuine
     // empty-pool miss and no background refill dials the closed port.

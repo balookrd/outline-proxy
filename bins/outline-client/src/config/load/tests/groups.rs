@@ -403,3 +403,58 @@ fn validator_reuse_accepts_valid_group() {
     );
     load_balancing_config_from_group(&g).expect("valid group");
 }
+
+#[test]
+fn single_exit_group_parses_allow_exit_and_rejects_all_false() {
+    let raw_ok = r#"
+[[uplink_group]]
+name = "cluster"
+mode = "active_active"
+routing_scope = "per_flow"
+shared_resume = true
+
+[[outline.uplinks]]
+name = "nuxt"
+group = "cluster"
+transport = "owf"
+owf_url = "https://nuxt.example.com:443/api/v1/sync"
+owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
+[[outline.uplinks]]
+name = "garage"
+group = "cluster"
+transport = "owf"
+owf_url = "https://garage.example.com:443/api/v1/sync"
+owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+allow_exit = false
+"#;
+    let file_ok: ConfigFile = toml::from_str(raw_ok).expect("valid TOML");
+    let args = Args::parse_from(["test"]);
+    let groups = load_groups(file_ok.outline.as_ref(), Some(&file_ok), &args).expect("valid");
+    assert_eq!(groups.len(), 1);
+    assert!(groups[0].uplinks[0].allow_exit);
+    assert!(!groups[0].uplinks[1].allow_exit);
+
+    let raw_bad = r#"
+[[uplink_group]]
+name = "cluster"
+mode = "active_active"
+routing_scope = "per_flow"
+shared_resume = true
+
+[[outline.uplinks]]
+name = "garage"
+group = "cluster"
+transport = "owf"
+owf_url = "https://garage.example.com:443/api/v1/sync"
+owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+allow_exit = false
+"#;
+    let file_bad: ConfigFile = toml::from_str(raw_bad).expect("valid TOML");
+    let err = load_groups(file_bad.outline.as_ref(), Some(&file_bad), &args)
+        .expect_err("all allow_exit = false in single_exit group must be rejected");
+    assert!(
+        format!("{err:#}").contains("allow_exit"),
+        "expected error mentioning allow_exit, got: {err:#}"
+    );
+}

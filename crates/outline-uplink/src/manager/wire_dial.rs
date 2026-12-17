@@ -363,6 +363,7 @@ fn uplink_with_three_fallbacks() -> crate::config::UplinkConfig {
         carrier_downgrade: false,
         padding: None,
         shuffle_timer: None,
+        allow_exit: true,
     }
 }
 

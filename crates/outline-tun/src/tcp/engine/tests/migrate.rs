@@ -1404,6 +1404,7 @@ fn uplink_with_wire_fallback(primary_url: Url, fallback_url: Url) -> outline_upl
         carrier_downgrade: true,
         padding: None,
         shuffle_timer: None,
+        allow_exit: true,
     }
 }
 
@@ -1606,6 +1607,7 @@ async fn owf_uplink_accepts_migration_redial_and_retires_writer_without_fin() {
         carrier_downgrade: true,
         padding: None,
         shuffle_timer: None,
+        allow_exit: true,
     };
     let manager = outline_uplink::UplinkManager::new_for_test(
         "test",

@@ -56,6 +56,7 @@ fn h3_uplink() -> UplinkConfig {
         carrier_downgrade: true,
         padding: None,
         shuffle_timer: None,
+        allow_exit: true,
     }
 }
 
@@ -272,6 +273,7 @@ fn uplink_with_two_fallbacks(closed_url: &Url, wire1_url: &Url, wire2_url: &Url)
         carrier_downgrade: true,
         padding: None,
         shuffle_timer: None,
+        allow_exit: true,
     }
 }
 
@@ -374,6 +376,7 @@ fn uplink_with_vless_fallback(closed_url: &Url, vless_url: &Url, uuid: [u8; 16])
         carrier_downgrade: true,
         padding: None,
         shuffle_timer: None,
+        allow_exit: true,
     }
 }
 
@@ -485,6 +488,7 @@ async fn sample_manager_with_three_fallbacks_and_lb(lb: LoadBalancingConfig) -> 
         carrier_downgrade: true,
         padding: None,
         shuffle_timer: None,
+        allow_exit: true,
     };
     UplinkManager::new_for_test("test", vec![uplink], probe_cfg(), lb).unwrap()
 }
@@ -566,6 +570,7 @@ pub(super) async fn sample_manager_with_combined_ss_fallback() -> UplinkManager 
         carrier_downgrade: true,
         padding: None,
         shuffle_timer: None,
+        allow_exit: true,
     };
     UplinkManager::new_for_test("test", vec![uplink], probe_cfg(), lb_with_wire_dial()).unwrap()
 }
@@ -658,6 +663,7 @@ pub(super) async fn sample_manager_with_vless_primary_and_ss_fallback() -> Uplin
         carrier_downgrade: true,
         padding: None,
         shuffle_timer: None,
+        allow_exit: true,
     };
     let lb = LoadBalancingConfig {
         tun_wire_dial: true,

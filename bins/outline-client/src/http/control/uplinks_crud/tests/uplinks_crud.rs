@@ -1564,6 +1564,52 @@ owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 }
 
 #[tokio::test]
+async fn uplinks_crud_roundtrips_allow_exit_in_create_and_patch() {
+    let (_dir, cfg_path, state) = setup_r4_17_crud(
+        r#"
+[socks5]
+listen = "127.0.0.1:1080"
+
+[[outline.uplinks]]
+name = "seed"
+group = "default"
+transport = "owf"
+owf_url = "https://seed.example.com:443/api/v1/sync"
+owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+"#,
+    )
+    .await;
+
+    let create_resp = send_crud_req(
+        std::sync::Arc::clone(&state),
+        "POST",
+        "/control/uplinks",
+        r#"{"group":"default","uplink":{"name":"garage","transport":"owf","owf_url":"https://garage.example.com:443/api/v1/sync","owf_secret":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","allow_exit":false}}"#,
+    )
+    .await;
+    assert!(
+        create_resp.contains("202 Accepted"),
+        "create must accept allow_exit: {create_resp}"
+    );
+    let after_create = tokio::fs::read_to_string(&cfg_path).await.unwrap();
+    assert!(after_create.contains("allow_exit = false"), "{after_create}");
+
+    let patch_resp = send_crud_req(
+        state,
+        "PATCH",
+        "/control/uplinks",
+        r#"{"group":"default","name":"garage","patch":{"allow_exit":true}}"#,
+    )
+    .await;
+    assert!(
+        patch_resp.contains("202 Accepted"),
+        "patch must accept allow_exit: {patch_resp}"
+    );
+    let after_patch = tokio::fs::read_to_string(&cfg_path).await.unwrap();
+    assert!(after_patch.contains("allow_exit = true"), "{after_patch}");
+}
+
+#[tokio::test]
 async fn uplinks_crud_patch_transport_and_link_clears_stale_fields_and_rejects_owf_padding_false() {
     let (_dir, cfg_path, state) = setup_r4_17_crud(
         r#"

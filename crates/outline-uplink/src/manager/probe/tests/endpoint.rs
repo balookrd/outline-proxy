@@ -159,6 +159,7 @@ fn uplink_with_fallback(udp_capable: bool) -> UplinkConfig {
         carrier_downgrade: true,
         padding: None,
         shuffle_timer: None,
+        allow_exit: true,
     }
 }
 

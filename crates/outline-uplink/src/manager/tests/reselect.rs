@@ -55,6 +55,7 @@ fn uplink(name: &str) -> UplinkConfig {
         carrier_downgrade: false,
         padding: None,
         shuffle_timer: None,
+        allow_exit: true,
     }
 }
 
@@ -638,5 +639,70 @@ async fn single_exit_reselect_switches_away_from_current_exit_host_and_falls_bac
     assert!(
         matches!(&outcome, ReselectOutcome::Switched { to, .. } if to == "a2"),
         "expected same-host fallback to a2, got {outcome:?}"
+    );
+}
+
+#[tokio::test]
+async fn single_exit_reselect_excludes_non_exit_while_preferred_exit_is_healthy_and_falls_back_when_none()
+ {
+    let mut nuxt = uplink("nuxt");
+    nuxt.tcp_ws_url = Some(Url::parse("wss://nuxt.example.com/tcp").unwrap());
+    nuxt.udp_ws_url = Some(Url::parse("wss://nuxt.example.com/udp").unwrap());
+    nuxt.weight = 1.0;
+
+    let mut nuxt2 = uplink("nuxt2");
+    nuxt2.tcp_ws_url = Some(Url::parse("wss://nuxt2.example.com/tcp").unwrap());
+    nuxt2.udp_ws_url = Some(Url::parse("wss://nuxt2.example.com/udp").unwrap());
+    nuxt2.weight = 1.0;
+
+    let mut garage = uplink("garage");
+    garage.tcp_ws_url = Some(Url::parse("wss://garage.example.com/tcp").unwrap());
+    garage.udp_ws_url = Some(Url::parse("wss://garage.example.com/udp").unwrap());
+    garage.weight = 10.0;
+    garage.allow_exit = false;
+
+    let cfg = LoadBalancingConfig {
+        mode: LoadBalancingMode::ActiveActive,
+        routing_scope: RoutingScope::PerFlow,
+        shared_resume: true,
+        single_exit: true,
+        ..lb()
+    };
+    let mgr =
+        UplinkManager::new_for_test("cluster", vec![nuxt, nuxt2, garage], probe(), cfg).unwrap();
+    for idx in 0..mgr.uplinks().len() {
+        mgr.inner.with_status_mut(idx, |s| s.tcp.healthy = Some(true));
+    }
+
+    // With nuxt active, reselect must always pick nuxt2 and never garage.
+    for seed in 1u64..=10 {
+        mgr.set_active_uplink_by_name("nuxt", None, true).await.unwrap();
+        let mut rng = StdRng::seed_from_u64(seed);
+        let outcome = mgr.reselect_active_uplink_with_rng("scheduled", true, &mut rng).await;
+        assert!(
+            matches!(&outcome, ReselectOutcome::Switched { to, .. } if to == "nuxt2"),
+            "seed {seed}: expected switch to nuxt2, never garage, got {outcome:?}"
+        );
+    }
+
+    // When nuxt2 goes down, nuxt is the only healthy allow_exit uplink: reselect must NOT
+    // move off nuxt onto allow_exit = false garage.
+    mgr.set_active_uplink_by_name("nuxt", None, true).await.unwrap();
+    mgr.inner.with_status_mut(1, |s| s.tcp.healthy = Some(false));
+    let mut rng = StdRng::seed_from_u64(7);
+    let outcome = mgr.reselect_active_uplink_with_rng("scheduled", true, &mut rng).await;
+    assert!(
+        matches!(outcome, ReselectOutcome::NoCandidate),
+        "must not rotate from sole healthy allow_exit uplink onto allow_exit = false, got {outcome:?}"
+    );
+    assert_eq!(mgr.active_uplinks_snapshot().global, Some(0));
+
+    // When all allow_exit uplinks go down, soft fallback allows reselect onto garage.
+    mgr.inner.with_status_mut(0, |s| s.tcp.healthy = Some(false));
+    let mut rng = StdRng::seed_from_u64(7);
+    let outcome = mgr.reselect_active_uplink_with_rng("scheduled", true, &mut rng).await;
+    assert!(
+        matches!(&outcome, ReselectOutcome::Switched { to, .. } if to == "garage"),
+        "expected soft fallback switch to garage when all allow_exit uplinks are down, got {outcome:?}"
     );
 }

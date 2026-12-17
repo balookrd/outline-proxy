@@ -68,6 +68,7 @@ pub(in crate::config::load) struct ResolvedUplinkInput {
     /// between failures. See `UplinkSection::shuffle_timer` for the
     /// full semantics.
     pub(super) shuffle_timer: Option<String>,
+    pub(super) allow_exit: Option<bool>,
 }
 
 impl ResolvedUplinkInput {
@@ -154,6 +155,7 @@ impl ResolvedUplinkInput {
             padding: None,
             // shuffle_timer is per-uplink only, so no CLI surface either.
             shuffle_timer: None,
+            allow_exit: None,
         }
     }
 
@@ -202,6 +204,7 @@ impl ResolvedUplinkInput {
             carrier_downgrade: uplink.carrier_downgrade,
             padding: uplink.padding,
             shuffle_timer: uplink.shuffle_timer.clone(),
+            allow_exit: uplink.allow_exit,
         }
     }
 }
