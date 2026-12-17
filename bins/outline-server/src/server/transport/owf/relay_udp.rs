@@ -32,7 +32,7 @@ use super::relay_tcp::{
 use super::{OWF_CONNECT_BUDGET, OwfUser};
 use crate::{
     fwmark::apply_fwmark_if_needed,
-    metrics::{AppProtocol, DeviceEntry, Protocol, Transport},
+    metrics::{AppProtocol, DeviceEntry, DisconnectReason, Protocol, Transport},
     outbound::OutboundIpv6,
     server::{
         cluster::{
@@ -507,7 +507,7 @@ pub(super) async fn run_owf_udp_session(
     mut initial_udps: Vec<(Option<TargetAddr>, Bytes)>,
     mut client_fin: bool,
     mut pre_open_budget: super::relay_tcp::PreOpenBudget,
-) {
+) -> DisconnectReason {
     let device_id = match &mode {
         OwfUdpMode::Fresh { device_id, .. } | OwfUdpMode::Resume { device_id, .. } => *device_id,
     };
@@ -522,7 +522,7 @@ pub(super) async fn run_owf_udp_session(
         }
         drop(datagram_route);
         send_reset_and_finish(sink, OwfResetCode::ProtocolError).await;
-        return;
+        return DisconnectReason::Error;
     }
 
     let route_id = match &mode {
@@ -592,7 +592,7 @@ pub(super) async fn run_owf_udp_session(
                         OwfUdpEdgeMode::Resume { next_session_id, dgram_capable }
                     },
                 };
-                relay_owf_udp_via_mesh(
+                return relay_owf_udp_via_mesh(
                     pooled,
                     &cluster,
                     OwfUdpEdgeArgs {
@@ -612,11 +612,10 @@ pub(super) async fn run_owf_udp_session(
                     },
                 )
                 .await;
-                return;
             },
             Ok(None) if !is_home_affinity => {
                 send_open_error_and_finish(sink, OwfOpenStatus::ResumeMiss).await;
-                return;
+                return DisconnectReason::Normal;
             },
             Ok(None) => {
                 debug!(
@@ -634,8 +633,7 @@ pub(super) async fn run_owf_udp_session(
                 {
                     services.orphan_registry.remove_if_owned(session_id, &user.id);
                 }
-                super::relay_tcp::finish_pre_open_await_error(sink, err).await;
-                return;
+                return super::relay_tcp::finish_pre_open_await_error(sink, err).await;
             },
         }
     }
@@ -669,7 +667,7 @@ pub(super) async fn run_owf_udp_session(
                     "owf udp session rejected: NAT slot limit reached"
                 );
                 send_reset_and_finish(sink, OwfResetCode::ResourceLimit).await;
-                return;
+                return DisconnectReason::Error;
             };
 
             let mut shutdown = services.shutdown_signal();
@@ -696,8 +694,7 @@ pub(super) async fn run_owf_udp_session(
             {
                 Ok(res) => res,
                 Err(err) => {
-                    super::relay_tcp::finish_pre_open_await_error(sink, err).await;
-                    return;
+                    return super::relay_tcp::finish_pre_open_await_error(sink, err).await;
                 },
             };
             let default_resolved = match resolve_res {
@@ -712,7 +709,7 @@ pub(super) async fn run_owf_udp_session(
                         "owf udp default target resolve failed"
                     );
                     send_open_error_and_finish(sink, status).await;
-                    return;
+                    return DisconnectReason::Normal;
                 },
                 Err(_) => {
                     debug!(
@@ -721,7 +718,7 @@ pub(super) async fn run_owf_udp_session(
                         "owf udp default target resolve timed out"
                     );
                     send_open_error_and_finish(sink, OwfOpenStatus::ConnectTimeout).await;
-                    return;
+                    return DisconnectReason::Normal;
                 },
             };
 
@@ -742,7 +739,7 @@ pub(super) async fn run_owf_udp_session(
                     "owf udp primary socket bind failed"
                 );
                 send_open_error_and_finish(sink, OwfOpenStatus::TargetDeniedOrUnreachable).await;
-                return;
+                return DisconnectReason::Normal;
             }
 
             let h3_route = if dgram_capable { datagram_route } else { None };
@@ -772,11 +769,11 @@ pub(super) async fn run_owf_udp_session(
                 draw_owf_pad_len(),
             ) else {
                 sink.finish().await;
-                return;
+                return DisconnectReason::Error;
             };
             if sink.send_records(init_records).await.is_err() {
                 sink.finish().await;
-                return;
+                return DisconnectReason::ClientDisconnect;
             }
 
             (
@@ -799,7 +796,7 @@ pub(super) async fn run_owf_udp_session(
                 ResumeOutcome::Hit(Parked::OwfUdp(p)) => p,
                 ResumeOutcome::Hit(_) | ResumeOutcome::Miss(_) => {
                     send_open_error_and_finish(sink, OwfOpenStatus::ResumeMiss).await;
-                    return;
+                    return DisconnectReason::Normal;
                 },
             };
 
@@ -855,7 +852,7 @@ pub(super) async fn run_owf_udp_session(
                     parked_device_entry,
                 )
                 .await;
-                return;
+                return DisconnectReason::ClientDisconnect;
             }
 
             (
@@ -934,10 +931,10 @@ pub(super) async fn run_owf_udp_session(
                     device_entry,
                 )
                 .await;
-                return;
+                return DisconnectReason::ClientDisconnect;
             }
             sink.finish().await;
-            return;
+            return DisconnectReason::ClientDisconnect;
         }
     }
 
@@ -966,7 +963,7 @@ pub(super) async fn run_owf_udp_session(
         if !uplink_buf.is_empty() {
             drop(live_guard);
             send_reset_and_finish(sink, OwfResetCode::ProtocolError).await;
-            return;
+            return DisconnectReason::Error;
         }
         resolve_queue.close_sender();
         let _ = tokio::time::timeout(Duration::from_secs(2), async {
@@ -998,7 +995,7 @@ pub(super) async fn run_owf_udp_session(
             started_at.elapsed().as_secs_f64(),
         );
         send_fin_and_finish(sink).await;
-        return;
+        return DisconnectReason::Normal;
     }
 
     let idle_timeout = udp_ctx.nat_table.idle_timeout();
@@ -1294,6 +1291,7 @@ pub(super) async fn run_owf_udp_session(
             .await;
             drop(live_guard);
             send_fin_and_finish(sink).await;
+            DisconnectReason::Normal
         },
         UdpRelayExit::AbortedOrReset { send_protocol_error } => {
             drop(live_guard);
@@ -1304,6 +1302,7 @@ pub(super) async fn run_owf_udp_session(
                 services.orphan_registry.remove_if_owned(id, &user.id);
             }
             sink.finish().await;
+            DisconnectReason::Error
         },
         UdpRelayExit::CarrierBroken | UdpRelayExit::ServerShutdown => {
             let is_shutdown = matches!(exit, UdpRelayExit::ServerShutdown);
@@ -1324,6 +1323,11 @@ pub(super) async fn run_owf_udp_session(
                 .await;
             } else {
                 sink.finish().await;
+            }
+            if is_shutdown {
+                DisconnectReason::Normal
+            } else {
+                DisconnectReason::ClientDisconnect
             }
         },
     }

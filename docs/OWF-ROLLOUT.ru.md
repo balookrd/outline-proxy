@@ -302,6 +302,13 @@ curl -fsS -X POST http://127.0.0.1:9191/control/apply \
     `payload`/`pad`/`cover` (включая `EarlyShaper` и UDP-фреймы) и распределение
     размеров wire-записей для тюнинга маскировки.
 - **Сервер (`outline-server`):**
+  - `outline_ss_active_websocket_sessions{transport,protocol,app_protocol="owf"}`
+    (вместе с `outline_ss_websocket_upgrades_total`,
+    `outline_ss_websocket_disconnects_total{reason}` и
+    `outline_ss_websocket_session_duration_seconds`) — живые OWF TCP- и
+    UDP-сессии по носителю (`xhttp_h3`, `xhttp_h2`, `xhttp_h1`), на основе
+    которых строятся график **Cluster load → Active sessions** в `outline-ui` и
+    панели Grafana.
   - `outline_ss_owf_auth_reject_total{carrier,reason}` — отброшенные до старта
     сессии запросы (`method`, `version`, `authority`, `cookie`, `stream_id`,
     `capacity`, `h1_session`), ушедшие в HTTP-fallback (сигнал активного

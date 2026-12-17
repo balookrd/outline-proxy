@@ -34,7 +34,10 @@ use super::{
     FIRST_RESPONSE_HOLD_WITH_DATA, OPEN_READ_TIMEOUT, OWF_CONNECT_BUDGET, OwfUser,
     SERVER_FIRST_HOLD,
 };
-use crate::metrics::{AppProtocol, DeviceEntry, PerUserCounters, Protocol, TcpUpstreamGuard};
+use crate::metrics::{
+    AppProtocol, DeviceEntry, DisconnectReason, PerUserCounters, Protocol, TcpUpstreamGuard,
+    Transport,
+};
 use crate::server::{
     cluster::{
         RouteDecision, decide,
@@ -532,14 +535,19 @@ where
 pub(in crate::server) async fn finish_pre_open_await_error(
     sink: OwfDownlinkSink,
     err: PreOpenAwaitError,
-) {
+) -> DisconnectReason {
     match err {
-        PreOpenAwaitError::Aborted | PreOpenAwaitError::ClientReset => sink.finish().await,
+        PreOpenAwaitError::Aborted | PreOpenAwaitError::ClientReset => {
+            sink.finish().await;
+            DisconnectReason::ClientDisconnect
+        },
         PreOpenAwaitError::ProtocolError => {
             send_reset_and_finish(sink, OwfResetCode::ProtocolError).await;
+            DisconnectReason::Error
         },
         PreOpenAwaitError::ResourceLimit => {
             send_reset_and_finish(sink, OwfResetCode::ResourceLimit).await;
+            DisconnectReason::Error
         },
     }
 }
@@ -723,7 +731,20 @@ pub(in crate::server) async fn run_owf_session(
         },
     };
 
-    match mode {
+    let transport = match &mode {
+        OwfOpenMode::Fresh { is_udp: true, .. } | OwfOpenMode::Resume { is_udp: true, .. } => {
+            Transport::Udp
+        },
+        OwfOpenMode::Fresh { is_udp: false, .. } | OwfOpenMode::Resume { is_udp: false, .. } => {
+            Transport::Tcp
+        },
+    };
+    let session_guard =
+        tcp_ctx
+            .metrics
+            .open_websocket_session(transport, protocol, AppProtocol::Owf);
+
+    let disconnect_reason = match mode {
         OwfOpenMode::Fresh {
             is_udp: true,
             resume_capable,
@@ -753,7 +774,7 @@ pub(in crate::server) async fn run_owf_session(
                 client_fin,
                 pre_open_budget,
             )
-            .await;
+            .await
         },
         OwfOpenMode::Resume {
             is_udp: true,
@@ -777,7 +798,7 @@ pub(in crate::server) async fn run_owf_session(
                 client_fin,
                 pre_open_budget,
             )
-            .await;
+            .await
         },
         OwfOpenMode::Resume {
             is_udp: false,
@@ -803,7 +824,7 @@ pub(in crate::server) async fn run_owf_session(
                 client_fin,
                 pre_open_budget,
             )
-            .await;
+            .await
         },
         OwfOpenMode::Fresh {
             is_udp: false,
@@ -831,9 +852,10 @@ pub(in crate::server) async fn run_owf_session(
                 client_fin,
                 pre_open_budget,
             )
-            .await;
+            .await
         },
-    }
+    };
+    session_guard.finish(disconnect_reason);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -853,7 +875,7 @@ async fn run_owf_tcp_fresh(
     initial_data: Vec<Bytes>,
     client_fin: bool,
     mut pre_open_budget: PreOpenBudget,
-) {
+) -> DisconnectReason {
     let (mut uplink, mut sink, mut decoder, mut uplink_buf, mut initial_data, mut client_fin) =
         (uplink, sink, decoder, uplink_buf, initial_data, client_fin);
     let mut shutdown = services.shutdown_signal();
@@ -893,8 +915,7 @@ async fn run_owf_tcp_fresh(
         {
             Ok(res) => res,
             Err(err) => {
-                finish_pre_open_await_error(sink, err).await;
-                return;
+                return finish_pre_open_await_error(sink, err).await;
             },
         };
         if let Some((pooled, _)) = edge_res {
@@ -903,7 +924,7 @@ async fn run_owf_tcp_fresh(
             } else {
                 None
             };
-            relay_owf_tcp_fresh_via_mesh(
+            return relay_owf_tcp_fresh_via_mesh(
                 pooled,
                 &cluster,
                 OwfTcpEdgeFreshArgs {
@@ -923,7 +944,6 @@ async fn run_owf_tcp_fresh(
                 },
             )
             .await;
-            return;
         }
         debug!(
             shard = shard.get(),
@@ -959,8 +979,7 @@ async fn run_owf_tcp_fresh(
     {
         Ok(res) => res,
         Err(err) => {
-            finish_pre_open_await_error(sink, err).await;
-            return;
+            return finish_pre_open_await_error(sink, err).await;
         },
     };
 
@@ -992,7 +1011,7 @@ async fn run_owf_tcp_fresh(
                 "owf tcp connect failed"
             );
             send_open_error_and_finish(sink, status).await;
-            return;
+            return DisconnectReason::Normal;
         },
         Err(_) => {
             tcp_ctx.metrics.record_tcp_connect(
@@ -1008,7 +1027,7 @@ async fn run_owf_tcp_fresh(
                 "owf tcp connect timed out"
             );
             send_open_error_and_finish(sink, OwfOpenStatus::ConnectTimeout).await;
-            return;
+            return DisconnectReason::Normal;
         },
     };
 
@@ -1043,7 +1062,7 @@ async fn run_owf_tcp_fresh(
     for chunk in initial_data {
         if tcp_write.write_all(&chunk).await.is_err() {
             send_reset_and_finish(sink, OwfResetCode::UpstreamReset).await;
-            return;
+            return DisconnectReason::Error;
         }
         up_acked += chunk.len() as u64;
         tcp_in_counter.increment(chunk.len() as u64);
@@ -1072,7 +1091,7 @@ async fn run_owf_tcp_fresh(
             ready_res = read_buf.park(tcp_read.readable()) => {
                 if ready_res.is_err() {
                     send_reset_and_finish(sink, OwfResetCode::UpstreamReset).await;
-                    return;
+                    return DisconnectReason::Error;
                 }
                 match tcp_read.try_read_buf(read_buf.ready()) {
                     Ok(0) => {
@@ -1090,7 +1109,7 @@ async fn run_owf_tcp_fresh(
                     Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
                     Err(_) => {
                         send_reset_and_finish(sink, OwfResetCode::UpstreamReset).await;
-                        return;
+                        return DisconnectReason::Error;
                     },
                 }
             }
@@ -1104,7 +1123,7 @@ async fn run_owf_tcp_fresh(
                                 Ok(Some(OwfFrame::Data(d))) => {
                                     if tcp_write.write_all(&d).await.is_err() {
                                         send_reset_and_finish(sink, OwfResetCode::UpstreamReset).await;
-                                        return;
+                                        return DisconnectReason::Error;
                                     }
                                     up_acked += d.len() as u64;
                                     tcp_in_counter.increment(d.len() as u64);
@@ -1118,11 +1137,11 @@ async fn run_owf_tcp_fresh(
                                 },
                                 Ok(Some(OwfFrame::Reset(_))) => {
                                     sink.finish().await;
-                                    return;
+                                    return DisconnectReason::ClientDisconnect;
                                 },
                                 Ok(Some(_)) | Err(_) => {
                                     send_reset_and_finish(sink, OwfResetCode::ProtocolError).await;
-                                    return;
+                                    return DisconnectReason::Error;
                                 },
                                 Ok(None) => break,
                             }
@@ -1133,7 +1152,7 @@ async fn run_owf_tcp_fresh(
                         // Carrier ended before OPEN_OK; never park because the client
                         // has not received `issued_session` yet.
                         sink.finish().await;
-                        return;
+                        return DisconnectReason::ClientDisconnect;
                     },
                 }
             }
@@ -1142,7 +1161,7 @@ async fn run_owf_tcp_fresh(
             }
             _ = shutdown.cancelled() => {
                 sink.finish().await;
-                return;
+                return DisconnectReason::Normal;
             }
         }
     }
@@ -1188,11 +1207,11 @@ async fn run_owf_tcp_fresh(
                 upstream_guard,
             )
             .await;
-            return;
+            return DisconnectReason::ClientDisconnect;
         }
         drop(reservation);
         sink.finish().await;
-        return;
+        return DisconnectReason::ClientDisconnect;
     }
     drop(reservation);
 
@@ -1218,7 +1237,7 @@ async fn run_owf_tcp_fresh(
         shaper,
         read_buf,
     )
-    .await;
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1237,11 +1256,11 @@ async fn run_owf_tcp_resume(
     initial_data: Vec<Bytes>,
     mut client_fin: bool,
     mut pre_open_budget: PreOpenBudget,
-) {
+) -> DisconnectReason {
     if !initial_data.is_empty() {
         services.orphan_registry.remove_if_owned(session_id, &user.id);
         send_reset_and_finish(sink, OwfResetCode::ProtocolError).await;
-        return;
+        return DisconnectReason::Error;
     }
 
     if let Some(cluster) = services.cluster().cloned()
@@ -1280,7 +1299,7 @@ async fn run_owf_tcp_resume(
             Ok(Some((pooled, _))) => pooled,
             Ok(None) => {
                 send_open_error_and_finish(sink, OwfOpenStatus::ResumeMiss).await;
-                return;
+                return DisconnectReason::Normal;
             },
             Err(err) => {
                 if matches!(
@@ -1291,12 +1310,11 @@ async fn run_owf_tcp_resume(
                 ) {
                     services.orphan_registry.remove_if_owned(session_id, &user.id);
                 }
-                finish_pre_open_await_error(sink, err).await;
-                return;
+                return finish_pre_open_await_error(sink, err).await;
             },
         };
         let next_session_id = services.orphan_registry.mint_session_id_for_shard(shard);
-        relay_owf_tcp_resume_via_mesh(
+        return relay_owf_tcp_resume_via_mesh(
             pooled,
             &cluster,
             OwfTcpEdgeResumeArgs {
@@ -1313,7 +1331,6 @@ async fn run_owf_tcp_resume(
             },
         )
         .await;
-        return;
     }
 
     let outcome = services
@@ -1324,7 +1341,7 @@ async fn run_owf_tcp_resume(
         ResumeOutcome::Hit(Parked::OwfTcp(p)) => p,
         ResumeOutcome::Hit(_) | ResumeOutcome::Miss(_) => {
             send_open_error_and_finish(sink, OwfOpenStatus::ResumeMiss).await;
-            return;
+            return DisconnectReason::Normal;
         },
     };
 
@@ -1357,7 +1374,7 @@ async fn run_owf_tcp_resume(
             );
             drop(parked);
             send_open_error_and_finish(sink, OwfOpenStatus::ResumeTruncated).await;
-            return;
+            return DisconnectReason::Normal;
         },
     };
     tcp_ctx
@@ -1407,7 +1424,7 @@ async fn run_owf_tcp_resume(
                     parked.upstream_guard,
                 )
                 .await;
-                return;
+                return DisconnectReason::ClientDisconnect;
             }
             drop(reservation);
         } else {
@@ -1432,10 +1449,10 @@ async fn run_owf_tcp_resume(
                 parked.upstream_guard,
             )
             .await;
-            return;
+            return DisconnectReason::ClientDisconnect;
         }
         sink.finish().await;
-        return;
+        return DisconnectReason::ClientDisconnect;
     }
     drop(reservation);
 
@@ -1461,7 +1478,7 @@ async fn run_owf_tcp_resume(
         shaper,
         read_buf,
     )
-    .await;
+    .await
 }
 
 enum TcpRelayExit {
@@ -1683,7 +1700,7 @@ async fn run_owf_tcp_post_open_ok(
     upstream_guard: TcpUpstreamGuard,
     mut shaper: Option<EarlyShaper>,
     mut read_buf: outline_net::RelayReadBuf,
-) {
+) -> DisconnectReason {
     let mut live_guard = active_session_id.map(|id| {
         services
             .orphan_registry
@@ -1698,7 +1715,7 @@ async fn run_owf_tcp_post_open_ok(
             OwfFrameEncoder::pack_h2_record(Some(&OwfFrame::Fin), &[], draw_owf_pad_len())
         else {
             sink.finish().await;
-            return;
+            return DisconnectReason::Error;
         };
         if sink.send_records(records).await.is_err() {
             if let Some(guard) = live_guard.take() {
@@ -1723,16 +1740,19 @@ async fn run_owf_tcp_post_open_ok(
             } else {
                 sink.finish().await;
             }
-            return;
+            return DisconnectReason::ClientDisconnect;
         }
         server_fin_sent = true;
         if client_fin_received {
             drop(live_guard);
-            if !uplink_buf.is_empty() {
+            let reason = if !uplink_buf.is_empty() {
                 let _ = send_reset_bytes(&mut sink, OwfResetCode::ProtocolError).await;
-            }
+                DisconnectReason::Error
+            } else {
+                DisconnectReason::Normal
+            };
             sink.finish().await;
-            return;
+            return reason;
         }
     }
 
@@ -1890,6 +1910,7 @@ async fn run_owf_tcp_post_open_ok(
             services.tcp_server.metrics.record_owf_session_close(carrier, "clean");
             drop(live_guard);
             sink.finish().await;
+            DisconnectReason::Normal
         },
         TcpRelayExit::AbortedOrReset => {
             services
@@ -1901,6 +1922,7 @@ async fn run_owf_tcp_post_open_ok(
                 services.orphan_registry.remove_if_owned(id, &user.id);
             }
             sink.finish().await;
+            DisconnectReason::Error
         },
         TcpRelayExit::CarrierBroken | TcpRelayExit::ServerShutdown => {
             let is_shutdown = matches!(exit, TcpRelayExit::ServerShutdown);
@@ -1949,6 +1971,11 @@ async fn run_owf_tcp_post_open_ok(
             } else {
                 drop(live_guard);
                 sink.finish().await;
+            }
+            if is_shutdown {
+                DisconnectReason::Normal
+            } else {
+                DisconnectReason::ClientDisconnect
             }
         },
     }
