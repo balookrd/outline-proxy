@@ -541,6 +541,10 @@ export interface Uplink {
   tcp_active_wire: number;
   udp_active_wire: number;
   admin_disabled: boolean;
+  // Whether this uplink may be selected as the cluster exit in `single_exit`
+  // mode (`false` = ingress-only, emergency fallback). Absent on older
+  // backends (treat as `true`).
+  allow_exit?: boolean;
   // Browser-fingerprint diversification identity for this uplink's primary
   // dial URL (topology.rs:230-247 on ControlUplinkTopology). `_name` is
   // skip_serializing_if Option::is_none (absent for `none` strategy or an

@@ -124,14 +124,33 @@ export function uplinkRowLabel(tone: RowTone): RowLabel {
 // dashboard.html uplinkRole() (:1020-1026).
 export function uplinkRole(u: Uplink, group?: Group): string {
   if (isSingleExitGroup(group)) {
-    if (u.active_global) return 'exit';
-    return !u.admin_disabled && isHealthy(u) ? 'ingress' : 'standby';
+    const exitDisallowed = u.allow_exit === false;
+    if (u.active_global) return exitDisallowed ? 'fallback' : 'exit';
+    if (!u.admin_disabled && isHealthy(u)) return exitDisallowed ? 'no-exit' : 'ingress';
+    return 'standby';
   }
   const parts: string[] = [];
   if (u.active_global) parts.push('global');
   if (u.active_tcp) parts.push('tcp');
   if (u.active_udp) parts.push('udp');
   return parts.length ? parts.join(', ') : 'standby';
+}
+
+export function uplinkRoleChipClass(u: Uplink, group?: Group): string {
+  if (isSingleExitGroup(group)) {
+    const exitDisallowed = u.allow_exit === false;
+    if (u.active_global) return exitDisallowed ? 'warn' : 'info';
+    return exitDisallowed ? 'off no-exit' : '';
+  }
+  return isUplinkActive(u) ? 'info' : '';
+}
+
+export function uplinkRoleTooltip(u: Uplink, group?: Group): string | undefined {
+  if (!isSingleExitGroup(group) || u.allow_exit !== false) return undefined;
+  if (u.active_global) {
+    return 'Emergency fallback exit (allow_exit = false): will fail back automatically once an allowed exit recovers';
+  }
+  return 'allow_exit = false: ingress-only (excluded from exit selection unless all allowed exits fail)';
 }
 
 // ── Wire-chain extraction (3 layers: proxy › tunnel › carrier) ─────────────

@@ -375,6 +375,7 @@ tbody tr:hover { background: color-mix(in srgb, var(--surface-3) 30%, transparen
 .chip.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 35%, transparent); background: color-mix(in srgb, var(--warn) 12%, transparent); }
 .chip.bad { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 35%, transparent); background: color-mix(in srgb, var(--danger) 12%, transparent); }
 .chip.off { color: var(--fg-dim); }
+.chip.no-exit { border-style: dashed; }
 .chip.info { color: var(--info); border-color: color-mix(in srgb, var(--info) 35%, transparent); background: color-mix(in srgb, var(--info) 12%, transparent); }
 .chip.owf { color: var(--owf); border-color: color-mix(in srgb, var(--owf) 35%, transparent); background: color-mix(in srgb, var(--owf) 12%, transparent); }
 /* Group-header declutter: "auto-failback: on" is still a static config
