@@ -18,7 +18,9 @@ use tracing::debug;
 use super::MESH_HOME_SPLICE_CHUNK;
 use super::edge::open_ack_wait;
 use super::home::USER_FRAME_WAIT;
-use crate::metrics::{AppProtocol, DeviceEntry, PerUserCounters, Protocol, TcpUpstreamGuard};
+use crate::metrics::{
+    AppProtocol, DeviceEntry, DisconnectReason, PerUserCounters, Protocol, TcpUpstreamGuard,
+};
 use crate::server::cluster::ClusterCtx;
 use crate::server::cluster::mesh::{
     CloseIntent, FreshSessionKind, PooledRelay, UserFrame, read_owf_mesh_reply,
@@ -417,7 +419,7 @@ pub(in crate::server) async fn relay_owf_tcp_fresh_via_mesh(
     pooled: PooledRelay,
     cluster: &ClusterCtx,
     args: OwfTcpEdgeFreshArgs,
-) {
+) -> DisconnectReason {
     let (mut mesh_send, mut mesh_recv, _permit) = pooled.into_parts();
     let OwfTcpEdgeFreshArgs {
         mut uplink,
@@ -446,7 +448,7 @@ pub(in crate::server) async fn relay_owf_tcp_fresh_via_mesh(
             .is_err()
     {
         send_reset_and_finish(sink, OwfResetCode::UpstreamReset).await;
-        return;
+        return DisconnectReason::Error;
     }
 
     let reply_wait = budget.max(OWF_CONNECT_BUDGET + Duration::from_secs(2));
@@ -470,8 +472,7 @@ pub(in crate::server) async fn relay_owf_tcp_fresh_via_mesh(
                 write_owf_mesh_frame(&mut mesh_send, &OwfFrame::Reset(OwfResetCode::Abort), budget)
                     .await;
             let _ = mesh_send.finish();
-            finish_pre_open_await_error(sink, err).await;
-            return;
+            return finish_pre_open_await_error(sink, err).await;
         },
     };
     match reply_res {
@@ -479,17 +480,17 @@ pub(in crate::server) async fn relay_owf_tcp_fresh_via_mesh(
         Ok(Ok(crate::server::cluster::mesh::OwfMeshReply::OpenStatus(status))) => {
             let _ = mesh_send.finish();
             send_open_error_and_finish(sink, status).await;
-            return;
+            return DisconnectReason::Normal;
         },
         Ok(Ok(crate::server::cluster::mesh::OwfMeshReply::Reset(code))) => {
             let _ = mesh_send.finish();
             send_reset_and_finish(sink, code).await;
-            return;
+            return DisconnectReason::Error;
         },
         _ => {
             let _ = mesh_send.finish();
             send_reset_and_finish(sink, OwfResetCode::UpstreamReset).await;
-            return;
+            return DisconnectReason::Error;
         },
     }
 
@@ -513,7 +514,7 @@ pub(in crate::server) async fn relay_owf_tcp_fresh_via_mesh(
             .is_err()
         {
             send_reset_and_finish(sink, OwfResetCode::UpstreamReset).await;
-            return;
+            return DisconnectReason::Error;
         }
         tcp_in_counter.increment(len);
         if let Some(d) = device_entry.as_deref() {
@@ -526,7 +527,7 @@ pub(in crate::server) async fn relay_owf_tcp_fresh_via_mesh(
             .is_err()
     {
         send_reset_and_finish(sink, OwfResetCode::UpstreamReset).await;
-        return;
+        return DisconnectReason::Error;
     }
 
     let hold_dur = if had_initial_data {
@@ -546,7 +547,7 @@ pub(in crate::server) async fn relay_owf_tcp_fresh_via_mesh(
             Ok(f) => f,
             Err(_) => {
                 send_reset_and_finish(sink, OwfResetCode::UpstreamReset).await;
-                return;
+                return DisconnectReason::Error;
             },
         } {
             match frame {
@@ -567,11 +568,11 @@ pub(in crate::server) async fn relay_owf_tcp_fresh_via_mesh(
                 OwfFrame::Reset(code) => {
                     let _ = mesh_send.finish();
                     send_reset_and_finish(sink, code).await;
-                    return;
+                    return DisconnectReason::Error;
                 },
                 _ => {
                     send_reset_and_finish(sink, OwfResetCode::UpstreamReset).await;
-                    return;
+                    return DisconnectReason::Error;
                 },
             }
         }
@@ -583,7 +584,7 @@ pub(in crate::server) async fn relay_owf_tcp_fresh_via_mesh(
                     Ok(Some(chunk)) => mesh_buf.extend_from_slice(&chunk.bytes),
                     Ok(None) | Err(_) => {
                         send_reset_and_finish(sink, OwfResetCode::UpstreamReset).await;
-                        return;
+                        return DisconnectReason::Error;
                     },
                 }
             }
@@ -599,12 +600,12 @@ pub(in crate::server) async fn relay_owf_tcp_fresh_via_mesh(
                                         let _ = write_owf_mesh_frame(&mut mesh_send, &OwfFrame::Reset(OwfResetCode::ProtocolError), budget).await;
                                         let _ = mesh_send.finish();
                                         send_reset_and_finish(sink, OwfResetCode::ProtocolError).await;
-                                        return;
+                                        return DisconnectReason::Error;
                                     }
                                     let len = d.len() as u64;
                                     if write_owf_mesh_frame(&mut mesh_send, &OwfFrame::Data(d), budget).await.is_err() {
                                         send_reset_and_finish(sink, OwfResetCode::UpstreamReset).await;
-                                        return;
+                                        return DisconnectReason::Error;
                                     }
                                     tcp_in_counter.increment(len);
                                     if let Some(dev) = device_entry.as_deref() {
@@ -614,7 +615,7 @@ pub(in crate::server) async fn relay_owf_tcp_fresh_via_mesh(
                                 Ok(Some(OwfFrame::Fin)) => {
                                     if write_owf_mesh_frame(&mut mesh_send, &OwfFrame::Fin, budget).await.is_err() {
                                         send_reset_and_finish(sink, OwfResetCode::UpstreamReset).await;
-                                        return;
+                                        return DisconnectReason::Error;
                                     }
                                     client_fin = true;
                                 },
@@ -622,13 +623,13 @@ pub(in crate::server) async fn relay_owf_tcp_fresh_via_mesh(
                                     let _ = write_owf_mesh_frame(&mut mesh_send, &OwfFrame::Reset(code), budget).await;
                                     let _ = mesh_send.finish();
                                     sink.finish().await;
-                                    return;
+                                    return DisconnectReason::ClientDisconnect;
                                 },
                                 Ok(Some(_)) | Err(_) => {
                                     let _ = write_owf_mesh_frame(&mut mesh_send, &OwfFrame::Reset(OwfResetCode::ProtocolError), budget).await;
                                     let _ = mesh_send.finish();
                                     send_reset_and_finish(sink, OwfResetCode::ProtocolError).await;
-                                    return;
+                                    return DisconnectReason::Error;
                                 },
                                 Ok(None) => break,
                             }
@@ -641,7 +642,7 @@ pub(in crate::server) async fn relay_owf_tcp_fresh_via_mesh(
                         let _ = write_owf_mesh_frame(&mut mesh_send, &OwfFrame::Reset(OwfResetCode::Abort), budget).await;
                         let _ = mesh_send.finish();
                         sink.finish().await;
-                        return;
+                        return DisconnectReason::ClientDisconnect;
                     },
                 }
             }
@@ -650,7 +651,7 @@ pub(in crate::server) async fn relay_owf_tcp_fresh_via_mesh(
                 let _ = write_owf_mesh_frame(&mut mesh_send, &OwfFrame::Reset(OwfResetCode::Abort), budget).await;
                 let _ = mesh_send.finish();
                 sink.finish().await;
-                return;
+                return DisconnectReason::Normal;
             }
         }
     }
@@ -677,7 +678,7 @@ pub(in crate::server) async fn relay_owf_tcp_fresh_via_mesh(
         }
         let _ = mesh_send.finish();
         sink.finish().await;
-        return;
+        return DisconnectReason::ClientDisconnect;
     }
 
     run_owf_tcp_edge_loop(OwfTcpEdgeLoopArgs {
@@ -698,7 +699,7 @@ pub(in crate::server) async fn relay_owf_tcp_fresh_via_mesh(
         shaper,
         budget,
     })
-    .await;
+    .await
 }
 
 pub(in crate::server) struct OwfTcpEdgeResumeArgs {
@@ -718,7 +719,7 @@ pub(in crate::server) async fn relay_owf_tcp_resume_via_mesh(
     pooled: PooledRelay,
     cluster: &ClusterCtx,
     args: OwfTcpEdgeResumeArgs,
-) {
+) -> DisconnectReason {
     let (mut mesh_send, mut mesh_recv, _permit) = pooled.into_parts();
     let OwfTcpEdgeResumeArgs {
         mut uplink,
@@ -741,7 +742,7 @@ pub(in crate::server) async fn relay_owf_tcp_resume_via_mesh(
             .is_err()
     {
         send_open_error_and_finish(sink, OwfOpenStatus::ResumeMiss).await;
-        return;
+        return DisconnectReason::Normal;
     }
 
     let ack_wait = open_ack_wait(budget);
@@ -774,8 +775,7 @@ pub(in crate::server) async fn relay_owf_tcp_resume_via_mesh(
             };
             let _ = mesh_send.write_all(&[ack]).await;
             let _ = mesh_send.finish();
-            finish_pre_open_await_error(sink, err).await;
-            return;
+            return finish_pre_open_await_error(sink, err).await;
         },
     };
     let (up_acked, replay_len, home_client_fin) = match reply_res {
@@ -787,17 +787,17 @@ pub(in crate::server) async fn relay_owf_tcp_resume_via_mesh(
         Ok(Ok(crate::server::cluster::mesh::OwfMeshReply::OpenStatus(status))) => {
             let _ = mesh_send.finish();
             send_open_error_and_finish(sink, status).await;
-            return;
+            return DisconnectReason::Normal;
         },
         Ok(Ok(crate::server::cluster::mesh::OwfMeshReply::Reset(code))) => {
             let _ = mesh_send.finish();
             send_reset_and_finish(sink, code).await;
-            return;
+            return DisconnectReason::Error;
         },
         _ => {
             let _ = mesh_send.finish();
             send_open_error_and_finish(sink, OwfOpenStatus::ResumeMiss).await;
-            return;
+            return DisconnectReason::Normal;
         },
     };
 
@@ -805,13 +805,13 @@ pub(in crate::server) async fn relay_owf_tcp_resume_via_mesh(
         let _ = mesh_send.write_all(&[2u8]).await;
         let _ = mesh_send.finish();
         send_open_error_and_finish(sink, OwfOpenStatus::ResumeTruncated).await;
-        return;
+        return DisconnectReason::Normal;
     };
     if replay_len_usize > MAX_MESH_REPLAY_BYTES {
         let _ = mesh_send.write_all(&[2u8]).await;
         let _ = mesh_send.finish();
         send_open_error_and_finish(sink, OwfOpenStatus::ResumeTruncated).await;
-        return;
+        return DisconnectReason::Normal;
     }
     let mut replay_bytes = vec![0u8; replay_len_usize];
     if replay_len_usize > 0
@@ -822,7 +822,7 @@ pub(in crate::server) async fn relay_owf_tcp_resume_via_mesh(
         let _ = mesh_send.write_all(&[0u8]).await;
         let _ = mesh_send.finish();
         send_open_error_and_finish(sink, OwfOpenStatus::ResumeMiss).await;
-        return;
+        return DisconnectReason::Normal;
     }
 
     let open_ok = OwfOpenOk {
@@ -841,13 +841,13 @@ pub(in crate::server) async fn relay_owf_tcp_resume_via_mesh(
         let _ = mesh_send.write_all(&[ack_byte]).await;
         let _ = mesh_send.finish();
         sink.finish().await;
-        return;
+        return DisconnectReason::ClientDisconnect;
     }
 
     if mesh_send.write_all(&[1u8]).await.is_err() {
         let _ = mesh_send.finish();
         sink.finish().await;
-        return;
+        return DisconnectReason::Error;
     }
 
     let user_counters = services.tcp_server.metrics.user_counters(&user.id);
@@ -868,7 +868,7 @@ pub(in crate::server) async fn relay_owf_tcp_resume_via_mesh(
     {
         let _ = mesh_send.finish();
         sink.finish().await;
-        return;
+        return DisconnectReason::Error;
     }
 
     run_owf_tcp_edge_loop(OwfTcpEdgeLoopArgs {
@@ -889,7 +889,7 @@ pub(in crate::server) async fn relay_owf_tcp_resume_via_mesh(
         shaper,
         budget,
     })
-    .await;
+    .await
 }
 
 struct OwfTcpEdgeLoopArgs {
@@ -918,7 +918,7 @@ enum EdgeTcpExit {
     Aborted,
 }
 
-async fn run_owf_tcp_edge_loop(args: OwfTcpEdgeLoopArgs) {
+async fn run_owf_tcp_edge_loop(args: OwfTcpEdgeLoopArgs) -> DisconnectReason {
     let OwfTcpEdgeLoopArgs {
         mut uplink,
         mut sink,
@@ -950,21 +950,24 @@ async fn run_owf_tcp_edge_loop(args: OwfTcpEdgeLoopArgs) {
         ) else {
             let _ = mesh_send.finish();
             sink.finish().await;
-            return;
+            return DisconnectReason::Error;
         };
         if sink.send_records(records).await.is_err() {
             let _ = mesh_send.finish();
             sink.finish().await;
-            return;
+            return DisconnectReason::ClientDisconnect;
         }
         server_fin_sent = true;
         if client_fin_received {
             let _ = mesh_send.finish();
-            if !uplink_buf.is_empty() {
+            let reason = if !uplink_buf.is_empty() {
                 let _ = send_reset_bytes(&mut sink, OwfResetCode::ProtocolError).await;
-            }
+                DisconnectReason::Error
+            } else {
+                DisconnectReason::Normal
+            };
             sink.finish().await;
-            return;
+            return reason;
         }
     }
 
@@ -1143,15 +1146,13 @@ async fn run_owf_tcp_edge_loop(args: OwfTcpEdgeLoopArgs) {
         }
     };
 
+    // Note: on `CarrierBroken` we finish the QUIC send half WITHOUT sending
+    // `OwfFrame::Fin` or `OwfFrame::Reset`, signalling the home to park `ParkedOwfTcp`.
+    let _ = mesh_send.finish();
+    sink.finish().await;
     match exit {
-        EdgeTcpExit::CleanMutualFin
-        | EdgeTcpExit::CarrierBroken
-        | EdgeTcpExit::RemoteReset
-        | EdgeTcpExit::Aborted => {
-            // Note: on `CarrierBroken` we finish the QUIC send half WITHOUT sending
-            // `OwfFrame::Fin` or `OwfFrame::Reset`, signalling the home to park `ParkedOwfTcp`.
-            let _ = mesh_send.finish();
-            sink.finish().await;
-        },
+        EdgeTcpExit::CleanMutualFin => DisconnectReason::Normal,
+        EdgeTcpExit::CarrierBroken => DisconnectReason::ClientDisconnect,
+        EdgeTcpExit::RemoteReset | EdgeTcpExit::Aborted => DisconnectReason::Error,
     }
 }

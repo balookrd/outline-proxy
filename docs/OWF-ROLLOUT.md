@@ -306,6 +306,12 @@ exports low-cardinality Prometheus metrics on both sides:
     wire byte breakdown (including `EarlyShaper` and UDP frames) and wire record
     size distribution for masking tuning.
 - **Server (`outline-server`):**
+  - `outline_ss_active_websocket_sessions{transport,protocol,app_protocol="owf"}`
+    (along with `outline_ss_websocket_upgrades_total`,
+    `outline_ss_websocket_disconnects_total{reason}`, and
+    `outline_ss_websocket_session_duration_seconds`) — live OWF TCP and UDP
+    sessions by carrier (`xhttp_h3`, `xhttp_h2`, `xhttp_h1`), feeding the
+    `outline-ui` **Cluster load → Active sessions** chart and Grafana panels.
   - `outline_ss_owf_auth_reject_total{carrier,reason}` — pre-session rejections
     routed to HTTP fallback (`method`, `version`, `authority`, `cookie`,
     `stream_id`, `capacity`, `h1_session`), exposing active probing or header

@@ -6696,3 +6696,209 @@ async fn owf_tcp_trailing_garbage_after_fin_when_server_fin_sent_resets() -> Res
     let _ = accept_task.await;
     Ok(())
 }
+
+#[tokio::test]
+async fn owf_active_sessions_gauge_tracks_live_tcp_and_udp_sessions() -> Result<()> {
+    use super::super::transport::{OwfDownlinkSink, OwfUplinkSource, OwfUser, run_owf_session};
+
+    let tcp_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let tcp_target = tcp_listener.local_addr()?;
+    let (tcp_close_tx, tcp_close_rx) = tokio::sync::oneshot::channel::<()>();
+    let tcp_target_task = tokio::spawn(async move {
+        let (mut sock, _) = tcp_listener.accept().await.unwrap();
+        let mut buf = [0u8; 64];
+        let n = sock.read(&mut buf).await.unwrap();
+        sock.write_all(&buf[..n]).await.unwrap();
+        let _ = tcp_close_rx.await;
+        let _ = sock.shutdown().await;
+    });
+
+    let udp_sock = tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let udp_target = udp_sock.local_addr()?;
+    let udp_echo_task = tokio::spawn(async move {
+        let mut buf = [0u8; 256];
+        if let Ok((n, peer)) = udp_sock.recv_from(&mut buf).await {
+            let _ = udp_sock.send_to(&buf[..n], peer).await;
+        }
+    });
+
+    let secret = OwfSecret::from_bytes([9u8; 32]);
+    let mut cfg = sample_config("127.0.0.1:0".parse().unwrap());
+    cfg.endpoints.push(owf_endpoint(OWF_PATH));
+    cfg.users = vec![owf_user("alice", &secret)];
+    let metrics = Metrics::new(&cfg);
+    let (_routes, services, _auth) = build_test_state(
+        &cfg,
+        Arc::clone(&metrics),
+        NatTable::new(Duration::from_secs(300)),
+        DnsCache::new(Duration::from_secs(30)),
+        false,
+        cfg.http_root_realm.clone(),
+    );
+    let user = OwfUser::from_entry(&cfg.users[0])?.expect("owf user");
+
+    // 1. Open live OWF TCP session (`is_udp: false`).
+    let (tcp_up_tx, mut tcp_up_rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(8);
+    let tcp_uplink = OwfUplinkSource::H2(
+        axum::body::Body::from_stream(futures_util::stream::poll_fn(move |cx| {
+            tcp_up_rx.poll_recv(cx)
+        }))
+        .into_data_stream(),
+    );
+    let (tcp_dn_tx, mut tcp_dn_rx) = mpsc::channel::<Bytes>(16);
+
+    let mut tcp_open = BytesMut::new();
+    encode_frame_into(
+        &OwfFrame::Open(OwfOpenMode::Fresh {
+            is_udp: false,
+            resume_capable: false,
+            dgram_capable: false,
+            target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, tcp_target.port()),
+            home_affinity: None,
+            device_id: None,
+        }),
+        &mut tcp_open,
+    );
+    encode_frame_into(&OwfFrame::Data(Bytes::from_static(b"hello")), &mut tcp_open);
+    tcp_up_tx.send(Ok(tcp_open.freeze())).await.unwrap();
+
+    let tcp_task = tokio::spawn(run_owf_session(
+        tcp_uplink,
+        OwfDownlinkSink::H2(tcp_dn_tx),
+        Arc::clone(&services),
+        user.clone(),
+        "127.0.0.1:41030".parse().unwrap(),
+        crate::metrics::Protocol::XhttpH2,
+        None,
+    ));
+
+    let mut tcp_dec = OwfStreamDecoder::new_for_response(false);
+    let mut tcp_dn_buf = BytesMut::new();
+    let mut saw_tcp_open_ok = false;
+    while !saw_tcp_open_ok {
+        let chunk = tokio::time::timeout(Duration::from_secs(2), tcp_dn_rx.recv())
+            .await?
+            .expect("tcp downlink chunk");
+        tcp_dn_buf.extend_from_slice(&chunk);
+        while let Some(frame) = tcp_dec.decode(&mut tcp_dn_buf)? {
+            if matches!(frame, OwfFrame::OpenOk(_)) {
+                saw_tcp_open_ok = true;
+            }
+        }
+    }
+
+    // 2. Open live OWF UDP session (`is_udp: true`) in parallel.
+    let (udp_up_tx, mut udp_up_rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(8);
+    let udp_uplink = OwfUplinkSource::H2(
+        axum::body::Body::from_stream(futures_util::stream::poll_fn(move |cx| {
+            udp_up_rx.poll_recv(cx)
+        }))
+        .into_data_stream(),
+    );
+    let (udp_dn_tx, mut udp_dn_rx) = mpsc::channel::<Bytes>(16);
+
+    let mut udp_open = BytesMut::new();
+    encode_frame_into(
+        &OwfFrame::Open(OwfOpenMode::Fresh {
+            is_udp: true,
+            resume_capable: false,
+            dgram_capable: false,
+            target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, udp_target.port()),
+            home_affinity: None,
+            device_id: None,
+        }),
+        &mut udp_open,
+    );
+    encode_frame_into(
+        &OwfFrame::Udp {
+            target: None,
+            payload: Bytes::from_static(b"dgram"),
+        },
+        &mut udp_open,
+    );
+    udp_up_tx.send(Ok(udp_open.freeze())).await.unwrap();
+
+    let udp_task = tokio::spawn(run_owf_session(
+        udp_uplink,
+        OwfDownlinkSink::H2(udp_dn_tx),
+        Arc::clone(&services),
+        user,
+        "127.0.0.1:41031".parse().unwrap(),
+        crate::metrics::Protocol::XhttpH3,
+        None,
+    ));
+
+    let mut udp_dec = OwfStreamDecoder::new_for_response(true);
+    let mut udp_dn_buf = BytesMut::new();
+    let mut saw_udp_reply = false;
+    while !saw_udp_reply {
+        let chunk = tokio::time::timeout(Duration::from_secs(2), udp_dn_rx.recv())
+            .await?
+            .expect("udp downlink chunk");
+        udp_dn_buf.extend_from_slice(&chunk);
+        while let Some(frame) = udp_dec.decode(&mut udp_dn_buf)? {
+            if matches!(frame, OwfFrame::Udp { .. }) {
+                saw_udp_reply = true;
+            }
+        }
+    }
+
+    // Both OWF sessions are currently live: active session gauges must report 1 each.
+    let live_rendered = metrics.render_prometheus();
+    assert!(
+        live_rendered.contains(
+            "outline_ss_active_websocket_sessions{transport=\"tcp\",protocol=\"xhttp_h2\",app_protocol=\"owf\"} 1"
+        ),
+        "expected live OWF TCP active session gauge in:\n{live_rendered}"
+    );
+    assert!(
+        live_rendered.contains(
+            "outline_ss_active_websocket_sessions{transport=\"udp\",protocol=\"xhttp_h3\",app_protocol=\"owf\"} 1"
+        ),
+        "expected live OWF UDP active session gauge in:\n{live_rendered}"
+    );
+
+    // 3. Cleanly close both sessions and verify gauges return to 0 with normal disconnect reason.
+    let mut fin = BytesMut::new();
+    encode_frame_into(&OwfFrame::Fin, &mut fin);
+    let fin_bytes = fin.freeze();
+
+    tcp_up_tx.send(Ok(fin_bytes.clone())).await.unwrap();
+    drop(tcp_up_tx);
+    let _ = tcp_close_tx.send(());
+
+    udp_up_tx.send(Ok(fin_bytes)).await.unwrap();
+    drop(udp_up_tx);
+
+    tokio::time::timeout(Duration::from_secs(2), tcp_task).await??;
+    tokio::time::timeout(Duration::from_secs(2), udp_task).await??;
+    let _ = tcp_target_task.await;
+    let _ = udp_echo_task.await;
+
+    let closed_rendered = metrics.render_prometheus();
+    assert!(
+        closed_rendered.contains(
+            "outline_ss_active_websocket_sessions{transport=\"tcp\",protocol=\"xhttp_h2\",app_protocol=\"owf\"} 0"
+        ),
+        "expected closed OWF TCP active session gauge = 0 in:\n{closed_rendered}"
+    );
+    assert!(
+        closed_rendered.contains(
+            "outline_ss_active_websocket_sessions{transport=\"udp\",protocol=\"xhttp_h3\",app_protocol=\"owf\"} 0"
+        ),
+        "expected closed OWF UDP active session gauge = 0 in:\n{closed_rendered}"
+    );
+    assert!(
+        closed_rendered.contains(
+            "outline_ss_websocket_disconnects_total{transport=\"tcp\",protocol=\"xhttp_h2\",app_protocol=\"owf\",reason=\"normal\"} 1"
+        ),
+        "expected normal OWF TCP disconnect counter in:\n{closed_rendered}"
+    );
+    assert!(
+        closed_rendered.contains(
+            "outline_ss_websocket_disconnects_total{transport=\"udp\",protocol=\"xhttp_h3\",app_protocol=\"owf\",reason=\"normal\"} 1"
+        ),
+        "expected normal OWF UDP disconnect counter in:\n{closed_rendered}"
+    );
+    Ok(())
+}
