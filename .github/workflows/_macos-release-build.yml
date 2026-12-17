@@ -46,7 +46,11 @@ permissions:
 jobs:
   build:
     name: Build macOS Universal DMG
-    runs-on: macos-latest
+    # Use the Intel runner to avoid GitHub's congested macOS arm64 pool
+    # (15-minute queue cancellations). Still produces a full Universal
+    # (arm64 + x86_64) binary; .cargo/config.toml pins jemalloc LG_PAGE=14
+    # for aarch64-apple-darwin (16 KiB) and LG_PAGE=12 for x86_64-apple-darwin.
+    runs-on: macos-15-intel
     steps:
       - id: vars
         name: Resolve workflow variables
