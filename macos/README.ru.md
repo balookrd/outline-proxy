@@ -201,7 +201,6 @@ Nightly-сборка следит за плавающим тегом `macos-nigh
 
 | Workflow | Запуск | Что делает |
 |---|---|---|
-| `.github/workflows/ci.yml`, джоб `macos` | Каждый pull request и push в `main` | `package-dmg.sh --arch native`; выкладывает DMG артефактом `OutlineProxy-macOS-preview`, хранится 7 дней |
 | `.github/workflows/macos-nightly-release.yml` | Push в `main`, затрагивающий `macos/**`, `bins/outline-client/**`, `crates/**`, `vendor/**`, `Cargo.toml`, `Cargo.lock`, `.cargo/**`; ручной запуск | Собирает `OutlineProxy-nightly-<sha8>-macOS-Universal.dmg` и обновляет плавающий релиз `macos-nightly` |
 | `.github/workflows/tag-release.yml` | Push единого тега `v*` | Собирает `OutlineProxy-v<версия>-macOS-Universal.dmg` вместе с остальными платформами, пишет `SHA256SUMS.txt`, генерирует заметки к релизу через `git-cliff` и публикует общий релиз на GitHub |
 | `.github/workflows/release.yml` | Вручную (`workflow_dispatch`) | Поднимает единую CalVer-версию во всех манифестах workspace и коммитит `release: cut v...` в `main` |
