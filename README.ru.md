@@ -154,7 +154,7 @@ outline-proxy/
 [README сервера](bins/outline-server/README.ru.md) ·
 [README клиента](bins/outline-client/README.ru.md) ·
 [README dashboard-UI](bins/outline-ui/README.ru.md) ·
-[README Android-клиента](android/README.ru.md) ·
+[README Android-клиента](android/README.ru.md) ([первичная настройка](android/SETUP.ru.md)) ·
 [README клиента macOS](macos/README.ru.md) ·
 [README клиента Windows](windows/README.ru.md). Подробности — в `bins/*/docs/`:
 архитектура сервера и session resumption, конфигурации uplink'ов клиента, TUN
@@ -243,7 +243,9 @@ Push'и в `main` по-прежнему публикуют скользящие 
 установить. Установленная сборка умеет обновляться: тап по метке версии внизу
 главного экрана проверяет тот канал, из которого она собрана, качает APK в
 «Загрузки» и передаёт его системному установщику. Само приложение ничего не
-устанавливает, поэтому разрешения на установку не запрашивает.
+устанавливает, поэтому разрешения на установку не запрашивает. Пошаговая
+инструкция по установке, добавлению подписки и настройке фоновой работы — в
+[`android/SETUP.ru.md`](android/SETUP.ru.md).
 
 ## Лицензия
 
