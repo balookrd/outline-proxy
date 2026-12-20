@@ -38,7 +38,7 @@ public enum ConfigGenerator {
             toml += """
             [tun]
             path = "utun"
-            mtu = 1500
+            mtu = 1280
             sniff_quic = true
 
             [tun.tcp]
@@ -142,7 +142,7 @@ public enum ConfigGenerator {
 
                 [tun]
                 path = "utun"
-                mtu = 1500
+                mtu = 1280
                 sniff_quic = true
 
                 [tun.tcp]

@@ -21,7 +21,7 @@ from config_model import ServerConfig, User, endpoints_of_kind, user_has_owf
 
 PORT = 443
 GROUP = "main"
-TUN_MTU = 1500  # MUST match ServerProfile.TUN_MTU / VpnService.Builder.setMtu
+TUN_MTU = 1280  # MUST match ServerProfile.TUN_MTU / VpnService.Builder.setMtu
 RESELECT_INTERVAL = "6h"
 
 # Reshuffle each uplink's wire chain once at load so the primary is not always

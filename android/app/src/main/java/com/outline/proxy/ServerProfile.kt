@@ -109,8 +109,11 @@ data class ServerProfile(
 
     companion object {
         /** Single source of the tunnel MTU: the `[tun] mtu` emitted into the config
-         *  MUST match `VpnService.Builder.setMtu` (OutlineVpnService). */
-        const val TUN_MTU = 1500
+         *  MUST match `VpnService.Builder.setMtu` (OutlineVpnService).
+         *  1280 (RFC 8200 IPv6 minimum) keeps inner UDP/QUIC payloads (<= 1252 B)
+         *  inside HTTP/3 DATAGRAM frames on cellular and PPPoE paths without
+         *  falling back to reliable H3 streams (`too_large`). */
+        const val TUN_MTU = 1280
 
         private fun JSONObject.optStringOrDefault(key: String, default: String): String =
             optString(key, default) ?: default

@@ -103,4 +103,18 @@ class MobilePowerConfigTest {
         assertFalse(sanitized.contains("\uFEFF"))
         assertTrue(sanitized.startsWith("[quic]"))
     }
+
+    @Test
+    fun `clamps legacy tun mtu to ServerProfile TUN_MTU`() {
+        val toml = """
+            [tun]
+            path = "vpn"
+            mtu = 1500
+        """.trimIndent()
+
+        val sanitized = MobilePowerConfig.sanitize(toml)
+
+        assertTrue(sanitized.contains("mtu = 1280"))
+        assertFalse(sanitized.contains("mtu = 1500"))
+    }
 }

@@ -51,7 +51,7 @@ fn test_generate_tun_config_vless() {
     assert!(toml.contains("listen = \"127.0.0.1:2080\""));
     assert!(toml.contains("[tun]"));
     assert!(toml.contains("name = \"OutlineProxy\""));
-    assert!(toml.contains("mtu = 1500"));
+    assert!(toml.contains("mtu = 1280"));
     assert!(toml.contains("sniff_quic = true"));
     assert!(toml.contains("[tun.tcp]"));
     assert!(toml.contains("sniffing = true"));

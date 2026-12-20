@@ -283,7 +283,7 @@ ALPN, в отличие от `.json`, wire'ы не размножает: `outlin
 
 | Ключ | Значение | Зачем |
 |---|---|---|
-| `[tun] path`, `mtu` | `"vpn"`, `1500` | дескриптор TUN приходит от `VpnService`; MTU обязан совпадать с `ServerProfile.TUN_MTU` |
+| `[tun] path`, `mtu` | `"vpn"`, `1280` | дескриптор TUN приходит от `VpnService`; MTU `1280` (минимум IPv6 по RFC 8200) удерживает внутренние UDP/QUIC-пакеты в рамках `H3 DATAGRAM` и обязан совпадать с `ServerProfile.TUN_MTU` |
 | `[tun.tcp] sniffing` | `true` | exit-узел должен получить домен, а не локально резолвленный IP |
 | `[tun.tcp] carrier_migration` | `true` | без Session ID на сервере ни на что не влияет |
 | `[padding] enabled` | по правилу ниже | |

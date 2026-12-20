@@ -248,9 +248,11 @@ express that: a single `owf://` / `vless://` / `ss://` link describes one
 carrier of one node (an `owf://` profile enforces `[padding] enabled = true`
 automatically). Paste the file whole into the **Raw TOML override** field.
 
-The generated `[tun] mtu` must match `ServerProfile.TUN_MTU`: 1500 on both sides
+The generated `[tun] mtu` must match `ServerProfile.TUN_MTU`: 1280 on both sides
 (`TUN_MTU` in `access-keys/ws_toml.py`). Change one and you must change the
 other, or the VPN comes up with an MTU the proxy core does not know about.
+(`MobilePowerConfig.sanitize` also clamps any legacy cached `[tun] mtu` above
+`ServerProfile.TUN_MTU` down to 1280.)
 
 What lands in the config depends on the node: the h3 carrier mode, the set of
 paths, padding, carrier migration and soft node switching are turned on only

@@ -172,7 +172,7 @@ public enum SubscriptionFetcher {
         var lines: [String] = [
             "[tun]",
             "path = \"utun\"",
-            "mtu = 1500",
+            "mtu = 1280",
             "sniff_quic = true",
             "",
             "[tun.tcp]",

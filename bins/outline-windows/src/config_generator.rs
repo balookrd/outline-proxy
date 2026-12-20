@@ -89,7 +89,7 @@ impl ConfigGenerator {
             toml.push_str("[tun]\n");
             toml.push_str("name = \"OutlineProxy\"\n");
             toml.push_str("path = \"wintun\"\n");
-            toml.push_str("mtu = 1500\n");
+            toml.push_str("mtu = 1280\n");
             toml.push_str("sniff_quic = true\n\n");
             toml.push_str("[tun.tcp]\n");
             toml.push_str("sniffing = true\n\n");
@@ -169,7 +169,7 @@ fn apply_mode_configuration(toml: &str, tun_enabled: bool, socks_port: u16) -> S
         let mut result = modified.join("\n");
         if !result.contains("[tun]") {
             result.push_str(
-                "\n\n[tun]\nname = \"OutlineProxy\"\nmtu = 1500\nsniff_quic = true\n\n[tun.tcp]\nsniffing = true\n",
+                "\n\n[tun]\nname = \"OutlineProxy\"\nmtu = 1280\nsniff_quic = true\n\n[tun.tcp]\nsniffing = true\n",
             );
         }
         if !result.contains("[socks5]") {

@@ -880,7 +880,7 @@ fn build_toml_from_links(profiles: &[ServerProfile]) -> String {
         "[tun]".to_string(),
         "name = \"OutlineProxy\"".to_string(),
         "path = \"wintun\"".to_string(),
-        "mtu = 1500".to_string(),
+        "mtu = 1280".to_string(),
         "sniff_quic = true".to_string(),
         String::new(),
         "[tun.tcp]".to_string(),

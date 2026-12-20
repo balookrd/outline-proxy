@@ -218,7 +218,7 @@ class BuildConfigTest(unittest.TestCase):
     def test_android_tun_profile(self):
         doc = self.parsed()
         self.assertEqual(doc["tun"]["path"], "vpn")
-        self.assertEqual(doc["tun"]["mtu"], 1500)
+        self.assertEqual(doc["tun"]["mtu"], 1280)
         self.assertTrue(doc["tun"]["tcp"]["sniffing"])
         self.assertTrue(doc["tun"]["tcp"]["carrier_migration"])
 

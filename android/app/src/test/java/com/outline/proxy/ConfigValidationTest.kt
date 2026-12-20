@@ -83,7 +83,7 @@ class ConfigValidationTest {
         val toml = ConfigValidation.normalizeSubscriptionBody(txt)
         assertNotNull(toml)
         toml!!
-        assertTrue(toml.contains("[tun]\npath = \"vpn\"\nmtu = 1500"))
+        assertTrue(toml.contains("[tun]\npath = \"vpn\"\nmtu = 1280"))
         assertTrue(toml.contains("[tun.tcp]"))
         assertTrue(toml.contains("[[uplink_group]]"))
         assertTrue(toml.contains("[[outline.uplinks]]"))
@@ -110,7 +110,7 @@ class ConfigValidationTest {
         val toml = ConfigValidation.normalizeSubscriptionBody(encoded)
         assertNotNull(toml)
         toml!!
-        assertTrue(toml.contains("[tun]\npath = \"vpn\"\nmtu = 1500"))
+        assertTrue(toml.contains("[tun]\npath = \"vpn\"\nmtu = 1280"))
         assertTrue(toml.contains("transport = \"owf\""))
         assertTrue(toml.contains("transport = \"vless\""))
         assertTrue(toml.contains("name = \"Edge1\""))

@@ -55,6 +55,9 @@ object MobilePowerConfig {
         for (section in sections) {
             val h = section.header?.lowercase()?.trim() ?: continue
             when {
+                h == "[tun]" -> {
+                    sanitizeTun(section)
+                }
                 h == "[outline.load_balancing]" -> {
                     foundLoadBalancing = true
                     sanitizeLoadBalancing(section)
@@ -131,6 +134,13 @@ object MobilePowerConfig {
     }
 
     private class Section(val header: String?, val lines: MutableList<String>)
+
+    private fun sanitizeTun(section: Section) {
+        val currentMtu = getKeyIntValue(section.lines, "mtu")
+        if (currentMtu == null || currentMtu > ServerProfile.TUN_MTU) {
+            setOrAddKey(section.lines, "mtu", ServerProfile.TUN_MTU.toString())
+        }
+    }
 
     private fun sanitizeUplinkGroup(section: Section) {
         setOrAddKey(section.lines, "warm_standby_tcp", "0")
