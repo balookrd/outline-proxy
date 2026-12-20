@@ -1333,7 +1333,6 @@ pub(crate) fn measured_browser_headers(
             ("Sec-Fetch-Dest", "empty".into(), true),
             ("Sec-Fetch-Mode", "cors".into(), true),
             ("Sec-Fetch-Site", "same-origin".into(), true),
-            ("Priority", "u=4".into(), true),
         ],
         (TlsFingerprint::Firefox, _, false) => vec![
             ("user-agent", ua.into(), true),
@@ -1346,7 +1345,6 @@ pub(crate) fn measured_browser_headers(
             ("sec-fetch-dest", "empty".into(), true),
             ("sec-fetch-mode", "cors".into(), true),
             ("sec-fetch-site", "same-origin".into(), true),
-            ("priority", "u=4".into(), true),
             ("te", "trailers".into(), true),
         ],
         // Safari 27.0.1 (2026-10-31): fetch GET and POST differ in order.

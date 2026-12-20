@@ -228,7 +228,7 @@ pub struct Profile {
 /// `scripts/fingerprint-drift/baseline/*.json` from the new captures
 /// (`scripts/fingerprint-drift/README.md`; a test ties the baseline
 /// majors to this table), then re-run the suite.
-pub const PROFILES_REFRESHED_AT_UNIX: u64 = 1_796_908_609; // 2026-12-10 UTC
+pub const PROFILES_REFRESHED_AT_UNIX: u64 = 1_797_754_511; // 2026-12-20 UTC
 
 /// Maximum tolerated age of [`PROFILES`] before the staleness test
 /// fails. Six months is short enough to keep up with browser-major
@@ -243,7 +243,7 @@ pub const REFRESH_PERIOD_SECS: u64 = 180 * 24 * 60 * 60;
 /// for tests and snapshots. Selection is weighted by [`Profile::weight`].
 pub const PROFILES: &[Profile] = &[
     Profile {
-        name: "chrome-158-macos",
+        name: "chrome-159-macos",
         os: ProfileOs::MacOs,
         weight: 60,
         tls: TlsFingerprint::Chromium,
@@ -254,33 +254,33 @@ pub const PROFILES: &[Profile] = &[
         // it), so we mirror it. The actual OS version travels via
         // `Sec-CH-UA-Platform-Version` when negotiated; we don't
         // advertise that header in this pool.
-        user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+        user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36",
         accept_language: "en-US,en;q=0.9",
         accept_encoding: "gzip, deflate, br, zstd",
         sec_ch_ua: Some(
-            "\"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"Google Chrome\";v=\"158\"",
+            "\"Google Chrome\";v=\"159\", \"Not/A)Brand\";v=\"8\", \"Chromium\";v=\"159\"",
         ),
         sec_ch_ua_mobile: Some("?0"),
         sec_ch_ua_platform: Some("\"macOS\""),
     },
     Profile {
-        name: "chrome-158-linux",
+        name: "chrome-159-linux",
         os: ProfileOs::Linux,
         weight: 70,
         tls: TlsFingerprint::Chromium,
         // Chrome on Linux reports `x86_64` even on aarch64 hosts (UA
         // Reduction), so one string covers every Linux client.
-        user_agent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+        user_agent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36",
         accept_language: "en-US,en;q=0.9",
         accept_encoding: "gzip, deflate, br, zstd",
         sec_ch_ua: Some(
-            "\"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"Google Chrome\";v=\"158\"",
+            "\"Google Chrome\";v=\"159\", \"Not/A)Brand\";v=\"8\", \"Chromium\";v=\"159\"",
         ),
         sec_ch_ua_mobile: Some("?0"),
         sec_ch_ua_platform: Some("\"Linux\""),
     },
     Profile {
-        name: "chrome-158-android",
+        name: "chrome-159-android",
         os: ProfileOs::Android,
         weight: 100,
         tls: TlsFingerprint::Chromium,
@@ -288,19 +288,19 @@ pub const PROFILES: &[Profile] = &[
         // `Mobile Safari` tail. The TLS family stays Chromium: measured
         // 2026-10-30, Chrome Android 156.0.8078.73 (Android 17) sends the
         // desktop Chrome 156 ClientHello byte for byte, trust anchors included.
-        // Chrome 158 (drift run 2026-12-07, Linux desktop) changed only the UA
+        // Chrome 159 (drift run 2026-12-15, Linux desktop) changed only the UA
         // and `sec-ch-ua`; its hellos, h2 preface and headers stayed 156's.
-        user_agent: "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Mobile Safari/537.36",
+        user_agent: "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36",
         accept_language: "en-US,en;q=0.9",
         accept_encoding: "gzip, deflate, br, zstd",
         sec_ch_ua: Some(
-            "\"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"Google Chrome\";v=\"158\"",
+            "\"Google Chrome\";v=\"159\", \"Not/A)Brand\";v=\"8\", \"Chromium\";v=\"159\"",
         ),
         sec_ch_ua_mobile: Some("?1"),
         sec_ch_ua_platform: Some("\"Android\""),
     },
     Profile {
-        name: "firefox-161-macos",
+        name: "firefox-162-macos",
         os: ProfileOs::MacOs,
         weight: 10,
         tls: TlsFingerprint::Firefox,
@@ -312,7 +312,7 @@ pub const PROFILES: &[Profile] = &[
         // the actual major would itself be the fingerprint. Apple-
         // silicon machines still surface as `Intel Mac OS X` here —
         // Firefox has no separate ARM string in the UA.
-        user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:161.0) Gecko/20100101 Firefox/161.0",
+        user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:162.0) Gecko/20100101 Firefox/162.0",
         accept_language: "en-US,en;q=0.9",
         accept_encoding: "gzip, deflate, br, zstd",
         sec_ch_ua: None,
@@ -320,14 +320,14 @@ pub const PROFILES: &[Profile] = &[
         sec_ch_ua_platform: None,
     },
     Profile {
-        name: "firefox-161-linux",
+        name: "firefox-162-linux",
         os: ProfileOs::Linux,
         weight: 30,
         tls: TlsFingerprint::Firefox,
-        // Header values measured on macOS Firefox 159 and extrapolated to
-        // Linux (only the UA platform token differs). Firefox 161 (drift run
-        // 2026-12-07, Linux desktop) changed only the UA major.
-        user_agent: "Mozilla/5.0 (X11; Linux x86_64; rv:161.0) Gecko/20100101 Firefox/161.0",
+        // Header values measured on macOS Firefox 159 and updated via drift
+        // captures (Firefox 162, 2026-12-15: UA bumped and `Priority: u=4`
+        // dropped on fetch).
+        user_agent: "Mozilla/5.0 (X11; Linux x86_64; rv:162.0) Gecko/20100101 Firefox/162.0",
         accept_language: "en-US,en;q=0.9",
         accept_encoding: "gzip, deflate, br, zstd",
         sec_ch_ua: None,

@@ -230,7 +230,7 @@ class OwfArtifactsTest(unittest.TestCase):
             urls,
             [
                 f"owf://{self.VALID_SECRET}@keys.example.com:443/api/v1/sync"
-                "?sni=keys.example.com&fp=chrome&cookie=__Host-s#keys:owf-only-owf"
+                "?sni=keys.example.com&cookie=__Host-s#keys:owf-only-owf"
             ],
         )
 

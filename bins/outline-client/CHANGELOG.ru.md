@@ -16,8 +16,13 @@
 
 - **Опциональное поле `device_id` (на верхнем уровне или `[outline].device_id`) для телеметрии OWF `OPEN`.** 16-символьный идентификатор в формате lowercase hex (`[outline].device_id` имеет приоритет при наличии обоих), автоматически вычисляемый и подставляемый клиентами для Android, macOS и Windows.
 
+### Изменено
+
+- **Профили Chrome и Firefox обновлены до Chrome 159 и Firefox 162; `access-keys` больше не подставляет `?fp=chrome` по умолчанию.** `chrome-158-*` обновлены до `chrome-159-{macos,linux,android}` (`Chrome/159.0.0.0`, `sec-ch-ua` `"Google Chrome";v="159", "Not/A)Brand";v="8", "Chromium";v="159"`), а `firefox-161-*` — до `firefox-162-{macos,linux}` (`Firefox/162.0` / `rv:162.0`, убран заголовок `Priority: u=4` на запросах `fetch()` по захвату дрейфа от 2026-12-15). Генератор `access-keys/uri.py::owf_uri` теперь опускает `?fp=` по умолчанию (`fp=None`), чтобы клиенты выбирали профиль по своей ОС-зависимой стратегии `process_stable` / `fingerprint_profile_pin`, а не прибивали все OWF-дозвоны к Chrome.
+
 ### Исправлено
 
+- **`/control/topology` теперь учитывает явный пин `?fp=` в `owf_url`.** Ранее `fingerprint_profile_name` вычислялся только по стратегии аплинка и игнорировал `?fp=<browser>` из `owf_url`, из-за чего дашборд мог показывать профиль стратегии хоста при фактически прибитом другом браузере на проводе.
 - **`ApplicationClose: H3_NO_ERROR` от апстримов HTTP/3 теперь распознаётся как чистое закрытие, а не сбой носителя.** Когда пир штатно закрывал HTTP/3-соединение (`0x0100 H3_NO_ERROR`), reader'ы клиентских стримов получали I/O error (`Connection error: Remote error: ApplicationClose: H3_NO_ERROR`), который не проходил проверки `is_ws_closed` и `is_clean_ws_close`. Клиент трактовал это нормальное завершение сессии как отказ носителя (`CarrierFailure`), регистрировал runtime-сбой с cooldown, капал носитель `xhttp_h3 → xhttp_h2` на 60 секунд и вывешивал ложный значок ошибки (`⚠`) в дашборде. Теперь классификатор распознает `"applicationclose: h3_no_error"` и `"h3_no_error"` в TCP-реле и в жизненном цикле TUN UDP, направляя их в чистое завершение без штрафов, cooldown и спуска носителя.
 
 ### Добавлено

@@ -1246,6 +1246,62 @@ async fn snapshot_reports_fingerprint_profile_name_per_strategy() {
 }
 
 #[tokio::test]
+async fn snapshot_reports_owf_url_fp_pin_over_strategy() {
+    use outline_transport::FingerprintProfileStrategy;
+
+    let mut pinned_over_random = make_uplink("owf-ff", "wss://edge-a.example.com/unused");
+    pinned_over_random.transport = UplinkTransport::Owf;
+    pinned_over_random.owf_url =
+        Some(Url::parse("https://edge-a.example.com:443/api/v1/sync?fp=firefox").unwrap());
+    pinned_over_random.fingerprint_profile = Some(FingerprintProfileStrategy::Random);
+
+    let mut pinned_over_none = make_uplink("owf-chrome", "wss://edge-b.example.com/unused");
+    pinned_over_none.transport = UplinkTransport::Owf;
+    pinned_over_none.owf_url =
+        Some(Url::parse("https://edge-b.example.com:443/api/v1/sync?fp=chrome").unwrap());
+    pinned_over_none.fingerprint_profile = None;
+
+    let mut unpinned = make_uplink("owf-auto", "wss://edge-c.example.com/unused");
+    unpinned.transport = UplinkTransport::Owf;
+    unpinned.owf_url = Some(Url::parse("https://edge-c.example.com:443/api/v1/sync").unwrap());
+    unpinned.fingerprint_profile = Some(FingerprintProfileStrategy::Random);
+
+    let manager = UplinkManager::new_for_test(
+        "test",
+        vec![pinned_over_random, pinned_over_none, unpinned],
+        probe_disabled(),
+        lb(),
+    )
+    .unwrap();
+
+    let snapshot = manager.snapshot().await;
+    let expected_chrome = outline_transport::resolve_fingerprint_profile_pin("chrome")
+        .unwrap()
+        .name;
+    let expected_firefox = outline_transport::resolve_fingerprint_profile_pin("firefox")
+        .ok()
+        .map(|p| p.name);
+
+    if let Some(ff) = expected_firefox {
+        assert_eq!(
+            snapshot.uplinks[0].fingerprint_profile_name.as_deref(),
+            Some(ff),
+            "OWF ?fp=firefox pin must supersede strategy=random in topology snapshot"
+        );
+    }
+    assert_eq!(
+        snapshot.uplinks[1].fingerprint_profile_name.as_deref(),
+        Some(expected_chrome),
+        "OWF ?fp=chrome pin must supersede strategy=none in topology snapshot"
+    );
+    assert_eq!(
+        snapshot.uplinks[2].fingerprint_profile_name.as_deref(),
+        Some("random"),
+        "OWF link without ?fp= must fall back to the configured strategy"
+    );
+}
+
+#[tokio::test]
 async fn snapshot_process_stable_yields_same_profile_for_all_uplinks() {
     use outline_transport::FingerprintProfileStrategy;
     // The whole point of ProcessStable: one identity for the entire

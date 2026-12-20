@@ -245,9 +245,13 @@ def owf_uri(
     label: str,
     has_h3: bool,
     cookie_name: str = "sid",
-    fp: str = "chrome",
+    fp: str | None = None,
 ) -> str:
-    """Canonical OWF share-link URI (`owf://...`)."""
+    """Canonical OWF share-link URI (`owf://...`).
+
+    Omits `fp=` by default so each client chooses a browser fingerprint profile
+    via its OS-aware strategy (`process_stable` / `fingerprint_profile_pin`).
+    """
     authority, bare_host = _owf_authority_and_host(host, _default_port(scheme))
     fragment = carrier_label(authority, label, "owf")
     try:
@@ -260,18 +264,20 @@ def owf_uri(
     if scheme == "wss":
         if not is_ip:
             params.append(f"sni={percent_encode_query_value(bare_host)}")
-        params.append(f"fp={percent_encode_query_value(fp)}")
+        if fp:
+            params.append(f"fp={percent_encode_query_value(fp)}")
         if not has_h3:
             params.append("alpn=h2")
     else:
         params.append("security=none")
-        params.append(f"fp={percent_encode_query_value(fp)}")
+        if fp:
+            params.append(f"fp={percent_encode_query_value(fp)}")
 
     if cookie_name != "sid":
         params.append(f"cookie={percent_encode_query_value(cookie_name)}")
 
-    query = "&".join(params)
+    query = f"?{'&'.join(params)}" if params else ""
     return (
         f"owf://{owf_secret}@{authority}{normalize_path(path)}"
-        f"?{query}#{percent_encode_fragment(fragment)}"
+        f"{query}#{percent_encode_fragment(fragment)}"
     )

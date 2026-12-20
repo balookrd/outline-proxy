@@ -19,7 +19,7 @@ pub use h1::{OWF_H1_FLOW_ACQUIRE_TIMEOUT, OWF_H1_MAX_CONCURRENT_FLOWS};
 pub use outline_wire::owf::{OwfDeviceId, OwfDeviceIdParseError};
 pub use tcp::{
     ConnectedOwfTcp, DialSource, OPEN_OK_TIMEOUT, OwfDialOptions, OwfTcpReader, OwfTcpWriter,
-    connect_owf_tcp,
+    connect_owf_tcp, resolve_owf_url_fp_pin_silent,
 };
 pub use udp::{ConnectedOwfUdp, OwfUdpDialOptions, OwfUdpTransport, connect_owf_udp};
 

@@ -220,8 +220,10 @@ OWF-эндпоинтах (`kind = "owf"`). Legacy `ws_ss` и `ws_vless` гене
 
 `stream-one` не получает `http/1.1`: поверх h1 сервер отвечает 505 (hyper не
 умеет full-duplex), и клиент, выбравший h1, отваливался бы на каждом дозвоне.
-Для `owf://` при `public_scheme = wss` генератор пишет `sni=<host>&fp=chrome`
-(и `alpn=h2`, если H3 не поднят), при `public_scheme = ws` — `security=none&fp=chrome`,
+Для `owf://` при `public_scheme = wss` генератор пишет `sni=<host>` (без `fp=`,
+чтобы клиент выбирал профиль отпечатка по своей ОС-зависимой стратегии
+`process_stable` / `fingerprint_profile_pin`; `alpn=h2`, если H3 не поднят), при
+`public_scheme = ws` — `security=none`,
 а `cookie=<cookie_name>` добавляет только при имени куки, отличном от `"sid"`.
 При `public_scheme = ws` у WS/XHTTP параметра `alpn` нет вовсе — ALPN это расширение TLS.
 

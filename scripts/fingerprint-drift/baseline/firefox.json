@@ -8,7 +8,7 @@
       ],
       [
         "User-Agent",
-        "Mozilla/5.0 (<platform>) Gecko/20100101 Firefox/161.0"
+        "Mozilla/5.0 (<platform>) Gecko/20100101 Firefox/162.0"
       ],
       [
         "Accept",
@@ -41,10 +41,6 @@
       [
         "Sec-Fetch-Site",
         "same-origin"
-      ],
-      [
-        "Priority",
-        "u=4"
       ]
     ],
     "fetch_post": [
@@ -54,7 +50,7 @@
       ],
       [
         "User-Agent",
-        "Mozilla/5.0 (<platform>) Gecko/20100101 Firefox/161.0"
+        "Mozilla/5.0 (<platform>) Gecko/20100101 Firefox/162.0"
       ],
       [
         "Accept",
@@ -99,10 +95,6 @@
       [
         "Sec-Fetch-Site",
         "same-origin"
-      ],
-      [
-        "Priority",
-        "u=4"
       ]
     ],
     "navigate": [
@@ -112,7 +104,7 @@
       ],
       [
         "User-Agent",
-        "Mozilla/5.0 (<platform>) Gecko/20100101 Firefox/161.0"
+        "Mozilla/5.0 (<platform>) Gecko/20100101 Firefox/162.0"
       ],
       [
         "Accept",
@@ -162,7 +154,7 @@
       ],
       [
         "User-Agent",
-        "Mozilla/5.0 (<platform>) Gecko/20100101 Firefox/161.0"
+        "Mozilla/5.0 (<platform>) Gecko/20100101 Firefox/162.0"
       ],
       [
         "Accept",
@@ -243,7 +235,7 @@
         ],
         [
           "user-agent",
-          "Mozilla/5.0 (<platform>) Gecko/20100101 Firefox/161.0"
+          "Mozilla/5.0 (<platform>) Gecko/20100101 Firefox/162.0"
         ],
         [
           "accept",
@@ -274,10 +266,6 @@
           "same-origin"
         ],
         [
-          "priority",
-          "u=4"
-        ],
-        [
           "te",
           "trailers"
         ]
@@ -301,7 +289,7 @@
         ],
         [
           "user-agent",
-          "Mozilla/5.0 (<platform>) Gecko/20100101 Firefox/161.0"
+          "Mozilla/5.0 (<platform>) Gecko/20100101 Firefox/162.0"
         ],
         [
           "accept",
@@ -344,10 +332,6 @@
           "same-origin"
         ],
         [
-          "priority",
-          "u=4"
-        ],
-        [
           "te",
           "trailers"
         ]
@@ -371,7 +355,7 @@
         ],
         [
           "user-agent",
-          "Mozilla/5.0 (<platform>) Gecko/20100101 Firefox/161.0"
+          "Mozilla/5.0 (<platform>) Gecko/20100101 Firefox/162.0"
         ],
         [
           "accept",
@@ -437,7 +421,7 @@
         ],
         [
           "user-agent",
-          "Mozilla/5.0 (<platform>) Gecko/20100101 Firefox/161.0"
+          "Mozilla/5.0 (<platform>) Gecko/20100101 Firefox/162.0"
         ],
         [
           "accept",
@@ -524,7 +508,7 @@
     "stream_window_update": 12451840,
     "window_update": 12517377
   },
-  "major": 161,
+  "major": 162,
   "quic": {
     "alpn": [
       "h3"

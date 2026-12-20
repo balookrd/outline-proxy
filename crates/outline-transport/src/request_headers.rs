@@ -196,7 +196,10 @@ const CHROMIUM_WS_H2: &[Field] = &[
     F::SecWebSocketExtensions,
 ];
 
-// ── Firefox 159 ───────────────────────────────────────────────────────────────
+// ── Firefox 162 ───────────────────────────────────────────────────────────────
+//
+// Firefox 162 dropped the default `Priority: u=4` header on `fetch()` requests
+// (measured on H1 and H2 in drift run 2026-12-15).
 
 const FIREFOX_FETCH_H1: &[Field] = &[
     F::Host,
@@ -212,7 +215,6 @@ const FIREFOX_FETCH_H1: &[Field] = &[
     F::SecFetchDest,
     F::SecFetchMode,
     F::SecFetchSite,
-    F::Priority,
 ];
 
 const FIREFOX_FETCH_H2: &[Field] = &[
@@ -227,11 +229,10 @@ const FIREFOX_FETCH_H2: &[Field] = &[
     F::SecFetchDest,
     F::SecFetchMode,
     F::SecFetchSite,
-    F::Priority,
     F::Te,
 ];
 
-/// Firefox 159 over h3: the h2 set without `te`, plus `alt-used` (the
+/// Firefox 162 over h3: the h2 set without `te`, plus `alt-used` (the
 /// authority the connection was reached through) before `sec-fetch-dest`.
 const FIREFOX_FETCH_H3: &[Field] = &[
     F::UserAgent,
@@ -246,7 +247,6 @@ const FIREFOX_FETCH_H3: &[Field] = &[
     F::SecFetchDest,
     F::SecFetchMode,
     F::SecFetchSite,
-    F::Priority,
 ];
 
 const FIREFOX_WS_H1: &[Field] = &[

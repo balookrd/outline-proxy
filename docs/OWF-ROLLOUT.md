@@ -169,7 +169,7 @@ the Phase 4 observation window, keeping a legacy `vless://` fallback wire under
 name = "relay-a"
 group = "main"
 weight = 1.0
-link = "owf://<secret>@relay-a.fleet.example:443/api/v1/sync?sni=relay-a.fleet.example&fp=chrome#relay-a"
+link = "owf://<secret>@relay-a.fleet.example:443/api/v1/sync?sni=relay-a.fleet.example#relay-a"
 
   # Optional during Phase 4 observation window:
   [[outline.uplinks.fallbacks]]

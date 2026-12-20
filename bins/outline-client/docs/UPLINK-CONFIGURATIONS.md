@@ -532,7 +532,7 @@ owf://<base64url(owf_secret)>@HOST:PORT/BASE_PATH?sni=HOST&fp=chrome#NAME
 | `/BASE_PATH` (or `?path=...`) | non-empty base path (trailing `/` stripped) | `owf_url` path |
 | `security=tls` (default) / `security=none` | TLS vs plain HTTP | `owf_url` scheme (`https://` / `http://`) |
 | `alpn=h3` (default for TLS) / `alpn=h2` (default for `security=none`) / `alpn=h1` (`http/1.1`) | first token in `alpn=` | `owf_mode` (`xhttp_h3`, `xhttp_h2`, `xhttp_h1`) |
-| `fp=chrome` / `firefox` / `safari` | browser TLS/HTTP fingerprint pin | propagated as `?fp=` on `owf_url` |
+| `fp=chrome` / `firefox` / `safari` | optional per-uplink browser TLS/HTTP fingerprint pin (omitted by default so the client uses its OS-aware `process_stable` / `fingerprint_profile_pin` strategy) | propagated as `?fp=` on `owf_url` |
 | `cookie=<name>` | RFC 6265 token (`"sid"` if omitted) | `owf_cookie_name` |
 | `sni=` / `host=` | must match authority host if present | validated against `HOST` |
 | `#NAME` (fragment) | percent-decoded label | uplink `name` (ignored inside fallbacks) |
@@ -1994,7 +1994,7 @@ WS / XHTTP dials can mix in browser-style identification headers
 (`User-Agent`, `Accept-*`, Sec-CH-UA family, Sec-Fetch-*) so a passive
 DPI rule keying on "WS upgrade missing User-Agent" stops separating
 this client from real browser traffic. The catalog ships six profiles:
-Chrome 158 (macOS, Linux, Android), Firefox 161 (macOS, Linux),
+Chrome 159 (macOS, Linux, Android), Firefox 162 (macOS, Linux),
 Safari 27 (macOS). There is no Windows client, so there is no Windows
 pool.
 
@@ -2007,7 +2007,7 @@ family does not vary by OS: Chrome on Android sends the desktop Chromium
 ClientHello, confirmed by measurement on 2026-10-30 (Chrome Android
 156.0.8078.73 on Android 17 matches desktop Chrome 156 byte for byte,
 trust anchors included). Chrome 157 (2026-11-04), Firefox 160 (2026-11-17),
-and Chrome 158 / Firefox 161 (the drift monitor's run of 2026-12-07)
+and Chrome 159 / Firefox 162 (the drift monitor's run of 2026-12-15; Firefox 162 also dropped `Priority: u=4` on `fetch()` requests)
 changed only `User-Agent` and `sec-ch-ua` against 156/159.
 0-RTT is not aligned with the browsers.
 
@@ -2136,9 +2136,9 @@ fingerprint_profile_pin = "chrome"   # chrome | firefox | safari
 ```
 
 The value is a browser without a version: the client uses that browser's
-current profile from its OS pool (on Linux today `chrome-158-linux`), so a
+current profile from its OS pool (on Linux today `chrome-159-linux`), so a
 profile refresh in a new release does not touch the config. Versioned names
-(`chrome-158-linux`) are rejected. The pin applies wherever the effective
+(`chrome-159-linux`) are rejected. The pin applies wherever the effective
 strategy is `process_stable`; other strategies ignore it. A browser missing
 from the OS pool (`safari` on Linux, `firefox` on Android) or an unknown value
 fails the config load. Older binaries reject the key

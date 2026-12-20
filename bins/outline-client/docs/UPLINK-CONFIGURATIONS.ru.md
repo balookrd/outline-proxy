@@ -532,7 +532,7 @@ owf://<base64url(owf_secret)>@HOST:PORT/BASE_PATH?sni=HOST&fp=chrome#NAME
 | `/BASE_PATH` (или `?path=...`) | непустой base-путь (хвостовой `/` снимается) | path в `owf_url` |
 | `security=tls` (по умолчанию) / `security=none` | TLS или открытый HTTP | схема `owf_url` (`https://` / `http://`) |
 | `alpn=h3` (по умолчанию для TLS) / `alpn=h2` (по умолчанию для `security=none`) / `alpn=h1` (`http/1.1`) | первый токен `alpn=` | `owf_mode` (`xhttp_h3`, `xhttp_h2`, `xhttp_h1`) |
-| `fp=chrome` / `firefox` / `safari` | профиль TLS/HTTP-отпечатка браузера | пробрасывается как `?fp=` в `owf_url` |
+| `fp=chrome` / `firefox` / `safari` | опциональный per-uplink пин TLS/HTTP-отпечатка браузера (по умолчанию опускается, чтобы клиент выбирал профиль по своей ОС-зависимой стратегии `process_stable` / `fingerprint_profile_pin`) | пробрасывается как `?fp=` в `owf_url` |
 | `cookie=<name>` | токен RFC 6265 (`"sid"`, если опущен) | `owf_cookie_name` |
 | `sni=` / `host=` | если задан, обязан совпадать с host из authority | сверяется с `HOST` |
 | `#NAME` (фрагмент) | percent-decoded метка | `name` аплинка (в fallback'ах игнорируется) |
@@ -2018,8 +2018,8 @@ WS / XHTTP-дозвоны могут подмешивать браузерные
 идентификации (`User-Agent`, `Accept-*`, семейство Sec-CH-UA,
 Sec-Fetch-*), чтобы простое DPI-правило вида «WS-upgrade без
 User-Agent» больше не отделяло клиент от реального браузерного
-трафика. В каталоге шесть профилей: Chrome 158 (macOS, Linux, Android),
-Firefox 161 (macOS, Linux), Safari 27 (macOS). Клиента под Windows нет,
+трафика. В каталоге шесть профилей: Chrome 159 (macOS, Linux, Android),
+Firefox 162 (macOS, Linux), Safari 27 (macOS). Клиента под Windows нет,
 поэтому нет и пула Windows.
 
 Профиль выбирается только из пула той ОС, на которой клиент реально
@@ -2031,8 +2031,8 @@ Chrome, Firefox, Safari; Linux — Chrome, Firefox; Android — Chrome;
 ОС: Chrome на Android шлёт десктопный ClientHello Chromium, и это
 подтверждено замером 2026-10-30 (Chrome Android 156.0.8078.73 на
 Android 17 совпадает с десктопным Chrome 156 байт в байт, включая trust
-anchors). У Chrome 157 (2026-11-04), Firefox 160 (2026-11-17) и Chrome 158 /
-Firefox 161 (прогон монитора дрейфа 2026-12-07) по сравнению с 156/159
+anchors). У Chrome 157 (2026-11-04), Firefox 160 (2026-11-17), Chrome 158 /
+Firefox 161 (2026-12-07) и Chrome 159 / Firefox 162 (прогон монитора дрейфа 2026-12-15; в Firefox 162 также убран `Priority: u=4` на запросах `fetch()`) по сравнению с 156/159
 поменялись только `User-Agent` и `sec-ch-ua`. 0-RTT с браузерами
 не выровнен.
 
@@ -2162,9 +2162,9 @@ fingerprint_profile_pin = "chrome"   # chrome | firefox | safari
 ```
 
 Значение — браузер без версии: клиент берёт текущий профиль этого браузера
-из пула своей ОС (сейчас на Linux это `chrome-158-linux`), поэтому обновление
+из пула своей ОС (сейчас на Linux это `chrome-159-linux`), поэтому обновление
 профилей в новом релизе конфиг не затрагивает. Имена с версией
-(`chrome-158-linux`) не принимаются. Закрепление действует везде, где
+(`chrome-159-linux`) не принимаются. Закрепление действует везде, где
 эффективная стратегия — `process_stable`; остальные стратегии его игнорируют.
 Браузер, которого нет в пуле ОС (`safari` на Linux, `firefox` на Android), или
 неизвестное значение — ошибка загрузки конфига. Старые бинари ключ не знают

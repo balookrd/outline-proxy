@@ -288,7 +288,7 @@ fn snapshot_fixture() -> Vec<UplinkManagerSnapshot> {
                 // the same fixture. The matching profile name is what
                 // the dashboard chip actually shows.
                 fingerprint_profile_strategy: "per_host_stable".to_string(),
-                fingerprint_profile_name: Some("chrome-158-macos".to_string()),
+                fingerprint_profile_name: Some("chrome-159-macos".to_string()),
                 admin_disabled: false,
             },
         ],
@@ -512,7 +512,7 @@ fn topology_serialises_active_fingerprint_profile_name() {
     // reads `Chrome 158 macOS` rather than `Stable`. The field rides
     // through topology JSON unchanged so the HTML side can pretty-
     // format it without reaching into rustc-side logic. The fixture
-    // pins `chrome-158-macos` on uplink 1 and leaves uplink 0 on
+    // pins `chrome-159-macos` on uplink 1 and leaves uplink 0 on
     // `none` (no profile applies), so this test exercises both
     // branches in one go.
     let topology = ControlTopologyResponse {
@@ -525,7 +525,7 @@ fn topology_serialises_active_fingerprint_profile_name() {
         u0.get("fingerprint_profile_name").is_none(),
         "default `none` uplink must not carry a profile name; got {u0}",
     );
-    assert_eq!(u1["fingerprint_profile_name"], "chrome-158-macos");
+    assert_eq!(u1["fingerprint_profile_name"], "chrome-159-macos");
 }
 
 #[test]

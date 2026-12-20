@@ -16,8 +16,13 @@ Starting with `v26.11.0`, the crate and binary were renamed from `outline-ws-rus
 
 - **Optional `device_id` (top-level or `[outline].device_id`) for OWF `OPEN` telemetry.** 16-character lowercase hex identifier (`[outline].device_id` takes precedence when both are set), automatically derived and injected by Android, macOS, and Windows clients.
 
+### Changed
+
+- **Chrome and Firefox profiles updated to Chrome 159 and Firefox 162; `access-keys` omits default `?fp=chrome`.** `chrome-158-*` become `chrome-159-{macos,linux,android}` (`Chrome/159.0.0.0`, `sec-ch-ua` `"Google Chrome";v="159", "Not/A)Brand";v="8", "Chromium";v="159"`), and `firefox-161-*` become `firefox-162-{macos,linux}` (`Firefox/162.0` / `rv:162.0`, dropping `Priority: u=4` on `fetch()` requests to match the 2026-12-15 drift capture). `access-keys/uri.py::owf_uri` now omits `?fp=` by default (`fp=None`) so clients pick their browser identity from their OS-aware `process_stable` / `fingerprint_profile_pin` strategy instead of pinning every OWF dial to Chrome.
+
 ### Fixed
 
+- **`/control/topology` now reflects explicit `?fp=` pins on OWF uplinks.** Previously `fingerprint_profile_name` evaluated only the uplink's strategy and ignored `?fp=<browser>` on `owf_url`, displaying the host's default profile even when the dial path pinned another browser.
 - **`ApplicationClose: H3_NO_ERROR` from HTTP/3 upstreams is now recognized as clean close instead of runtime failure.** When a peer cleanly closed an HTTP/3 connection (`0x0100 H3_NO_ERROR`), the client's stream readers surfaced an I/O error (`Connection error: Remote error: ApplicationClose: H3_NO_ERROR`), which failed `is_ws_closed` and `is_clean_ws_close` checks. The client treated the normal lifecycle event as a carrier fault (`CarrierFailure`), recorded a runtime failure with cooldown, capped `xhttp_h3 → xhttp_h2` for 60 seconds, and displayed a false error chip (`⚠`) in the dashboard. String classification now recognizes `"applicationclose: h3_no_error"` and `"h3_no_error"` across TCP session teardown and TUN UDP lifecycle, routing them to clean closure without penalty or carrier descent.
 
 ### Added

@@ -100,6 +100,28 @@ pub(super) async fn connect_owf_udp_stream(options: OwfDialOptions<'_>) -> Resul
     connect_owf_with_kind(options, true).await
 }
 
+/// Resolves an optional `?fp=<browser>` query parameter on an OWF dial URL to
+/// a host-OS [`crate::fingerprint_profile::Profile`] without logging warnings.
+///
+/// Used by read-only observers such as `/control/topology` snapshots so the
+/// surfaced profile matches what [`connect_owf_tcp`] actually puts on the wire.
+/// Returns `None` when `?fp=` is absent, empty, unknown, or unavailable on the
+/// current OS.
+pub fn resolve_owf_url_fp_pin_silent(
+    url: &Url,
+) -> Option<&'static crate::fingerprint_profile::Profile> {
+    let (_, raw) = url.query_pairs().find(|(k, _)| k.eq_ignore_ascii_case("fp"))?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let wanted = trimmed.to_ascii_lowercase();
+    if !matches!(wanted.as_str(), "chrome" | "firefox" | "safari") {
+        return None;
+    }
+    crate::fingerprint_profile::resolve_pin(&wanted).ok()
+}
+
 pub(in crate::owf) fn resolve_owf_url_fp_pin(
     url: &Url,
 ) -> Result<Option<&'static crate::fingerprint_profile::Profile>> {

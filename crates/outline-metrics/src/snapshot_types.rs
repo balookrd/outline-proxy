@@ -369,7 +369,7 @@ pub struct UplinkSnapshot {
     /// `outline_ws_uplink_fingerprint_profile_strategy_info` and
     /// as a JSON field on the `/snapshot` control endpoint.
     pub fingerprint_profile_strategy: String,
-    /// Active profile **name** (e.g. `chrome-158-macos`) for the
+    /// Active profile **name** (e.g. `chrome-159-macos`) for the
     /// uplink's primary dial URL under the effective strategy. Lets
     /// the dashboard render `Chrome 158 macOS` instead of the bare
     /// strategy token, so an operator sees what's actually on the
@@ -378,7 +378,7 @@ pub struct UplinkSnapshot {
     /// against `UplinkConfig::tcp_dial_url()` (or `udp_dial_url()`
     /// when no TCP URL is configured).
     ///
-    /// `Some("chrome-158-macos")` — strategy = `per_host_stable`,
+    /// `Some("chrome-159-macos")` — strategy = `per_host_stable`,
     /// stable per `(host, port)`.
     /// `Some("random")` — strategy = `random`, no fixed profile
     /// applies (the snapshot can't show "the" active profile because

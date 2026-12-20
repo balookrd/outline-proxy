@@ -200,7 +200,22 @@ class OwfUriTest(unittest.TestCase):
         self.assertEqual(
             uri.owf_uri(self.SECRET, self.HOST, "wss", "/api/v1/sync", "alice", True),
             f"owf://{self.SECRET}@keys.example.com:443/api/v1/sync"
-            "?sni=keys.example.com&fp=chrome#keys:alice-owf",
+            "?sni=keys.example.com#keys:alice-owf",
+        )
+
+    def test_explicit_fp_pin_is_emitted_when_requested(self):
+        self.assertEqual(
+            uri.owf_uri(
+                self.SECRET,
+                self.HOST,
+                "wss",
+                "/api/v1/sync",
+                "alice",
+                True,
+                fp="firefox",
+            ),
+            f"owf://{self.SECRET}@keys.example.com:443/api/v1/sync"
+            "?sni=keys.example.com&fp=firefox#keys:alice-owf",
         )
 
     def test_custom_cookie_is_emitted_and_sid_is_omitted(self):
@@ -215,7 +230,7 @@ class OwfUriTest(unittest.TestCase):
                 cookie_name="__Host-s",
             ),
             f"owf://{self.SECRET}@keys.example.com:443/api/v1/sync"
-            "?sni=keys.example.com&fp=chrome&cookie=__Host-s#keys:alice-owf",
+            "?sni=keys.example.com&cookie=__Host-s#keys:alice-owf",
         )
         default_uri = uri.owf_uri(
             self.SECRET,
@@ -232,19 +247,19 @@ class OwfUriTest(unittest.TestCase):
         self.assertEqual(
             uri.owf_uri(self.SECRET, self.HOST, "wss", "/api/v1/sync", "alice", False),
             f"owf://{self.SECRET}@keys.example.com:443/api/v1/sync"
-            "?sni=keys.example.com&fp=chrome&alpn=h2#keys:alice-owf",
+            "?sni=keys.example.com&alpn=h2#keys:alice-owf",
         )
 
-    def test_omits_sni_for_ip_literals(self):
+    def test_omits_sni_and_dangling_query_for_ip_literals(self):
         ipv4 = uri.owf_uri(self.SECRET, "203.0.113.10", "wss", "/api/v1/sync", "alice", True)
         self.assertEqual(
             ipv4,
-            f"owf://{self.SECRET}@203.0.113.10:443/api/v1/sync?fp=chrome#203.0.113.10:alice-owf",
+            f"owf://{self.SECRET}@203.0.113.10:443/api/v1/sync#203.0.113.10:alice-owf",
         )
         ipv6 = uri.owf_uri(self.SECRET, "[2001:db8::1]", "wss", "/api/v1/sync", "alice", True)
         self.assertEqual(
             ipv6,
-            f"owf://{self.SECRET}@[2001:db8::1]:443/api/v1/sync?fp=chrome#2001:db8::1:alice-owf",
+            f"owf://{self.SECRET}@[2001:db8::1]:443/api/v1/sync#2001:db8::1:alice-owf",
         )
 
     def test_cleartext_ws_scheme(self):
@@ -259,7 +274,7 @@ class OwfUriTest(unittest.TestCase):
                 cookie_name="__Host-s",
             ),
             f"owf://{self.SECRET}@keys.example.com:80/api/v1/sync"
-            "?security=none&fp=chrome&cookie=__Host-s#keys:alice-owf",
+            "?security=none&cookie=__Host-s#keys:alice-owf",
         )
 
     def test_preserves_explicit_port_on_dns_and_ip_hosts(self):
@@ -274,7 +289,7 @@ class OwfUriTest(unittest.TestCase):
                 cookie_name="__Host-sid",
             ),
             f"owf://{self.SECRET}@localhost:8443/api/v1/sync"
-            "?sni=localhost&fp=chrome&cookie=__Host-sid#localhost:alice-owf",
+            "?sni=localhost&cookie=__Host-sid#localhost:alice-owf",
         )
         self.assertEqual(
             uri.owf_uri(
@@ -286,7 +301,7 @@ class OwfUriTest(unittest.TestCase):
                 True,
             ),
             f"owf://{self.SECRET}@203.0.113.10:8443/api/v1/sync"
-            "?fp=chrome#203.0.113.10:alice-owf",
+            "#203.0.113.10:alice-owf",
         )
         self.assertEqual(
             uri.owf_uri(
@@ -298,7 +313,7 @@ class OwfUriTest(unittest.TestCase):
                 True,
             ),
             f"owf://{self.SECRET}@[2001:db8::1]:8443/api/v1/sync"
-            "?fp=chrome#2001:db8::1:alice-owf",
+            "#2001:db8::1:alice-owf",
         )
         self.assertEqual(
             uri.owf_uri(
@@ -310,7 +325,7 @@ class OwfUriTest(unittest.TestCase):
                 True,
             ),
             f"owf://{self.SECRET}@[2001:db8::1]:443/api/v1/sync"
-            "?fp=chrome#2001:db8::1:alice-owf",
+            "#2001:db8::1:alice-owf",
         )
 
 

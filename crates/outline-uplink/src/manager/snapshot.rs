@@ -589,37 +589,45 @@ impl UplinkManager {
                 // fingerprint module's HTTP-header surface doesn't apply
                 // without an HTTP carrier, so showing a profile would be a lie.
                 fingerprint_profile_name: {
-                    let strategy = uplink
-                        .fingerprint_profile
-                        .unwrap_or_else(outline_transport::current_fingerprint_profile_strategy);
-                    use outline_transport::FingerprintProfileStrategy;
-                    match strategy {
-                        FingerprintProfileStrategy::None => None,
-                        // `Random` rotates per dial — there is no "the"
-                        // active profile a snapshot can pin. Surface
-                        // the strategy token so the dashboard chip
-                        // still renders something meaningful instead
-                        // of going dark.
-                        FingerprintProfileStrategy::Random => Some("random".to_string()),
-                        // PerHostStable / ProcessStable: both resolve
-                        // to a deterministic pool entry once `select_with_strategy`
-                        // sees a URL. PerHostStable hashes by host:port,
-                        // ProcessStable returns the process-wide pick
-                        // and ignores the URL — but we still gate on
-                        // "uplink has a URL" because Shadowsocks-over-
-                        // raw-socket has no HTTP-headers surface, so
-                        // claiming a profile applied there would be a
-                        // lie on the dashboard.
-                        FingerprintProfileStrategy::PerHostStable
-                        | FingerprintProfileStrategy::ProcessStable => uplink
-                            .tcp_dial_url()
-                            .or_else(|| uplink.udp_dial_url())
-                            .and_then(|url| {
-                                outline_transport::fingerprint_profile::select_with_strategy(
-                                    url, strategy,
-                                )
-                                .map(|p| p.name.to_string())
-                            }),
+                    let owf_pin = (uplink.transport == crate::config::UplinkTransport::Owf)
+                        .then(|| uplink.owf_url.as_ref())
+                        .flatten()
+                        .and_then(outline_transport::owf::resolve_owf_url_fp_pin_silent);
+                    if let Some(profile) = owf_pin {
+                        Some(profile.name.to_string())
+                    } else {
+                        let strategy = uplink.fingerprint_profile.unwrap_or_else(
+                            outline_transport::current_fingerprint_profile_strategy,
+                        );
+                        use outline_transport::FingerprintProfileStrategy;
+                        match strategy {
+                            FingerprintProfileStrategy::None => None,
+                            // `Random` rotates per dial — there is no "the"
+                            // active profile a snapshot can pin. Surface
+                            // the strategy token so the dashboard chip
+                            // still renders something meaningful instead
+                            // of going dark.
+                            FingerprintProfileStrategy::Random => Some("random".to_string()),
+                            // PerHostStable / ProcessStable: both resolve
+                            // to a deterministic pool entry once `select_with_strategy`
+                            // sees a URL. PerHostStable hashes by host:port,
+                            // ProcessStable returns the process-wide pick
+                            // and ignores the URL — but we still gate on
+                            // "uplink has a URL" because Shadowsocks-over-
+                            // raw-socket has no HTTP-headers surface, so
+                            // claiming a profile applied there would be a
+                            // lie on the dashboard.
+                            FingerprintProfileStrategy::PerHostStable
+                            | FingerprintProfileStrategy::ProcessStable => uplink
+                                .tcp_dial_url()
+                                .or_else(|| uplink.udp_dial_url())
+                                .and_then(|url| {
+                                    outline_transport::fingerprint_profile::select_with_strategy(
+                                        url, strategy,
+                                    )
+                                    .map(|p| p.name.to_string())
+                                }),
+                        }
                     }
                 },
                 admin_disabled: !self.inner.admin_enabled(index),
