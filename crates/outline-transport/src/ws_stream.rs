@@ -169,6 +169,7 @@ pin_project! {
             loss_owner: Arc<()>,
             issued_session_id: Option<SessionId>,
             downgraded_from: Option<TransportMode>,
+            downgraded_by_udp_block: bool,
             ack_prefix_advertised_by_server: bool,
             // `true` when the server also echoed
             // `X-Outline-Resume-Symmetric-Replay: 1` on the upgrade
@@ -184,6 +185,7 @@ pin_project! {
             inner: H2WsStream,
             issued_session_id: Option<SessionId>,
             downgraded_from: Option<TransportMode>,
+            downgraded_by_udp_block: bool,
             ack_prefix_advertised_by_server: bool,
             // `true` when the server also echoed
             // `X-Outline-Resume-Symmetric-Replay: 1` on the upgrade
@@ -199,6 +201,7 @@ pin_project! {
             inner: H3WsStream,
             issued_session_id: Option<SessionId>,
             downgraded_from: Option<TransportMode>,
+            downgraded_by_udp_block: bool,
             ack_prefix_advertised_by_server: bool,
             // `true` when the server also echoed
             // `X-Outline-Resume-Symmetric-Replay: 1` on the upgrade
@@ -221,6 +224,7 @@ pin_project! {
             inner: XhttpStream,
             issued_session_id: Option<SessionId>,
             downgraded_from: Option<TransportMode>,
+            downgraded_by_udp_block: bool,
             ack_prefix_advertised_by_server: bool,
             // `true` when the server also echoed
             // `X-Outline-Resume-Symmetric-Replay: 1` on the upgrade
@@ -258,6 +262,7 @@ impl TransportStream {
             loss_owner: Arc::new(()),
             issued_session_id,
             downgraded_from: None,
+            downgraded_by_udp_block: false,
             ack_prefix_advertised_by_server: false,
             symmetric_replay_advertised_by_server: false,
         }
@@ -411,6 +416,7 @@ impl TransportStream {
             inner,
             issued_session_id,
             downgraded_from: None,
+            downgraded_by_udp_block: false,
             ack_prefix_advertised_by_server: false,
             symmetric_replay_advertised_by_server: false,
         }
@@ -428,6 +434,30 @@ impl TransportStream {
             TransportStream::H3 { downgraded_from, .. } => *downgraded_from,
             TransportStream::Xhttp { downgraded_from, .. } => *downgraded_from,
         }
+    }
+
+    /// `true` when this stream resulted from an H3→TCP fallback whose H3 leg
+    /// failed at L4 (0 UDP datagrams received / timeout), proving UDP is
+    /// blocked on the current path while TCP is reachable.
+    pub fn downgraded_by_udp_block(&self) -> bool {
+        match self {
+            TransportStream::Http1 { downgraded_by_udp_block, .. }
+            | TransportStream::H2 { downgraded_by_udp_block, .. }
+            | TransportStream::H3 { downgraded_by_udp_block, .. }
+            | TransportStream::Xhttp { downgraded_by_udp_block, .. } => *downgraded_by_udp_block,
+        }
+    }
+
+    pub fn with_downgraded_by_udp_block(mut self, blocked: bool) -> Self {
+        match &mut self {
+            TransportStream::Http1 { downgraded_by_udp_block, .. }
+            | TransportStream::H2 { downgraded_by_udp_block, .. }
+            | TransportStream::H3 { downgraded_by_udp_block, .. }
+            | TransportStream::Xhttp { downgraded_by_udp_block, .. } => {
+                *downgraded_by_udp_block = blocked;
+            },
+        }
+        self
     }
 
     /// Whether the carrier rides a QUIC stream — the native `ws_h3`

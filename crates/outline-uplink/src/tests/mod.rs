@@ -2369,6 +2369,81 @@ async fn note_silent_transport_fallback_marker_expires_after_window() {
 }
 
 #[tokio::test]
+async fn note_udp_blocked_h3_fallback_caps_both_planes_and_same_fwmark_and_resets() {
+    let mut u0 = make_ws_uplink_with_modes(
+        "primary",
+        "wss://primary.example.com/tcp",
+        TransportMode::XhttpH3,
+        TransportMode::XhttpH3,
+    );
+    u0.fallbacks.push(crate::config::FallbackTransport {
+        transport: UplinkTransport::Ss,
+        tcp_ws_url: Some("wss://primary.example.com/fb".parse().unwrap()),
+        tcp_xhttp_url: Some("https://primary.example.com/fb".parse().unwrap()),
+        tcp_mode: TransportMode::XhttpH3,
+        udp_ws_url: Some("wss://primary.example.com/fb".parse().unwrap()),
+        udp_xhttp_url: Some("https://primary.example.com/fb".parse().unwrap()),
+        udp_mode: TransportMode::XhttpH3,
+        vless_ws_url: None,
+        vless_xhttp_url: None,
+        vless_mode: TransportMode::XhttpH3,
+        ss_ws_url: None,
+        ss_xhttp_url: None,
+        ss_mode: None,
+        vless_id: None,
+        owf_secret: None,
+        owf_url: None,
+        owf_mode: TransportMode::XhttpH3,
+        owf_cookie_name: String::new(),
+        cipher: CipherKind::Chacha20IetfPoly1305,
+        password: "secret".to_string(),
+        fwmark: None,
+        dscp: None,
+        disable_udp_gso: false,
+        ipv6_first: false,
+        ipv4_only: false,
+        fingerprint_profile: None,
+    });
+    let u1 = make_ws_uplink_with_modes(
+        "sibling",
+        "wss://sibling.example.com/tcp",
+        TransportMode::XhttpH3,
+        TransportMode::XhttpH3,
+    );
+    let mut u2 = make_ws_uplink_with_modes(
+        "other-isp",
+        "wss://isp2.example.com/tcp",
+        TransportMode::XhttpH3,
+        TransportMode::XhttpH3,
+    );
+    u2.fwmark = Some(18);
+
+    let manager =
+        UplinkManager::new_for_test("test", vec![u0, u1, u2], probe_disabled(), lb()).unwrap();
+
+    manager.note_udp_blocked_h3_fallback(0);
+
+    // Primary wire and fallback wire on both planes are capped to XhttpH2.
+    assert_eq!(manager.effective_tcp_mode_for_wire(0, 0).await, TransportMode::XhttpH2);
+    assert_eq!(manager.effective_udp_mode_for_wire(0, 0).await, TransportMode::XhttpH2);
+    assert_eq!(manager.effective_tcp_mode_for_wire(0, 1).await, TransportMode::XhttpH2);
+    assert_eq!(manager.effective_udp_mode_for_wire(0, 1).await, TransportMode::XhttpH2);
+    // Sibling uplink sharing fwmark=None is capped on both planes too.
+    assert_eq!(manager.effective_tcp_mode(1).await, TransportMode::XhttpH2);
+    assert_eq!(manager.effective_udp_mode(1).await, TransportMode::XhttpH2);
+    // Uplink with a different fwmark (different ISP) stays on XhttpH3.
+    assert_eq!(manager.effective_tcp_mode(2).await, TransportMode::XhttpH3);
+    assert_eq!(manager.effective_udp_mode(2).await, TransportMode::XhttpH3);
+
+    // Network change clears the H3 downgrade caps so a new network tries H3 again.
+    manager.reset_for_network_change().await;
+    assert_eq!(manager.effective_tcp_mode_for_wire(0, 0).await, TransportMode::XhttpH3);
+    assert_eq!(manager.effective_udp_mode_for_wire(0, 0).await, TransportMode::XhttpH3);
+    assert_eq!(manager.effective_tcp_mode_for_wire(0, 1).await, TransportMode::XhttpH3);
+    assert_eq!(manager.effective_tcp_mode(1).await, TransportMode::XhttpH3);
+}
+
+#[tokio::test]
 async fn tcp_candidates_are_grouped_by_transport_kind() {
     let manager = UplinkManager::new_for_test(
         "test",

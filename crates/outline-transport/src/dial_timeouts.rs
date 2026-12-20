@@ -124,6 +124,16 @@ pub(crate) fn l4_connect_timeout() -> Duration {
     scaled.clamp(MIN_L4_CONNECT_TIMEOUT, MAX_L4_CONNECT_TIMEOUT)
 }
 
+/// Overall budget for an H3 dial attempt (stale-pool probe + fresh redial across
+/// dual-stack addresses) when a TCP fallback (H2/H1) follows. Leaves at least
+/// 40% of `fresh_connect_timeout()` for the TCP fallback so an outer
+/// `tun.tcp.connect_timeout` (10s default) does not cancel the dial before H2/H1
+/// gets a turn.
+#[cfg_attr(not(feature = "h3"), allow(dead_code))]
+pub(crate) fn h3_attempt_budget() -> Duration {
+    ((fresh_connect_timeout() * 6) / 10).max(MIN_DIAL_TIMEOUT)
+}
+
 /// Adaptive floor for opening a stream on an existing shared H3/H2 connection.
 pub(crate) fn reused_h3_open_floor() -> Duration {
     let base = fresh_connect_timeout();

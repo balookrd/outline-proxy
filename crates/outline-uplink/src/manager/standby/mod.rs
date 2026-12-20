@@ -372,7 +372,9 @@ impl UplinkManager {
             TransportKind::Tcp,
             connected.loss_probe.take(),
         );
-        if let Some(requested) = connected.downgraded_from {
+        if connected.downgraded_by_udp_block {
+            self.note_udp_blocked_h3_fallback(candidate.index);
+        } else if let Some(requested) = connected.downgraded_from {
             self.extend_mode_downgrade_for_wire(
                 candidate.index,
                 TransportKind::Tcp,
@@ -749,7 +751,9 @@ impl UplinkManager {
         // into the per-uplink `mode_downgrade_until` window. Without this,
         // `effective_tcp_mode` keeps reporting H3 while every actual dial
         // is silently clamped to H2 — the "ss/ws/h3 stays put" symptom.
-        if let Some(requested) = ws.downgraded_from() {
+        if ws.downgraded_by_udp_block() {
+            self.note_udp_blocked_h3_fallback(candidate.index);
+        } else if let Some(requested) = ws.downgraded_from() {
             self.note_silent_transport_fallback_for_wire(
                 candidate.index,
                 TransportKind::Tcp,
@@ -1163,7 +1167,9 @@ impl UplinkManager {
             TransportKind::Udp,
             connected.loss_probe,
         );
-        if let Some(requested) = connected.downgraded_from {
+        if connected.downgraded_by_udp_block {
+            self.note_udp_blocked_h3_fallback(candidate.index);
+        } else if let Some(requested) = connected.downgraded_from {
             self.note_silent_transport_fallback_for_wire(
                 candidate.index,
                 TransportKind::Udp,

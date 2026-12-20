@@ -102,7 +102,14 @@ pub(in crate::owf) async fn connect_owf_h3_or_fallback(
     let mut connect_guard =
         crate::TransportConnectGuard::new(options.source.as_metric_source(), "h3");
     let fp_label = fp_family_label(crate::fingerprint_profile::select(options.url));
-    match Box::pin(connect_owf_h3(&options, cookie_name, is_udp)).await {
+    let h3_budget = crate::dial_timeouts::h3_attempt_budget();
+    let h3_res =
+        match timeout(h3_budget, Box::pin(connect_owf_h3(&options, cookie_name, is_udp))).await {
+            Ok(res) => res,
+            Err(_) => Err(anyhow!("OWF h3 dial to {} timed out after {h3_budget:?}", options.url)
+                .context(crate::L4ConnectError)),
+        };
+    match h3_res {
         Ok(connected) => {
             connect_guard.finish("success");
             outline_metrics::record_owf_dial("h3", fp_label, "ok");
@@ -123,11 +130,13 @@ pub(in crate::owf) async fn connect_owf_h3_or_fallback(
             if find_typed::<OwfConfigRejected>(&err).is_some() {
                 return Err(err);
             }
+            let udp_l4_blocked = find_typed::<crate::L4ConnectError>(&err).is_some();
             outline_metrics::record_owf_fallback("h3", "h2", classify_owf_fallback_reason(&err));
             warn!(
                 url = %options.url,
                 error = %format!("{err:#}"),
                 fallback = "xhttp_h2",
+                udp_l4_blocked,
                 "OWF h3 dial failed, falling back to h2"
             );
             if options.source == DialSource::Traffic {
@@ -139,7 +148,19 @@ pub(in crate::owf) async fn connect_owf_h3_or_fallback(
                 )
                 .await;
             }
-            Box::pin(connect_owf_h2_or_fallback(options, cookie_name, true, is_udp)).await
+            let url = options.url;
+            let mark = options.network.socket_mark();
+            let source = options.source;
+            let (mut connected, actual_mode) =
+                Box::pin(connect_owf_h2_or_fallback(options, cookie_name, true, is_udp)).await?;
+            if udp_l4_blocked {
+                if source == DialSource::Traffic {
+                    xhttp_mode_cache::record_h3_udp_blocked_for_mark(ModeNamespace::Owf, url, mark)
+                        .await;
+                }
+                connected.downgraded_by_udp_block = true;
+            }
+            Ok((connected, actual_mode))
         },
     }
 }
@@ -303,6 +324,7 @@ pub(in crate::owf) async fn connect_owf_h3(
                 writer,
                 reader,
                 downgraded_from: None,
+                downgraded_by_udp_block: false,
                 loss_probe,
                 h3_datagram,
             })

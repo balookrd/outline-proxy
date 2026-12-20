@@ -147,3 +147,13 @@ fn reused_h3_open_floor_is_1500ms_at_default_and_3s_on_slow_links() {
     assert_eq!(reused_h3_open_floor(), Duration::from_secs(3));
     set_dial_timeout(None);
 }
+
+#[test]
+fn h3_attempt_budget_leaves_headroom_for_tcp_fallback() {
+    let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    set_dial_timeout(None);
+    assert_eq!(h3_attempt_budget(), Duration::from_secs(6));
+    set_dial_timeout(Some(Duration::from_secs(30)));
+    assert_eq!(h3_attempt_budget(), Duration::from_secs(18));
+    set_dial_timeout(None);
+}

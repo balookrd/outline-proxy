@@ -219,3 +219,57 @@ async fn socket_mark_isolates_owf_mode_cache_entries_for_same_host() {
         "H3 failure on fwmark=11 must not downgrade fwmark=18 for the same host:port"
     );
 }
+
+#[tokio::test]
+async fn udp_blocked_h3_hard_clamps_to_h2_even_under_health_weighting() {
+    use std::time::Duration;
+
+    use crate::SocketMark;
+    use crate::mode_health::WeightingParams;
+    use crate::xhttp_mode_cache::{
+        ModeNamespace, effective_mode_for_mark_with_params, record_h3_udp_blocked_for_mark,
+        record_success_for_mark,
+    };
+
+    let url: Url = "https://udp-blocked-weighted.test:443/api".parse().unwrap();
+    let mark = SocketMark::default();
+    let params = WeightingParams {
+        enabled: true,
+        floor: 0.25,
+        halflife: Duration::from_secs(60),
+        scale: Duration::from_millis(500),
+        max_penalty: Duration::from_secs(30),
+    };
+
+    record_h3_udp_blocked_for_mark(ModeNamespace::Owf, &url, mark).await;
+
+    for i in 0..100 {
+        let mode = effective_mode_for_mark_with_params(
+            ModeNamespace::Owf,
+            &url,
+            mark,
+            TransportMode::XhttpH3,
+            params,
+        )
+        .await;
+        assert_eq!(
+            mode,
+            TransportMode::XhttpH2,
+            "iteration {i}: confirmed UDP L4 block must deterministically clamp H3 -> H2 even under health_weighting"
+        );
+    }
+
+    // Once H3 succeeds again, the hard block is cleared.
+    record_success_for_mark(ModeNamespace::Owf, &url, mark, TransportMode::XhttpH3).await;
+    assert_eq!(
+        effective_mode_for_mark_with_params(
+            ModeNamespace::Owf,
+            &url,
+            mark,
+            TransportMode::XhttpH3,
+            params,
+        )
+        .await,
+        TransportMode::XhttpH3
+    );
+}

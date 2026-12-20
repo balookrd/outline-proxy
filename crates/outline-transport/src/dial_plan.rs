@@ -311,25 +311,39 @@ impl DialPlan {
         self,
         options: TransportDialOptions<'_>,
     ) -> Result<TransportStream> {
-        match connect_websocket_h3(
-            options.cache,
-            options.url,
-            options.network,
-            options.source,
-            options.resume,
+        let h3_budget = crate::dial_timeouts::h3_attempt_budget();
+        let h3_res = match timeout(
+            h3_budget,
+            connect_websocket_h3(
+                options.cache,
+                options.url,
+                options.network,
+                options.source,
+                options.resume,
+            ),
         )
         .await
         {
+            Ok(res) => res,
+            Err(_) => {
+                Err(anyhow!("h3 websocket dial to {} timed out after {h3_budget:?}", options.url)
+                    .context(crate::L4ConnectError))
+            },
+        };
+        match h3_res {
             Ok(stream) => {
                 debug!(url = %options.url, selected_mode = "h3", "websocket transport connected");
                 ws_mode_cache::record_success(options.url, TransportMode::WsH3).await;
                 Ok(stream.with_downgraded_from(self.downgrade_marker(TransportMode::WsH3)))
             },
             Err(h3_error) => {
+                let udp_l4_blocked =
+                    crate::find_typed::<crate::L4ConnectError>(&h3_error).is_some();
                 warn!(
                     url = %options.url,
                     error = %format!("{h3_error:#}"),
                     fallback = "http1",
+                    udp_l4_blocked,
                     "h3 websocket connect failed, falling back"
                 );
                 ws_mode_cache::record_failure(options.url, TransportMode::WsH3).await;
@@ -337,9 +351,13 @@ impl DialPlan {
                     connect_websocket_http1(options)
                         .await
                         .map_err(tag_endpoint_unreachable_if_l4)?;
+                if udp_l4_blocked {
+                    ws_mode_cache::record_h3_udp_blocked(options.url).await;
+                }
                 debug!(url = %options.url, selected_mode = "http1", requested_mode = "h3", "websocket transport connected");
                 Ok(TransportStream::new_http1_with_session(ws_stream, issued)
                     .with_downgraded_from(self.downgrade_marker(TransportMode::WsH1))
+                    .with_downgraded_by_udp_block(udp_l4_blocked)
                     .with_ack_prefix_advertised(ack_prefix_advertised)
                     .with_symmetric_replay_advertised(symmetric_replay_advertised))
             },
@@ -371,17 +389,28 @@ impl DialPlan {
         // h3 carrier first; on dial / handshake failure fall back to h2 (and
         // then h1) carrying the same `resume_request` so the server reattaches
         // the parked upstream instead of creating a fresh session.
-        match crate::xhttp::connect_xhttp(
-            options.cache,
-            options.url,
-            self.selected,
-            options.network,
-            options.xhttp_session_open(),
-            options.combined_ss_kind,
-            options.resume.udp_datagram_requested,
+        let h3_budget = crate::dial_timeouts::h3_attempt_budget();
+        let h3_res = match timeout(
+            h3_budget,
+            crate::xhttp::connect_xhttp(
+                options.cache,
+                options.url,
+                self.selected,
+                options.network,
+                options.xhttp_session_open(),
+                options.combined_ss_kind,
+                options.resume.udp_datagram_requested,
+            ),
         )
         .await
         {
+            Ok(res) => res,
+            Err(_) => {
+                Err(anyhow!("xhttp/h3 dial to {} timed out after {h3_budget:?}", options.url)
+                    .context(crate::L4ConnectError))
+            },
+        };
+        match h3_res {
             Ok(crate::xhttp::ConnectedXhttp {
                 stream,
                 issued,
@@ -396,14 +425,26 @@ impl DialPlan {
                     .with_symmetric_replay_advertised(symmetric_replay_advertised))
             },
             Err(h3_error) => {
+                let udp_l4_blocked =
+                    crate::find_typed::<crate::L4ConnectError>(&h3_error).is_some();
                 warn!(
                     url = %options.url,
                     error = %format!("{h3_error:#}"),
                     fallback = "xhttp_h2",
+                    udp_l4_blocked,
                     "xhttp h3 dial failed, falling back"
                 );
                 xhttp_mode_cache::record_failure(options.url, TransportMode::XhttpH3).await;
-                self.connect_xhttp_h2_with_h1_fallback(options, false).await
+                let stream = self.connect_xhttp_h2_with_h1_fallback(options, false).await?;
+                if udp_l4_blocked {
+                    xhttp_mode_cache::record_h3_udp_blocked_for_mark(
+                        xhttp_mode_cache::ModeNamespace::Xhttp,
+                        options.url,
+                        options.network.socket_mark(),
+                    )
+                    .await;
+                }
+                Ok(stream.with_downgraded_by_udp_block(udp_l4_blocked))
             },
         }
     }

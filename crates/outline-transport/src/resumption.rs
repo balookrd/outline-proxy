@@ -282,6 +282,15 @@ impl ResumeCache {
         }
     }
 
+    /// Clear every cached resume entry.
+    pub fn clear(&self) {
+        let mut inner = self.inner.lock();
+        inner.entries.clear();
+        inner.insertion_order.clear();
+        inner.owf_entries.clear();
+        inner.owf_insertion_order.clear();
+    }
+
     /// Whether the cache holds no entries. Read in production by
     /// [`UdpResumeStore::holds_any_id`].
     pub fn is_empty(&self) -> bool {

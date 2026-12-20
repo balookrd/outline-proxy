@@ -166,6 +166,11 @@ impl CarrierDescentState {
         self.until
     }
 
+    /// Clear all downgrade/backoff state (e.g. after a network handover).
+    pub(crate) fn reset(&mut self) {
+        *self = Self::default();
+    }
+
     /// Cap value, raw (`Some` even when the window has expired) — test-only,
     /// for asserting *which* cap a descent step installed without having to
     /// keep its window open. Production code, including the metrics/topology

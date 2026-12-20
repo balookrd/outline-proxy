@@ -475,6 +475,13 @@ impl H3SessionPool {
         })
     }
 
+    pub(crate) async fn clear(&self) {
+        if let Some(reg) = self.registry.get() {
+            reg.clear().await;
+        }
+        metrics::set_h3_pool_carriers(self.policy.endpoint_kind, 0, 0);
+    }
+
     pub(crate) async fn gc(&self) {
         self.registry().gc().await;
 

@@ -61,6 +61,11 @@ struct Entry {
     /// Per-rank decaying liveness penalty, indexed by [`rank`] (`0` = WsH1,
     /// `1` = WsH2, `2` = WsH3). Authoritative only when weighting is enabled.
     penalty: [ModePenalty; 3],
+    /// Hard H3 suppression deadline set when an H3 dial failed at L4 (0 UDP
+    /// datagrams received) while TCP fallback succeeded.
+    h3_blocked_until: Option<Instant>,
+    /// Exponential backoff level for repeated H3 L4 blocks (`0` → 1×, ..., `4` → 16×).
+    h3_block_escalation: u32,
     expires_at: Instant,
 }
 
@@ -110,14 +115,19 @@ pub(crate) async fn effective_mode(url: &Url, requested: TransportMode) -> Trans
     }
     let Some(key) = host_key(url) else { return requested };
     let now = Instant::now();
-    let penalties = {
+    let (penalties, h3_hard_blocked) = {
         let map = cache().read().await;
         match map.get(&key) {
-            Some(entry) if now < entry.expires_at => entry.penalty,
+            Some(entry) if now < entry.expires_at => {
+                (entry.penalty, entry.h3_blocked_until.is_some_and(|until| now < until))
+            },
             // No record (or expired) → no penalty → start at the requested top.
             _ => return requested,
         }
     };
+    if h3_hard_blocked && requested == TransportMode::WsH3 {
+        return TransportMode::WsH1;
+    }
     let mut rng = rand::rng();
     let chosen = mode_health::descend_start_rank(req_rank, &penalties, now, &params, &mut rng);
     if requested == TransportMode::WsH3 && chosen == 1 {
@@ -125,6 +135,37 @@ pub(crate) async fn effective_mode(url: &Url, requested: TransportMode) -> Trans
         return TransportMode::WsH1;
     }
     mode_for_rank(chosen)
+}
+
+/// Record confirmed L4 UDP blackhole on WS-H3 (0 UDP datagrams received + TCP fallback succeeded).
+#[cfg_attr(not(feature = "h3"), allow(dead_code))]
+pub(crate) async fn record_h3_udp_blocked(url: &Url) {
+    let Some(key) = host_key(url) else { return };
+    let now = Instant::now();
+    let base_ttl = downgrade_ttl();
+    let params = mode_health::weighting();
+    let mut map = cache().write().await;
+    let entry = map.entry(key).or_insert_with(|| Entry {
+        max_mode: TransportMode::WsH1,
+        penalty: <[ModePenalty; 3]>::default(),
+        h3_blocked_until: None,
+        h3_block_escalation: 0,
+        expires_at: now + base_ttl,
+    });
+    let escalation = match entry.h3_blocked_until {
+        Some(prev_until) if now < prev_until + base_ttl.saturating_mul(2) => {
+            entry.h3_block_escalation.saturating_add(1).min(4)
+        },
+        _ => 0,
+    };
+    let block_dur = base_ttl.saturating_mul(1u32 << escalation);
+    let blocked_until = now + block_dur;
+    entry.h3_block_escalation = escalation;
+    entry.h3_blocked_until =
+        Some(entry.h3_blocked_until.map_or(blocked_until, |u| u.max(blocked_until)));
+    entry.max_mode = TransportMode::WsH1;
+    entry.penalty[2].add(now, &params);
+    entry.expires_at = entry.expires_at.max(blocked_until);
 }
 
 /// Record that `failed` did not work for this host, updating whichever strategy
@@ -147,10 +188,12 @@ pub(crate) async fn record_failure(url: &Url, failed: TransportMode) {
     let entry = map.entry(key).or_insert_with(|| Entry {
         max_mode: TransportMode::WsH3,
         penalty: <[ModePenalty; 3]>::default(),
+        h3_blocked_until: None,
+        h3_block_escalation: 0,
         expires_at,
     });
     entry.penalty[r as usize].add(now, &params);
-    entry.expires_at = expires_at;
+    entry.expires_at = entry.expires_at.max(expires_at);
 }
 
 /// Note a successful dial at `succeeded`, updating whichever strategy is active.
@@ -173,6 +216,10 @@ pub(crate) async fn record_success(url: &Url, succeeded: TransportMode) {
         // dial_plan for ("do not record_success(H2) after an H3 failure"), but
         // structurally, in the data model.
         entry.penalty[r as usize].reset();
+        if succeeded == TransportMode::WsH3 {
+            entry.h3_blocked_until = None;
+            entry.h3_block_escalation = 0;
+        }
     }
 }
 
@@ -213,6 +260,8 @@ async fn record_failure_legacy(url: &Url, failed: TransportMode) {
         .or_insert(Entry {
             max_mode: new_max,
             penalty: <[ModePenalty; 3]>::default(),
+            h3_blocked_until: None,
+            h3_block_escalation: 0,
             expires_at,
         });
 }
@@ -227,6 +276,11 @@ async fn record_success_legacy(url: &Url, succeeded: TransportMode) {
     {
         map.remove(&key);
     }
+}
+
+/// Drop all entries (e.g. on engine shutdown or network change).
+pub(crate) async fn clear() {
+    cache().write().await.clear();
 }
 
 /// Drop expired entries.  Called from `gc_shared_connections`.

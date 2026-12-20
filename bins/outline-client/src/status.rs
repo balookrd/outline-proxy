@@ -33,6 +33,20 @@ pub fn clear_active_registry() {
     *slot().lock().expect("status registry mutex poisoned") = None;
 }
 
+/// React to an underlying OS network handover (e.g. cellular ⇄ Wi-Fi on Android):
+/// evicts pooled H2/H3 connections and mode caches, clears DNS caches and
+/// carrier-downgrade windows across every active uplink group, and drops stale
+/// warm-standby sockets so subsequent dials immediately adapt to the new network.
+pub async fn notify_network_changed() {
+    outline_transport::handle_network_change().await;
+    let registry = slot().lock().expect("status registry mutex poisoned").clone();
+    if let Some(registry) = registry {
+        for group in registry.groups() {
+            group.manager.reset_for_network_change().await;
+        }
+    }
+}
+
 /// The active carrier on one transport: the transport family and the effective
 /// carrier mode of the wire currently carrying it. These are independent axes — either family
 /// (`ss` / `vless` / `owf`) can ride `ws_*` / `xhttp_*` carriers, so both are

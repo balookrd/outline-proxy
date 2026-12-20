@@ -420,6 +420,20 @@ where
         false
     }
 
+    /// Evict every cached entry regardless of whether it still reports `is_open()`.
+    ///
+    /// Needed on mobile platforms where the process outlives a Tokio runtime
+    /// (`stop()` → `start()` on Android) or changes underlying networks: a
+    /// connection from a shut-down runtime or an old network still looks open
+    /// because its driver task was aborted without flipping `closed`.
+    pub(crate) async fn clear(&self) {
+        let drained = {
+            let mut map = self.map.write().await;
+            std::mem::take(&mut *map)
+        };
+        drop(drained);
+    }
+
     /// Every cached entry with its key, for the reaper: it groups carriers by
     /// logical server, which the key carries and the value does not.
     pub(crate) async fn entries(&self) -> Vec<(K, Arc<V>)> {

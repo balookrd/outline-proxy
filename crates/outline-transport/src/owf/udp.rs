@@ -71,6 +71,9 @@ pub struct ConnectedOwfUdp {
     pub transport: OwfUdpTransport,
     /// Set when the dial fell back from the requested `TransportMode`.
     pub downgraded_from: Option<TransportMode>,
+    /// `true` when `downgraded_from` was caused by an L4 UDP blackhole on H3
+    /// while the TCP fallback succeeded.
+    pub downgraded_by_udp_block: bool,
     /// Live carrier loss probe for the underlying QUIC or TCP socket.
     pub loss_probe: Option<crate::CarrierLossProbe>,
 }
@@ -618,6 +621,7 @@ pub async fn connect_owf_udp(options: OwfUdpDialOptions<'_>) -> Result<Connected
     Ok(ConnectedOwfUdp {
         transport,
         downgraded_from: opened.downgraded_from,
+        downgraded_by_udp_block: opened.downgraded_by_udp_block,
         loss_probe: opened.loss_probe,
     })
 }
@@ -625,6 +629,7 @@ pub async fn connect_owf_udp(options: OwfUdpDialOptions<'_>) -> Result<Connected
 struct OpenedActiveOwfUdp {
     active: ActiveOwfUdp,
     downgraded_from: Option<TransportMode>,
+    downgraded_by_udp_block: bool,
     loss_probe: Option<crate::CarrierLossProbe>,
 }
 
@@ -882,6 +887,7 @@ async fn open_active_owf_udp(
             reader_task: SyncMutex::new(Some(reader_task)),
         },
         downgraded_from: connected.downgraded_from,
+        downgraded_by_udp_block: connected.downgraded_by_udp_block,
         loss_probe: connected.loss_probe,
     })
 }

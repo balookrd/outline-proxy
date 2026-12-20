@@ -22,8 +22,8 @@ pub(crate) mod vendored;
 pub(crate) use datagram::{H3DatagramBinding, H3DatagramChannel};
 
 pub(crate) use shared::{
-    TrackedEndpoint, choose_slot, classify_h3_close, client_endpoint, connect_websocket_h3,
-    gc_shared_h3_connections, is_expected_h3_close, record_datagram_drop,
+    TrackedEndpoint, choose_slot, classify_h3_close, clear_shared_h3_connections, client_endpoint,
+    connect_websocket_h3, gc_shared_h3_connections, is_expected_h3_close, record_datagram_drop,
 };
 
 use std::sync::Arc;

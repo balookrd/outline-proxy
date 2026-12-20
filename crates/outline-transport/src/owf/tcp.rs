@@ -81,6 +81,9 @@ pub struct ConnectedOwfTcp {
     pub reader: OwfTcpReader,
     /// Set when an `XhttpH3` dial fell back to `XhttpH2`.
     pub downgraded_from: Option<TransportMode>,
+    /// `true` when `downgraded_from` was caused by an L4 UDP blackhole on H3
+    /// while the TCP fallback succeeded.
+    pub downgraded_by_udp_block: bool,
     /// Live carrier loss probe for the underlying QUIC or TCP socket.
     pub loss_probe: Option<crate::CarrierLossProbe>,
     /// RFC 9297 H3 `DATAGRAM` route (only populated for UDP streams on H3 carriers with datagrams).

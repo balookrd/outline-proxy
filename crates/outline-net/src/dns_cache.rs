@@ -346,6 +346,15 @@ impl DnsCache {
         self.inner.write().retain(|entry| entry.expires_at > cutoff)
     }
 
+    /// Removes every entry (fresh or stale) from the cache.
+    ///
+    /// Called on underlying-network handovers (e.g. cellular ⇄ Wi-Fi on Android)
+    /// so stale IPv6/IPv4 addresses resolved on the previous network are not
+    /// reused on the new one.
+    pub fn clear(&self) {
+        self.inner.write().retain(|_| false);
+    }
+
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.inner.read().len()

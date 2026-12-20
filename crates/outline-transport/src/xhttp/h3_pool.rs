@@ -61,6 +61,10 @@ pub(crate) async fn gc() {
     POOL.gc().await;
 }
 
+pub(crate) async fn clear() {
+    POOL.clear().await;
+}
+
 #[cfg(test)]
 #[path = "tests/h3_pool.rs"]
 mod tests;

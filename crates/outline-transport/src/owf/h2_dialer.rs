@@ -326,6 +326,7 @@ pub(in crate::owf) async fn connect_owf_h2(
                 writer,
                 reader,
                 downgraded_from: None,
+                downgraded_by_udp_block: false,
                 loss_probe: carrier.loss_probe,
                 #[cfg(feature = "h3")]
                 h3_datagram: None,

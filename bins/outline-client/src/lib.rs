@@ -31,8 +31,10 @@ pub use bootstrap::run_with_config;
 /// Re-exported for embedders (the Android `VpnService`), which watch the
 /// platform's network state and are the only party that can see the link
 /// change; they depend on this crate, not on `outline-transport` directly.
-pub use outline_transport::set_dial_timeout;
-pub use status::{Carrier, CarrierStatus, active_carriers, clear_active_registry};
+pub use outline_transport::{clear_transport_pools_and_caches, set_dial_timeout};
+pub use status::{
+    Carrier, CarrierStatus, active_carriers, clear_active_registry, notify_network_changed,
+};
 
 #[cfg(unix)]
 use std::os::fd::RawFd;

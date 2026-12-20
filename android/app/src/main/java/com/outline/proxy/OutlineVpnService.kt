@@ -36,6 +36,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.outline_android.isRunning
+import uniffi.outline_android.onNetworkChanged
 import uniffi.outline_android.setDialTimeoutSecs
 import uniffi.outline_android.start
 import uniffi.outline_android.stop
@@ -104,6 +105,15 @@ class OutlineVpnService : VpnService() {
      */
     @Volatile
     private var underlyingNetwork: Network? = null
+
+    /**
+     * Becomes `true` after the first non-null underlying network is bound in this
+     * session, so subsequent transitions (including Wi-Fi → offline → cellular or
+     * cellular → public Wi-Fi) notify the Rust core to evict stale pools and reset
+     * network-scoped downgrade/DNS state.
+     */
+    @Volatile
+    private var hadBoundNetwork = false
 
     /** Drives the periodic refresh of the ongoing tunnel notification. */
     private val notifScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
@@ -838,9 +848,19 @@ class OutlineVpnService : VpnService() {
     /** Bind [network] as the tunnel's underlying network; `null` = system default. */
     private fun bind(network: Network?) {
         if (network == underlyingNetwork) return
+        val isHandover = hadBoundNetwork && network != null
+        if (network != null) {
+            hadBoundNetwork = true
+        }
         underlyingNetwork = network
         setUnderlyingNetworks(network?.let { arrayOf(it) })
         Log.i(TAG, "underlying network -> ${network ?: "system default"}")
+        if (isHandover && isTunnelActive) {
+            serviceScope.launch(Dispatchers.IO) {
+                runCatching { onNetworkChanged() }
+                    .onFailure { Log.w(TAG, "onNetworkChanged failed", it) }
+            }
+        }
     }
 
     private fun unregisterNetworkCallback() {
@@ -850,6 +870,7 @@ class OutlineVpnService : VpnService() {
         }
         networkCallback = null
         underlyingNetwork = null
+        hadBoundNetwork = false
         // The next session re-derives both from its own profile and network.
         dialBudgetManaged = false
         appliedDialSecs = null

@@ -260,6 +260,11 @@ impl OwfCookieCache {
         guard.put(key, CachedCookie { header: header.clone(), nonce });
         Ok((header, nonce))
     }
+
+    /// Clear every cached OWF cookie entry.
+    pub fn clear(&self) {
+        self.inner.lock().clear();
+    }
 }
 
 /// Process-wide OWF cookie cache shared across dials.

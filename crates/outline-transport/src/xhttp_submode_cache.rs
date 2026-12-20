@@ -140,6 +140,11 @@ pub(crate) async fn stream_one_block_remaining(url: &Url) -> Option<Duration> {
     entry.expires_at.checked_duration_since(now)
 }
 
+/// Drop all entries (e.g. on engine shutdown or network change).
+pub(crate) async fn clear() {
+    cache().write().await.clear();
+}
+
 /// Drop expired entries. Called from `gc_shared_connections` alongside
 /// the sibling caches' `gc()` so all downgrade memories age out on the
 /// same cadence.

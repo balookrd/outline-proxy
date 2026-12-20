@@ -79,6 +79,26 @@ async fn census_sees_live_entries_and_not_swept_ones() {
     assert_eq!(ids, vec![1, 3]);
 }
 
+/// Stopping the engine or switching networks must evict even entries that still
+/// report `is_open() == true`, and drop the underlying `Arc`s so sockets and
+/// driver tasks from an old runtime/network are released immediately.
+#[tokio::test]
+async fn clear_evicts_all_live_entries_and_releases_handles() {
+    let registry = super::SharedConnectionRegistry::<u8, FakeConn>::new();
+    let conn1 = Arc::new(FakeConn { id: 1, open: true });
+    let conn2 = Arc::new(FakeConn { id: 2, open: true });
+    let weak1 = Arc::downgrade(&conn1);
+    let weak2 = Arc::downgrade(&conn2);
+    registry.insert(1, conn1).await;
+    registry.insert(2, conn2).await;
+
+    registry.clear().await;
+
+    assert!(registry.entries().await.is_empty(), "clear must evict all cached entries");
+    assert!(weak1.upgrade().is_none(), "clear must release Arc handle 1");
+    assert!(weak2.upgrade().is_none(), "clear must release Arc handle 2");
+}
+
 use super::{CarrierIdleState, carriers_to_reap};
 
 fn carrier(slot: u8, active: u64, idle_sweeps: u32) -> CarrierIdleState {

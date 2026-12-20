@@ -753,6 +753,7 @@ impl crate::shared_dial::WsDialer for H3Dialer {
             inner: ws,
             issued_session_id: negotiated.issued_session_id,
             downgraded_from: None,
+            downgraded_by_udp_block: false,
             ack_prefix_advertised_by_server: negotiated.ack_prefix_advertised_by_server,
             symmetric_replay_advertised_by_server: negotiated.symmetric_replay_advertised_by_server,
             datagram,
@@ -840,6 +841,7 @@ async fn connect_h3_connection(
                 "HTTP/3 fresh connect timed out after {}s to {server_addr}",
                 fresh_connect_timeout().as_secs()
             )
+            .context(crate::L4ConnectError)
         })??;
 
     // One demultiplexer per connection, and only where datagrams can flow both
@@ -996,6 +998,13 @@ pub(crate) async fn gc_shared_h3_connections() {
             }
         }
     }
+}
+
+pub(crate) async fn clear_shared_h3_connections() {
+    if let Some(reg) = H3_REGISTRY.get() {
+        reg.clear().await;
+    }
+    metrics::set_h3_pool_carriers(metrics::H3_ENDPOINT_KIND_WS, 0, 0);
 }
 
 pub(crate) fn is_expected_h3_close(err: &str) -> bool {

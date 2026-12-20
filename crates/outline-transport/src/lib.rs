@@ -670,6 +670,41 @@ pub async fn gc_shared_connections() {
     xhttp_submode_cache::gc().await;
 }
 
+/// Evict all pooled H2/H3 connections and reset per-host mode caches.
+///
+/// Called when the underlying network changes (e.g. cellular ⇄ Wi-Fi handover on
+/// Android) so subsequent dials immediately establish fresh sockets over the new
+/// network instead of waiting for stale pooled QUIC/H2 connections to time out,
+/// and so an H3 downgrade learned on a UDP-blocking Wi-Fi does not stick after
+/// returning to a network that allows UDP.
+pub async fn handle_network_change() {
+    h2::clear_shared_h2_connections().await;
+    owf::h2_pool::clear().await;
+    #[cfg(feature = "h3")]
+    crate::h3::clear_shared_h3_connections().await;
+    #[cfg(feature = "h3")]
+    crate::xhttp::h3_pool::clear().await;
+    #[cfg(feature = "h3")]
+    crate::owf::h3_pool::clear().await;
+    ws_mode_cache::clear().await;
+    xhttp_mode_cache::clear().await;
+    xhttp_submode_cache::clear().await;
+}
+
+/// Evict all process-wide transport pools and caches (connections, mode caches,
+/// session-resumption caches, OWF cookie cache).
+///
+/// Must be called before shutting down an embedded Tokio runtime (such as
+/// `outline-android::stop()`) so a subsequent `start()` in the same OS process
+/// never inherits zombie connections bound to the dead runtime.
+pub async fn clear_transport_pools_and_caches() {
+    handle_network_change().await;
+    resumption::global_resume_cache().clear();
+    resumption::global_vless_udp_resume_cache().clear();
+    resumption::global_owf_udp_resume_cache().clear();
+    owf::global_cookie_cache().clear();
+}
+
 #[cfg(test)]
 mod tests;
 

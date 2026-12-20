@@ -381,6 +381,148 @@ impl UplinkManager {
         );
     }
 
+    /// Record a confirmed L4 UDP blackhole on H3 (0 UDP datagrams received while
+    /// TCP fallback succeeded) for uplink `index`.
+    ///
+    /// Caps all H3 wires across both TCP and UDP planes for every uplink in this
+    /// group sharing the same `fwmark` (so a UDP-blocking Wi-Fi immediately moves
+    /// DNS and sibling uplinks/wires to TCP, while dual-ISP uplinks with distinct
+    /// `fwmark` remain isolated), with exponential backoff up to
+    /// `mode_downgrade_max_duration`.
+    pub fn note_udp_blocked_h3_fallback(&self, index: usize) {
+        let Some(source_uplink) = self.inner.uplinks.get(index) else {
+            return;
+        };
+        let target_fwmark = source_uplink.fwmark;
+        let now = Instant::now();
+        let base_duration = self.inner.load_balancing.mode_downgrade_duration;
+        let max_duration = self.inner.load_balancing.mode_downgrade_max_duration;
+
+        for (u_idx, uplink) in self.inner.uplinks.iter().enumerate() {
+            if !uplink.carrier_downgrade || uplink.fwmark != target_fwmark {
+                continue;
+            }
+            for transport in [TransportKind::Tcp, TransportKind::Udp] {
+                if !supports_carrier_downgrade(uplink.transport, transport) {
+                    continue;
+                }
+                let primary_configured = match transport {
+                    TransportKind::Tcp => uplink.tcp_dial_mode(),
+                    TransportKind::Udp => uplink.udp_dial_mode(),
+                };
+                let mut invalidate_warm = false;
+                let mut capped_any = false;
+                let mut applied_duration = Duration::ZERO;
+                let mut applied_escalation = 0u32;
+
+                self.inner.with_status_mut(u_idx, |status| {
+                    let per = status.of_mut(transport);
+                    let target_until = if is_h3_mode(primary_configured) {
+                        if let Some(new_cap) =
+                            one_step_down_for_transport(uplink.transport, primary_configured)
+                        {
+                            let applied = per.descent.apply_loss_downgrade(
+                                now,
+                                base_duration,
+                                max_duration,
+                                new_cap,
+                            );
+                            applied_duration = applied.duration;
+                            applied_escalation = applied.escalation;
+                            capped_any = true;
+                            if applied.cap_changed {
+                                per.consecutive_successes = 0;
+                            }
+                            if applied.advances_deadline || applied.cap_changed {
+                                invalidate_warm = true;
+                            }
+                            applied.until
+                        } else {
+                            return;
+                        }
+                    } else {
+                        let (dur, esc) =
+                            per.descent.compute_loss_window(now, base_duration, max_duration);
+                        applied_duration = dur;
+                        applied_escalation = esc;
+                        now + dur
+                    };
+
+                    for (slot_idx, fb) in uplink.fallbacks.iter().enumerate() {
+                        if fb.fwmark != target_fwmark
+                            || !supports_carrier_downgrade(fb.transport, transport)
+                        {
+                            continue;
+                        }
+                        let fb_cfg = match transport {
+                            TransportKind::Tcp => fb.tcp_dial_mode(),
+                            TransportKind::Udp => fb.udp_dial_mode(),
+                        };
+                        if !is_h3_mode(fb_cfg) {
+                            continue;
+                        }
+                        let Some(fb_cap) = one_step_down_for_transport(fb.transport, fb_cfg) else {
+                            continue;
+                        };
+                        if per.fallback_mode_downgrades.len() <= slot_idx {
+                            per.fallback_mode_downgrades
+                                .resize_with(slot_idx + 1, Default::default);
+                        }
+                        let (cap_changed, advances, _) = per.fallback_mode_downgrades[slot_idx]
+                            .descent
+                            .apply_loss_cap_until(now, target_until, fb_cap);
+                        capped_any = true;
+                        if cap_changed || advances {
+                            invalidate_warm = true;
+                        }
+                    }
+                });
+
+                if invalidate_warm {
+                    match transport {
+                        TransportKind::Udp => {
+                            super::probe::warm_udp::clear(self.inner.warm_udp_probe_slot(u_idx));
+                        },
+                        TransportKind::Tcp => {
+                            super::probe::warm_tcp::clear(self.inner.warm_tcp_probe_slot(u_idx));
+                        },
+                    }
+                }
+                if capped_any && u_idx == index && transport == TransportKind::Tcp {
+                    warn!(
+                        group = %self.inner.group_name,
+                        uplink = %uplink.name,
+                        downgrade_secs = applied_duration.as_secs(),
+                        escalation = applied_escalation,
+                        "UDP L4 block detected on H3; capping H3 wires across TCP/UDP to TCP carriers"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Reset network-scoped state (DNS cache, active carrier-downgrade windows,
+    /// warm-standby pools and warm probe slots) after the OS switches underlying
+    /// networks (e.g. public Wi-Fi ⇄ cellular on Android).
+    pub async fn reset_for_network_change(&self) {
+        self.inner.dns_cache.clear();
+        for u_idx in 0..self.inner.uplinks.len() {
+            self.inner.with_status_mut(u_idx, |status| {
+                status.tcp.descent.reset();
+                status.udp.descent.reset();
+                for slot in &mut status.tcp.fallback_mode_downgrades {
+                    slot.descent.reset();
+                }
+                for slot in &mut status.udp.fallback_mode_downgrades {
+                    slot.descent.reset();
+                }
+            });
+            super::probe::warm_tcp::clear(self.inner.warm_tcp_probe_slot(u_idx));
+            super::probe::warm_udp::clear(self.inner.warm_udp_probe_slot(u_idx));
+        }
+        self.clear_all_standby_pools().await;
+    }
+
     /// Wire-aware variant of [`Self::extend_mode_downgrade`]: routes the
     /// descent into the slot owned by `wire_index` instead of
     /// unconditionally into the primary's.

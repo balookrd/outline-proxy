@@ -535,6 +535,7 @@ async fn connect_owf_h1_inner(
             writer,
             reader,
             downgraded_from: None,
+            downgraded_by_udp_block: false,
             loss_probe: None,
             #[cfg(feature = "h3")]
             h3_datagram: None,

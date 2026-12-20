@@ -380,6 +380,7 @@ impl SharedH2Connection {
             inner: H2WsStream::new_shared(ws, shared_connection),
             issued_session_id: negotiated.issued_session_id,
             downgraded_from: None,
+            downgraded_by_udp_block: false,
             ack_prefix_advertised_by_server: negotiated.ack_prefix_advertised_by_server,
             symmetric_replay_advertised_by_server: negotiated.symmetric_replay_advertised_by_server,
         })
@@ -737,6 +738,12 @@ fn classify_h2_close(error: &str) -> &'static str {
 /// after DNS rotation changes the resolved address for a server name).
 pub(crate) async fn gc_shared_h2_connections() {
     h2_registry().gc().await;
+}
+
+pub(crate) async fn clear_shared_h2_connections() {
+    if let Some(reg) = H2_REGISTRY.get() {
+        reg.clear().await;
+    }
 }
 
 fn is_expected_h2_close(error: &str) -> bool {

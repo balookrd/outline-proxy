@@ -117,6 +117,8 @@ pub fn start(config_toml: String, work_dir: String, tun_fd: i32) -> Result<(), V
         // block the caller.
         Some(_) => {
             if let Some(dead) = guard.take() {
+                dead.runtime
+                    .block_on(outline_client::clear_transport_pools_and_caches());
                 dead.runtime.shutdown_background();
             }
             outline_client::clear_active_registry();
@@ -193,9 +195,15 @@ pub fn stop() -> Result<(), VpnError> {
     match guard.take() {
         Some(engine) => {
             // Aborting the task skips `run_with_config`'s own cleanup, so drop
-            // the published registry handle here too.
+            // the published registry handle and evict all process-wide H2/H3
+            // connection pools and caches before tearing down the runtime —
+            // otherwise the next `start()` in this same Android process would
+            // inherit zombie connections bound to the dead Tokio runtime.
             outline_client::clear_active_registry();
             engine.client_task.abort();
+            engine
+                .runtime
+                .block_on(outline_client::clear_transport_pools_and_caches());
             engine.runtime.shutdown_timeout(Duration::from_secs(2));
             info!("client stopped");
             Ok(())
@@ -231,6 +239,26 @@ pub fn is_running() -> bool {
 #[uniffi::export]
 pub fn set_dial_timeout_secs(secs: Option<u32>) {
     outline_client::set_dial_timeout(secs.map(|s| Duration::from_secs(u64::from(s))));
+}
+
+/// Notify the running core that the OS switched the underlying network (e.g.
+/// cellular ⇄ Wi-Fi handover). Evicts pooled H2/H3 connections bound to the old
+/// network, clears stale DNS and mode-downgrade state, and drops warm-standby
+/// sockets so subsequent dials immediately adapt to the new network.
+#[uniffi::export]
+pub fn on_network_changed() {
+    let handle = {
+        let guard = acquire_engine();
+        let Some(engine) = guard.as_ref() else {
+            return;
+        };
+        if engine.client_task.is_finished() {
+            return;
+        }
+        engine.runtime.handle().clone()
+    };
+    handle.block_on(outline_client::notify_network_changed());
+    info!("network changed: evicted transport pools and reset downgrade/DNS state");
 }
 
 /// The reason the most recent connect attempt failed, or `None` if the last

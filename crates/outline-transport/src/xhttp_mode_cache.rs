@@ -65,6 +65,13 @@ struct Entry {
     /// Per-rank decaying liveness penalty, indexed by [`rank`] (`0` = XhttpH1,
     /// `1` = XhttpH2, `2` = XhttpH3). Authoritative only when weighting is on.
     penalty: [ModePenalty; 3],
+    /// Hard H3 suppression deadline set when an H3 dial failed at L4 (0 UDP
+    /// datagrams received) while TCP fallback succeeded. Overrides probabilistic
+    /// `health_weighting` so subsequent dials do not keep probing a UDP-blocked
+    /// network until the window expires or the network changes.
+    h3_blocked_until: Option<Instant>,
+    /// Exponential backoff level for repeated H3 L4 blocks (`0` → 1×, ..., `4` → 16×).
+    h3_block_escalation: u32,
     expires_at: Instant,
 }
 
@@ -149,26 +156,91 @@ pub(crate) async fn effective_mode_for_mark(
     mark: crate::SocketMark,
     requested: TransportMode,
 ) -> TransportMode {
+    effective_mode_for_mark_inner(ns, url, mark, requested, mode_health::weighting()).await
+}
+
+async fn effective_mode_for_mark_inner(
+    ns: ModeNamespace,
+    url: &Url,
+    mark: crate::SocketMark,
+    requested: TransportMode,
+    params: mode_health::WeightingParams,
+) -> TransportMode {
     if !is_xhttp(requested) {
         return requested;
     }
-    let params = mode_health::weighting();
     if !params.enabled {
         return effective_mode_legacy_for_mark(ns, url, mark, requested).await;
     }
-    let req_rank = rank(requested);
+    let mut req_rank = rank(requested);
     let Some(key) = host_key_with_mark(ns, url, mark) else { return requested };
     let now = Instant::now();
-    let penalties = {
+    let (penalties, h3_hard_blocked) = {
         let map = cache().read().await;
         match map.get(&key) {
-            Some(entry) if now < entry.expires_at => entry.penalty,
+            Some(entry) if now < entry.expires_at => {
+                (entry.penalty, entry.h3_blocked_until.is_some_and(|until| now < until))
+            },
             _ => return requested,
         }
     };
+    if h3_hard_blocked && req_rank >= 2 {
+        req_rank = 1;
+    }
     let mut rng = rand::rng();
     let chosen = mode_health::descend_start_rank(req_rank, &penalties, now, &params, &mut rng);
     mode_for_rank(chosen)
+}
+
+#[cfg(test)]
+pub(crate) async fn effective_mode_for_mark_with_params(
+    ns: ModeNamespace,
+    url: &Url,
+    mark: crate::SocketMark,
+    requested: TransportMode,
+    params: mode_health::WeightingParams,
+) -> TransportMode {
+    effective_mode_for_mark_inner(ns, url, mark, requested, params).await
+}
+
+/// Record confirmed L4 UDP blackhole on H3 (0 UDP datagrams received + TCP fallback succeeded).
+///
+/// Installs a hard H3 suppression window with exponential backoff (`1× → 2× → 4× → 8× → 16×`
+/// of `downgrade_ttl()`) that overrides probabilistic `health_weighting` until H3 succeeds
+/// or the network changes (`clear()`).
+pub(crate) async fn record_h3_udp_blocked_for_mark(
+    ns: ModeNamespace,
+    url: &Url,
+    mark: crate::SocketMark,
+) {
+    let Some(key) = host_key_with_mark(ns, url, mark) else { return };
+    let now = Instant::now();
+    let base_ttl = downgrade_ttl();
+    let params = mode_health::weighting();
+    let mut map = cache().write().await;
+    let entry = map.entry(key).or_insert_with(|| Entry {
+        max_mode: TransportMode::XhttpH2,
+        penalty: <[ModePenalty; 3]>::default(),
+        h3_blocked_until: None,
+        h3_block_escalation: 0,
+        expires_at: now + base_ttl,
+    });
+    let escalation = match entry.h3_blocked_until {
+        Some(prev_until) if now < prev_until + base_ttl.saturating_mul(2) => {
+            entry.h3_block_escalation.saturating_add(1).min(4)
+        },
+        _ => 0,
+    };
+    let block_dur = base_ttl.saturating_mul(1u32 << escalation);
+    let blocked_until = now + block_dur;
+    entry.h3_block_escalation = escalation;
+    entry.h3_blocked_until =
+        Some(entry.h3_blocked_until.map_or(blocked_until, |u| u.max(blocked_until)));
+    if rank(TransportMode::XhttpH2) < rank(entry.max_mode) {
+        entry.max_mode = TransportMode::XhttpH2;
+    }
+    entry.penalty[2].add(now, &params);
+    entry.expires_at = entry.expires_at.max(blocked_until);
 }
 
 /// Record that `failed` did not work for this host, updating whichever strategy
@@ -203,10 +275,12 @@ pub(crate) async fn record_failure_for_mark(
     let entry = map.entry(key).or_insert_with(|| Entry {
         max_mode: TransportMode::XhttpH3,
         penalty: <[ModePenalty; 3]>::default(),
+        h3_blocked_until: None,
+        h3_block_escalation: 0,
         expires_at,
     });
     entry.penalty[r as usize].add(now, &params);
-    entry.expires_at = expires_at;
+    entry.expires_at = entry.expires_at.max(expires_at);
 }
 
 /// Note a successful dial at `succeeded`, updating whichever strategy is active.
@@ -239,6 +313,10 @@ pub(crate) async fn record_success_for_mark(
         // Clear only the succeeded rank — a working H2 must not re-arm a broken
         // H3 (same invariant the WS cache documents).
         entry.penalty[r as usize].reset();
+        if succeeded == TransportMode::XhttpH3 {
+            entry.h3_blocked_until = None;
+            entry.h3_block_escalation = 0;
+        }
     }
 }
 
@@ -297,6 +375,8 @@ async fn record_failure_legacy_for_mark(
         .or_insert(Entry {
             max_mode: new_max,
             penalty: <[ModePenalty; 3]>::default(),
+            h3_blocked_until: None,
+            h3_block_escalation: 0,
             expires_at,
         });
 }
@@ -316,6 +396,11 @@ async fn record_success_legacy_for_mark(
     {
         map.remove(&key);
     }
+}
+
+/// Drop all entries (e.g. on engine shutdown or network change).
+pub(crate) async fn clear() {
+    cache().write().await.clear();
 }
 
 /// Drop expired entries. Called from `gc_shared_connections`

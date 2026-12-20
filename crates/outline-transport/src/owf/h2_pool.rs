@@ -408,6 +408,13 @@ pub(crate) async fn gc() {
     outline_metrics::set_owf_h2_pool_carriers(active, idle);
 }
 
+pub(crate) async fn clear() {
+    if let Some(reg) = REGISTRY.get() {
+        reg.clear().await;
+    }
+    outline_metrics::set_owf_h2_pool_carriers(0, 0);
+}
+
 #[cfg(test)]
 pub(crate) async fn cached_tls_families(host: &str, port: u16) -> Vec<TlsFingerprint> {
     let entries = registry().entries().await;
