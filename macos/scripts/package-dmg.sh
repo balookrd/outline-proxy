@@ -108,22 +108,8 @@ if [[ "${SKIP_BUILD}" == "false" ]]; then
 
             echo "--> Сборка Swift GUI (arm64 + x86_64)..."
             cd "${MACOS_DIR}"
-            swift build -c release --triple arm64-apple-macosx
-            swift build -c release --triple x86_64-apple-macosx
-            
-            # Находим скомпилированные бинарники Swift
-            SWIFT_ARM64="$(find "${MACOS_DIR}/.build" -path "*/arm64*Release/OutlineProxy" -o -path "*/Release/OutlineProxy" -type f -perm +111 | head -n1)"
-            SWIFT_X86_64="$(find "${MACOS_DIR}/.build" -path "*/x86_64*Release/OutlineProxy" -type f -perm +111 | head -n1)"
-            
-            mkdir -p "${MACOS_DIR}/.build/universal"
-            if [[ -n "${SWIFT_ARM64}" && -n "${SWIFT_X86_64}" && "${SWIFT_ARM64}" != "${SWIFT_X86_64}" ]]; then
-                lipo -create "${SWIFT_ARM64}" "${SWIFT_X86_64}" -output "${MACOS_DIR}/.build/universal/OutlineProxy"
-                SWIFT_BIN="${MACOS_DIR}/.build/universal/OutlineProxy"
-            else
-                # Fallback: компиляция под хост
-                swift build -c release
-                SWIFT_BIN="${MACOS_DIR}/.build/release/OutlineProxy"
-            fi
+            swift build -c release --arch arm64 --arch x86_64
+            SWIFT_BIN="$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)/OutlineProxy"
             ;;
 
         aarch64|arm64)
@@ -133,9 +119,8 @@ if [[ "${SKIP_BUILD}" == "false" ]]; then
 
             echo "--> Сборка Swift GUI (arm64)..."
             cd "${MACOS_DIR}"
-            swift build -c release --triple arm64-apple-macosx
-            SWIFT_BIN="${MACOS_DIR}/.build/release/OutlineProxy"
-            [[ ! -f "${SWIFT_BIN}" ]] && SWIFT_BIN="$(find "${MACOS_DIR}/.build" -name "OutlineProxy" -type f -perm +111 | head -n1)"
+            swift build -c release --arch arm64
+            SWIFT_BIN="$(swift build -c release --arch arm64 --show-bin-path)/OutlineProxy"
             ;;
 
         x86_64)
@@ -145,8 +130,8 @@ if [[ "${SKIP_BUILD}" == "false" ]]; then
 
             echo "--> Сборка Swift GUI (x86_64)..."
             cd "${MACOS_DIR}"
-            swift build -c release --triple x86_64-apple-macosx
-            SWIFT_BIN="$(find "${MACOS_DIR}/.build" -path "*/Release/OutlineProxy" -type f -perm +111 | head -n1)"
+            swift build -c release --arch x86_64
+            SWIFT_BIN="$(swift build -c release --arch x86_64 --show-bin-path)/OutlineProxy"
             ;;
 
         native|*)
@@ -157,7 +142,7 @@ if [[ "${SKIP_BUILD}" == "false" ]]; then
             echo "--> Нативная сборка Swift GUI под хост..."
             cd "${MACOS_DIR}"
             swift build -c release
-            SWIFT_BIN="${MACOS_DIR}/.build/release/OutlineProxy"
+            SWIFT_BIN="$(swift build -c release --show-bin-path)/OutlineProxy"
             ;;
     esac
 
@@ -170,6 +155,35 @@ if [[ "${SKIP_BUILD}" == "false" ]]; then
         echo "Ошибка: не найден бинарник Rust: ${RUST_BIN:-<пусто>}" >&2
         exit 1
     fi
+
+    # Проверка архитектур собранных бинарников (исключает тихую деградацию до одной архитектуры)
+    verify_binary_archs() {
+        local bin_path="$1"
+        shift
+        local actual_archs
+        actual_archs="$(lipo -archs "${bin_path}")"
+        for req_arch in "$@"; do
+            if [[ " ${actual_archs} " != *" ${req_arch} "* ]]; then
+                echo "Ошибка: бинарник ${bin_path} не содержит архитектуру ${req_arch} (фактически: ${actual_archs})" >&2
+                exit 1
+            fi
+        done
+    }
+
+    case "${ARCH}" in
+        universal)
+            verify_binary_archs "${SWIFT_BIN}" arm64 x86_64
+            verify_binary_archs "${RUST_BIN}" arm64 x86_64
+            ;;
+        aarch64|arm64)
+            verify_binary_archs "${SWIFT_BIN}" arm64
+            verify_binary_archs "${RUST_BIN}" arm64
+            ;;
+        x86_64)
+            verify_binary_archs "${SWIFT_BIN}" x86_64
+            verify_binary_archs "${RUST_BIN}" x86_64
+            ;;
+    esac
 
     # Сборка структуры бандла
     echo "==> [2/4] Формирование бандла ${APP_BUNDLE}..."

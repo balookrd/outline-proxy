@@ -35,7 +35,7 @@ cd "${MACOS_DIR}"
 swift build -c release
 
 # Определение путей к собранным бинарникам
-SWIFT_BIN="${MACOS_DIR}/.build/release/OutlineProxy"
+SWIFT_BIN="$(swift build -c release --show-bin-path)/OutlineProxy"
 RUST_BIN="${REPO_ROOT}/target/release/outline-client"
 
 if [[ ! -f "${SWIFT_BIN}" ]]; then
