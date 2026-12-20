@@ -177,7 +177,7 @@ fn run_generate_keys_and_verify(
     assert_eq!(lines.len(), 1, "expected exactly 1 share link in alice.txt, got: {txt:?}");
 
     let expected_link = format!(
-        "owf://{OWF_SECRET}@localhost:{port}{OWF_PATH}?sni=localhost&fp=chrome&cookie={OWF_COOKIE_NAME}#localhost:alice-owf"
+        "owf://{OWF_SECRET}@localhost:{port}{OWF_PATH}?sni=localhost&cookie={OWF_COOKIE_NAME}#localhost:alice-owf"
     );
     assert_eq!(lines[0], expected_link, "unexpected share link generated in alice.txt");
 

@@ -170,7 +170,11 @@ pub(super) fn should_skip_probe_cycle_for_standby(
     if standby_interval.is_zero() || group_degraded {
         return false;
     }
-    if status.tcp.healthy != Some(true) || status.udp.healthy == Some(false) {
+    if status.tcp.healthy != Some(true)
+        || status.udp.healthy == Some(false)
+        || status.tcp.consecutive_failures > 0
+        || status.udp.consecutive_failures > 0
+    {
         return false;
     }
     if cooldown_active(status, TransportKind::Tcp, now)
@@ -185,6 +189,17 @@ pub(super) fn should_skip_probe_cycle_for_standby(
             .is_some_and(|t| now.saturating_duration_since(t) < chunk0_failure_window)
             || status.tcp.chunk0_consecutive_failures > 0);
     if chunk0_signal_fresh {
+        return false;
+    }
+    let recently_active = status
+        .tcp
+        .last_active
+        .is_some_and(|t| now.saturating_duration_since(t) < standby_interval)
+        || status
+            .udp
+            .last_active
+            .is_some_and(|t| now.saturating_duration_since(t) < standby_interval);
+    if recently_active {
         return false;
     }
     status.next_standby_probe_at.is_some_and(|next| now < next)
@@ -325,11 +340,13 @@ impl UplinkManager {
         // Bypass standby backoff across the group if this cycle was triggered
         // by an urgent `probe_wakeup` or if any active uplink in the group is
         // unhealthy or in cooldown.
+        let active_indices = {
+            let active = self.inner.active_uplinks.read().await;
+            [active.global, active.tcp, active.udp]
+        };
         let group_degraded = if triggered_by_wakeup {
             true
         } else {
-            let active = self.inner.active_uplinks.read().await;
-            let active_indices = [active.global, active.tcp, active.udp];
             active_indices.into_iter().flatten().any(|idx| {
                 if !self.inner.admin_enabled(idx) {
                     return false;
@@ -337,6 +354,8 @@ impl UplinkManager {
                 let s = self.inner.read_status(idx);
                 s.tcp.healthy != Some(true)
                     || s.udp.healthy == Some(false)
+                    || s.tcp.consecutive_failures > 0
+                    || s.udp.consecutive_failures > 0
                     || cooldown_active(&s, TransportKind::Tcp, now)
                     || cooldown_active(&s, TransportKind::Udp, now)
             })
@@ -395,13 +414,16 @@ impl UplinkManager {
                     );
                     continue;
                 }
-                if should_skip_probe_cycle_for_standby(
-                    s,
-                    now,
-                    standby_interval,
-                    chunk0_failure_window,
-                    group_degraded,
-                ) {
+                let is_active = active_indices.contains(&Some(index));
+                if !is_active
+                    && should_skip_probe_cycle_for_standby(
+                        s,
+                        now,
+                        standby_interval,
+                        chunk0_failure_window,
+                        group_degraded,
+                    )
+                {
                     debug!(
                         uplink = %uplink.name,
                         standby_remaining_ms = s

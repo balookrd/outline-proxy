@@ -572,6 +572,43 @@ fn standby_backoff_bypasses_when_group_degraded_or_uplink_unhealthy() {
         CHUNK0_WINDOW,
         false,
     ));
+
+    // In-progress failure streak before `min_failures` flips `healthy` to
+    // `Some(false)`: must keep probing on the regular cadence so the streak
+    // can confirm failure or recover promptly.
+    let mut udp_streak = base.clone();
+    udp_streak.udp.healthy = None;
+    udp_streak.udp.consecutive_failures = 1;
+    assert!(!super::should_skip_probe_cycle_for_standby(
+        &udp_streak,
+        now,
+        standby,
+        CHUNK0_WINDOW,
+        false,
+    ));
+
+    let mut tcp_streak = base.clone();
+    tcp_streak.tcp.consecutive_failures = 1;
+    assert!(!super::should_skip_probe_cycle_for_standby(
+        &tcp_streak,
+        now,
+        standby,
+        CHUNK0_WINDOW,
+        false,
+    ));
+
+    // Recently active uplink carrying traffic: governed by
+    // `should_skip_probe_cycle_for_recent_activity` + `liveness_interval`,
+    // never silenced by standby backoff.
+    let mut recently_active = base.clone();
+    recently_active.tcp.last_active = Some(now - Duration::from_secs(5));
+    assert!(!super::should_skip_probe_cycle_for_standby(
+        &recently_active,
+        now,
+        standby,
+        CHUNK0_WINDOW,
+        false,
+    ));
 }
 
 #[test]
