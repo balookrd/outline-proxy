@@ -65,6 +65,9 @@ pub(crate) struct QuicTpProfile {
     /// What 1-RTT packets carry in the spin bit, which sits outside header
     /// protection.
     pub(crate) spin_bit: SpinBit,
+    /// Target UDP payload size (bytes) of client Initial datagrams on IPv4
+    /// (Chrome 1250, Firefox 1252, Safari 1200). IPv6 stays at 1200.
+    pub(crate) initial_datagram_size_v4: u16,
     /// Parameter-set shaping done by the vendored quinn-proto patch: which
     /// parameters are sent at all, `version_information`, datagram size and
     /// the browser's private extras.
@@ -116,6 +119,8 @@ pub(crate) const CHROMIUM: QuicTpProfile = QuicTpProfile {
     // `QuicConfig::set_enable_spin_bit` plus the `quic_enable_spin_bit` flag.
     // Both default to off and Chromium sets neither, so the bit is always 0.
     spin_bit: SpinBit::Zero,
+    // Measured in chrome/quic.pcap (Chrome 159 on IPv4): 1250-byte Initials.
+    initial_datagram_size_v4: 1250,
     options: BrowserTpOptions {
         advertise_min_ack_delay: false,
         grease_parameter: true,
@@ -155,6 +160,8 @@ pub(crate) const SAFARI: QuicTpProfile = QuicTpProfile {
     initial_dcid_len: InitialDcidLen::Fixed(8),
     // Measured: flips every round trip (RFC 9000 spin bit).
     spin_bit: SpinBit::Spinning,
+    // Apple Network.framework keeps 1200-byte Initials.
+    initial_datagram_size_v4: 1200,
     options: BrowserTpOptions {
         advertise_min_ack_delay: false,
         grease_parameter: false,
@@ -197,6 +204,8 @@ pub(crate) const FIREFOX: QuicTpProfile = QuicTpProfile {
     // neqo does not implement the spin bit: `Builder::scramble` XORs a random
     // bit into every short header.
     spin_bit: SpinBit::Random,
+    // Measured in firefox/quic.pcap (Firefox 162 on IPv4): 1252-byte Initials (1280 - 20 - 8).
+    initial_datagram_size_v4: 1252,
     options: BrowserTpOptions {
         advertise_min_ack_delay: false,
         grease_parameter: false,

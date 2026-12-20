@@ -205,7 +205,7 @@ pub(crate) async fn connect_hedged(
             }
             // Built here, in the caller's task: the config follows the dial's
             // task-local browser profile.
-            let client_config = super::h3_quic_client_config_with_first_probe(first_probe);
+            let client_config = super::h3_quic_client_config_for_addr(server_addr, first_probe);
             let rx_counters = Arc::clone(&rx_counters);
             async move {
                 let endpoint = client_endpoint(bind_addr, mark, disable_udp_gso, kind)

@@ -180,6 +180,15 @@ pub(crate) fn build_h3_transport_with_first_probe(
     runtime: RuntimeWindows,
     first_probe: Option<super::vendored::FirstProbe>,
 ) -> quinn::TransportConfig {
+    build_h3_transport_inner(tp, runtime, first_probe, true)
+}
+
+fn build_h3_transport_inner(
+    tp: &super::tp_profile::QuicTpProfile,
+    runtime: RuntimeWindows,
+    first_probe: Option<super::vendored::FirstProbe>,
+    is_ipv4: bool,
+) -> quinn::TransportConfig {
     let mut transport = quinn::TransportConfig::default();
     apply_quic_keepalive(&mut transport);
     let idle = QUIC_CUSTOM_IDLE_TIMEOUT.get().copied().unwrap_or(tp.idle_timeout);
@@ -199,6 +208,9 @@ pub(crate) fn build_h3_transport_with_first_probe(
     transport.max_concurrent_bidi_streams(quinn::VarInt::from_u32(tp.max_bidi_streams));
     transport.max_concurrent_uni_streams(quinn::VarInt::from_u32(tp.max_uni_streams));
     apply_quic_carrier_tuning(&mut transport, first_probe);
+    if is_ipv4 {
+        super::vendored::set_initial_datagram_size(&mut transport, tp.initial_datagram_size_v4);
+    }
     super::vendored::set_spin_bit(&mut transport, tp.spin_bit);
     super::vendored::apply_browser_tp_options(&mut transport, &tp.options);
     transport
@@ -313,6 +325,28 @@ pub(crate) fn h3_quic_client_config_with_first_probe(
             first_probe,
         )));
     }
+    config
+}
+
+/// [`h3_quic_client_config_with_first_probe`] tailored to the target socket
+/// address family (IPv4 uses the browser's Initial datagram size; IPv6 stays at
+/// 1200 bytes).
+pub(crate) fn h3_quic_client_config_for_addr(
+    addr: std::net::SocketAddr,
+    first_probe: Option<super::vendored::FirstProbe>,
+) -> quinn::ClientConfig {
+    if addr.is_ipv4() {
+        return h3_quic_client_config_with_first_probe(first_probe);
+    }
+    let mut config = h3_quic_client_config();
+    let fp = crate::fingerprint_profile::current_dial_fingerprint();
+    let tp = super::tp_profile::for_fingerprint(fp);
+    config.transport_config(Arc::new(build_h3_transport_inner(
+        tp,
+        RuntimeWindows::current(tp),
+        first_probe,
+        false,
+    )));
     config
 }
 

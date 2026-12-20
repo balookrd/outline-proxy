@@ -535,7 +535,15 @@ impl Connection {
         let mut coalesce = true;
         let mut builder_storage: Option<PacketBuilder> = None;
         let mut sent_frames = None;
+        let client_initial_pad_size = if self.side.is_client() {
+            self.config
+                .initial_datagram_size
+                .clamp(MIN_INITIAL_SIZE, self.path.current_mtu())
+        } else {
+            MIN_INITIAL_SIZE
+        };
         let mut pad_datagram = false;
+        let mut pad_datagram_size = min_mtu;
         let mut pad_datagram_to_mtu = false;
         let mut congestion_blocked = false;
 
@@ -655,7 +663,7 @@ impl Connection {
                 // Finish current packet
                 if let Some(mut builder) = builder_storage.take() {
                     if pad_datagram {
-                        builder.pad_to(min_mtu);
+                        builder.pad_to(pad_datagram_size);
                     }
 
                     if num_datagrams > 1 || pad_datagram_to_mtu {
@@ -748,6 +756,7 @@ impl Connection {
                 num_datagrams += 1;
                 coalesce = true;
                 pad_datagram = false;
+                pad_datagram_size = min_mtu;
                 datagram_start = buf.len();
 
                 debug_assert_eq!(
@@ -800,8 +809,12 @@ impl Connection {
             coalesce = coalesce && !builder.short_header;
 
             // https://tools.ietf.org/html/draft-ietf-quic-transport-34#section-14.1
-            pad_datagram |=
-                space_id == SpaceId::Initial && (self.side.is_client() || ack_eliciting);
+            if space_id == SpaceId::Initial && (self.side.is_client() || ack_eliciting) {
+                pad_datagram = true;
+                if self.side.is_client() {
+                    pad_datagram_size = pad_datagram_size.max(client_initial_pad_size);
+                }
+            }
 
             if close {
                 trace!("sending CONNECTION_CLOSE");
@@ -896,9 +909,14 @@ impl Connection {
             }
 
             // Where a client Initial's frames must end once the datagram is padded to
-            // MIN_INITIAL_SIZE (the browser-like hello layout fills up to it).
+            // `initial_pad_size` (the browser-like hello layout fills up to it).
+            let initial_pad_size = if space_id == SpaceId::Initial {
+                client_initial_pad_size
+            } else {
+                MIN_INITIAL_SIZE
+            };
             let initial_pad_target =
-                builder.datagram_start + MIN_INITIAL_SIZE as usize - builder.tag_len;
+                builder.datagram_start + initial_pad_size as usize - builder.tag_len;
             let sent = self.populate_packet(
                 now,
                 space_id,
@@ -940,7 +958,7 @@ impl Connection {
         // Finish the last packet
         if let Some(mut builder) = builder_storage {
             if pad_datagram {
-                builder.pad_to(min_mtu);
+                builder.pad_to(pad_datagram_size);
             }
 
             // If this datagram is a loss probe and `segment_size` is larger than `min_mtu`,

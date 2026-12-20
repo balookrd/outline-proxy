@@ -292,8 +292,12 @@ Baseline — crates.io `quinn-proto 0.11.19`. Logical changes carried by
    part after the cut first (neqo; with an SNI past the middle, all of the part after the
    cut and the end of the head), `Chaos` cuts the head at a random 40-100 bytes and then,
    per packet, adds up to 10 CRYPTO splits and 10 PINGs, shuffles the frames and spreads
-   PADDING between them (QUICHE). A planned packet carries only its own frames and is
-   padded to the 1200-byte Initial, so nothing is coalesced behind it. The plan is made
+   PADDING between them (QUICHE). Companion `TransportConfig::initial_datagram_size(u16)`
+   (default 1200, clamped between 1200 and `path.current_mtu()`) sets the target client
+   Initial UDP payload size (1250 for Chrome on IPv4, 1252 for Firefox on IPv4, 1200 for
+   Safari and IPv6) while keeping `min_mtu = 1200` for black-hole fallback. A planned
+   packet carries only its own frames and is padded to that target size, so nothing is
+   coalesced behind it. The plan is made
    only for a complete ClientHello sent from offset 0; its frames sit in
    `pending.crypto`, so losses are resent as usual, and a packet that does not find its
    frames at the queue front or lacks room drops the plan for the upstream loop. The

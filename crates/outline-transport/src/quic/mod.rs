@@ -32,7 +32,7 @@ pub(crate) use tls_config::h3_dial_offers_udp_datagrams;
 #[cfg(test)]
 pub(crate) use tls_config::h3_quic_client_config;
 pub(crate) use tls_config::{
-    h3_endpoint_config, h3_quic_client_config_with_first_probe, raise_h3_receive_window,
+    h3_endpoint_config, h3_quic_client_config_for_addr, raise_h3_receive_window,
 };
 pub use tls_config::{
     init_quic_idle_timeout, init_quic_keepalive_interval, init_quic_udp_datagrams,

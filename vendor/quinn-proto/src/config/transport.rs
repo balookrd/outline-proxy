@@ -43,6 +43,7 @@ pub struct TransportConfig {
     pub(crate) extra_transport_parameters: Vec<(VarInt, Vec<u8>)>,
     pub(crate) transport_parameter_order: TransportParameterOrder,
     pub(crate) initial_crypto_layout: InitialCryptoLayout,
+    pub(crate) initial_datagram_size: u16,
     pub(crate) advertised_active_connection_id_limit: Option<VarInt>,
     pub(crate) max_ack_delay: VarInt,
     pub(crate) receive_window: VarInt,
@@ -272,6 +273,15 @@ impl TransportConfig {
     /// Defaults to [`InitialCryptoLayout::Contiguous`]; ignored by servers.
     pub fn initial_crypto_layout(&mut self, value: InitialCryptoLayout) -> &mut Self {
         self.initial_crypto_layout = value;
+        self
+    }
+
+    /// Target UDP payload size in bytes for client Initial datagrams.
+    /// Clamped to at least 1200 (RFC 9000 §14.1) and capped by the connection's
+    /// current path MTU (`initial_mtu` at handshake start, falling back to `min_mtu`
+    /// on black-hole detection). Defaults to 1200; ignored by servers.
+    pub fn initial_datagram_size(&mut self, value: u16) -> &mut Self {
+        self.initial_datagram_size = value.max(INITIAL_MTU);
         self
     }
 
@@ -675,6 +685,7 @@ impl Default for TransportConfig {
             extra_transport_parameters: Vec::new(),
             transport_parameter_order: TransportParameterOrder::Shuffled,
             initial_crypto_layout: InitialCryptoLayout::Contiguous,
+            initial_datagram_size: INITIAL_MTU,
             advertised_active_connection_id_limit: None,
             max_ack_delay: VarInt(25),
             receive_window: VarInt::MAX,
@@ -727,6 +738,7 @@ impl fmt::Debug for TransportConfig {
             extra_transport_parameters,
             transport_parameter_order,
             initial_crypto_layout,
+            initial_datagram_size,
             advertised_active_connection_id_limit,
             max_ack_delay,
             receive_window,
@@ -770,6 +782,7 @@ impl fmt::Debug for TransportConfig {
             .field("extra_transport_parameters", extra_transport_parameters)
             .field("transport_parameter_order", transport_parameter_order)
             .field("initial_crypto_layout", initial_crypto_layout)
+            .field("initial_datagram_size", initial_datagram_size)
             .field(
                 "advertised_active_connection_id_limit",
                 advertised_active_connection_id_limit,

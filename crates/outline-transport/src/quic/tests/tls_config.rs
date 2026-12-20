@@ -1731,30 +1731,50 @@ async fn h3_firefox_clienthello_matches_firefox_159() {
 }
 
 /// UDP payload length of the first client Initial datagram.
-fn first_initial_len(config: quinn::ClientConfig, endpoint_config: quinn::EndpointConfig) -> usize {
+fn first_initial_len_for_addr(
+    config: quinn::ClientConfig,
+    endpoint_config: quinn::EndpointConfig,
+    addr: std::net::SocketAddr,
+) -> usize {
     let mut endpoint =
         quinn_proto::Endpoint::new(Arc::new(endpoint_config), None, false, Some([7; 32]));
     let now = Instant::now();
     let (_handle, mut conn) = endpoint
-        .connect(now, config, "203.0.113.1:443".parse().unwrap(), "www.example.com")
+        .connect(now, config, addr, "www.example.com")
         .expect("sans-IO connect");
     let mut buf = Vec::new();
     conn.poll_transmit(now, 1, &mut buf).expect("first Initial").size
 }
 
 #[tokio::test]
-async fn h3_initial_datagram_stays_1200_for_every_profile() {
+async fn h3_initial_datagram_matches_browser_size_on_ipv4_and_1200_on_ipv6() {
     use crate::fingerprint_profile::{TlsFingerprint, with_dial_fingerprint};
-    for (fp, want) in [
-        (TlsFingerprint::Chromium, 1200),
-        (TlsFingerprint::Firefox, 1200),
-        (TlsFingerprint::Safari, 1200),
+    let v4: std::net::SocketAddr = "203.0.113.1:443".parse().unwrap();
+    let v6: std::net::SocketAddr = "[2001:db8::1]:443".parse().unwrap();
+    for (fp, want_v4, want_v6) in [
+        (TlsFingerprint::Chromium, 1250, 1200),
+        (TlsFingerprint::Firefox, 1252, 1200),
+        (TlsFingerprint::Safari, 1200, 1200),
     ] {
-        let len = with_dial_fingerprint(Some(fp), async {
-            first_initial_len(super::h3_quic_client_config(), super::h3_endpoint_config())
+        let len_v4 = with_dial_fingerprint(Some(fp), async {
+            first_initial_len_for_addr(
+                super::h3_quic_client_config(),
+                super::h3_endpoint_config(),
+                v4,
+            )
         })
         .await;
-        assert_eq!(len, want, "{fp:?}");
+        assert_eq!(len_v4, want_v4, "{fp:?} IPv4");
+
+        let len_v6 = with_dial_fingerprint(Some(fp), async {
+            first_initial_len_for_addr(
+                super::h3_quic_client_config_for_addr(v6, None),
+                super::h3_endpoint_config(),
+                v6,
+            )
+        })
+        .await;
+        assert_eq!(len_v6, want_v6, "{fp:?} IPv6");
     }
 }
 
@@ -2020,7 +2040,7 @@ fn carried(layout: &InitialLayout) -> usize {
 
 /// Chromium profile: the hello is split evenly over the Initials, the first one
 /// holding its head and tail, and chaos protection scatters it over extra CRYPTO
-/// frames and PINGs (Chrome: 3-11 CRYPTO frames per Initial). Initials stay 1200.
+/// frames and PINGs (Chrome: 3-11 CRYPTO frames per Initial). IPv4 Initials are 1250 B.
 #[tokio::test]
 async fn h3_chromium_hello_is_scattered_like_chrome() {
     use crate::fingerprint_profile::TlsFingerprint;
@@ -2029,7 +2049,7 @@ async fn h3_chromium_hello_is_scattered_like_chrome() {
     for seed in 0..32u8 {
         let (flight, hello) = first_flight(TlsFingerprint::Chromium, seed).await;
         assert_eq!(flight.len(), 2, "seed {seed}");
-        assert!(flight.iter().all(|i| i.size == 1200), "seed {seed}");
+        assert!(flight.iter().all(|i| i.size == 1250), "seed {seed}");
         assert!(
             carried(&flight[0]).abs_diff(carried(&flight[1])) <= 1,
             "seed {seed}: even split"
@@ -2070,7 +2090,7 @@ async fn h3_firefox_hello_is_sliced_at_the_sni_like_firefox() {
         let mid = at + host.len() / 2;
         let len = hello.len();
         assert_eq!(flight.len(), 2, "seed {seed}");
-        assert!(flight.iter().all(|i| i.size == 1200 && i.pings == 0), "seed {seed}");
+        assert!(flight.iter().all(|i| i.size == 1252 && i.pings == 0), "seed {seed}");
         let share = len.div_ceil(2);
         if mid < share {
             // All of the head; the end of the hello first.

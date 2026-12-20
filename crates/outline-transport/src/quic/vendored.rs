@@ -72,7 +72,7 @@ pub(crate) enum TpOrder {
 }
 
 /// How the ClientHello is laid out in CRYPTO frames across the Initials (see
-/// `TransportConfig::initial_crypto_layout`). Initials stay at 1200 bytes.
+/// `TransportConfig::initial_crypto_layout`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HelloLayout {
     /// One CRYPTO frame per Initial, filled in order (upstream quinn).
@@ -166,6 +166,15 @@ pub(crate) fn apply_browser_tp_options(
         None => {
             transport.datagram_receive_buffer_size(None);
         },
+    }
+}
+
+/// Set the browser-shaped client Initial datagram size (e.g. 1250 for Chrome
+/// on IPv4, 1252 for Firefox on IPv4). Leaves `min_mtu` at 1200 so black-hole
+/// detection can still fall back to the RFC 9000 minimum.
+pub(crate) fn set_initial_datagram_size(transport: &mut quinn::TransportConfig, size: u16) {
+    if size > 1200 {
+        transport.initial_mtu(size).initial_datagram_size(size);
     }
 }
 
