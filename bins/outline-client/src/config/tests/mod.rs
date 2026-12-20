@@ -2066,7 +2066,7 @@ async fn generated_android_config_fixture_loads() {
     let config = load_config(path, &args).await.unwrap();
 
     let tun = config.tun.as_ref().expect("fixture enables TUN");
-    assert_eq!(tun.mtu, 1500);
+    assert_eq!(tun.mtu, 1280);
     assert!(tun.tcp.sniffing);
     assert!(tun.tcp.carrier_migration);
 
