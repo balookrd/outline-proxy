@@ -918,6 +918,11 @@ pub(crate) struct ProbeSection {
     /// many seconds without one. `0` disables the override; defaults to
     /// 300 (5 minutes).
     pub(super) liveness_interval_secs: Option<u64>,
+    /// Standby-probe backoff interval in seconds for healthy, idle uplinks.
+    /// Each uplink gets an independent ±30% jittered deadline so backup paths
+    /// do not pulse in lockstep every `interval_secs`. `0` disables standby
+    /// backoff; defaults to 120.
+    pub(super) standby_interval_secs: Option<u64>,
     /// Bare-TCP reachability pre-check on every endpoint of an uplink,
     /// ahead of the carrier/application probes. After `min_failures`
     /// cycles in which no endpoint accepts a connect, the uplink is marked

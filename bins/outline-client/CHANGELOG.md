@@ -14,6 +14,7 @@ Starting with `v26.11.0`, the crate and binary were renamed from `outline-ws-rus
 
 ### Added
 
+- **Standby probe backoff (`[outline.probe] standby_interval_secs`, default `120`).** Healthy, idle standby uplinks (without active cooldown or fresh chunk-0 failures, and while the group's active uplink is healthy) are now probed on an independent per-uplink ±30% jittered `standby_interval_secs` schedule instead of pulsing every `interval_secs` 24/7. Any group degradation, active uplink failure, or urgent `probe_wakeup` bypasses standby backoff immediately. Supported in `[outline.probe]`, per-group `[uplink_group.probe]`, and `GET`/`PATCH /control/config` (`0` disables).
 - **Optional `device_id` (top-level or `[outline].device_id`) for OWF `OPEN` telemetry.** 16-character lowercase hex identifier (`[outline].device_id` takes precedence when both are set), automatically derived and injected by Android, macOS, and Windows clients.
 
 ### Changed
@@ -22,6 +23,7 @@ Starting with `v26.11.0`, the crate and binary were renamed from `outline-ws-rus
 
 ### Fixed
 
+- **Clean reciprocal `FIN` teardown for OWF TCP probes and `OwfUdpTransport::close()`.** Previously, TCP probes (`tls`, `http`, `tcp`) and `OwfUdpTransport::close()` dropped/aborted the reader immediately after sending `OwfFrame::Fin`, emitting QUIC `STOP_SENDING` on the wire and inflating server-side `outline_ss_owf_session_close_total{cause="carrier_broken"}`. Both paths now wait up to `250 ms` for the server's reciprocal `OwfFrame::Fin` before tearing down the stream.
 - **`/control/topology` now reflects explicit `?fp=` pins on OWF uplinks.** Previously `fingerprint_profile_name` evaluated only the uplink's strategy and ignored `?fp=<browser>` on `owf_url`, displaying the host's default profile even when the dial path pinned another browser.
 - **`ApplicationClose: H3_NO_ERROR` from HTTP/3 upstreams is now recognized as clean close instead of runtime failure.** When a peer cleanly closed an HTTP/3 connection (`0x0100 H3_NO_ERROR`), the client's stream readers surfaced an I/O error (`Connection error: Remote error: ApplicationClose: H3_NO_ERROR`), which failed `is_ws_closed` and `is_clean_ws_close` checks. The client treated the normal lifecycle event as a carrier fault (`CarrierFailure`), recorded a runtime failure with cooldown, capped `xhttp_h3 → xhttp_h2` for 60 seconds, and displayed a false error chip (`⚠`) in the dashboard. String classification now recognizes `"applicationclose: h3_no_error"` and `"h3_no_error"` across TCP session teardown and TUN UDP lifecycle, routing them to clean closure without penalty or carrier descent.
 

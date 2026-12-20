@@ -424,6 +424,7 @@ async fn owf_dns_probe_failure_on_warm_slot_retries_or_preserves_carrier_ok_vs_r
         attempts: 1,
         skip_when_active: false,
         liveness_interval: Duration::from_secs(300),
+        standby_interval: Duration::ZERO,
         endpoint_check: false,
         endpoint_check_timeout: Duration::from_secs(1),
         ws: crate::config::WsProbeConfig { enabled: true },
@@ -579,6 +580,7 @@ async fn owf_probe_h1_flow_cap_with_dns_probe_preserves_transport_ok() {
         attempts: 1,
         skip_when_active: false,
         liveness_interval: Duration::from_secs(300),
+        standby_interval: Duration::ZERO,
         endpoint_check: false,
         endpoint_check_timeout: Duration::from_secs(1),
         ws: crate::config::WsProbeConfig { enabled: true },
@@ -808,6 +810,7 @@ async fn owf_dns_probe_warm_timeout_closes_stale_and_preserves_downgraded_from()
         attempts: 1,
         skip_when_active: false,
         liveness_interval: Duration::from_secs(300),
+        standby_interval: Duration::ZERO,
         endpoint_check: false,
         endpoint_check_timeout: Duration::from_secs(1),
         ws: crate::config::WsProbeConfig { enabled: true },
@@ -832,7 +835,14 @@ async fn owf_dns_probe_warm_timeout_closes_stale_and_preserves_downgraded_from()
     )
     .await;
     assert!(!res.transport_ok);
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    // `OwfUdpTransport::close()` waits up to 250 ms for a reciprocal server FIN
+    // before aborting the silent GET stream.
+    for _ in 0..25 {
+        if warm_closed.load(Ordering::Acquire) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     assert!(
         warm_closed.load(Ordering::Acquire),
         "timed-out warm OWF UDP probe transport must be closed via Drop guard"

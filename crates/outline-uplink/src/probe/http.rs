@@ -24,7 +24,7 @@ use crate::config::{TargetAddr, TransportMode, UplinkConfig, UplinkTransport};
 use crate::manager::probe::warm_tcp::{self, WarmTcpProbe, WarmTcpProbeSlot};
 
 use super::metrics::BytesRecorder;
-use super::transport::{close_probe_tcp_writer, connect_probe_tcp};
+use super::transport::{close_probe_tcp_transport, connect_probe_tcp};
 
 pub(super) fn warm_http_probe_budget(budget: Duration) -> Duration {
     (budget / 3).min(Duration::from_secs(2))
@@ -156,7 +156,7 @@ pub(super) async fn run_http_probe(
     if result.is_err() && !dialed_fresh {
         let _ = tokio::time::timeout(
             Duration::from_millis(250),
-            close_probe_tcp_writer(&uplink.name, "http", &mut writer),
+            close_probe_tcp_transport(&uplink.name, "http", &mut writer, &mut reader),
         )
         .await;
         let (w, r, downgraded) = connect_probe_tcp(
@@ -250,7 +250,7 @@ pub(super) async fn run_http_probe(
             server_will_close,
             "closing probe transport after HTTP probe"
         );
-        close_probe_tcp_writer(&uplink.name, "http", &mut writer).await;
+        close_probe_tcp_transport(&uplink.name, "http", &mut writer, &mut reader).await;
     }
     match probe_err {
         Some(err) => Err(err),

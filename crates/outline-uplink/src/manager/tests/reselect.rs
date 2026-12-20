@@ -77,6 +77,7 @@ fn probe() -> ProbeConfig {
         attempts: 1,
         skip_when_active: true,
         liveness_interval: Duration::from_secs(300),
+        standby_interval: Duration::ZERO,
         // Disabled: `initialize_strict_active_selection` would otherwise dial
         // real (unreachable) probe targets before the initial selection.
         endpoint_check: false,

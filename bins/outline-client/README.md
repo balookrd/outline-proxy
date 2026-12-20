@@ -946,6 +946,7 @@ Probe settings (`[outline.probe]`):
 | `attempts` | `1` | attempts per uplink per cycle; each failed attempt increments the failure counter, a passing one resets it and increments the success counter. Values above 1 log a warning |
 | `skip_when_active` | `true` | skip the cycle for an uplink that carried traffic recently (see below) |
 | `liveness_interval_secs` | `300` | with `skip_when_active`, force one probe cycle at least this often; `0` disables |
+| `standby_interval_secs` | `120` | backoff interval for healthy, idle standby uplinks (with per-uplink ±30% jitter; bypassed on group degradation / `probe_wakeup`; `0` disables) |
 | `endpoint_check` | `false` | bare-TCP reachability check of the uplink's endpoints (see below) |
 | `endpoint_check_timeout_ms` | `2000` | per-endpoint deadline for `endpoint_check`, resolution included (minimum 100) |
 

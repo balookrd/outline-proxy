@@ -52,6 +52,7 @@ pub struct ProbeConfigView {
     pub attempts: Option<usize>,
     pub skip_when_active: Option<bool>,
     pub liveness_interval_secs: Option<u64>,
+    pub standby_interval_secs: Option<u64>,
     pub endpoint_check: Option<bool>,
     pub endpoint_check_timeout_ms: Option<u64>,
     pub http_urls: Option<Vec<String>>,
@@ -191,6 +192,7 @@ pub struct ProbeConfigPatch {
     pub attempts: Option<usize>,
     pub skip_when_active: Option<bool>,
     pub liveness_interval_secs: Option<u64>,
+    pub standby_interval_secs: Option<u64>,
     pub endpoint_check: Option<bool>,
     pub endpoint_check_timeout_ms: Option<u64>,
     pub http_urls: Option<Vec<String>>,
@@ -503,6 +505,10 @@ fn extract_probe(doc: &DocumentMut) -> Option<ProbeConfigView> {
         skip_when_active: tbl.get("skip_when_active").and_then(|v| v.as_bool()).or(Some(true)),
         liveness_interval_secs: tbl
             .get("liveness_interval_secs")
+            .and_then(|v| v.as_integer())
+            .map(|n| n as u64),
+        standby_interval_secs: tbl
+            .get("standby_interval_secs")
             .and_then(|v| v.as_integer())
             .map(|n| n as u64),
         endpoint_check: tbl.get("endpoint_check").and_then(|v| v.as_bool()).or(Some(true)),
@@ -1087,6 +1093,9 @@ fn apply_probe_patch(doc: &mut DocumentMut, patch: &ProbeConfigPatch) {
     }
     if let Some(v) = patch.liveness_interval_secs {
         tbl.insert("liveness_interval_secs", value(v as i64));
+    }
+    if let Some(v) = patch.standby_interval_secs {
+        tbl.insert("standby_interval_secs", value(v as i64));
     }
     if let Some(v) = patch.endpoint_check {
         tbl.insert("endpoint_check", value(v));

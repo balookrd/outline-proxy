@@ -242,6 +242,7 @@ async fn owf_probe_with_ws_only_checks_reachability_and_fails_on_dead_port() {
         attempts: 1,
         skip_when_active: false,
         liveness_interval: std::time::Duration::from_secs(300),
+        standby_interval: std::time::Duration::ZERO,
         endpoint_check: false,
         endpoint_check_timeout: std::time::Duration::from_secs(1),
         ws: crate::config::WsProbeConfig { enabled: true },

@@ -14,6 +14,7 @@
 
 ### Добавлено
 
+- **Standby-backoff для резервных проб (`[outline.probe] standby_interval_secs`, по умолчанию `120`).** Здоровые неактивные (standby) аплинки без активного cooldown и свежих chunk-0 сбоев (пока активный аплинк группы здоров) теперь опрашиваются с независимым per-uplink джиттером ±30% вокруг `standby_interval_secs`, а не каждые `interval_secs` круглосуточно. При любой деградации активного аплинка в группе или срочном `probe_wakeup` backoff мгновенно обходится. Поддерживается в `[outline.probe]`, per-group `[uplink_group.probe]` и `GET`/`PATCH /control/config` (`0` отключает).
 - **Опциональное поле `device_id` (на верхнем уровне или `[outline].device_id`) для телеметрии OWF `OPEN`.** 16-символьный идентификатор в формате lowercase hex (`[outline].device_id` имеет приоритет при наличии обоих), автоматически вычисляемый и подставляемый клиентами для Android, macOS и Windows.
 
 ### Изменено
@@ -22,6 +23,7 @@
 
 ### Исправлено
 
+- **Чистое двустороннее закрытие (`OwfFrame::Fin`) для OWF TCP-проб и `OwfUdpTransport::close()`.** Ранее TCP-пробы (`tls`, `http`, `tcp`) и `OwfUdpTransport::close()` сразу дропали/абортили reader после отправки `OwfFrame::Fin`, что порождало QUIC `STOP_SENDING` на проводе и ложные срабатывания `outline_ss_owf_session_close_total{cause="carrier_broken"}` на сервере. Теперь оба пути ждут встречный `OwfFrame::Fin` до `250 мс` перед закрытием потока.
 - **`/control/topology` теперь учитывает явный пин `?fp=` в `owf_url`.** Ранее `fingerprint_profile_name` вычислялся только по стратегии аплинка и игнорировал `?fp=<browser>` из `owf_url`, из-за чего дашборд мог показывать профиль стратегии хоста при фактически прибитом другом браузере на проводе.
 - **`ApplicationClose: H3_NO_ERROR` от апстримов HTTP/3 теперь распознаётся как чистое закрытие, а не сбой носителя.** Когда пир штатно закрывал HTTP/3-соединение (`0x0100 H3_NO_ERROR`), reader'ы клиентских стримов получали I/O error (`Connection error: Remote error: ApplicationClose: H3_NO_ERROR`), который не проходил проверки `is_ws_closed` и `is_clean_ws_close`. Клиент трактовал это нормальное завершение сессии как отказ носителя (`CarrierFailure`), регистрировал runtime-сбой с cooldown, капал носитель `xhttp_h3 → xhttp_h2` на 60 секунд и вывешивал ложный значок ошибки (`⚠`) в дашборде. Теперь классификатор распознает `"applicationclose: h3_no_error"` и `"h3_no_error"` в TCP-реле и в жизненном цикле TUN UDP, направляя их в чистое завершение без штрафов, cooldown и спуска носителя.
 

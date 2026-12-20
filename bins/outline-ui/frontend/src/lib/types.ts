@@ -778,6 +778,7 @@ export interface WsProbeConfig {
   attempts?: number | null;
   skip_when_active?: boolean | null;
   liveness_interval_secs?: number | null;
+  standby_interval_secs?: number | null;
   endpoint_check?: boolean | null;
   endpoint_check_timeout_ms?: number | null;
   http_urls?: string[] | null;

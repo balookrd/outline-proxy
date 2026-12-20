@@ -314,8 +314,9 @@ impl OwfUdpTransport {
                 }
                 bail!(WsClosed);
             }
-            if active.default_target.get().is_some() {
-                let _ = tokio::time::timeout(Duration::from_secs(2), async {
+            let sent_fin = active.default_target.get().is_some();
+            let finish_ok = if sent_fin {
+                let res = tokio::time::timeout(Duration::from_secs(2), async {
                     active.writer.lock().await.finish().await
                 })
                 .await;
@@ -324,11 +325,26 @@ impl OwfUdpTransport {
                 {
                     active.resume_store.owf().forget_owf_udp_if_id(key, sid);
                 }
+                matches!(res, Ok(Ok(())))
             } else {
                 active.writer.lock().await.abort_without_open().await;
-            }
-            if let Some(task) = active.reader_task.lock().take() {
-                task.into_inner().abort();
+                false
+            };
+            let task = active.reader_task.lock().take();
+            if let Some(task) = task {
+                let mut handle = task.into_inner();
+                // Wait briefly for the server's reciprocal `OwfFrame::Fin` so the
+                // underlying H3/H2 stream closes cleanly without `STOP_SENDING`.
+                if finish_ok {
+                    if tokio::time::timeout(Duration::from_millis(250), &mut handle)
+                        .await
+                        .is_err()
+                    {
+                        handle.abort();
+                    }
+                } else {
+                    handle.abort();
+                }
             }
             bail!(WsClosed);
         }
@@ -561,8 +577,9 @@ impl OwfUdpTransport {
         drop(self.down_tx.lock().take());
         let active = self.session.lock().take();
         if let Some(active) = active {
-            if active.default_target.get().is_some() {
-                let _ = tokio::time::timeout(Duration::from_secs(2), async {
+            let sent_fin = active.default_target.get().is_some();
+            let finish_ok = if sent_fin {
+                let res = tokio::time::timeout(Duration::from_secs(2), async {
                     active.writer.lock().await.finish().await
                 })
                 .await;
@@ -571,11 +588,26 @@ impl OwfUdpTransport {
                 {
                     active.resume_store.owf().forget_owf_udp_if_id(key, sid);
                 }
+                matches!(res, Ok(Ok(())))
             } else {
                 active.writer.lock().await.abort_without_open().await;
-            }
-            if let Some(task) = active.reader_task.lock().take() {
-                task.into_inner().abort();
+                false
+            };
+            let task = active.reader_task.lock().take();
+            if let Some(task) = task {
+                let mut handle = task.into_inner();
+                // Wait briefly for the server's reciprocal `OwfFrame::Fin` so the
+                // underlying H3/H2 stream closes cleanly without `STOP_SENDING`.
+                if finish_ok {
+                    if tokio::time::timeout(Duration::from_millis(250), &mut handle)
+                        .await
+                        .is_err()
+                    {
+                        handle.abort();
+                    }
+                } else {
+                    handle.abort();
+                }
             }
         }
         Ok(())

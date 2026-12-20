@@ -16,7 +16,7 @@ use outline_transport::{DnsCache, TcpReader, TcpWriter};
 use crate::config::{TargetAddr, TcpProbeConfig, TransportMode, UplinkConfig, UplinkTransport};
 
 use super::metrics::BytesRecorder;
-use super::transport::{close_probe_tcp_writer, connect_probe_tcp};
+use super::transport::{close_probe_tcp_transport, connect_probe_tcp};
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn run_tcp_tunnel_probe(
@@ -80,7 +80,7 @@ pub(super) async fn run_tcp_tunnel_probe(
     )
     .await;
 
-    close_probe_tcp_writer(&uplink.name, "tcp", &mut writer).await;
+    close_probe_tcp_transport(&uplink.name, "tcp", &mut writer, &mut reader).await;
     result.map(|ok| (ok, downgraded_from))
 }
 

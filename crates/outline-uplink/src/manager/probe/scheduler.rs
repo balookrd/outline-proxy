@@ -160,6 +160,50 @@ pub(super) fn should_skip_probe_cycle_for_recent_activity(
     tcp_active && tcp_currently_healthy && tcp_no_cooldown
 }
 
+pub(super) fn should_skip_probe_cycle_for_standby(
+    status: &UplinkStatus,
+    now: Instant,
+    standby_interval: Duration,
+    chunk0_failure_window: Duration,
+    group_degraded: bool,
+) -> bool {
+    if standby_interval.is_zero() || group_degraded {
+        return false;
+    }
+    if status.tcp.healthy != Some(true) || status.udp.healthy == Some(false) {
+        return false;
+    }
+    if cooldown_active(status, TransportKind::Tcp, now)
+        || cooldown_active(status, TransportKind::Udp, now)
+    {
+        return false;
+    }
+    let chunk0_signal_fresh = !chunk0_failure_window.is_zero()
+        && (status
+            .tcp
+            .last_chunk0_failure_at
+            .is_some_and(|t| now.saturating_duration_since(t) < chunk0_failure_window)
+            || status.tcp.chunk0_consecutive_failures > 0);
+    if chunk0_signal_fresh {
+        return false;
+    }
+    status.next_standby_probe_at.is_some_and(|next| now < next)
+}
+
+/// Returns `interval` multiplied by a uniform random factor in `[0.70, 1.30]`
+/// so standby uplinks desynchronise instead of probing in lockstep.
+pub(super) fn standby_jittered(interval: Duration) -> Duration {
+    use rand::RngExt;
+    let ms = interval.as_millis().min(u128::from(u64::MAX)) as u64;
+    if ms == 0 {
+        return Duration::ZERO;
+    }
+    let lo = (ms.saturating_mul(70) / 100).max(1);
+    let hi = (ms.saturating_mul(130) / 100).max(lo);
+    let picked = rand::rng().random_range(lo..=hi);
+    Duration::from_millis(picked)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn run_probe_attempt_with_timeout(
     dns_cache: Arc<outline_transport::DnsCache>,
@@ -255,24 +299,48 @@ impl UplinkManager {
         let manager = self.clone();
         let mut shutdown = self.shutdown_rx();
         tokio::spawn(async move {
-            manager.probe_all().await;
+            manager.probe_all_with_wakeup(false).await;
             loop {
                 // Wake up either when the scheduled interval elapses or when a
                 // runtime failure triggers an early wakeup (probe_wakeup).
-                tokio::select! {
+                let triggered_by_wakeup = tokio::select! {
                     biased;
                     _ = shutdown.changed() => break,
-                    _ = sleep(outline_transport::jittered(manager.inner.probe.interval)) => {}
-                    _ = manager.inner.probe_wakeup.notified() => {}
-                }
-                manager.probe_all().await;
+                    _ = sleep(outline_transport::jittered(manager.inner.probe.interval)) => false,
+                    _ = manager.inner.probe_wakeup.notified() => true,
+                };
+                manager.probe_all_with_wakeup(triggered_by_wakeup).await;
             }
         });
     }
 
     pub(crate) async fn probe_all(&self) {
+        self.probe_all_with_wakeup(false).await;
+    }
+
+    pub(crate) async fn probe_all_with_wakeup(&self, triggered_by_wakeup: bool) {
         let mut tasks = tokio::task::JoinSet::new();
         let now = Instant::now();
+        let standby_interval = self.inner.probe.standby_interval;
+        // Bypass standby backoff across the group if this cycle was triggered
+        // by an urgent `probe_wakeup` or if any active uplink in the group is
+        // unhealthy or in cooldown.
+        let group_degraded = if triggered_by_wakeup {
+            true
+        } else {
+            let active = self.inner.active_uplinks.read().await;
+            let active_indices = [active.global, active.tcp, active.udp];
+            active_indices.into_iter().flatten().any(|idx| {
+                if !self.inner.admin_enabled(idx) {
+                    return false;
+                }
+                let s = self.inner.read_status(idx);
+                s.tcp.healthy != Some(true)
+                    || s.udp.healthy == Some(false)
+                    || cooldown_active(&s, TransportKind::Tcp, now)
+                    || cooldown_active(&s, TransportKind::Udp, now)
+            })
+        };
         for (index, uplink) in self.inner.uplinks.iter().enumerate() {
             // Administratively-disabled uplinks (operator on/off) are skipped
             // entirely: no probe, no health update. They are already excluded
@@ -327,6 +395,22 @@ impl UplinkManager {
                     );
                     continue;
                 }
+                if should_skip_probe_cycle_for_standby(
+                    s,
+                    now,
+                    standby_interval,
+                    chunk0_failure_window,
+                    group_degraded,
+                ) {
+                    debug!(
+                        uplink = %uplink.name,
+                        standby_remaining_ms = s
+                            .next_standby_probe_at
+                            .map(|t| t.saturating_duration_since(now).as_millis()),
+                        "skipping probe cycle: healthy standby uplink within backoff window"
+                    );
+                    continue;
+                }
             }
             // Past the skip gate — this cycle will run. Stamp
             // `last_full_probe_at` *now* so the liveness override in
@@ -340,6 +424,8 @@ impl UplinkManager {
             // `liveness_interval`.
             self.inner.with_status_mut(index, |s| {
                 s.last_full_probe_at = Some(now);
+                s.next_standby_probe_at =
+                    (!standby_interval.is_zero()).then(|| now + standby_jittered(standby_interval));
             });
 
             let uplink = uplink.clone();

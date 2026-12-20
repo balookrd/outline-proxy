@@ -297,6 +297,7 @@ fn probe_config(endpoint_check: bool) -> ProbeConfig {
         endpoint_check_timeout: Duration::from_millis(2000),
         skip_when_active: true,
         liveness_interval: LIVENESS_INTERVAL,
+        standby_interval: Duration::ZERO,
         ws: WsProbeConfig { enabled: false },
         http: None,
         dns: None,
@@ -452,4 +453,140 @@ fn owf_uplink_receives_warm_probe_slots_in_scheduler() {
     assert!(super::uplink_uses_warm_probe_slots(UplinkTransport::Vless));
     assert!(super::uplink_uses_warm_probe_slots(UplinkTransport::Ss));
     assert!(super::uplink_uses_warm_probe_slots(UplinkTransport::Owf));
+}
+
+#[test]
+fn standby_backoff_skips_healthy_idle_uplink_until_deadline() {
+    let now = Instant::now();
+    let standby = Duration::from_secs(120);
+    let status = UplinkStatus {
+        tcp: PerTransportStatus {
+            healthy: Some(true),
+            ..Default::default()
+        },
+        udp: PerTransportStatus {
+            healthy: Some(true),
+            ..Default::default()
+        },
+        next_standby_probe_at: Some(now + Duration::from_secs(60)),
+        ..UplinkStatus::default()
+    };
+
+    assert!(super::should_skip_probe_cycle_for_standby(
+        &status,
+        now,
+        standby,
+        CHUNK0_WINDOW,
+        false,
+    ));
+
+    // Once the deadline arrives, the probe runs.
+    let expired = UplinkStatus {
+        next_standby_probe_at: Some(now - Duration::from_secs(1)),
+        ..status.clone()
+    };
+    assert!(!super::should_skip_probe_cycle_for_standby(
+        &expired,
+        now,
+        standby,
+        CHUNK0_WINDOW,
+        false,
+    ));
+
+    // Zero standby_interval disables the backoff completely.
+    assert!(!super::should_skip_probe_cycle_for_standby(
+        &status,
+        now,
+        Duration::ZERO,
+        CHUNK0_WINDOW,
+        false,
+    ));
+}
+
+#[test]
+fn standby_backoff_bypasses_when_group_degraded_or_uplink_unhealthy() {
+    let now = Instant::now();
+    let standby = Duration::from_secs(120);
+    let base = UplinkStatus {
+        tcp: PerTransportStatus {
+            healthy: Some(true),
+            ..Default::default()
+        },
+        udp: PerTransportStatus {
+            healthy: Some(true),
+            ..Default::default()
+        },
+        next_standby_probe_at: Some(now + Duration::from_secs(60)),
+        ..UplinkStatus::default()
+    };
+
+    // Group degraded (active uplink unhealthy/in cooldown or probe_wakeup): must probe immediately.
+    assert!(!super::should_skip_probe_cycle_for_standby(
+        &base,
+        now,
+        standby,
+        CHUNK0_WINDOW,
+        true
+    ));
+
+    // TCP unhealthy or unknown: must probe.
+    let mut tcp_down = base.clone();
+    tcp_down.tcp.healthy = Some(false);
+    assert!(!super::should_skip_probe_cycle_for_standby(
+        &tcp_down,
+        now,
+        standby,
+        CHUNK0_WINDOW,
+        false,
+    ));
+
+    // UDP unhealthy: must probe.
+    let mut udp_down = base.clone();
+    udp_down.udp.healthy = Some(false);
+    assert!(!super::should_skip_probe_cycle_for_standby(
+        &udp_down,
+        now,
+        standby,
+        CHUNK0_WINDOW,
+        false,
+    ));
+
+    // Active cooldown on TCP or UDP: must probe.
+    let mut cooldown = base.clone();
+    cooldown.tcp.cooldown_until = Some(now + Duration::from_secs(15));
+    assert!(!super::should_skip_probe_cycle_for_standby(
+        &cooldown,
+        now,
+        standby,
+        CHUNK0_WINDOW,
+        false,
+    ));
+
+    // Fresh chunk-0 failure: must probe.
+    let mut chunk0 = base.clone();
+    chunk0.tcp.chunk0_consecutive_failures = 1;
+    assert!(!super::should_skip_probe_cycle_for_standby(
+        &chunk0,
+        now,
+        standby,
+        CHUNK0_WINDOW,
+        false,
+    ));
+}
+
+#[test]
+fn standby_jittered_stays_within_plus_minus_30_percent_and_varies() {
+    let base = Duration::from_secs(120);
+    let lo = Duration::from_secs(84);
+    let hi = Duration::from_secs(156);
+    let mut saw_distinct = std::collections::HashSet::new();
+    for _ in 0..32 {
+        let d = super::standby_jittered(base);
+        assert!(d >= lo && d <= hi, "jittered standby {d:?} outside [{lo:?}, {hi:?}]");
+        saw_distinct.insert(d.as_millis());
+    }
+    assert!(
+        saw_distinct.len() > 1,
+        "standby_jittered must randomize deadlines across uplinks"
+    );
 }

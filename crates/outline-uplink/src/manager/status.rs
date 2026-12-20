@@ -336,6 +336,10 @@ pub(crate) struct UplinkStatus {
     /// skipped cycle decides whether to skip, the writer has not run
     /// yet, so we need a separate "last not-skipped" stamp.
     pub(crate) last_full_probe_at: Option<Instant>,
+    /// Per-uplink jittered deadline for the next probe cycle when this uplink
+    /// is healthy and idle (standby backoff). Updated whenever a full probe
+    /// cycle runs so standby uplinks are desynchronised across time.
+    pub(crate) next_standby_probe_at: Option<Instant>,
 }
 
 impl UplinkStatus {

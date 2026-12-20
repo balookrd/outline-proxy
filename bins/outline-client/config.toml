@@ -347,6 +347,11 @@ max_dials = 2
 # 0 to disable the override (legacy behaviour: skip can hold forever
 # while traffic flows). Default 300 seconds (5 minutes).
 # liveness_interval_secs = 300
+# Standby-probe backoff: for healthy, idle (non-active) uplinks without
+# active cooldown or fresh chunk-0 failures (and while the group is not
+# degraded), space probe cycles to this interval with per-uplink ±30% jitter.
+# 0 disables standby backoff. Default: 120.
+# standby_interval_secs = 120
 
 # Endpoint-reachability pre-check. Before the carrier / application probes
 # run, try a bare TCP connect against every endpoint of the uplink (primary

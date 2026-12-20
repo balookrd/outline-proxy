@@ -268,6 +268,7 @@ fn ss2022_test_uplink_manager(udp_ws_url: url::Url) -> outline_uplink::UplinkMan
         attempts: 1,
         skip_when_active: true,
         liveness_interval: Duration::from_secs(300),
+        standby_interval: Duration::ZERO,
         endpoint_check: false,
         endpoint_check_timeout: Duration::from_millis(2000),
         ws: WsProbeConfig { enabled: false },

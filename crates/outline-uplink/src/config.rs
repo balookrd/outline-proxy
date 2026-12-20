@@ -599,6 +599,12 @@ pub struct ProbeConfig {
     /// but still surfaces "probe target unreachable" within a few
     /// minutes of the underlying problem.
     pub liveness_interval: Duration,
+    /// Standby-probe backoff interval: for an inactive, probe-confirmed healthy
+    /// uplink without active cooldown or fresh chunk-0 failures (and while the
+    /// group is not degraded), probe cycles are spaced out to `standby_interval`
+    /// with per-uplink ±30% jitter instead of pulsing every `interval`. Set to
+    /// `Duration::ZERO` to disable standby backoff. Default: 120 s.
+    pub standby_interval: Duration,
     pub ws: WsProbeConfig,
     pub http: Option<HttpProbeConfig>,
     pub dns: Option<DnsProbeConfig>,
@@ -632,7 +638,11 @@ impl ProbeConfig {
     pub fn liveness_evidence_window(&self) -> Duration {
         let by_interval = self.interval.saturating_mul(3);
         let by_liveness = self.liveness_interval.saturating_add(Duration::from_secs(60));
-        by_interval.max(by_liveness).max(Duration::from_secs(60))
+        let by_standby = self.standby_interval.saturating_add(Duration::from_secs(60));
+        by_interval
+            .max(by_liveness)
+            .max(by_standby)
+            .max(Duration::from_secs(60))
     }
 }
 

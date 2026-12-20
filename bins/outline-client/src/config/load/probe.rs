@@ -108,6 +108,9 @@ pub(super) fn load_probe_config(probe: Option<&ProbeSection>) -> Result<ProbeCon
         liveness_interval: Duration::from_secs(
             probe.and_then(|p| p.liveness_interval_secs).unwrap_or(300),
         ),
+        standby_interval: Duration::from_secs(
+            probe.and_then(|p| p.standby_interval_secs).unwrap_or(120),
+        ),
         endpoint_check: probe.and_then(|p| p.endpoint_check).unwrap_or(false),
         endpoint_check_timeout: Duration::from_millis(
             probe

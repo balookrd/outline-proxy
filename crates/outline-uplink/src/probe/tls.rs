@@ -30,7 +30,7 @@ use outline_transport::{
 use crate::config::{TargetAddr, TlsProbeTarget, TransportMode, UplinkConfig, UplinkTransport};
 
 use super::metrics::BytesRecorder;
-use super::transport::{close_probe_tcp_writer, connect_probe_tcp};
+use super::transport::{close_probe_tcp_transport, connect_probe_tcp};
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn run_tls_probe(
@@ -114,7 +114,7 @@ pub(super) async fn run_tls_probe(
         ok = probe_err.is_none(),
         "closing probe transport after TLS probe"
     );
-    close_probe_tcp_writer(&uplink.name, "tls", &mut writer).await;
+    close_probe_tcp_transport(&uplink.name, "tls", &mut writer, &mut reader).await;
 
     match probe_err {
         Some(err) => Err(err),

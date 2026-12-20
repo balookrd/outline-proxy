@@ -212,14 +212,19 @@ async fn connect_probe_tcp_inner(
     }
 }
 
-/// Best-effort teardown for a Shadowsocks TCP probe writer.  Close failures
-/// are logged at debug level rather than surfaced to the caller — by the time
-/// we get here the probe result has already been decided and the interesting
-/// error is whatever led us to tear down in the first place.
-pub(super) async fn close_probe_tcp_writer(
+/// Best-effort teardown for a TCP probe transport. Close failures are logged
+/// at debug level rather than surfaced to the caller — by the time we get here
+/// the probe result has already been decided and the interesting error is
+/// whatever led us to tear down in the first place.
+///
+/// For OWF transports, draining the reader briefly after `writer.close()` lets
+/// the server's reciprocal `OwfFrame::Fin` arrive before `RecvStream` is
+/// dropped, preventing QUIC `STOP_SENDING` and false `carrier_broken` counts.
+pub(super) async fn close_probe_tcp_transport(
     uplink_name: &str,
     probe: &'static str,
     writer: &mut TcpWriter,
+    reader: &mut TcpReader,
 ) {
     if let Err(error) = writer.close().await {
         debug!(
@@ -229,5 +234,21 @@ pub(super) async fn close_probe_tcp_writer(
             error = %format!("{error:#}"),
             "probe transport close returned error during teardown"
         );
+        return;
+    }
+    if matches!(reader, TcpReader::Owf(_)) {
+        const DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(250);
+        const MAX_DRAIN_BYTES: usize = 64 * 1024;
+        let _ = tokio::time::timeout(DRAIN_TIMEOUT, async {
+            let mut drained = 0usize;
+            while drained < MAX_DRAIN_BYTES {
+                match reader.read_chunk().await {
+                    Ok(chunk) if chunk.is_empty() => break,
+                    Ok(chunk) => drained = drained.saturating_add(chunk.len()),
+                    Err(_) => break,
+                }
+            }
+        })
+        .await;
     }
 }

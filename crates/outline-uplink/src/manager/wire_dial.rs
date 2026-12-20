@@ -378,6 +378,7 @@ fn test_probe_cfg() -> crate::config::ProbeConfig {
         attempts: 1,
         skip_when_active: true,
         liveness_interval: std::time::Duration::from_secs(300),
+        standby_interval: std::time::Duration::ZERO,
         endpoint_check: false,
         endpoint_check_timeout: std::time::Duration::from_millis(2000),
         ws: crate::config::WsProbeConfig { enabled: true },

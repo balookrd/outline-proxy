@@ -23,6 +23,7 @@ fn probe_cfg(min_failures: usize) -> ProbeConfig {
         attempts: 1,
         skip_when_active: true,
         liveness_interval: Duration::from_secs(300),
+        standby_interval: Duration::ZERO,
         endpoint_check: true,
         endpoint_check_timeout: Duration::from_millis(500),
         ws: WsProbeConfig { enabled: true },
