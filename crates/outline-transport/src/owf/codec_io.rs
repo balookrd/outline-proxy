@@ -233,6 +233,54 @@ impl Drop for PartialWriteGuard<'_> {
     }
 }
 
+#[cfg(feature = "h3")]
+pub(in crate::owf) fn new_h3_shaper(is_udp: bool) -> Option<EarlyShaper> {
+    (!is_udp).then(|| {
+        EarlyShaper::new(ShapeDirection::ClientToServer, true, &mut draw_in(&mut rand::rng()))
+    })
+}
+
+pub(in crate::owf) fn build_shaped_owf_records(
+    shaper: &mut Option<EarlyShaper>,
+    open_frame: Option<&OwfFrame>,
+    payload: &[u8],
+) -> Result<(Vec<BytesMut>, u64, u64)> {
+    let mut rng = rand::rng();
+    let mut cover_bytes = 0u64;
+    let mut pad_bytes = 0u64;
+    let mut out = Vec::new();
+    if let Some(active) = shaper.as_mut() {
+        let plan = active.plan(payload.len(), &mut draw_in(&mut rng));
+        if !active.is_active() {
+            *shaper = None;
+        }
+        for cover_pad in plan.covers {
+            cover_bytes += cover_pad as u64;
+            out.extend(OwfFrameEncoder::pack_h2_record(None, &[], cover_pad)?);
+        }
+        if plan.pieces.is_empty() || payload.is_empty() {
+            let pad_len = rng.random_range(0..=OWF_PAD_MAX);
+            pad_bytes += pad_len as u64;
+            out.extend(OwfFrameEncoder::pack_h2_record(open_frame, &[], pad_len)?);
+        } else {
+            let mut offset = 0usize;
+            for (idx, piece_len) in plan.pieces.into_iter().enumerate() {
+                let prefix = if idx == 0 { open_frame } else { None };
+                let pad_len = rng.random_range(0..=OWF_PAD_MAX);
+                pad_bytes += pad_len as u64;
+                let slice = &payload[offset..offset + piece_len];
+                offset += piece_len;
+                out.extend(OwfFrameEncoder::pack_h2_record(prefix, slice, pad_len)?);
+            }
+        }
+    } else {
+        let pad_len = rng.random_range(0..=OWF_PAD_MAX);
+        pad_bytes += pad_len as u64;
+        out.extend(OwfFrameEncoder::pack_h2_record(open_frame, payload, pad_len)?);
+    }
+    Ok((out, pad_bytes, cover_bytes))
+}
+
 impl OwfTcpWriter {
     fn from_parts(
         sink: WriterSink,
@@ -297,10 +345,11 @@ impl OwfTcpWriter {
         issued_session: Arc<OnceLock<SessionId>>,
         terminal: Arc<OwfTerminalState>,
     ) -> Self {
+        let shaper = new_h3_shaper(open.is_udp);
         Self::from_parts(
             WriterSink::H3 { h3_guard },
             WriterKind::H3,
-            None,
+            shaper,
             open,
             issued_session,
             terminal,
@@ -523,42 +572,8 @@ impl OwfTcpWriter {
     }
 
     async fn send_h2_chunk(&mut self, open_frame: Option<&OwfFrame>, payload: &[u8]) -> Result<()> {
-        let mut cover_bytes = 0u64;
-        let mut pad_bytes = 0u64;
-        let records = {
-            let mut rng = rand::rng();
-            let mut out = Vec::new();
-            if let Some(shaper) = self.shaper.as_mut() {
-                let plan = shaper.plan(payload.len(), &mut draw_in(&mut rng));
-                if !shaper.is_active() {
-                    self.shaper = None;
-                }
-                for cover_pad in plan.covers {
-                    cover_bytes += cover_pad as u64;
-                    out.extend(OwfFrameEncoder::pack_h2_record(None, &[], cover_pad)?);
-                }
-                if plan.pieces.is_empty() || payload.is_empty() {
-                    let pad_len = rng.random_range(0..=OWF_PAD_MAX);
-                    pad_bytes += pad_len as u64;
-                    out.extend(OwfFrameEncoder::pack_h2_record(open_frame, &[], pad_len)?);
-                } else {
-                    let mut offset = 0usize;
-                    for (idx, piece_len) in plan.pieces.into_iter().enumerate() {
-                        let prefix = if idx == 0 { open_frame } else { None };
-                        let pad_len = rng.random_range(0..=OWF_PAD_MAX);
-                        pad_bytes += pad_len as u64;
-                        let slice = &payload[offset..offset + piece_len];
-                        offset += piece_len;
-                        out.extend(OwfFrameEncoder::pack_h2_record(prefix, slice, pad_len)?);
-                    }
-                }
-            } else {
-                let pad_len = rng.random_range(0..=OWF_PAD_MAX);
-                pad_bytes += pad_len as u64;
-                out.extend(OwfFrameEncoder::pack_h2_record(open_frame, payload, pad_len)?);
-            }
-            out
-        };
+        let (records, pad_bytes, cover_bytes) =
+            build_shaped_owf_records(&mut self.shaper, open_frame, payload)?;
 
         let prev_finished = self.finished;
         let terminal = Arc::clone(&self.terminal);
@@ -590,67 +605,43 @@ impl OwfTcpWriter {
 
     #[cfg(feature = "h3")]
     async fn send_h3_chunk(&mut self, open_frame: Option<&OwfFrame>, payload: &[u8]) -> Result<()> {
-        let mut pad_bytes = 0u64;
-        let buf = {
-            let mut rng = rand::rng();
-            let mut out = BytesMut::new();
-            if let Some(open) = open_frame {
-                try_encode_frame_into(open, &mut out)?;
-            }
-            let mut offset = 0usize;
-            while offset < payload.len() {
-                let end = (offset + MAX_FRAME_LEN).min(payload.len());
-                outline_wire::owf::encode_data_frame_into(&payload[offset..end], &mut out)?;
-                offset = end;
-            }
-            let pad_len = rng.random_range(0..=OWF_PAD_MAX);
-            if pad_len > 0 {
-                try_encode_frame_into(&OwfFrame::Pad(pad_len), &mut out)?;
-                pad_bytes = pad_len as u64;
-            }
-            out.freeze()
-        };
+        let (records, pad_bytes, cover_bytes) =
+            build_shaped_owf_records(&mut self.shaper, open_frame, payload)?;
 
+        let prev_finished = self.finished;
+        let terminal = Arc::clone(&self.terminal);
+        let mut partial_guard = PartialWriteGuard {
+            finished: &mut self.finished,
+            armed: false,
+        };
         let Some(WriterSink::H3 { h3_guard }) = self.sink.as_mut() else {
-            return Err(self.terminal.writer_error("OWF H3 writer sink missing", None));
+            return Err(terminal.writer_error("OWF H3 writer sink missing", None));
         };
         let mut guard = h3_guard.send_half.lock().await;
         let Some(mut send_half) = guard.take() else {
-            return Err(self.terminal.writer_error("OWF H3 writer sink closed", None));
+            return Err(terminal.writer_error("OWF H3 writer sink closed", None));
         };
-        if !buf.is_empty() {
-            let buf_len = buf.len();
-            let mut partial_guard = PartialWriteGuard {
-                finished: &mut self.finished,
-                armed: true,
-            };
-            match send_half.send_data(buf).await {
-                Ok(()) => {
-                    *guard = Some(send_half);
-                    partial_guard.armed = false;
-                    outline_metrics::record_owf_record_size("h3", "up", buf_len);
-                    self.terminal.add_bytes_up(payload.len() as u64);
-                    outline_metrics::add_owf_frame_bytes(
-                        "h3",
-                        "up",
-                        "payload",
-                        payload.len() as u64,
-                    );
-                    outline_metrics::add_owf_frame_bytes("h3", "up", "pad", pad_bytes);
-                    Ok(())
-                },
-                Err(err) => {
-                    let _ =
-                        crate::h3::vendored::finish_send_side_without_grease(&mut send_half).await;
-                    Err(self
-                        .terminal
-                        .writer_error("OWF H3 send_data failed", Some(anyhow!(err))))
-                },
+        for rec in records {
+            let bytes = rec.freeze();
+            if bytes.is_empty() {
+                continue;
             }
-        } else {
-            *guard = Some(send_half);
-            Ok(())
+            let len = bytes.len();
+            partial_guard.armed = true;
+            if let Err(err) = send_half.send_data(bytes).await {
+                let _ = crate::h3::vendored::finish_send_side_without_grease(&mut send_half).await;
+                return Err(terminal.writer_error("OWF H3 send_data failed", Some(anyhow!(err))));
+            }
+            outline_metrics::record_owf_record_size("h3", "up", len);
         }
+        *guard = Some(send_half);
+        partial_guard.armed = false;
+        *partial_guard.finished = prev_finished;
+        self.terminal.add_bytes_up(payload.len() as u64);
+        outline_metrics::add_owf_frame_bytes("h3", "up", "payload", payload.len() as u64);
+        outline_metrics::add_owf_frame_bytes("h3", "up", "pad", pad_bytes);
+        outline_metrics::add_owf_frame_bytes("h3", "up", "cover", cover_bytes);
+        Ok(())
     }
 
     /// Sends one OWF `0x06 UDP` frame (coalescing any pending `OPEN` on the first write).

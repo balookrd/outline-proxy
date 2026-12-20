@@ -19,6 +19,7 @@
 
 ### Изменено
 
+- **На клиентском `owf_h3` включены `EarlyShaper` и стартовые `cover`-фреймы.** `OwfTcpWriter::new_h3` теперь активирует `EarlyShaper` (`covers_allowed = true`) для TCP-сессий OWF поверх HTTP/3 наравне с `owf_h2` / `owf_h1`, нарезая стартовый всплеск с добавлением `PAD`-фреймов и фиксируя `outline_ws_owf_record_size_bytes` и `outline_ws_owf_frame_bytes_total{frame="cover"}` для `carrier="h3"`. UDP-сессии OWF остаются без шейпинга.
 - **Профили Chrome и Firefox обновлены до Chrome 159 и Firefox 162; `access-keys` больше не подставляет `?fp=chrome` по умолчанию.** `chrome-158-*` обновлены до `chrome-159-{macos,linux,android}` (`Chrome/159.0.0.0`, `sec-ch-ua` `"Google Chrome";v="159", "Not/A)Brand";v="8", "Chromium";v="159"`), а `firefox-161-*` — до `firefox-162-{macos,linux}` (`Firefox/162.0` / `rv:162.0`, убран заголовок `Priority: u=4` на запросах `fetch()` по захвату дрейфа от 2026-12-15). Генератор `access-keys/uri.py::owf_uri` теперь опускает `?fp=` по умолчанию (`fp=None`), чтобы клиенты выбирали профиль по своей ОС-зависимой стратегии `process_stable` / `fingerprint_profile_pin`, а не прибивали все OWF-дозвоны к Chrome.
 
 ### Исправлено

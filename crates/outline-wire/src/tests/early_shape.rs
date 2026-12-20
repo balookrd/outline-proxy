@@ -33,7 +33,7 @@ fn client_pieces_stay_in_browser_range_and_sum_to_message() {
 fn server_pieces_stay_in_range_and_sum_to_message() {
     for seed in 0..200 {
         let mut d = lcg(seed);
-        let mut s = EarlyShaper::new(ShapeDirection::ServerToClient, true, &mut d);
+        let mut s = EarlyShaper::new(ShapeDirection::ServerToClient, false, &mut d);
         let plan = s.plan(4499, &mut d);
         assert_eq!(sum(&plan), 4499);
         assert!(plan.pieces.len() >= 2, "seed {seed}: {plan:?}");
@@ -42,7 +42,7 @@ fn server_pieces_stay_in_range_and_sum_to_message() {
             assert!((600..=2800).contains(p), "seed {seed}: {plan:?}");
         }
         assert!((600..=2800 + 599).contains(last), "seed {seed}: {plan:?}");
-        assert!(plan.covers.is_empty(), "server never sends lead-in covers");
+        assert!(plan.covers.is_empty(), "covers_allowed=false must not emit covers");
     }
 }
 
@@ -175,4 +175,27 @@ fn covers_disallowed_never_emits_covers() {
             assert_eq!(sum(&plan), 1964);
         }
     }
+}
+
+#[test]
+fn server_to_client_emits_covers_only_when_allowed() {
+    let mut saw_cover = false;
+    for seed in 0..200 {
+        let mut d = lcg(seed);
+        let mut s = EarlyShaper::new(ShapeDirection::ServerToClient, true, &mut d);
+        let plan = s.plan(3200, &mut d);
+        assert_eq!(sum(&plan), 3200, "seed {seed}");
+        if !plan.covers.is_empty() {
+            saw_cover = true;
+            assert!((1..=2).contains(&plan.covers.len()), "seed {seed}: {plan:?}");
+            for c in &plan.covers {
+                assert!((40..=100).contains(c), "seed {seed}: {plan:?}");
+            }
+        }
+        let mut d2 = lcg(seed);
+        let mut s_off = EarlyShaper::new(ShapeDirection::ServerToClient, false, &mut d2);
+        let plan_off = s_off.plan(3200, &mut d2);
+        assert!(plan_off.covers.is_empty(), "seed {seed}");
+    }
+    assert!(saw_cover, "ServerToClient with covers_allowed=true must emit lead-in covers");
 }

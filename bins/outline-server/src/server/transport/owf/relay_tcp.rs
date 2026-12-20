@@ -252,9 +252,37 @@ pub(in crate::server) async fn send_fin_and_finish(mut sink: OwfDownlinkSink) {
     sink.finish().await;
 }
 
+pub(super) const BULK_DOWNLINK_CAP_MIN: usize = 8_192;
+pub(super) const BULK_DOWNLINK_CAP_MAX: usize = 15_360;
+
+pub(super) fn split_bulk_downlink(data: &[u8]) -> Vec<&[u8]> {
+    if data.is_empty() {
+        return Vec::new();
+    }
+    if data.len() <= BULK_DOWNLINK_CAP_MIN {
+        return vec![data];
+    }
+    use rand::RngExt;
+    let mut rng = rand::rng();
+    let mut parts = Vec::with_capacity(2);
+    let mut offset = 0usize;
+    while offset < data.len() {
+        let remaining = data.len() - offset;
+        let cap = if remaining <= BULK_DOWNLINK_CAP_MIN {
+            remaining
+        } else {
+            rng.random_range(BULK_DOWNLINK_CAP_MIN..=BULK_DOWNLINK_CAP_MAX)
+                .min(remaining)
+        };
+        parts.push(&data[offset..offset + cap]);
+        offset += cap;
+    }
+    parts
+}
+
 pub(in crate::server) fn new_server_shaper(protocol: Protocol) -> Option<EarlyShaper> {
-    matches!(protocol, Protocol::XhttpH2 | Protocol::XhttpH1).then(|| {
-        EarlyShaper::new(ShapeDirection::ServerToClient, false, &mut draw_in(&mut rand::rng()))
+    matches!(protocol, Protocol::XhttpH3 | Protocol::XhttpH2 | Protocol::XhttpH1).then(|| {
+        EarlyShaper::new(ShapeDirection::ServerToClient, true, &mut draw_in(&mut rand::rng()))
     })
 }
 
@@ -288,6 +316,11 @@ pub(in crate::server) async fn send_open_ok_with_optional_data(
     }
     if let Some(shaper) = shaper.as_mut() {
         let plan = shaper.plan(data.len(), &mut draw_in(&mut rand::rng()));
+        for cover_pad in plan.covers {
+            let records =
+                OwfFrameEncoder::pack_h2_record(None, &[], cover_pad).map_err(|_| sent_any)?;
+            send_records_tracked(sink, records, &mut sent_any).await?;
+        }
         let mut offset = 0usize;
         for (idx, piece_len) in plan.pieces.into_iter().enumerate() {
             let prefix = (idx == 0).then_some(&open_ok_frame);
@@ -327,11 +360,22 @@ async fn send_downlink_data_counted(
     shaper: &mut Option<EarlyShaper>,
     data: &[u8],
     metrics: Option<(&crate::metrics::Metrics, &'static str)>,
-) -> Result<u64, ()> {
+) -> Result<(u64, u64), ()> {
     if let Some(shaper) = shaper.as_mut().filter(|s| s.is_active()) {
         let plan = shaper.plan(data.len(), &mut draw_in(&mut rand::rng()));
         let mut offset = 0usize;
         let mut pad_bytes = 0u64;
+        let mut cover_bytes = 0u64;
+        for cover_pad in plan.covers {
+            cover_bytes += cover_pad as u64;
+            let records = OwfFrameEncoder::pack_h2_record(None, &[], cover_pad).map_err(|_| ())?;
+            if let Some((m, carrier)) = metrics {
+                for rec in &records {
+                    m.record_owf_record_size(carrier, "down", rec.len());
+                }
+            }
+            sink.send_records(records).await?;
+        }
         for piece_len in plan.pieces {
             let slice = &data[offset..offset + piece_len];
             offset += piece_len;
@@ -345,17 +389,21 @@ async fn send_downlink_data_counted(
             }
             sink.send_records(records).await?;
         }
-        Ok(pad_bytes)
+        Ok((pad_bytes, cover_bytes))
     } else {
-        let pad_len = draw_owf_pad_len();
-        let records = OwfFrameEncoder::pack_h2_record(None, data, pad_len).map_err(|_| ())?;
-        if let Some((m, carrier)) = metrics {
-            for rec in &records {
-                m.record_owf_record_size(carrier, "down", rec.len());
+        let mut pad_bytes = 0u64;
+        for slice in split_bulk_downlink(data) {
+            let pad_len = draw_owf_pad_len();
+            pad_bytes += pad_len as u64;
+            let records = OwfFrameEncoder::pack_h2_record(None, slice, pad_len).map_err(|_| ())?;
+            if let Some((m, carrier)) = metrics {
+                for rec in &records {
+                    m.record_owf_record_size(carrier, "down", rec.len());
+                }
             }
+            sink.send_records(records).await?;
         }
-        sink.send_records(records).await?;
-        Ok(pad_len as u64)
+        Ok((pad_bytes, 0))
     }
 }
 
@@ -1812,11 +1860,19 @@ async fn run_owf_tcp_post_open_ok(
                         )
                         .await
                         {
-                            Ok(pad_bytes) => {
+                            Ok((pad_bytes, cover_bytes)) => {
                                 services
                                     .tcp_server
                                     .metrics
                                     .add_owf_frame_bytes(carrier, "down", "pad", pad_bytes);
+                                if cover_bytes > 0 {
+                                    services.tcp_server.metrics.add_owf_frame_bytes(
+                                        carrier,
+                                        "down",
+                                        "cover",
+                                        cover_bytes,
+                                    );
+                                }
                             },
                             Err(()) => {
                                 break TcpRelayExit::CarrierBroken;
@@ -1980,3 +2036,7 @@ async fn run_owf_tcp_post_open_ok(
         },
     }
 }
+
+#[cfg(test)]
+#[path = "tests/relay_tcp.rs"]
+mod tests;

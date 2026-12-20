@@ -64,3 +64,40 @@ fn terminal_state_tracks_broken_cause_and_bytes_idempotently() {
     state.record_stream_closed("h3");
     state.record_stream_closed("h3");
 }
+
+#[cfg(feature = "h3")]
+#[test]
+fn owf_h3_tcp_enables_early_shaper_and_splits_initial_burst_with_covers() {
+    use bytes::BytesMut;
+    use outline_wire::owf::{OwfFrame, OwfStreamDecoder};
+
+    assert!(
+        crate::owf::codec_io::new_h3_shaper(true).is_none(),
+        "UDP streams must not enable TCP EarlyShaper"
+    );
+    let mut saw_cover = false;
+    let payload = vec![0xab; 1964];
+    for _ in 0..64 {
+        let mut shaper = crate::owf::codec_io::new_h3_shaper(false);
+        assert!(shaper.is_some(), "H3 TCP OWF stream must enable EarlyShaper");
+        let (records, _pad, cover) =
+            crate::owf::codec_io::build_shaped_owf_records(&mut shaper, None, &payload).unwrap();
+        assert!(records.len() >= 2, "1964-byte ClientHello must split into >= 2 H3 records");
+        if cover > 0 {
+            saw_cover = true;
+        }
+        let mut wire = BytesMut::new();
+        for rec in records {
+            wire.extend_from_slice(&rec);
+        }
+        let mut decoder = OwfStreamDecoder::new_after_open(false);
+        let mut decoded = Vec::new();
+        while let Some(frame) = decoder.decode(&mut wire).unwrap() {
+            if let OwfFrame::Data(chunk) = frame {
+                decoded.extend_from_slice(&chunk);
+            }
+        }
+        assert_eq!(decoded, payload);
+    }
+    assert!(saw_cover, "H3 EarlyShaper must emit lead-in cover frames");
+}

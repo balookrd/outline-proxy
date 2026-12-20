@@ -19,6 +19,7 @@ Starting with `v26.11.0`, the crate and binary were renamed from `outline-ws-rus
 
 ### Changed
 
+- **Early-session shaping and lead-in cover frames enabled on client `owf_h3`.** `OwfTcpWriter::new_h3` now activates `EarlyShaper` (with `covers_allowed = true`) for TCP OWF sessions over HTTP/3, matching `owf_h2` / `owf_h1` and splitting the initial burst with `PAD` cover frames while recording `outline_ws_owf_record_size_bytes` and `outline_ws_owf_frame_bytes_total{frame="cover"}` for `carrier="h3"`. UDP OWF sessions remain unshaped.
 - **Chrome and Firefox profiles updated to Chrome 159 and Firefox 162; `access-keys` omits default `?fp=chrome`.** `chrome-158-*` become `chrome-159-{macos,linux,android}` (`Chrome/159.0.0.0`, `sec-ch-ua` `"Google Chrome";v="159", "Not/A)Brand";v="8", "Chromium";v="159"`), and `firefox-161-*` become `firefox-162-{macos,linux}` (`Firefox/162.0` / `rv:162.0`, dropping `Priority: u=4` on `fetch()` requests to match the 2026-12-15 drift capture). `access-keys/uri.py::owf_uri` now omits `?fp=` by default (`fp=None`) so clients pick their browser identity from their OS-aware `process_stable` / `fingerprint_profile_pin` strategy instead of pinning every OWF dial to Chrome.
 
 ### Fixed

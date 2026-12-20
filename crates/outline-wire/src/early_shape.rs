@@ -59,8 +59,7 @@ impl EarlyShaper {
     ) -> Self {
         let msgs_left = draw(WINDOW_MSGS.0, WINDOW_MSGS.1);
         let bytes_left = draw(WINDOW_BYTES.0, WINDOW_BYTES.1);
-        let covers_pending =
-            covers_allowed && direction == ShapeDirection::ClientToServer && draw(0, 1) == 1;
+        let covers_pending = covers_allowed && draw(0, 1) == 1;
         Self {
             direction,
             msgs_left,
