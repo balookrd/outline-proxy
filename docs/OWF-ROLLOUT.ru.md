@@ -320,8 +320,9 @@ curl -fsS -X POST http://127.0.0.1:9191/control/apply \
     `carrier_broken` и др.).
   - `outline_ss_owf_frame_bytes_total{carrier,direction,kind}` и
     `outline_ss_owf_record_size_bytes{carrier,direction}` — учёт байт
-    `payload` и `pad` (включая `accept_marker` и UDP) и распределение размеров
-    wire-записей.
+    `payload`, `pad` (включая `accept_marker` и UDP) и `cover`, а также
+    распределение размеров wire-записей. Для TCP cover используйте метку
+    `kind="cover"`. В счётчик входят записи перед `OPEN_OK` и через mesh relay.
 
 ---
 

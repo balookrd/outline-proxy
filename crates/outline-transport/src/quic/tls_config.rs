@@ -187,7 +187,7 @@ fn build_h3_transport_inner(
     tp: &super::tp_profile::QuicTpProfile,
     runtime: RuntimeWindows,
     first_probe: Option<super::vendored::FirstProbe>,
-    is_ipv4: bool,
+    use_profile_initial_size: bool,
 ) -> quinn::TransportConfig {
     let mut transport = quinn::TransportConfig::default();
     apply_quic_keepalive(&mut transport);
@@ -208,7 +208,7 @@ fn build_h3_transport_inner(
     transport.max_concurrent_bidi_streams(quinn::VarInt::from_u32(tp.max_bidi_streams));
     transport.max_concurrent_uni_streams(quinn::VarInt::from_u32(tp.max_uni_streams));
     apply_quic_carrier_tuning(&mut transport, first_probe);
-    if is_ipv4 {
+    if use_profile_initial_size {
         super::vendored::set_initial_datagram_size(&mut transport, tp.initial_datagram_size_v4);
     }
     super::vendored::set_spin_bit(&mut transport, tp.spin_bit);
@@ -308,44 +308,26 @@ pub(crate) fn clear_h3_quic_client_config_cache() {
     }
 }
 
-/// [`h3_quic_client_config`] with path MTU discovery probing `first_probe`
-/// first (capped or as a seed). `None` returns the cached config as is; `Some` clones it (TLS,
-/// session tickets) and swaps in a transport built for this one dial, since
-/// `quinn::TransportConfig` is not `Clone`.
-pub(crate) fn h3_quic_client_config_with_first_probe(
-    first_probe: Option<super::vendored::FirstProbe>,
-) -> quinn::ClientConfig {
-    let mut config = h3_quic_client_config();
-    if first_probe.is_some() {
-        let fp = crate::fingerprint_profile::current_dial_fingerprint();
-        let tp = super::tp_profile::for_fingerprint(fp);
-        config.transport_config(Arc::new(build_h3_transport_with_first_probe(
-            tp,
-            RuntimeWindows::current(tp),
-            first_probe,
-        )));
-    }
-    config
-}
-
-/// [`h3_quic_client_config_with_first_probe`] tailored to the target socket
-/// address family (IPv4 uses the browser's Initial datagram size; IPv6 stays at
-/// 1200 bytes).
+/// Keeps the browser's Initial size for the first IPv4 attempt. A hedged
+/// attempt and IPv6 start at 1200 bytes. The cached TLS config is shared and
+/// the transport still uses `first_probe` for subsequent path MTU discovery.
 pub(crate) fn h3_quic_client_config_for_addr(
     addr: std::net::SocketAddr,
     first_probe: Option<super::vendored::FirstProbe>,
+    hedged: bool,
 ) -> quinn::ClientConfig {
-    if addr.is_ipv4() {
-        return h3_quic_client_config_with_first_probe(first_probe);
-    }
     let mut config = h3_quic_client_config();
+    let use_profile_initial_size = addr.is_ipv4() && !hedged;
+    if use_profile_initial_size && first_probe.is_none() {
+        return config;
+    }
     let fp = crate::fingerprint_profile::current_dial_fingerprint();
     let tp = super::tp_profile::for_fingerprint(fp);
     config.transport_config(Arc::new(build_h3_transport_inner(
         tp,
         RuntimeWindows::current(tp),
         first_probe,
-        false,
+        use_profile_initial_size,
     )));
     config
 }

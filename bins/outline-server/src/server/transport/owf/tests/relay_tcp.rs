@@ -1,8 +1,99 @@
 use std::collections::HashSet;
 
-use super::{BULK_DOWNLINK_CAP_MAX, BULK_DOWNLINK_CAP_MIN, new_server_shaper, split_bulk_downlink};
-use crate::metrics::Protocol;
+use bytes::BytesMut;
+use futures_util::poll;
+use outline_wire::early_shape::{EarlyShaper, ShapeDirection};
+use outline_wire::owf::{OwfFrame, OwfOpenOk, OwfOpenStatus, OwfStreamDecoder};
+use tokio::sync::mpsc;
+
+use super::{
+    BULK_DOWNLINK_CAP_MAX, BULK_DOWNLINK_CAP_MIN, OwfDownlinkSink, new_server_shaper,
+    send_downlink_data, send_open_ok_with_optional_data, split_bulk_downlink,
+};
+use crate::metrics::{Metrics, Protocol};
+use crate::server::tests::sample_config;
 use crate::server::transport::carrier_padding::draw_in;
+
+#[tokio::test]
+async fn interrupted_downlink_distinguishes_cover_from_open_ok() {
+    let open_ok = OwfOpenOk {
+        status: OwfOpenStatus::Ok,
+        issued_session: None,
+        resume_hit: None,
+        dgram_ok: false,
+    };
+    let payload = vec![0x42; 12_000];
+    for stop_after_open_ok in [false, true] {
+        let metrics = Metrics::new(&sample_config("127.0.0.1:0".parse().unwrap()));
+        let (tx, mut rx) = mpsc::channel(1);
+        let mut sink = OwfDownlinkSink::H2(tx);
+        let mut shaper =
+            Some(EarlyShaper::new(ShapeDirection::ServerToClient, true, &mut |_, hi| hi));
+        let send = send_open_ok_with_optional_data(
+            &mut sink,
+            &mut shaper,
+            &open_ok,
+            &payload,
+            (&metrics, "h2"),
+        );
+        tokio::pin!(send);
+        let mut decoder = OwfStreamDecoder::new_for_response(false);
+
+        assert!(poll!(&mut send).is_pending());
+        if stop_after_open_ok {
+            loop {
+                let mut record = BytesMut::from(rx.try_recv().unwrap().as_ref());
+                if matches!(decoder.decode(&mut record).unwrap(), Some(OwfFrame::OpenOk(_))) {
+                    break;
+                }
+                assert!(poll!(&mut send).is_pending());
+            }
+            rx.close();
+        } else {
+            rx.close();
+            let mut record = BytesMut::from(rx.try_recv().unwrap().as_ref());
+            let Some(OwfFrame::Pad(pad)) = decoder.decode(&mut record).unwrap() else {
+                panic!("expected a cover record");
+            };
+            assert_cover_metrics(&metrics, pad);
+        }
+        assert_eq!(send.await, Err(stop_after_open_ok));
+    }
+}
+
+#[tokio::test]
+async fn cover_telemetry_counts_only_records_sent_before_an_error() {
+    let metrics = Metrics::new(&sample_config("127.0.0.1:0".parse().unwrap()));
+    let (tx, mut rx) = mpsc::channel(1);
+    let mut sink = OwfDownlinkSink::H2(tx);
+    let mut shaper = Some(EarlyShaper::new(ShapeDirection::ServerToClient, true, &mut |_, hi| hi));
+    let data = [0x42; 3200];
+    let send = send_downlink_data(&mut sink, &mut shaper, &data, (&metrics, "h2"));
+    tokio::pin!(send);
+    assert!(poll!(&mut send).is_pending());
+    rx.close();
+    let mut record = BytesMut::from(rx.try_recv().unwrap().as_ref());
+    let Some(OwfFrame::Pad(pad)) =
+        OwfStreamDecoder::new_for_response(false).decode(&mut record).unwrap()
+    else {
+        panic!("expected a cover record");
+    };
+    assert!(record.is_empty());
+    assert_eq!(send.await, Err(()));
+    assert_cover_metrics(&metrics, pad);
+}
+
+fn assert_cover_metrics(metrics: &Metrics, pad: usize) {
+    let rendered = metrics.render_prometheus();
+    assert!(rendered.contains(&format!(
+        "outline_ss_owf_frame_bytes_total{{carrier=\"h2\",direction=\"down\",kind=\"cover\"}} {pad}\n"
+    )), "cover bytes from the accepted record must survive the subsequent send error");
+    assert!(
+        rendered.contains(
+            "outline_ss_owf_record_size_bytes_count{carrier=\"h2\",direction=\"down\"} 1\n"
+        )
+    );
+}
 
 #[test]
 fn server_shaper_enabled_for_h3_h2_h1_with_covers() {

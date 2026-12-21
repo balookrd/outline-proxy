@@ -37,9 +37,8 @@ use crate::h3::{TrackedEndpoint, client_endpoint};
 
 /// When further handshake attempts start, measured from the first one.
 ///
-/// A single soft hedge before the 2-second L4 budget expires: enough to
-/// escape a single-5-tuple UDP blackhole without creating a UDP-scanner
-/// pattern for DPI.
+/// A single soft hedge before the 2-second L4 budget expires, with a fresh
+/// source port and the minimum QUIC Initial size for narrower paths.
 pub(crate) const HEDGE_SCHEDULE: [Duration; 1] = [Duration::from_millis(800)];
 
 /// How a [`race_handshake`] call ended.
@@ -205,7 +204,8 @@ pub(crate) async fn connect_hedged(
             }
             // Built here, in the caller's task: the config follows the dial's
             // task-local browser profile.
-            let client_config = super::h3_quic_client_config_for_addr(server_addr, first_probe);
+            let client_config =
+                super::h3_quic_client_config_for_addr(server_addr, first_probe, index > 0);
             let rx_counters = Arc::clone(&rx_counters);
             async move {
                 let endpoint = client_endpoint(bind_addr, mark, disable_udp_gso, kind)

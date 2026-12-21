@@ -144,8 +144,8 @@ pub(super) async fn narrow_uplink(
         loop {
             tokio::select! {
                 Ok((n, from)) = front.recv_from(&mut up) => {
-                    client = Some(from);
                     if n <= limit {
+                        client = Some(from);
                         let _ = back.send(&up[..n]).await;
                     }
                 }

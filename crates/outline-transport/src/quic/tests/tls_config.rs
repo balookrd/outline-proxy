@@ -1758,7 +1758,7 @@ async fn h3_initial_datagram_matches_browser_size_on_ipv4_and_1200_on_ipv6() {
     ] {
         let len_v4 = with_dial_fingerprint(Some(fp), async {
             first_initial_len_for_addr(
-                super::h3_quic_client_config(),
+                super::h3_quic_client_config_for_addr(v4, None, false),
                 super::h3_endpoint_config(),
                 v4,
             )
@@ -1768,13 +1768,23 @@ async fn h3_initial_datagram_matches_browser_size_on_ipv4_and_1200_on_ipv6() {
 
         let len_v6 = with_dial_fingerprint(Some(fp), async {
             first_initial_len_for_addr(
-                super::h3_quic_client_config_for_addr(v6, None),
+                super::h3_quic_client_config_for_addr(v6, None, false),
                 super::h3_endpoint_config(),
                 v6,
             )
         })
         .await;
         assert_eq!(len_v6, want_v6, "{fp:?} IPv6");
+
+        let len_hedged = with_dial_fingerprint(Some(fp), async {
+            first_initial_len_for_addr(
+                super::h3_quic_client_config_for_addr(v4, None, true),
+                super::h3_endpoint_config(),
+                v4,
+            )
+        })
+        .await;
+        assert_eq!(len_hedged, 1200, "{fp:?} IPv4 hedge");
     }
 }
 

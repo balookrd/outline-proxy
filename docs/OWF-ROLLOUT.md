@@ -322,8 +322,10 @@ exports low-cardinality Prometheus metrics on both sides:
     causes and byte/lifetime histograms for abnormal closes (`silent_eof`,
     `protocol_error`, `carrier_broken`, etc.).
   - `outline_ss_owf_frame_bytes_total{carrier,direction,kind}` and
-    `outline_ss_owf_record_size_bytes{carrier,direction}` — `payload` vs `pad`
-    bytes (including `accept_marker` and UDP) and wire record size distribution.
+    `outline_ss_owf_record_size_bytes{carrier,direction}` — `payload`, `pad`
+    (including `accept_marker` and UDP), and `cover` byte counts and wire record
+    size distribution. Query `kind="cover"` for TCP cover bytes, including
+    records sent before `OPEN_OK` and through a mesh relay.
 
 ---
 

@@ -174,6 +174,52 @@ async fn all_silent_attempts_are_dropped_by_the_callers_timeout() {
 
 // ── Real handshakes through a flow-discarding path ───────────────────────────
 
+#[tokio::test]
+async fn browser_initials_recover_on_an_uplink_limited_to_1200_bytes() {
+    use crate::fingerprint_profile::{TlsFingerprint, with_dial_fingerprint};
+    use crate::quic::loopback::{Loopback, narrow_uplink};
+    use outline_net::task::AbortOnDrop;
+    use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+
+    let (cert, key) = crate::tls::shared_test_localhost_identity();
+    crate::tls::install_test_tls_root(cert.clone());
+    let lb = Loopback::with_identity(
+        rustls::ServerConfig::builder(),
+        cert.clone(),
+        PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.clone())),
+    );
+
+    for profile in [TlsFingerprint::Chromium, TlsFingerprint::Firefox] {
+        let (via, relay) = narrow_uplink(lb.addr, 1200).await;
+        let _relay = AbortOnDrop::new(relay);
+        let dial = with_dial_fingerprint(Some(profile), async {
+            super::connect_hedged(
+                outline_metrics::H3_ENDPOINT_KIND_WS,
+                "QUIC",
+                via,
+                "localhost",
+                crate::SocketMark::default(),
+                true,
+                None,
+                false,
+            )
+            .await
+        });
+        let accept = async {
+            let incoming = lb.server.accept().await.expect("loopback server is open");
+            Ok::<_, anyhow::Error>(incoming.await?)
+        };
+        let ((_endpoint, client), _server) =
+            tokio::time::timeout(Duration::from_secs(5), async { tokio::try_join!(dial, accept) })
+                .await
+                .expect("handshake should finish within the test budget")
+                .unwrap_or_else(|err| {
+                    panic!("{profile:?} could not connect through 1200-byte uplink: {err:#}")
+                });
+        assert!(client.close_reason().is_none());
+    }
+}
+
 /// A path that discards the first dial's flow: the race wins from a fresh
 /// source port about one second in, instead of waiting out the carrier budget.
 #[tokio::test]

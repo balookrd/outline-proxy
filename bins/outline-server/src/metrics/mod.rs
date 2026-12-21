@@ -986,7 +986,7 @@ impl Metrics {
         });
     }
 
-    /// Adds OWF frame bytes on the server by carrier, direction (`up` / `down`), and kind (`payload` / `pad`).
+    /// Adds OWF frame bytes by carrier, direction (`up` / `down`), and kind (`payload` / `pad` / `cover`).
     pub(crate) fn add_owf_frame_bytes(
         &self,
         carrier: &'static str,

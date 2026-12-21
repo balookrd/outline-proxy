@@ -25,8 +25,8 @@
 //! The CRYPTO-frame layout and IPv4 Initial datagram sizes follow the browser profiles:
 //! Chromium uses its shuffled "chaos protection" layout and 1250-byte Initials, Firefox
 //! uses neqo's split and 1252-byte Initials, and Safari keeps Apple's one-frame layout.
-//! IPv6 and Safari Initials remain at the 1200-byte QUIC minimum because browser IPv6
-//! captures were not measured. Resumption remains a deliberate gap: a resumed hello
+//! IPv6, Safari, and hedged attempts start at the 1200-byte QUIC minimum.
+//! Resumption remains a deliberate gap: a resumed hello
 //! keeps the shape and adds `pre_shared_key`, but the browsers' resumed / 0-RTT hellos
 //! (with `early_data`) are not aligned.
 //!

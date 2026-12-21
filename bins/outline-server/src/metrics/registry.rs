@@ -499,7 +499,7 @@ pub(super) fn register_descriptions() {
     describe_counter!(
         "outline_ss_owf_frame_bytes_total",
         "OWF wire bytes on the server by carrier (h3 / h2 / h1), direction (up / down) \
-         and kind (payload / pad), including accept-marker padding."
+         and kind (payload / pad / cover), including accept-marker padding."
     );
     describe_histogram!(
         "outline_ss_owf_record_size_bytes",

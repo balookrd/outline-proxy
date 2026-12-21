@@ -35,7 +35,7 @@ use crate::server::state::Services;
 use crate::server::transport::owf::relay_tcp::{
     OwfDownlinkSink, OwfUplinkSource, PreOpenAwaitError, await_with_pre_open_uplink,
     draw_owf_pad_len, finish_pre_open_await_error, maybe_shrink_buf, new_server_shaper,
-    push_pre_open_tcp_frame, send_downlink_data, send_open_error_and_finish,
+    owf_carrier_label, push_pre_open_tcp_frame, send_downlink_data, send_open_error_and_finish,
     send_open_ok_with_optional_data, send_reset_and_finish, send_reset_bytes,
 };
 use crate::server::transport::owf::{
@@ -668,6 +668,7 @@ pub(in crate::server) async fn relay_owf_tcp_fresh_via_mesh(
         &mut shaper,
         &open_ok,
         first_chunk.as_deref().unwrap_or(&[]),
+        (&services.tcp_server.metrics, owf_carrier_label(protocol)),
     )
     .await
     {
@@ -832,8 +833,14 @@ pub(in crate::server) async fn relay_owf_tcp_resume_via_mesh(
         dgram_ok: false,
     };
     let mut shaper = new_server_shaper(protocol);
-    if let Err(open_ok_sent) =
-        send_open_ok_with_optional_data(&mut sink, &mut shaper, &open_ok, &replay_bytes).await
+    if let Err(open_ok_sent) = send_open_ok_with_optional_data(
+        &mut sink,
+        &mut shaper,
+        &open_ok,
+        &replay_bytes,
+        (&services.tcp_server.metrics, owf_carrier_label(protocol)),
+    )
+    .await
     {
         // Tell home whether the client saw `next_session_id`. If not, home re-parks under
         // the original `session_id`; if yes, home parks under `next_session_id`.
@@ -940,6 +947,7 @@ async fn run_owf_tcp_edge_loop(args: OwfTcpEdgeLoopArgs) -> DisconnectReason {
 
     let tcp_in_counter = user_counters.tcp_in(AppProtocol::Owf, protocol);
     let tcp_out_counter = user_counters.tcp_out(AppProtocol::Owf, protocol);
+    let downlink_metrics = (services.tcp_server.metrics.as_ref(), owf_carrier_label(protocol));
 
     let mut server_fin_sent = false;
     if tcp_eof {
@@ -988,7 +996,10 @@ async fn run_owf_tcp_edge_loop(args: OwfTcpEdgeLoopArgs) -> DisconnectReason {
                     if let Some(dev) = device_entry.as_deref() {
                         dev.record_down(len);
                     }
-                    if send_downlink_data(&mut sink, &mut shaper, &d).await.is_err() {
+                    if send_downlink_data(&mut sink, &mut shaper, &d, downlink_metrics)
+                        .await
+                        .is_err()
+                    {
                         pre_exit = Some(EdgeTcpExit::CarrierBroken);
                         break;
                     }
