@@ -71,7 +71,7 @@ fn log_allocator_page_size() {
 }
 
 #[derive(Parser, Debug)]
-#[command(name = "outline-ui", about = "Web UI for the outline fleet")]
+#[command(name = "outline-ui", about = "Web UI for the outline fleet", version)]
 struct Args {
     /// Path to the UI configuration file.
     #[arg(long, env = "OUTLINE_UI_CONFIG", default_value = "/etc/outline-ui/config.toml")]

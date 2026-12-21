@@ -22,15 +22,13 @@
 //!   (Chrome, Firefox) with the browser's payload lengths; Firefox's extra `secp256r1`
 //!   key share.
 //!
-//! Not aligned here: how the ClientHello is split into CRYPTO frames across Initials
-//! (Chrome's "chaos protection", neqo's split) and the size of the Initial datagrams
-//! (all stay at quinn's default 1200 bytes; over IPv4 the measured browsers send 1250
-//! (Chrome) / 1252 (Firefox), deliberately not matched because such sizes exceed the
-//! 1280-byte IPv6 minimum MTU once the IPv6 and UDP headers are added; the browsers'
-//! IPv6 Initial sizes were not measured) - both are tracked with the separate
-//! CRYPTO-fragmentation work - and resumption: a resumed hello keeps the shape and adds
-//! `pre_shared_key`, but the browsers' resumed / 0-RTT hellos (with `early_data`) are not
-//! aligned.
+//! The CRYPTO-frame layout and IPv4 Initial datagram sizes follow the browser profiles:
+//! Chromium uses its shuffled "chaos protection" layout and 1250-byte Initials, Firefox
+//! uses neqo's split and 1252-byte Initials, and Safari keeps Apple's one-frame layout.
+//! IPv6 and Safari Initials remain at the 1200-byte QUIC minimum because browser IPv6
+//! captures were not measured. Resumption remains a deliberate gap: a resumed hello
+//! keeps the shape and adds `pre_shared_key`, but the browsers' resumed / 0-RTT hellos
+//! (with `early_data`) are not aligned.
 //!
 //! ALPS is answered: when a server (Google's front ends, BoringSSL) returns
 //! `application_settings` for h3, rustls sends the client's settings

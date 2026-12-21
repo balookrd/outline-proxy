@@ -2,7 +2,7 @@
 
 *English version: [OWF-ROLLOUT.md](OWF-ROLLOUT.md)*
 
-Операционный порядок внедрения OWF (Outline Web Framing,
+Операционный порядок внедрения OWF (Outline Wire Format,
 `[[endpoint]] kind = "owf"`, share-ссылки `owf://`, `transport = "owf"`) на парк
 серверов `outline-server` и клиентов `outline-client`, панель `outline-ui`
 и приложения для `Android`, `macOS` и `Windows` без простоев, с параллельным

@@ -2,7 +2,7 @@
 
 *Русская версия: [OWF-ROLLOUT.ru.md](OWF-ROLLOUT.ru.md)*
 
-Operational procedure for rolling out OWF (Outline Web Framing,
+Operational procedure for rolling out OWF (Outline Wire Format,
 `[[endpoint]] kind = "owf"`, `owf://` share links, `transport = "owf"`) across
 a fleet of `outline-server` and `outline-client` nodes, `outline-ui`, and
 desktop/mobile apps (`Android`, `macOS`, `Windows`) with zero-downtime parallel

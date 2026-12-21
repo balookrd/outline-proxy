@@ -95,7 +95,7 @@ Mode aliases: `h1` / `http1` → `ws_h1`, `h2` → `ws_h2`, `h3` → `ws_h3`.
   `unmatched_route_response` without `505` or `x-padding`). H2 and H3 default
   to `stream-one` unless `?mode=packet-up` is specified. It carries VLESS
   (TCP + UDP) and Shadowsocks (forward-path TCP + UDP).
-- OWF (Outline Web Framing): server `[[endpoint]] kind = "owf"`
+- OWF (Outline Wire Format): server `[[endpoint]] kind = "owf"`
   (`cookie_name`, default `"sid"`, authenticated with per-user `owf_secret`),
   with always-on `0..=256` B padding and `EarlyShaper` on H2/H3 `stream-one`,
   plus H1 `packet-up` (`GET` + `POST /<seq>`). Client `transport = "owf"`

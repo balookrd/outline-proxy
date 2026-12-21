@@ -268,10 +268,10 @@
           if (line.includes('owf://') || line.includes('owf_h')) {
             family = 'owf';
             subMode = 'owf';
-          } else if (line.includes('ss://') || line.includes('shadowsocks') || line.includes(':pss') || line.includes('pss')) {
+          } else if (family !== 'owf' && (line.includes('ss://') || line.includes('shadowsocks') || line.includes(':pss') || line.includes('pss'))) {
             family = 'ss';
             if (subMode === 'owf') subMode = 'xhttp';
-          } else if (line.includes('vless://') || line.includes('pvless') || line.includes('pxhttp')) {
+          } else if (family !== 'owf' && (line.includes('vless://') || line.includes('pvless') || line.includes('pxhttp'))) {
             family = 'vless';
             if (subMode === 'owf') subMode = 'xhttp';
           }
