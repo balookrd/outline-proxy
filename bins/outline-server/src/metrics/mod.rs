@@ -945,8 +945,13 @@ impl Metrics {
         });
     }
 
-    /// Counts an authenticated OWF session close by carrier and classified cause.
-    pub(crate) fn record_owf_session_close(&self, carrier: &'static str, cause: &'static str) {
+    /// Counts an authenticated OWF session close and attributes reported cutoffs to the account.
+    pub(crate) fn record_owf_session_close(
+        &self,
+        carrier: &'static str,
+        cause: &'static str,
+        user: &Arc<str>,
+    ) {
         with_local_recorder(&self.recorder, || {
             counter!(
                 "outline_ss_owf_session_close_total",
@@ -954,6 +959,15 @@ impl Metrics {
                 "cause" => cause,
             )
             .increment(1);
+            if matches!(cause, "silent_eof" | "protocol_error") {
+                counter!(
+                    "outline_ss_owf_user_session_close_total",
+                    "carrier" => carrier,
+                    "cause" => cause,
+                    "user" => Arc::clone(user),
+                )
+                .increment(1);
+            }
         });
     }
 

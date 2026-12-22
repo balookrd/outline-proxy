@@ -638,11 +638,36 @@ fn quic_path_sample_renders_mtu_histogram_and_black_hole_counters() {
 }
 
 #[test]
+fn owf_session_close_attributes_only_reportable_failures_to_users() {
+    let metrics = Metrics::new(&test_config());
+    let alice = Arc::<str>::from("alice");
+    let bob = Arc::<str>::from("bob");
+    metrics.record_owf_session_close("h2", "protocol_error", &alice);
+    metrics.record_owf_session_close("h2", "protocol_error", &alice);
+    metrics.record_owf_session_close("h2", "silent_eof", &bob);
+    metrics.record_owf_session_close("h2", "clean", &bob);
+
+    let rendered = metrics.render_prometheus();
+    for line in [
+        "outline_ss_owf_session_close_total{carrier=\"h2\",cause=\"protocol_error\"} 2",
+        "outline_ss_owf_user_session_close_total{carrier=\"h2\",cause=\"protocol_error\",user=\"alice\"} 2",
+        "outline_ss_owf_user_session_close_total{carrier=\"h2\",cause=\"silent_eof\",user=\"bob\"} 1",
+    ] {
+        assert!(rendered.contains(line), "missing `{line}`");
+    }
+    assert!(
+        !rendered
+            .contains("outline_ss_owf_user_session_close_total{carrier=\"h2\",cause=\"clean\"")
+    );
+    help_line(&rendered, "outline_ss_owf_user_session_close_total");
+}
+
+#[test]
 fn owf_dpi_diagnostic_metrics_render_in_prometheus() {
     let metrics = Metrics::new(&test_config());
     metrics.record_owf_auth_reject("h3", "cookie");
     metrics.record_owf_auth_reject("h1", "method");
-    metrics.record_owf_session_close("h2", "carrier_broken");
+    metrics.record_owf_session_close("h2", "carrier_broken", &Arc::from("alice"));
     metrics.record_owf_broken_session("h2", 16384, 32768, std::time::Duration::from_secs(60));
     metrics.add_owf_frame_bytes("h2", "down", "pad", 256);
     metrics.add_owf_frame_bytes("h2", "down", "payload", 4096);

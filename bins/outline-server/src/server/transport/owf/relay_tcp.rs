@@ -713,7 +713,9 @@ pub(in crate::server) async fn run_owf_session(
         Ok(open) => open,
         Err(InitialOpenError::SilentEof) => {
             let dur = session_started_at.elapsed();
-            tcp_ctx.metrics.record_owf_session_close(carrier, "silent_eof");
+            tcp_ctx
+                .metrics
+                .record_owf_session_close(carrier, "silent_eof", &user.id);
             tcp_ctx.metrics.record_owf_broken_session(carrier, 0, 0, dur);
             debug!(
                 %peer_addr,
@@ -727,7 +729,9 @@ pub(in crate::server) async fn run_owf_session(
             return;
         },
         Err(InitialOpenError::ResetAfterOpen(open_mode)) => {
-            tcp_ctx.metrics.record_owf_session_close(carrier, "reset_after_open");
+            tcp_ctx
+                .metrics
+                .record_owf_session_close(carrier, "reset_after_open", &user.id);
             debug!(%peer_addr, user = %user.id, carrier, cause = "reset_after_open", "OWF session reset before relay");
             if let OwfOpenMode::Resume { session_id, .. } = open_mode {
                 services.orphan_registry.remove_if_owned(session_id, &user.id);
@@ -738,14 +742,16 @@ pub(in crate::server) async fn run_owf_session(
         Err(InitialOpenError::UnsupportedVersion) => {
             tcp_ctx
                 .metrics
-                .record_owf_session_close(carrier, "unsupported_version");
+                .record_owf_session_close(carrier, "unsupported_version", &user.id);
             debug!(%peer_addr, user = %user.id, carrier, cause = "unsupported_version", "OWF session unsupported version");
             send_open_error_and_finish(sink, OwfOpenStatus::UnsupportedVersion).await;
             return;
         },
         Err(InitialOpenError::ProtocolError(open_mode)) => {
             let dur = session_started_at.elapsed();
-            tcp_ctx.metrics.record_owf_session_close(carrier, "protocol_error");
+            tcp_ctx
+                .metrics
+                .record_owf_session_close(carrier, "protocol_error", &user.id);
             tcp_ctx.metrics.record_owf_broken_session(carrier, 0, 0, dur);
             debug!(
                 %peer_addr,
@@ -762,7 +768,9 @@ pub(in crate::server) async fn run_owf_session(
             return;
         },
         Err(InitialOpenError::ResourceLimit(open_mode)) => {
-            tcp_ctx.metrics.record_owf_session_close(carrier, "resource_limit");
+            tcp_ctx
+                .metrics
+                .record_owf_session_close(carrier, "resource_limit", &user.id);
             debug!(%peer_addr, user = %user.id, carrier, cause = "resource_limit", "OWF session resource limit during initial OPEN");
             if let Some(OwfOpenMode::Resume { session_id, .. }) = open_mode {
                 services.orphan_registry.remove_if_owned(session_id, &user.id);
@@ -1948,16 +1956,20 @@ async fn run_owf_tcp_post_open_ok(
 
     match exit {
         TcpRelayExit::CleanMutualFin => {
-            services.tcp_server.metrics.record_owf_session_close(carrier, "clean");
+            services
+                .tcp_server
+                .metrics
+                .record_owf_session_close(carrier, "clean", &user.id);
             drop(live_guard);
             sink.finish().await;
             DisconnectReason::Normal
         },
         TcpRelayExit::AbortedOrReset => {
-            services
-                .tcp_server
-                .metrics
-                .record_owf_session_close(carrier, "upstream_error");
+            services.tcp_server.metrics.record_owf_session_close(
+                carrier,
+                "upstream_error",
+                &user.id,
+            );
             drop(live_guard);
             if let Some(id) = active_session_id {
                 services.orphan_registry.remove_if_owned(id, &user.id);
@@ -1968,13 +1980,17 @@ async fn run_owf_tcp_post_open_ok(
         TcpRelayExit::CarrierBroken | TcpRelayExit::ServerShutdown => {
             let is_shutdown = matches!(exit, TcpRelayExit::ServerShutdown);
             if is_shutdown {
-                services.tcp_server.metrics.record_owf_session_close(carrier, "clean");
-            } else {
-                let dur = relay_started_at.elapsed();
                 services
                     .tcp_server
                     .metrics
-                    .record_owf_session_close(carrier, "carrier_broken");
+                    .record_owf_session_close(carrier, "clean", &user.id);
+            } else {
+                let dur = relay_started_at.elapsed();
+                services.tcp_server.metrics.record_owf_session_close(
+                    carrier,
+                    "carrier_broken",
+                    &user.id,
+                );
                 services
                     .tcp_server
                     .metrics
