@@ -186,6 +186,10 @@ Logical changes carried by `sockudo-ws-1.7.5.patch`:
    the data plane never instantiates them — the same rule that keeps
    `fix-h3-poll-write` confined to the two live stream types.
 
+5. `next_with_control_frames` (`src/stream/websocket.rs`) exposes received
+   Ping/Pong to the server for per-user telemetry. The automatic Pong queue
+   and the default `SplitReader::next` behavior are preserved.
+
 `Cargo.toml` (in the patch):
 
 - aws-lc-rs provider — the rustls-stack dependencies are pinned with

@@ -16,7 +16,7 @@ use crate::{
     metrics::Protocol,
     server::h3::vendored::{
         H3CloseReason, H3Message, H3SplitReader, H3SplitWriter, H3Stream, H3Transport,
-        H3WebSocketStream,
+        H3WebSocketStream, recv_h3_websocket,
     },
     server::nat::{ResponseSender, UdpResponseSender},
 };
@@ -56,11 +56,10 @@ pub(super) trait WsSocket: Send + Sized + 'static {
     /// `Ping` (an unconditional Ping write races stream teardown on a
     /// `shuffle_timer` reroll and escalates to a connection-level
     /// `H3_INTERNAL_ERROR` that kills every multiplexed stream on the QUIC
-    /// connection) and must NOT run pong-deadline reaping (the client's
-    /// keepalive Ping is swallowed by the split reader, so `last_inbound`
-    /// never refreshes and the deadline would false-fire on a live session).
-    /// The QUIC layer's own keep-alive / idle-timeout detects a dead peer,
-    /// and the writer task's periodic `flush` delivers the reactive Pong.
+    /// connection) and must NOT run pong-deadline reaping. QUIC manages
+    /// connection liveness. The H3 reader queues a reactive Pong before
+    /// yielding Ping and the writer task delivers it with its periodic
+    /// `flush`. The relay only records telemetry for these frames.
     fn is_h3() -> bool;
     fn classify(msg: Self::Msg) -> WsFrame;
     fn binary_msg(data: Bytes) -> Self::Msg;
@@ -204,7 +203,7 @@ impl WsSocket for H3Ws {
     }
 
     async fn recv(reader: &mut Self::Reader) -> Result<Option<H3Message>> {
-        match reader.next().await {
+        match recv_h3_websocket(reader).await {
             Some(Ok(m)) => Ok(Some(m)),
             Some(Err(e)) => Err(anyhow::Error::from(e).context("websocket receive failure")),
             None => Ok(None),

@@ -115,6 +115,17 @@ flowchart LR
 - *(Grafana dashboards are maintained outside this source repository.)*
 - [PATCHES.md](PATCHES.md): pointer to the monorepo-wide inventory of patches to vendored crates
 
+`outline_ss_client_last_keepalive_seconds{user}` records the Unix timestamp of
+the last WebSocket Ping/Pong or empty Shadowsocks 2022 record received on an
+authenticated session. The metric uses the same user label as traffic
+accounting. TCP keepalive, HTTP/2 PING and QUIC PING are connection-level
+signals and carry no session user.
+
+`outline_ss_client_open_sessions{user,app_protocol}` reports the number of open
+authenticated OWF and VLESS/XHTTP streams. It includes idle sessions and
+decreases when the server closes a session. This signal reads server state and
+requires no heartbeat traffic from the client.
+
 ## Transport model
 
 ### TCP
@@ -895,6 +906,8 @@ On `ws_h3` and `xhttp_h3` the server can carry client UDP (Shadowsocks / SS2022 
 - Rollout. Deploy servers before clients so datagrams are used; either order works. Roll back with `udp_datagrams = false` (here or in the client's `[quic]`) and a restart of that service; no rebuild is needed.
 
 Metrics: `outline_ss_udp_h3_datagrams_total{direction,transport,proto}` (`up` received, `down` handed to QUIC; `transport` is the carrier, `ws_h3` / `xhttp_h3`), `outline_ss_udp_h3_datagram_fallback_total{direction,transport,proto,reason}` (packets sent over the stream on an agreed session; `reason` for `down`: `too_large`, `send_failed`, `unarmed` (VLESS before the client's first uplink datagram); for `up`: `stream`), `outline_ss_udp_h3_datagram_dropped_total{reason}` (`unknown_stream`, `closed_stream` (the stream closed less than 10 s ago), `malformed`, `queue_full` (a burst overflowed the stream's receive queue), `queue_stalled` (it overflowed while its consumer had not read for 50 ms)) and `outline_ss_udp_h3_datagram_sessions_total{transport,state}` (`negotiated` / `declined`). During a rollout watch `sessions_total{state="negotiated"}` per node. OWF per-device telemetry also exports `outline_ss_device_payload_bytes_total{user,device,direction}` and `outline_ss_user_active_devices{user}`.
+
+For account-level OWF incident reports, `outline_ss_owf_user_session_close_total{carrier,cause,user}` counts authenticated sessions closed with `silent_eof` or `protocol_error`. The `user` label is the configured account ID. The aggregate `outline_ss_owf_session_close_total` still counts all closure causes.
 
 Path MTU of the QUIC connections that may carry datagrams is sampled every 10 s. Counters are also flushed on close, the MTU is not, so a connection shorter than 10 s adds no histogram point. These metrics have no labels because one connection can carry both carriers: `outline_ss_quic_path_mtu_bytes` (histogram; 1200 is the QUIC minimum quinn falls back to after a black hole, at which point downlink packets of about 1100 bytes and more become `too_large` and go over the stream), `outline_ss_quic_black_holes_total` (samples in which a connection detected an MTU black hole, each detection dropping the path MTU to 1200; at most one per sample, because a dying connection re-fires the detector thousands of times a minute) and `outline_ss_quic_mtu_probes_lost_total` (lost DPLPMTUD probes).
 

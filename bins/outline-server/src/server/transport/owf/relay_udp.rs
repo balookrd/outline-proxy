@@ -1230,7 +1230,9 @@ pub(super) async fn run_owf_udp_session(
         UdpRelayExit::AbortedOrReset { send_protocol_error: true } => "protocol_error",
         UdpRelayExit::AbortedOrReset { send_protocol_error: false } => "upstream_error",
     };
-    udp_ctx.metrics.record_owf_session_close(carrier, owf_close_cause);
+    udp_ctx
+        .metrics
+        .record_owf_session_close(carrier, owf_close_cause, &user.id);
     if matches!(
         exit,
         UdpRelayExit::CarrierBroken | UdpRelayExit::AbortedOrReset { send_protocol_error: true }

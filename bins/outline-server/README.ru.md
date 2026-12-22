@@ -115,6 +115,17 @@ flowchart LR
 - *(Дашборд Grafana ведётся вне этого репозитория исходного кода.)*
 - [PATCHES.ru.md](PATCHES.ru.md): указатель на общий для монорепо реестр патчей к vendored-крейтам
 
+`outline_ss_client_last_keepalive_seconds{user}` содержит время Unix последнего
+WebSocket Ping/Pong или пустой записи Shadowsocks 2022, полученной в
+аутентифицированной сессии. Метка пользователя совпадает с меткой учёта
+трафика. TCP keepalive, HTTP/2 PING и QUIC PING относятся к соединению без
+метки пользователя сессии.
+
+`outline_ss_client_open_sessions{user,app_protocol}` содержит число открытых
+аутентифицированных сессий OWF и VLESS/XHTTP, включая простаивающие. При
+закрытии сессии сервер уменьшает значение. Дополнительный обмен с клиентом
+для этой метрики не требуется.
+
 ## Транспортная модель
 
 ### TCP
@@ -898,6 +909,8 @@ scrape_configs:
 - Выкатка. Серверы раньше клиентов, чтобы датаграммы начали использоваться; любой порядок работает. Откат: `udp_datagrams = false` (здесь или в `[quic]` клиента) и перезапуск этого сервиса; пересборка не нужна.
 
 Метрики: `outline_ss_udp_h3_datagrams_total{direction,transport,proto}` (`up` принято, `down` передано в QUIC; `transport` — носитель, `ws_h3` / `xhttp_h3`), `outline_ss_udp_h3_datagram_fallback_total{direction,transport,proto,reason}` (пакеты, ушедшие по потоку на согласованной сессии; `reason` для `down`: `too_large`, `send_failed`, `unarmed` (VLESS до первой uplink-датаграммы клиента); для `up`: `stream`), `outline_ss_udp_h3_datagram_dropped_total{reason}` (`unknown_stream`, `closed_stream` (поток закрыт менее 10 с назад), `malformed`, `queue_full` (всплеск переполнил очередь приёма потока), `queue_stalled` (она переполнилась, когда потребитель не читал 50 мс)) и `outline_ss_udp_h3_datagram_sessions_total{transport,state}` (`negotiated` / `declined`). При выкатке смотрите `sessions_total{state="negotiated"}` по узлам. По-устройственная телеметрия OWF также экспортирует `outline_ss_device_payload_bytes_total{user,device,direction}` и `outline_ss_user_active_devices{user}`.
+
+Для отчётов об инцидентах OWF метрика `outline_ss_owf_user_session_close_total{carrier,cause,user}` считает аутентифицированные сессии, закрытые с причиной `silent_eof` или `protocol_error`. Метка `user` содержит идентификатор учётки из конфигурации. Общий счётчик `outline_ss_owf_session_close_total` по-прежнему учитывает все причины закрытия.
 
 MTU пути у QUIC-соединений, которые могут нести датаграммы, сэмплируется раз в 10 с. Счётчики сбрасываются и при закрытии, MTU — нет, поэтому соединение короче 10 с не добавляет точку в гистограмму. Меток у этих метрик нет, потому что одно соединение может нести оба носителя: `outline_ss_quic_path_mtu_bytes` (гистограмма; 1200 — минимум QUIC, к которому quinn откатывается после black hole, и тогда downlink-пакеты примерно от 1100 байт получают `too_large` и идут по потоку), `outline_ss_quic_black_holes_total` (сэмплы, в которых соединение обнаружило MTU black hole, каждое обнаружение сбрасывает MTU пути до 1200; не больше одного на сэмпл, потому что умирающее соединение срабатывает тысячи раз в минуту) и `outline_ss_quic_mtu_probes_lost_total` (потерянные пробы DPLPMTUD).
 

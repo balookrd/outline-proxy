@@ -169,9 +169,10 @@ async fn websocket_rfc8441_http2_udp_relay_smoke() -> Result<()> {
     let user = config_ss_users(&config)[0].clone();
     let nat_table = NatTable::new(std::time::Duration::from_secs(300));
     let dns_cache = DnsCache::new(std::time::Duration::from_secs(30));
+    let metrics = Metrics::new(&config);
     let (routes, services, auth) = build_test_state(
         &config,
-        Metrics::new(&config),
+        Arc::clone(&metrics),
         nat_table,
         dns_cache,
         false,
@@ -202,12 +203,32 @@ async fn websocket_rfc8441_http2_udp_relay_smoke() -> Result<()> {
     let upgraded = TokioIo::new(upgraded);
     let mut socket = WebSocketStream::from_raw_socket(upgraded, protocol::Role::Client, None).await;
 
+    let keepalive_metric =
+        format!("outline_ss_client_last_keepalive_seconds{{user=\"{}\"}}", user.id());
+    let ping = Bytes::from_static(b"presence");
+    socket.send(WsMessage::Ping(ping.clone())).await?;
+    let reply = tokio::time::timeout(std::time::Duration::from_secs(2), socket.next()).await?;
+    assert!(matches!(reply, Some(Ok(WsMessage::Pong(ref body))) if body == &ping));
+    assert!(
+        !metrics
+            .render_prometheus()
+            .contains("outline_ss_client_last_keepalive_seconds{")
+    );
+
     let mut plaintext = TargetAddr::from(upstream_addr).to_wire_bytes()?;
     plaintext.extend_from_slice(b"ping");
     let ciphertext = encrypt_udp_packet(&user, &plaintext)?;
     socket.send(WsMessage::Binary(ciphertext.into())).await?;
 
-    let reply = tokio::time::timeout(std::time::Duration::from_secs(2), socket.next()).await?;
+    let reply = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            let frame = socket.next().await;
+            if !matches!(frame, Some(Ok(WsMessage::Pong(_)))) {
+                break frame;
+            }
+        }
+    })
+    .await?;
     let Some(Ok(WsMessage::Binary(encrypted_reply))) = reply else {
         anyhow::bail!("expected binary websocket reply, got {reply:?}");
     };
@@ -218,6 +239,19 @@ async fn websocket_rfc8441_http2_udp_relay_smoke() -> Result<()> {
     assert_eq!(target, TargetAddr::from(upstream_addr));
     assert_eq!(&packet.payload[consumed..], b"ping");
     assert_eq!(upstream_task.await??, b"ping");
+
+    let authenticated_ping = Bytes::from_static(b"authenticated presence");
+    socket.send(WsMessage::Ping(authenticated_ping.clone())).await?;
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while let Some(frame) = socket.next().await {
+            if matches!(frame?, WsMessage::Pong(body) if body == authenticated_ping) {
+                return Ok(());
+            }
+        }
+        anyhow::bail!("socket closed before authenticated Pong")
+    })
+    .await??;
+    assert!(metrics.render_prometheus().contains(&keepalive_metric));
 
     socket.close(None).await?;
     server.abort();
@@ -399,4 +433,41 @@ async fn websocket_upgrade_ignores_the_browser_permessage_deflate_offer() -> Res
     server.abort();
     let _ = server.await;
     Ok(())
+}
+
+#[tokio::test]
+async fn split_reader_exposes_keepalive_and_queues_pong() -> Result<()> {
+    use sockudo_ws::{Config, Message, WebSocketStream as SockudoStream};
+    use std::time::Duration;
+
+    tokio::time::timeout(Duration::from_secs(2), async {
+        let (server, client) = tokio::io::duplex(1024);
+        let (mut reader, mut writer) = SockudoStream::server(server, Config::default()).split();
+        let mut client =
+            WebSocketStream::from_raw_socket(client, protocol::Role::Client, None).await;
+
+        let payload = Bytes::from_static(b"presence");
+        client.send(WsMessage::Ping(payload.clone())).await?;
+        assert!(matches!(
+            reader.next_with_control_frames().await,
+            Some(Ok(Message::Ping(body))) if body == payload
+        ));
+        writer.flush().await?;
+        assert!(matches!(
+            client.next().await,
+            Some(Ok(WsMessage::Pong(body))) if body == payload
+        ));
+
+        client.send(WsMessage::Pong(payload.clone())).await?;
+        assert!(matches!(
+            reader.next_with_control_frames().await,
+            Some(Ok(Message::Pong(body))) if body == payload
+        ));
+
+        client.send(WsMessage::Pong(payload.clone())).await?;
+        client.send(WsMessage::Binary(payload.clone())).await?;
+        assert!(matches!(reader.next().await, Some(Ok(Message::Binary(body))) if body == payload));
+        Ok(())
+    })
+    .await?
 }

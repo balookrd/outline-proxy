@@ -706,6 +706,16 @@ where
     /// Returns `None` when the connection is closed.
     /// This method NEVER blocks the writer - true concurrent I/O!
     pub async fn next(&mut self) -> Option<Result<Message>> {
+        self.next_message(false).await
+    }
+
+    /// Like `next`, but also yields received Ping and Pong frames.
+    /// Automatic Pong responses are still queued by the reader.
+    pub async fn next_with_control_frames(&mut self) -> Option<Result<Message>> {
+        self.next_message(true).await
+    }
+
+    async fn next_message(&mut self, yield_control_frames: bool) -> Option<Result<Message>> {
         loop {
             // Check for connection closed
             if self.closed {
@@ -727,8 +737,9 @@ where
                     Message::Ping(data) => {
                         // Request writer to send pong (non-blocking!)
                         let _ = self.control_tx.send(ControlRequest::Pong(data.clone()));
-                        // Continue to next message (user doesn't see Ping)
-                        continue;
+                        if !yield_control_frames {
+                            continue;
+                        }
                     }
                     Message::Close(reason) => {
                         if !self.closed {
@@ -738,10 +749,7 @@ where
                         }
                         return Some(Ok(Message::Close(reason.clone())));
                     }
-                    Message::Pong(_) => {
-                        // User doesn't typically need to see Pong
-                        continue;
-                    }
+                    Message::Pong(_) if !yield_control_frames => continue,
                     _ => {}
                 }
 

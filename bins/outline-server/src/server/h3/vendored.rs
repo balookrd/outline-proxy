@@ -49,6 +49,13 @@ pub(in crate::server) use sockudo_ws::{
     error::CloseReason as H3CloseReason,
 };
 
+/// Receives WebSocket control frames without changing automatic replies.
+pub(in crate::server) async fn recv_h3_websocket(
+    reader: &mut H3SplitReader<H3Stream<H3Transport>>,
+) -> Option<Result<H3Message, H3WsError>> {
+    reader.next_with_control_frames().await
+}
+
 /// quic-go `http3.Server` default `MaxHeaderBytes` (16 KiB = 16384).
 pub(super) const QUIC_GO_H3_MAX_FIELD_SECTION_SIZE: u64 = 16_384;
 

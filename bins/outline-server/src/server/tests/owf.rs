@@ -711,9 +711,10 @@ async fn owf_h3_tcp_round_trip_half_close_and_connect_refused() -> Result<()> {
     let mut config = sample_config(addr);
     config.endpoints.push(owf_endpoint(OWF_PATH));
     config.users = vec![owf_user("alice", &secret)];
+    let metrics = Metrics::new(&config);
     let (routes, services, auth) = build_test_state(
         &config,
-        Metrics::new(&config),
+        Arc::clone(&metrics),
         NatTable::new(Duration::from_secs(300)),
         DnsCache::new(Duration::from_secs(30)),
         false,
@@ -814,6 +815,12 @@ async fn owf_h3_tcp_round_trip_half_close_and_connect_refused() -> Result<()> {
             match frame {
                 OwfFrame::OpenOk(ok) => {
                     assert_eq!(ok.status, OwfOpenStatus::Ok);
+                    assert!(metrics.render_prometheus().lines().any(|line| {
+                        line.starts_with("outline_ss_client_open_sessions{")
+                            && line.contains("app_protocol=\"owf\"")
+                            && line.contains("user=\"alice\"")
+                            && line.ends_with("} 1")
+                    }));
                     got_open_ok = true;
                 },
                 OwfFrame::Data(d) => {

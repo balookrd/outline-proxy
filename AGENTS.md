@@ -149,8 +149,8 @@ lock-файлов вместе с vendored-крейтами, которые об
   | grep 'rustls feature "ring"'` — пусто. Крейт `ring` полностью удалён из
   графа зависимостей workspace; для AEAD/HKDF/SHA-256 везде используется
   `aws-lc-rs` (или `sha2` в GUI). aws-lc-sys требует cmake при сборке.
-- **Единый `vendor/`.** `vendor/sockudo-ws` = upstream 1.7.5 + ровно четыре
-  логических патча, и все они живут в трёх файлах — `src/error.rs`
+- **Единый `vendor/`.** `vendor/sockudo-ws` = upstream 1.7.5 + пять
+  логических патчей, и они живут в четырёх файлах — `src/error.rs`
   (valid-close-codes 1012-1014), `src/server.rs` (h3-noerror:
   `is_normal_h3_shutdown` + restored `WebSocketServer::into_parts`, нужен
   серверному accept-loop) и `src/stream/transport_stream.rs` (fix-h3-poll-write:
@@ -158,7 +158,9 @@ lock-файлов вместе с vendored-крейтами, которые об
   она же даёт FIN вместо RESET_STREAM на закрытии — иначе
   `H3_INTERNAL_ERROR` рвёт всё QUIC-соединение; плюс h3-read-buf-capacity:
   eager `read_buf` живых H3-стримов 64 KiB → 32 KiB в `from_h3_client` /
-  `from_h3_server`, тогда как `from_h2` и `from_quic` остаются vanilla).
+  `from_h3_server`, тогда как `from_h2` и `from_quic` остаются vanilla)
+  и `src/stream/websocket.rs` (явный режим чтения Ping/Pong для метрики,
+  с прежней очередью автоматических Pong).
   Ищешь close-логику — она в
   `transport_stream.rs::poll_shutdown`, а НЕ в `protocol.rs`: там ни у нас, ни
   в upstream нет ни одного `shutdown()`. Кроме них патч несёт `Cargo.toml`
@@ -319,8 +321,8 @@ lock-файлов вместе с vendored-крейтами, которые об
 ## Протокольные guardrails (критично — не регрессировать)
 
 - **H3-keepalive.** На H3-carrier НЕ слать server→client WS `Ping` и не делать
-  pong-deadline reaping: клиентские keepalive проглатываются split-reader'ом,
-  живость держит QUIC keep-alive, а reactive Pong доставляется таймерным
+  pong-deadline reaping: живость держит QUIC keep-alive. Split-reader передаёт
+  полученные WebSocket Ping/Pong для метрики, а автоматический Pong доставляется таймерным
   `WsSocket::flush`. Подробности — в `bins/outline-server/AGENTS.md` и
   `bins/outline-client/AGENTS.md` (SS-UDP/TCP/VLESS-over-WS, H3-aware).
 - **Bounded resources.** UDP/NAT/session/resumption и любые новые

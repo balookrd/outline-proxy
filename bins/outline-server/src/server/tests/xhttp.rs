@@ -12,7 +12,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use arc_swap::ArcSwap;
 use axum::http::{Method, Request, StatusCode, header};
 use bytes::{Bytes, BytesMut};
@@ -61,6 +61,16 @@ pub(super) async fn setup_xhttp_server_with_resumption_v2(
     resumption: bool,
     downlink_buffer_bytes: usize,
 ) -> Result<(SocketAddr, JoinHandle<Result<()>>, Arc<XhttpRegistry>)> {
+    let (listen_addr, handle, registry, _) =
+        setup_xhttp_server_with_metrics(base_path, resumption, downlink_buffer_bytes).await?;
+    Ok((listen_addr, handle, registry))
+}
+
+async fn setup_xhttp_server_with_metrics(
+    base_path: &'static str,
+    resumption: bool,
+    downlink_buffer_bytes: usize,
+) -> Result<(SocketAddr, JoinHandle<Result<()>>, Arc<XhttpRegistry>, Arc<Metrics>)> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let listen_addr = listener.local_addr()?;
     let config = sample_config(listen_addr);
@@ -98,7 +108,7 @@ pub(super) async fn setup_xhttp_server_with_resumption_v2(
         None
     };
     let services = Arc::new(Services::new(
-        metrics,
+        Arc::clone(&metrics),
         DnsCache::new(Duration::from_secs(30)),
         false,
         None,
@@ -123,7 +133,7 @@ pub(super) async fn setup_xhttp_server_with_resumption_v2(
     let app = build_app(routes, services, auth, None, None);
     let handle =
         tokio::spawn(async move { serve_listener(listener, app, ShutdownSignal::never()).await });
-    Ok((listen_addr, handle, xhttp_registry))
+    Ok((listen_addr, handle, xhttp_registry, metrics))
 }
 
 pub(super) fn build_vless_tcp_handshake(target: SocketAddr, payload: &[u8]) -> Result<Vec<u8>> {
@@ -525,7 +535,8 @@ async fn xhttp_stream_one_full_duplex_round_trip() -> Result<()> {
         Result::<_, anyhow::Error>::Ok(got)
     });
 
-    let (listen_addr, server, _registry) = setup_xhttp_server("/xh").await?;
+    let (listen_addr, server, _registry, metrics) =
+        setup_xhttp_server_with_metrics("/xh", false, 0).await?;
     // Drive the request via a direct HTTP/2 handshake so the
     // server actually sees an h2 connection. hyper-util's legacy
     // Client speaks h1 over plain TCP unless TLS-ALPN negotiates
@@ -552,7 +563,7 @@ async fn xhttp_stream_one_full_duplex_round_trip() -> Result<()> {
     // back through the downlink.
     let (frame_tx, frame_rx) =
         tokio::sync::mpsc::channel::<Result<hyper::body::Frame<Bytes>, Infallible>>(8);
-    let handshake = build_vless_tcp_handshake(upstream_addr, b"ping")?;
+    let handshake = build_vless_tcp_handshake(upstream_addr, b"")?;
     frame_tx
         .send(Ok(hyper::body::Frame::data(Bytes::from(handshake))))
         .await?;
@@ -572,6 +583,25 @@ async fn xhttp_stream_one_full_duplex_round_trip() -> Result<()> {
         resp.headers().get("content-type").and_then(|v| v.to_str().ok()),
         Some("text/event-stream"),
     );
+    let has_session_count = |sample_suffix: &str| {
+        metrics.render_prometheus().lines().any(|line| {
+            line.starts_with("outline_ss_client_open_sessions{")
+                && line.contains("app_protocol=\"vless\"")
+                && line.contains("user=\"test\"")
+                && line.ends_with(sample_suffix)
+        })
+    };
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !has_session_count("} 1") {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .context("VLESS session with no payload must be reported as open")?;
+    frame_tx
+        .send(Ok(hyper::body::Frame::data(Bytes::from_static(b"ping"))))
+        .await?;
+
     let mut body = resp.into_body();
     let mut received = bytes::BytesMut::new();
     while received.len() < 6 {
@@ -594,6 +624,13 @@ async fn xhttp_stream_one_full_duplex_round_trip() -> Result<()> {
     // Now close the uplink half so the relay sees EOF and the
     // server-side handler can shut down cleanly.
     drop(frame_tx);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !has_session_count("} 0") {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .context("closed VLESS session must be removed from open sessions")?;
     server.abort();
     Ok(())
 }

@@ -154,6 +154,14 @@ pub(super) fn register_descriptions() {
         "Unix timestamp of the most recent successful client activity by user."
     );
     describe_gauge!(
+        "outline_ss_client_open_sessions",
+        "Open authenticated OWF and VLESS XHTTP sessions by user and application protocol."
+    );
+    describe_gauge!(
+        "outline_ss_client_last_keepalive_seconds",
+        "Unix timestamp of the most recent session-level keepalive received from an authenticated user."
+    );
+    describe_gauge!(
         "outline_ss_client_active",
         "Client active state by user using the configured TTL."
     );
@@ -485,6 +493,10 @@ pub(super) fn register_descriptions() {
         "Authenticated OWF sessions closed, by carrier (h3 / h2 / h1) and cause \
          (clean / silent_eof / reset_after_open / unsupported_version / protocol_error / \
          resource_limit / carrier_broken / upstream_error)."
+    );
+    describe_counter!(
+        "outline_ss_owf_user_session_close_total",
+        "Authenticated OWF sessions closed with silent_eof or protocol_error, by carrier, cause and user."
     );
     describe_histogram!(
         "outline_ss_owf_broken_session_bytes",

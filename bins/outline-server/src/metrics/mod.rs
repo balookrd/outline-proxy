@@ -296,6 +296,28 @@ impl Metrics {
         self.record_client_last_seen(user);
     }
 
+    pub(crate) fn open_client_session(
+        &self,
+        user: Arc<str>,
+        app_protocol: AppProtocol,
+    ) -> guards::ClientSessionGuard {
+        let gauge = with_local_recorder(&self.recorder, || {
+            gauge!(
+                "outline_ss_client_open_sessions",
+                "user" => user,
+                "app_protocol" => app_protocol.as_str(),
+            )
+        });
+        guards::ClientSessionGuard::new(gauge)
+    }
+
+    pub(crate) fn record_client_keepalive(&self, user: Arc<str>) {
+        let ts = render::unix_timestamp_seconds();
+        with_local_recorder(&self.recorder, || {
+            gauge!("outline_ss_client_last_keepalive_seconds", "user" => user).set(ts as f64);
+        });
+    }
+
     pub fn record_client_last_seen(&self, user: impl Into<Arc<str>>) {
         let user: Arc<str> = user.into();
         let ts = render::unix_timestamp_seconds();
@@ -945,8 +967,13 @@ impl Metrics {
         });
     }
 
-    /// Counts an authenticated OWF session close by carrier and classified cause.
-    pub(crate) fn record_owf_session_close(&self, carrier: &'static str, cause: &'static str) {
+    /// Counts an authenticated OWF session close and attributes reported cutoffs to the account.
+    pub(crate) fn record_owf_session_close(
+        &self,
+        carrier: &'static str,
+        cause: &'static str,
+        user: &Arc<str>,
+    ) {
         with_local_recorder(&self.recorder, || {
             counter!(
                 "outline_ss_owf_session_close_total",
@@ -954,6 +981,15 @@ impl Metrics {
                 "cause" => cause,
             )
             .increment(1);
+            if matches!(cause, "silent_eof" | "protocol_error") {
+                counter!(
+                    "outline_ss_owf_user_session_close_total",
+                    "carrier" => carrier,
+                    "cause" => cause,
+                    "user" => Arc::clone(user),
+                )
+                .increment(1);
+            }
         });
     }
 

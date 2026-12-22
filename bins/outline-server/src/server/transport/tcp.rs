@@ -459,7 +459,15 @@ pub(in crate::server::transport) async fn run_tcp_relay<T: WsSocket>(
                     },
                 };
                 last_inbound = std::time::Instant::now();
-                match T::classify(msg) {
+                let frame = T::classify(msg);
+                if matches!(frame, WsFrame::Ping(_) | WsFrame::Pong)
+                    && let Some(user) = state.authenticated_user.as_ref()
+                {
+                    server.metrics.record_client_keepalive(
+                        user.effective_label(peer_addr.map(|addr| addr.ip())),
+                    );
+                }
+                match frame {
                     WsFrame::Binary(data) => {
                         if let Err(frame_err) = handle_tcp_binary_frame(
                             &mut state,
@@ -515,22 +523,21 @@ pub(in crate::server::transport) async fn run_tcp_relay<T: WsSocket>(
                         client_closed = true;
                         break;
                     },
-                    WsFrame::Ping(payload) => {
+                    WsFrame::Ping(payload) if !T::is_h3() => {
                         outbound_ctrl_tx
                             .send(T::pong_msg(payload))
                             .await
                             .map_err(|_| anyhow!("failed to queue websocket pong"))?;
                     },
-                    WsFrame::Pong => {},
+                    WsFrame::Ping(_) | WsFrame::Pong => {},
                     WsFrame::Text => return Err(anyhow!("text websocket frames are not supported")),
                 }
             },
             // Disabled on the H3 carrier (see `WsSocket::is_h3`): a server
             // Ping would risk a connection-level `H3_INTERNAL_ERROR`, and the
-            // pong-deadline reaping would false-fire because the client's
-            // keepalive Pings are swallowed by the split reader and never
-            // refresh `last_inbound`. QUIC keep-alive detects a dead peer; the
-            // writer task's periodic flush delivers the reactive Pong.
+            // WS frames alone do not measure liveness on a QUIC connection.
+            // QUIC keep-alive detects a dead peer; the writer task's periodic
+            // flush delivers the reactive Pong queued by the H3 reader.
             _ = keepalive.tick(), if !T::is_h3() => {
                 // Tear down silently-dead sessions: if no inbound frame has
                 // been seen for `pong_deadline`, the peer is gone (mobile in
@@ -1511,6 +1518,13 @@ where
     }
 
     check_salt_replay(state, decryptor, server, route)?;
+    if decryptor.take_keepalive()
+        && let Some(user) = decryptor.user()
+    {
+        server
+            .metrics
+            .record_client_keepalive(user.effective_label(peer_addr.map(|addr| addr.ip())));
+    }
 
     if state.upstream_writer.is_none() {
         let Some((target, consumed)) =
