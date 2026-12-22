@@ -56,6 +56,37 @@ pub(super) fn test_config() -> Config {
 }
 
 #[test]
+fn open_client_sessions_count_live_guards_per_app_protocol() {
+    let metrics = Metrics::new(&test_config());
+    let account: Arc<str> = Arc::from("quiet-client");
+    let sample = |app_protocol: &str, count: u32| {
+        let rendered = metrics.render_prometheus();
+        assert!(
+            rendered.lines().any(|line| {
+                line.starts_with("outline_ss_client_open_sessions{")
+                    && line.contains(&format!("app_protocol=\"{app_protocol}\""))
+                    && line.contains("user=\"quiet-client\"")
+                    && line.ends_with(&format!("}} {count}"))
+            }),
+            "missing {count} open {app_protocol} sessions"
+        );
+    };
+
+    let first = metrics.open_client_session(Arc::clone(&account), AppProtocol::Owf);
+    let second = metrics.open_client_session(Arc::clone(&account), AppProtocol::Owf);
+    let other = metrics.open_client_session(account, AppProtocol::Vless);
+    sample("owf", 2);
+    sample("vless", 1);
+
+    drop(first);
+    sample("owf", 1);
+    drop(second);
+    drop(other);
+    sample("owf", 0);
+    sample("vless", 0);
+}
+
+#[test]
 fn renders_prometheus_metrics() {
     let metrics = Metrics::new(&test_config());
     let session =

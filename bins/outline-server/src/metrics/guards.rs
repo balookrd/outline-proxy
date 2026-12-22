@@ -1,7 +1,7 @@
 use std::{sync::Arc, time::Instant};
 
 use metrics::with_local_recorder;
-use metrics::{counter, gauge, histogram};
+use metrics::{Gauge, counter, gauge, histogram};
 
 use super::{AppProtocol, DisconnectReason, Metrics, Protocol, Transport};
 
@@ -59,6 +59,21 @@ impl Drop for WebSocketSessionGuard {
         if !self.finished {
             self.close(DisconnectReason::Error);
         }
+    }
+}
+
+pub(crate) struct ClientSessionGuard(Gauge);
+
+impl ClientSessionGuard {
+    pub(super) fn new(gauge: Gauge) -> Self {
+        gauge.increment(1.0);
+        Self(gauge)
+    }
+}
+
+impl Drop for ClientSessionGuard {
+    fn drop(&mut self) {
+        self.0.decrement(1.0);
     }
 }
 

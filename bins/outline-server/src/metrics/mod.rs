@@ -296,6 +296,28 @@ impl Metrics {
         self.record_client_last_seen(user);
     }
 
+    pub(crate) fn open_client_session(
+        &self,
+        user: Arc<str>,
+        app_protocol: AppProtocol,
+    ) -> guards::ClientSessionGuard {
+        let gauge = with_local_recorder(&self.recorder, || {
+            gauge!(
+                "outline_ss_client_open_sessions",
+                "user" => user,
+                "app_protocol" => app_protocol.as_str(),
+            )
+        });
+        guards::ClientSessionGuard::new(gauge)
+    }
+
+    pub(crate) fn record_client_keepalive(&self, user: Arc<str>) {
+        let ts = render::unix_timestamp_seconds();
+        with_local_recorder(&self.recorder, || {
+            gauge!("outline_ss_client_last_keepalive_seconds", "user" => user).set(ts as f64);
+        });
+    }
+
     pub fn record_client_last_seen(&self, user: impl Into<Arc<str>>) {
         let user: Arc<str> = user.into();
         let ts = render::unix_timestamp_seconds();

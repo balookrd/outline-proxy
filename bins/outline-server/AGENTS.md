@@ -203,9 +203,9 @@ Prometheus metrics и локально пропатченные копии `h3` 
   H3-carrier. Безусловная запись Ping на h3-стрим гонится с teardown'ом при
   `shuffle_timer`-реролле и эскалирует до connection-level `H3_INTERNAL_ERROR`,
   рвущего все мультиплексированные стримы на QUIC-соединении (см. откат в
-  истории `run_udp_relay`). Клиент (`outline-client`) сам шлёт keepalive Ping;
-  на H3 vendored `sockudo-ws` split-reader проглатывает его и паркует ответный
-  Pong, который уходит на провод только при следующем `send`/`flush` writer'а.
+  истории `run_udp_relay`). Для входящего WebSocket Ping H3 split-reader
+  ставит в очередь ответный Pong и передаёт кадр реле для метрики. Pong уходит
+  на провод при следующем `send`/`flush` writer'а.
   Поэтому `run_ws_writer` периодически зовёт `WsSocket::flush`
   (`WS_CONTROL_FLUSH_INTERVAL_SECS`), доставляя застрявший Pong на тихом канале
   без серверного Ping. `WsSocket::flush` обязан оставаться no-op там, где Pong
@@ -213,10 +213,9 @@ Prometheus metrics и локально пропатченные копии `h3` 
   out-of-band `touch()`). Не подменяй этот механизм server-originated Ping или
   Pong-по-таймеру на H3. То же относится к TCP-over-WS и VLESS-over-WS
   (`run_tcp_relay` / `run_vless_relay`): их keepalive-тик (Ping +
-  pong-deadline reaping) огорожен `if !T::is_h3()`. На H3 ни Ping, ни reaping —
-  клиентские keepalive Ping проглатываются split-reader'ом, `last_inbound` не
-  обновляется, и reaping ложно срубил бы живую сессию. Живость на H3 держит
-  QUIC keep-alive / idle-timeout; reactive Pong доставляет тот же flush.
+  pong-deadline reaping) огорожен `if !T::is_h3()`. Живость на H3 держит
+  QUIC keep-alive / idle-timeout. Реле учитывает полученные WebSocket Ping/Pong
+  в метрике, а ответный Pong отправляет только writer через прежний flush.
 
 ## Vendored patches
 

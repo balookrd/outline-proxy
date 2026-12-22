@@ -10,7 +10,7 @@ use tracing::{debug, info, warn};
 use crate::server::cluster::mesh::MeshShape;
 use crate::server::h3::vendored::{H3Stream, H3Transport, H3WebSocketStream};
 use crate::{
-    metrics::{AppProtocol, Transport},
+    metrics::{AppProtocol, Protocol, Transport},
     protocol::vless::{self, VlessCommand, VlessUser, mask_uuid},
 };
 
@@ -155,6 +155,9 @@ pub(in crate::server::transport) async fn run_vless_relay<T: WsSocket>(
     // underlying TCP/QUIC keepalive which may take minutes or never fire,
     // leaving UDP-upstream sockets and 64 KiB reader buffers pinned.
     let mut last_inbound = std::time::Instant::now();
+    let track_client_session =
+        matches!(route.protocol, Protocol::XhttpH1 | Protocol::XhttpH2 | Protocol::XhttpH3);
+    let mut client_session = None;
 
     loop {
         tokio::select! {
@@ -169,7 +172,13 @@ pub(in crate::server::transport) async fn run_vless_relay<T: WsSocket>(
                     },
                 };
                 last_inbound = std::time::Instant::now();
-                match T::classify(msg) {
+                let frame = T::classify(msg);
+                if matches!(frame, WsFrame::Ping(_) | WsFrame::Pong)
+                    && let Some(user) = state.authenticated_user.as_ref()
+                {
+                    server.metrics.record_client_keepalive(user.label_arc());
+                }
+                match frame {
                     WsFrame::Binary(data) => {
                         // Strip carrier padding before VLESS parsing/relaying
                         // when this path pads. A cover frame (real_len = 0)
@@ -205,6 +214,15 @@ pub(in crate::server::transport) async fn run_vless_relay<T: WsSocket>(
                             },
                         )
                         .await;
+                        if track_client_session
+                            && client_session.is_none()
+                            && result.is_ok()
+                            && let Some(user) = state.authenticated_user.as_ref()
+                        {
+                            client_session = Some(
+                                server.metrics.open_client_session(user.label_arc(), AppProtocol::Vless),
+                            );
+                        }
                         start_datagram_link(
                             &state,
                             &mut datagram_anchor,
@@ -273,13 +291,13 @@ pub(in crate::server::transport) async fn run_vless_relay<T: WsSocket>(
                         client_closed = true;
                         break;
                     },
-                    WsFrame::Ping(payload) => {
+                    WsFrame::Ping(payload) if !T::is_h3() => {
                         outbound_ctrl_tx
                             .send(T::pong_msg(payload))
                             .await
                             .map_err(|_| anyhow!("failed to queue websocket pong"))?;
                     },
-                    WsFrame::Pong => {},
+                    WsFrame::Ping(_) | WsFrame::Pong => {},
                     WsFrame::Text => return Err(anyhow!("text websocket frames are not supported")),
                 }
             },
@@ -312,10 +330,9 @@ pub(in crate::server::transport) async fn run_vless_relay<T: WsSocket>(
             },
             // Disabled on the H3 carrier (see `WsSocket::is_h3`): a server
             // Ping would risk a connection-level `H3_INTERNAL_ERROR`, and the
-            // pong-deadline reaping would false-fire because the client's
-            // keepalive Pings are swallowed by the split reader. QUIC
-            // keep-alive detects a dead peer; the writer's flush delivers the
-            // reactive Pong.
+            // WS frames alone do not measure liveness on a QUIC connection.
+            // QUIC keep-alive detects a dead peer; the writer task's periodic
+            // flush delivers the reactive Pong queued by the H3 reader.
             _ = keepalive.tick(), if !T::is_h3() => {
                 if last_inbound.elapsed() > pong_deadline {
                     debug!(

@@ -247,12 +247,14 @@ struct UdpSessionState {
     /// per-datagram and async-await isn't needed.
     nat_keys: Mutex<StreamNatKeys>,
     /// User the stream authenticated as (set once on the first
-    /// successful AEAD decrypt). Captured early so park-on-drop can
+    /// accepted datagram). Captured early so park-on-drop can
     /// stash it as the parked entry's owner. `OnceLock` keeps the
     /// per-datagram read on the hot path lock-free (plain atomic
     /// acquire load); the one-time write CAS is taken at most once
     /// per stream.
     authenticated_user_id: OnceLock<Arc<str>>,
+    /// A stream carrying multiple authenticated users has no single owner for WS control frames.
+    mixed_users: AtomicBool,
     /// Session ID the client offered for resumption, parsed at
     /// WS-Upgrade. Consumed (`take()`) on the first authenticated
     /// datagram by the resume path; subsequent datagrams see `None`
@@ -399,10 +401,6 @@ fn authenticate_udp_datagram(
     };
     session.cached_user_index.store(user_index, Ordering::Relaxed);
     let user_id = packet.user.id_arc();
-    // Capture the authenticated user id once. Subsequent datagrams
-    // hit the lock-free `OnceLock::get_or_init` fast path: a single
-    // atomic acquire load with no Arc clone when already populated.
-    session.authenticated_user_id.get_or_init(|| Arc::clone(&user_id));
     // Reject replays: SS-2022 by its per-session `packet_id` sliding window,
     // legacy by salt-dedup (it carries no counter). Both share the bounded
     // store's cap and idle eviction; a datagram is one shape or the other.
@@ -445,6 +443,10 @@ fn authenticate_udp_datagram(
                 return Ok(None);
             },
         }
+    }
+    let owner = session.authenticated_user_id.get_or_init(|| Arc::clone(&user_id));
+    if owner != &user_id {
+        session.mixed_users.store(true, Ordering::Relaxed);
     }
     if session.session_recorded.swap(true, Ordering::Relaxed) {
         server.metrics.record_client_last_seen(Arc::clone(&user_id));
@@ -1288,6 +1290,7 @@ pub(in crate::server::transport) async fn run_udp_relay<T: WsSocket>(
         stream_id: next_ss_udp_stream_id(),
         nat_keys: Mutex::new(StreamNatKeys::new()),
         authenticated_user_id: OnceLock::new(),
+        mixed_users: AtomicBool::new(false),
         pending_resume_request: Mutex::new(resume.requested_resume),
         issued_session_id: resume.issued_session_id,
         nat_scope: OnceCell::new(),
@@ -1474,7 +1477,14 @@ pub(in crate::server::transport) async fn run_udp_relay<T: WsSocket>(
                 break;
             },
         };
-        match T::classify(frame) {
+        let frame = T::classify(frame);
+        if matches!(frame, WsFrame::Ping(_) | WsFrame::Pong)
+            && !session.mixed_users.load(Ordering::Relaxed)
+            && let Some(user) = session.authenticated_user_id.get()
+        {
+            server.metrics.record_client_keepalive(Arc::clone(user));
+        }
+        match frame {
             WsFrame::Binary(data) => {
                 // An anchor that attached before this packet was sent is in
                 // force for it, whichever select arm won the race above.
@@ -1502,13 +1512,13 @@ pub(in crate::server::transport) async fn run_udp_relay<T: WsSocket>(
                 debug!("client closed udp websocket");
                 break;
             },
-            WsFrame::Ping(payload) => {
+            WsFrame::Ping(payload) if !T::is_h3() => {
                 if outbound_ctrl_tx.send(T::pong_msg(payload)).await.is_err() {
                     loop_result = Err(anyhow!("failed to queue websocket pong"));
                     break;
                 }
             },
-            WsFrame::Pong => {},
+            WsFrame::Ping(_) | WsFrame::Pong => {},
             WsFrame::Text => {
                 loop_result = Err(anyhow!("text websocket frames are not supported"));
                 break;

@@ -73,6 +73,7 @@ pub struct AeadStreamDecryptor {
     /// cipher mismatch, user reorder) the scan falls through to the full
     /// loop so correctness is unaffected.
     user_hint: Option<usize>,
+    saw_keepalive: bool,
 }
 
 impl fmt::Debug for AeadStreamDecryptor {
@@ -91,6 +92,7 @@ impl AeadStreamDecryptor {
             buffer: BytesMut::new(),
             active: None,
             user_hint: None,
+            saw_keepalive: false,
         }
     }
 
@@ -146,6 +148,11 @@ impl AeadStreamDecryptor {
         &self.buffer
     }
 
+    /// Reports whether a complete, authenticated empty SS2022 record was drained.
+    pub(crate) fn take_keepalive(&mut self) -> bool {
+        std::mem::take(&mut self.saw_keepalive)
+    }
+
     pub fn drain_plaintext(&mut self, output: &mut Vec<u8>) -> Result<(), CryptoError> {
         self.ensure_session_key()?;
 
@@ -192,6 +199,7 @@ impl AeadStreamDecryptor {
                         continue;
                     }
 
+                    let before = output.len();
                     if !drain_chunk_from_bytes(
                         &mut self.buffer,
                         &active.key,
@@ -202,6 +210,7 @@ impl AeadStreamDecryptor {
                     )? {
                         break;
                     }
+                    self.saw_keepalive |= output.len() == before;
                 },
             }
         }

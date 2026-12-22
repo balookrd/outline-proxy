@@ -115,6 +115,17 @@ flowchart LR
 - *(Grafana dashboards are maintained outside this source repository.)*
 - [PATCHES.md](PATCHES.md): pointer to the monorepo-wide inventory of patches to vendored crates
 
+`outline_ss_client_last_keepalive_seconds{user}` records the Unix timestamp of
+the last WebSocket Ping/Pong or empty Shadowsocks 2022 record received on an
+authenticated session. The metric uses the same user label as traffic
+accounting. TCP keepalive, HTTP/2 PING and QUIC PING are connection-level
+signals and carry no session user.
+
+`outline_ss_client_open_sessions{user,app_protocol}` reports the number of open
+authenticated OWF and VLESS/XHTTP streams. It includes idle sessions and
+decreases when the server closes a session. This signal reads server state and
+requires no heartbeat traffic from the client.
+
 ## Transport model
 
 ### TCP

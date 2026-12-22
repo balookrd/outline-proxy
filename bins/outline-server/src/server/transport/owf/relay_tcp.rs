@@ -793,6 +793,10 @@ pub(in crate::server) async fn run_owf_session(
             .metrics
             .open_websocket_session(transport, protocol, AppProtocol::Owf);
 
+    let _client_session = tcp_ctx
+        .metrics
+        .open_client_session(Arc::clone(&user.id), AppProtocol::Owf);
+
     let disconnect_reason = match mode {
         OwfOpenMode::Fresh {
             is_udp: true,

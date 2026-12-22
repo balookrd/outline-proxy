@@ -154,6 +154,14 @@ pub(super) fn register_descriptions() {
         "Unix timestamp of the most recent successful client activity by user."
     );
     describe_gauge!(
+        "outline_ss_client_open_sessions",
+        "Open authenticated OWF and VLESS XHTTP sessions by user and application protocol."
+    );
+    describe_gauge!(
+        "outline_ss_client_last_keepalive_seconds",
+        "Unix timestamp of the most recent session-level keepalive received from an authenticated user."
+    );
+    describe_gauge!(
         "outline_ss_client_active",
         "Client active state by user using the configured TTL."
     );

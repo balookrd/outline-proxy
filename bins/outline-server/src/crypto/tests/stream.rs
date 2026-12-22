@@ -186,6 +186,21 @@ fn roundtrip_ss2022_tcp_stream() {
     let mut plaintext = Vec::new();
     decryptor.drain_plaintext(&mut plaintext).unwrap();
     assert_eq!(plaintext, target_bytes);
+    assert!(!decryptor.take_keepalive());
+
+    let mut keepalive = Vec::new();
+    key.encrypt_into(&nonce.next().unwrap(), &0_u16.to_be_bytes(), &mut keepalive)
+        .unwrap();
+    let split = keepalive.len();
+    key.encrypt_into(&nonce.next().unwrap(), &[], &mut keepalive).unwrap();
+    decryptor.feed_ciphertext(&keepalive[..split]);
+    decryptor.drain_plaintext(&mut plaintext).unwrap();
+    assert!(!decryptor.take_keepalive());
+    decryptor.feed_ciphertext(&keepalive[split..]);
+    decryptor.drain_plaintext(&mut plaintext).unwrap();
+    assert!(decryptor.take_keepalive());
+    assert!(!decryptor.take_keepalive());
+    assert_eq!(plaintext, target_bytes);
 
     let context = decryptor.response_context();
     let mut encryptor = AeadStreamEncryptor::new(&users[0], context).unwrap();
