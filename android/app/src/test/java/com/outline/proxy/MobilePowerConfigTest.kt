@@ -1,5 +1,6 @@
 package com.outline.proxy
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -74,6 +75,44 @@ class MobilePowerConfigTest {
         assertTrue(sanitized.contains("keepalive_secs = 25"))
         // 30s already outlasts the clamped 25s keepalive, so it is kept.
         assertTrue(sanitized.contains("idle_timeout_secs = 30"))
+    }
+
+    @Test
+    fun `applies mobile load balancing limits inside every uplink group`() {
+        val toml = """
+            [[uplink_group]]
+            name = "main"
+
+            [[uplink_group]]
+            name = "backup"
+            warm_standby_tcp = 1
+            warm_standby_udp = 1
+            loss_sample_interval_secs = 5
+            tcp_ws_standby_keepalive_secs = 10
+            warm_probe_keepalive_secs = 20
+            tcp_active_keepalive_secs = 180
+
+            [outline.probe]
+            interval_secs = 300
+        """.trimIndent()
+
+        val sanitized = MobilePowerConfig.sanitize(toml)
+        val groups = sanitized.split("[[uplink_group]]").drop(1).map { group ->
+            group.substringBefore("\n[").lineSequence()
+                .filter { it.contains('=') }
+                .associate { it.substringBefore('=').trim() to it.substringAfter('=').trim() }
+        }
+
+        assertEquals(2, groups.size)
+        for ((group, activeKeepalive) in groups.zip(listOf("120", "180"))) {
+            assertEquals("0", group["loss_sample_interval_secs"])
+            assertEquals("0", group["warm_probe_keepalive_secs"])
+            assertEquals("0", group["tcp_ws_standby_keepalive_secs"])
+            assertEquals("0", group["warm_standby_tcp"])
+            assertEquals("0", group["warm_standby_udp"])
+            assertEquals(activeKeepalive, group["tcp_active_keepalive_secs"])
+        }
+        assertFalse(sanitized.contains("[outline.load_balancing]"))
     }
 
     @Test

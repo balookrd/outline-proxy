@@ -58,12 +58,9 @@ object MobilePowerConfig {
                 h == "[tun]" -> {
                     sanitizeTun(section)
                 }
-                h == "[outline.load_balancing]" -> {
+                h == "[outline.load_balancing]" || h == "[[uplink_group]]" || h == "[uplink_group]" -> {
                     foundLoadBalancing = true
                     sanitizeLoadBalancing(section)
-                }
-                h == "[[uplink_group]]" || h == "[uplink_group]" -> {
-                    sanitizeUplinkGroup(section)
                 }
                 h == "[outline.probe]" -> {
                     sanitizeProbe(section)
@@ -140,11 +137,6 @@ object MobilePowerConfig {
         if (currentMtu == null || currentMtu > ServerProfile.TUN_MTU) {
             setOrAddKey(section.lines, "mtu", ServerProfile.TUN_MTU.toString())
         }
-    }
-
-    private fun sanitizeUplinkGroup(section: Section) {
-        setOrAddKey(section.lines, "warm_standby_tcp", "0")
-        setOrAddKey(section.lines, "warm_standby_udp", "0")
     }
 
     private fun sanitizeLoadBalancing(section: Section) {

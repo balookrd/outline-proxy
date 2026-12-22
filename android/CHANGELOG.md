@@ -12,6 +12,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- Android now applies its mobile power settings to each uplink group in TOML profiles, including cached subscriptions. This disables periodic carrier loss sampling and warm-probe keepalives that could run with the default settings.
 - **Persistent VPN status icon leak on pause or disconnect.** Fixed an issue where the system VPN key icon remained continuously active in the status bar while the tunnel was paused or turned off:
   - Eliminated redundant `dup` of `tun_fd` in `android/rust` (since `outline_tun::engine` attaches and dups into its own managed `File`), preventing descriptor leaks from keeping `/dev/tun` open in the Linux kernel.
   - Ensured `OutlineVpnService.teardownTunnel()` unconditionally stops the Rust engine runtime even if the client task has already exited.

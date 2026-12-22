@@ -260,6 +260,11 @@ when the node has the matching sections. The generator reports the ones that
 are off as `warning:` lines; see
 [`access-keys/README.md`](../access-keys/README.md).
 
+At connection time, Android applies mobile load-balancing settings inside each
+`[[uplink_group]]`, or in `[outline.load_balancing]` for legacy profiles. This
+turns off warm standby pools, periodic loss sampling, and standby and cached
+probe keepalives. The regular health probes have their own schedule.
+
 The generated profile also carries `[outline.probe]`: a DNS probe plus TLS
 handshakes through the tunnel, mirroring the fleet's `main` group. Without it
 the client has no health signal independent of traffic: an uplink marked down
