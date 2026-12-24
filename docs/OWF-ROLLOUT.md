@@ -12,9 +12,6 @@ All hostnames and paths in this document are demonstrative placeholders
 (`relay-a.fleet.example`, `exit-a.fleet.example`, `example.com`,
 `<keys-dir>`, `__KEYS_PREFIX__`).
 
-Design reference:
-`local documentation`.
-
 ---
 
 ## 1. Prerequisites

@@ -15,8 +15,7 @@
    600 is used by `.kpi .n`, the landing KPI numbers). */
 
 /* ---- Design tokens ----
-   Ported from local documentation
-   (ui-ux-pro-max dark-ops palette). Dark is the default (`:root`); light is an
+   Dark is the default (`:root`); light is an
    explicit opt-in (`:root[data-theme="light"]`, toggled by lib/theme.svelte.ts)
    or the OS preference before any explicit choice has been made/persisted. */
 :root {

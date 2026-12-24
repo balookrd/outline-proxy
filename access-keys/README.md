@@ -6,9 +6,6 @@
 
 Реальные имена узлов, домены и адреса в этом документе заменены условными: `fleet.example` — домен парка; `relay-a`…`relay-d` — промежуточные cloud-узлы; `exit-a`…`exit-e` — выходные узлы.
 
-Дизайн: `local documentation`,
-конфиг `outline-client` — `local documentation`.
-
 | Файл | Условие | Содержимое |
 |---|---|---|
 | `<user>.conf` | есть `password` и на сервере есть пара сплит-ног `ws_ss_tcp` + `ws_ss_udp` | Outline YAML |

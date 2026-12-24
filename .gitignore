@@ -43,6 +43,9 @@ logs/
 __pycache__/
 *.py[cod]
 
+# Local project documentation
+/docs/superpowers/
+
 # Local uncommitted fleet & environment docs
 FLEET.local.md
 FLEET.md

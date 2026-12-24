@@ -124,13 +124,6 @@ The dashboards are now removed from both binaries; they expose only their
 metrics and control listeners. Since `0.2.0` the UI is a Svelte SPA instead of
 server-rendered HTML.
 
-Design and plan of the extraction:
-spec,
-plan; the Svelte
-rewrite:
-spec,
-plan.
-
 ## Two gates, both before routing
 
 Both gates are middleware layers on the whole `Router` (`main.rs`), so they run

@@ -11,9 +11,6 @@
 Все имена хостов и пути в документе условные (`relay-a.fleet.example`,
 `exit-a.fleet.example`, `example.com`, `<keys-dir>`, `__KEYS_PREFIX__`).
 
-Архитектурная спецификация:
-`local documentation`.
-
 ---
 
 ## 1. Предварительные условия
