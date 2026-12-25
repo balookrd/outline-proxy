@@ -92,6 +92,107 @@ async fn ss_style_http_probe_prefixes_socks5_target() {
     );
 }
 
+/// Carrier-only OWF probe (`[probe.ws] enabled = true` without an app probe)
+/// must verify the carrier + accept marker WITHOUT flushing the pending `OPEN`
+/// frame to an exit target. Flushing it opens a real upstream connect attempt
+/// on the server (and `finish()` would then send a FIN after it), polluting
+/// upstream-connect metrics and breaking home-affinity isolation checks.
+#[tokio::test]
+async fn owf_carrier_probe_does_not_flush_open_to_an_exit_target() {
+    use std::net::Ipv4Addr;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use base64::Engine;
+    use outline_wire::owf::{
+        OwfAuthKey, OwfSecret, build_accept_marker_frame as try_build_accept_marker_frame,
+    };
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let secret = OwfSecret::from_bytes([0x44; 32]);
+    let auth_key = OwfAuthKey::derive(&secret);
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.expect("bind");
+    let port = listener.local_addr().unwrap().port();
+    let posts = Arc::new(AtomicUsize::new(0));
+    let posts_srv = Arc::clone(&posts);
+
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let auth = auth_key.clone();
+            let posts = Arc::clone(&posts_srv);
+            tokio::spawn(async move {
+                let mut req_buf = vec![0u8; 8192];
+                let n = match stream.read(&mut req_buf).await {
+                    Ok(n) if n > 0 => n,
+                    _ => return,
+                };
+                let req_text = String::from_utf8_lossy(&req_buf[..n]);
+                let Some(first_line) = req_text.lines().next() else {
+                    return;
+                };
+                if first_line.starts_with("GET ") {
+                    let mut nonce = [0u8; 8];
+                    if let Some(cookie_line) = req_text
+                        .lines()
+                        .find(|l| l.to_ascii_lowercase().starts_with("cookie:"))
+                    {
+                        let val = cookie_line.split_once(':').map(|x| x.1).unwrap_or("");
+                        for crumb in val.split(';') {
+                            if let Some((k, v)) = crumb.trim().split_once('=')
+                                && k.trim() == "sid"
+                                && let Ok(decoded) =
+                                    base64::engine::general_purpose::URL_SAFE_NO_PAD
+                                        .decode(v.trim())
+                                && decoded.len() >= 8
+                            {
+                                nonce.copy_from_slice(&decoded[..8]);
+                            }
+                        }
+                    }
+                    let marker = try_build_accept_marker_frame(&auth, &nonce, &[]).unwrap();
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n",
+                        marker.len()
+                    );
+                    let _ = stream.write_all(hdr.as_bytes()).await;
+                    let _ = stream.write_all(&marker).await;
+                    let _ = stream.write_all(b"\r\n0\r\n\r\n").await;
+                } else if first_line.starts_with("POST ") {
+                    posts.fetch_add(1, Ordering::SeqCst);
+                    let _ = stream
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                        .await;
+                }
+            });
+        }
+    });
+
+    let uplink = make_test_owf_uplink(port, TransportMode::XhttpH1);
+    let cache = DnsCache::default();
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        crate::probe::run_owf_carrier_probe(
+            &cache,
+            &uplink,
+            TransportMode::XhttpH1,
+            Arc::new(Semaphore::new(2)),
+        ),
+    )
+    .await
+    .expect("carrier probe timed out");
+    assert!(result.is_ok(), "carrier probe must accept the marker: {result:?}");
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(
+        posts.load(Ordering::SeqCst),
+        0,
+        "carrier-only OWF probe must not flush OPEN/POST to an exit target"
+    );
+    server.abort();
+}
+
 fn make_test_owf_uplink(port: u16, mode: TransportMode) -> UplinkConfig {
     let secret = outline_wire::owf::OwfSecret::from_bytes([0x44; 32]);
     let owf_url = Url::parse(&format!("http://127.0.0.1:{port}/owf")).unwrap();

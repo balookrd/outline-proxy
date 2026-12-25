@@ -622,8 +622,10 @@ async fn run_owf_carrier_probe(
     )
     .await?;
     let downgraded_from = connected.downgraded_from;
-    let mut writer = outline_transport::TcpWriter::Owf(connected.writer);
-    let mut reader = outline_transport::TcpReader::Owf(connected.reader);
-    transport::close_probe_tcp_transport(&uplink.name, "ws", &mut writer, &mut reader).await;
+    // Drop without flushing the pending OPEN: this probe only verifies the
+    // carrier/auth marker and must not connect an exit target on the server
+    // (closed probe transport would flush OPEN and then FIN, opening an
+    // upstream connect attempt and polluting home-affinity metrics).
+    drop(connected);
     Ok(downgraded_from)
 }
