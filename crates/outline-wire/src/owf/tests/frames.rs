@@ -180,7 +180,7 @@ proptest! {
                 down_acked,
                 device_id,
             },
-            OwfOpenMode::CancelResume { .. } => unreachable!("traffic OPEN generator"),
+            OwfOpenMode::CancelResume { .. } | OwfOpenMode::Diagnostics(_) => unreachable!("traffic OPEN generator"),
         };
         let frames_c2s_tcp = vec![
             OwfFrame::Open(open_tcp),
@@ -243,7 +243,7 @@ proptest! {
                     device_id,
                 }
             },
-            OwfOpenMode::CancelResume { .. } => unreachable!("traffic OPEN generator"),
+            OwfOpenMode::CancelResume { .. } | OwfOpenMode::Diagnostics(_) => unreachable!("traffic OPEN generator"),
         };
         let frames_c2s_udp = vec![
             OwfFrame::Open(open_udp),
@@ -1009,7 +1009,7 @@ fn open_fresh_and_resume_device_id_round_trip_and_truncated_error() {
             match &mode {
                 OwfOpenMode::Fresh { device_id, .. } | OwfOpenMode::Resume { device_id, .. } =>
                     *device_id,
-                OwfOpenMode::CancelResume { .. } => None,
+                OwfOpenMode::CancelResume { .. } | OwfOpenMode::Diagnostics(_) => None,
             }
         );
         let mut wire = BytesMut::new();
@@ -1041,13 +1041,13 @@ fn open_fresh_and_resume_device_id_round_trip_and_truncated_error() {
         }
     }
 
-    // Bit 0x80 is reserved even if combined with a known flag.
-    for bad_flag in [0x80u8, 0xa0u8, 0xc0u8] {
+    // Diagnostics OPEN cannot be combined with any other flag.
+    for bad_flag in [0xa0u8, 0xc0u8, 0x81u8] {
         let mut bad_open = BytesMut::from(&[0x02, 0x02, OWF_VERSION, bad_flag][..]);
         let mut dec = OwfStreamDecoder::new_for_request();
         assert!(matches!(
             dec.decode(&mut bad_open),
-            Err(OwfDecodeError::ProtocolViolation("reserved OPEN flags set"))
+            Err(OwfDecodeError::ProtocolViolation("conflicting diagnostics OPEN flags"))
         ));
     }
 }
@@ -1125,4 +1125,16 @@ fn cancel_resume_open_roundtrips_and_rejects_flags_or_extra_data() {
     bytes[1] += 1; // One-byte TLV length.
     bytes.extend_from_slice(&[0]);
     assert!(OwfStreamDecoder::new_for_request().decode(&mut bytes).is_err());
+}
+
+#[test]
+fn diagnostics_open_accepts_bounded_authenticated_batch() {
+    // OPEN: version, diagnostics flag, batch id, count, two event codes.
+    let mut wire = BytesMut::from(&[0x02, 0x15, OWF_VERSION, 0x80][..]);
+    wire.extend_from_slice(&[7; 16]);
+    wire.extend_from_slice(&[2, 1, 2]);
+    assert!(matches!(
+        OwfStreamDecoder::new_for_request().decode(&mut wire),
+        Ok(Some(OwfFrame::Open(_)))
+    ));
 }

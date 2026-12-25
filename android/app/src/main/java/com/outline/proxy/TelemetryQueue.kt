@@ -13,11 +13,13 @@ class TelemetryQueue(
 
     private val events = mutableListOf<Event>()
     private var collecting = false
+    private var pendingCount = 0
 
     @Synchronized fun setCollecting(enabled: Boolean) {
         collecting = enabled
         if (!enabled) {
             events.clear()
+            pendingCount = 0
             file?.delete()
         } else if (events.isEmpty()) {
             restore()
@@ -28,19 +30,24 @@ class TelemetryQueue(
         if (!collecting || !validEvent(carrier, reason)) return
         expire(now)
         events.add(Event(UUID.randomUUID().toString(), carrier, reason, now))
-        while (events.size > maxEvents.coerceIn(0, 500)) events.removeAt(0)
+        while (events.size > maxEvents.coerceIn(0, 500)) {
+            events.removeAt(0)
+            pendingCount = 0
+        }
         persist()
     }
 
     @Synchronized fun batch(now: Long): List<Event> {
         if (!collecting) return emptyList()
         expire(now)
+        if (pendingCount == 0) pendingCount = events.size.coerceAtMost(50)
         persist()
-        return events.take(50)
+        return events.take(pendingCount)
     }
 
     @Synchronized fun acknowledge(ids: Set<String>) {
         if (!collecting) return
+        if (events.firstOrNull()?.id in ids) pendingCount = 0
         events.removeAll { it.id in ids }
         persist()
     }
@@ -55,7 +62,9 @@ class TelemetryQueue(
     }
 
     private fun expire(now: Long) {
+        val previousFirst = events.firstOrNull()?.id
         events.removeAll { now - it.time >= ttlMs || it.time > now }
+        if (events.firstOrNull()?.id != previousFirst) pendingCount = 0
     }
 
     private fun persist() {
@@ -63,6 +72,7 @@ class TelemetryQueue(
         runCatching {
             val temporary = File(destination.parentFile, destination.name + ".tmp")
             temporary.outputStream().bufferedWriter().use { writer ->
+                writer.appendLine("batch:$pendingCount")
                 events.forEach { writer.appendLine("${it.id}\t${it.carrier}\t${it.reason}\t${it.time}") }
             }
             if (!temporary.renameTo(destination)) temporary.delete()
@@ -77,7 +87,10 @@ class TelemetryQueue(
                 source.delete()
                 return
             }
-            val restored = source.readLines().takeLast(maxEvents.coerceIn(0, 500)).mapNotNull { line ->
+            val lines = source.readLines()
+            pendingCount = lines.firstOrNull()?.takeIf { it.startsWith("batch:") }
+                ?.removePrefix("batch:")?.toIntOrNull()?.coerceIn(0, 50) ?: 0
+            val restored = lines.takeLast(maxEvents.coerceIn(0, 500)).mapNotNull { line ->
                 val fields = line.split('\t')
                 if (fields.size != 4) return@mapNotNull null
                 val time = fields[3].toLongOrNull() ?: return@mapNotNull null
@@ -85,6 +98,7 @@ class TelemetryQueue(
                 Event(fields[0], fields[1], fields[2], time)
             }
             events.addAll(restored)
+            if (pendingCount > events.size) pendingCount = 0
         }
     }
 }

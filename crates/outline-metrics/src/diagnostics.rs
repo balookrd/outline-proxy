@@ -7,6 +7,7 @@ pub struct DiagnosticQueue(Mutex<State>);
 #[derive(Default)]
 struct State {
     enabled: bool,
+    generation: u64,
     events: VecDeque<(&'static str, &'static str)>,
 }
 
@@ -15,8 +16,14 @@ impl DiagnosticQueue {
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
         state.enabled = enabled;
         if !enabled {
+            state.generation = state.generation.wrapping_add(1);
             state.events.clear();
         }
+    }
+
+    pub fn generation(&self) -> Option<u64> {
+        let state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        state.enabled.then_some(state.generation)
     }
 
     pub fn record(&self, carrier: &'static str, reason: &'static str) {

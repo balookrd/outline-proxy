@@ -43,6 +43,7 @@ pub enum VpnError {
 struct Engine {
     runtime: Runtime,
     client_task: JoinHandle<()>,
+    config_path: PathBuf,
 }
 
 static ENGINE: Mutex<Option<Engine>> = Mutex::new(None);
@@ -183,7 +184,11 @@ pub fn start(config_toml: String, work_dir: String, tun_fd: i32) -> Result<(), V
         }
     });
 
-    *guard = Some(Engine { runtime, client_task });
+    *guard = Some(Engine {
+        runtime,
+        client_task,
+        config_path: cfg_path,
+    });
     Ok(())
 }
 
@@ -344,4 +349,80 @@ pub fn drain_diagnostics() -> Vec<String> {
         .into_iter()
         .map(|(carrier, stage)| format!("{carrier}\t{stage}"))
         .collect()
+}
+
+/// Delivers one immutable batch while the tunnel observation generation remains active.
+#[uniffi::export]
+pub fn send_diagnostics(batch_id: String, events: Vec<String>) -> bool {
+    use outline_wire::owf::diagnostics::DiagnosticBatch;
+
+    let Some(generation) = outline_metrics::diagnostics::DIAGNOSTICS.generation() else {
+        return false;
+    };
+    let compact_id = batch_id.replace('-', "");
+    if compact_id.len() != 32 || !compact_id.is_ascii() {
+        return false;
+    }
+    let Ok(id) = u128::from_str_radix(&compact_id, 16) else {
+        return false;
+    };
+    let labels: Option<Vec<_>> = events.iter().map(|event| event.split_once('\t')).collect();
+    let Some(labels) = labels else {
+        return false;
+    };
+    let Some(batch) = DiagnosticBatch::from_labels(id.to_be_bytes(), &labels) else {
+        return false;
+    };
+    let (handle, config_path) = {
+        let guard = acquire_engine();
+        let Some(engine) = guard.as_ref() else {
+            return false;
+        };
+        if engine.client_task.is_finished() {
+            return false;
+        }
+        (engine.runtime.handle().clone(), engine.config_path.clone())
+    };
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    handle.spawn(async move {
+        let delivery = async {
+            let path = config_path.to_string_lossy().into_owned();
+            let Ok(args) =
+                outline_client::config::Args::try_parse_from(["outline-client", "--config", &path])
+            else {
+                return false;
+            };
+            let Ok(config) = outline_client::config::load_config(&args.config, &args).await else {
+                return false;
+            };
+            for uplink in config
+                .groups
+                .iter()
+                .flat_map(|group| &group.uplinks)
+                .filter(|uplink| uplink.owf_url.is_some() && uplink.owf_secret.is_some())
+                .take(3)
+            {
+                if outline_uplink::send_diagnostic_batch(uplink, batch.clone())
+                    .await
+                    .is_ok()
+                {
+                    return true;
+                }
+            }
+            false
+        };
+        tokio::pin!(delivery);
+        let result = loop {
+            tokio::select! {
+                result = &mut delivery => break result,
+                _ = tokio::time::sleep(Duration::from_millis(100)) => {
+                    if outline_metrics::diagnostics::DIAGNOSTICS.generation() != Some(generation) {
+                        break false;
+                    }
+                }
+            }
+        };
+        let _ = tx.send(result);
+    });
+    rx.recv_timeout(Duration::from_secs(45)).unwrap_or(false)
 }

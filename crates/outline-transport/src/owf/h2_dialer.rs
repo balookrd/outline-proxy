@@ -49,7 +49,7 @@ pub(in crate::owf) async fn connect_owf_h2_or_fallback(
     match Box::pin(connect_owf_h2(&options, cookie_name, is_udp)).await {
         Ok(connected) => {
             connect_guard.finish("success");
-            outline_metrics::record_owf_dial("h2", fp_label, "ok");
+            super::record_dial(options.source, "h2", fp_label, "ok");
             if !via_h3_fallback && options.source == DialSource::Traffic {
                 xhttp_mode_cache::record_success_for_mark(
                     ModeNamespace::Owf,
@@ -63,13 +63,13 @@ pub(in crate::owf) async fn connect_owf_h2_or_fallback(
         },
         Err(err) => {
             drop(connect_guard);
-            outline_metrics::record_owf_dial("h2", fp_label, classify_owf_dial_stage(&err));
+            super::record_dial(options.source, "h2", fp_label, classify_owf_dial_stage(&err));
             if find_typed::<OwfConfigRejected>(&err).is_some()
                 || find_typed::<crate::L4ConnectError>(&err).is_some()
             {
                 return Err(err);
             }
-            outline_metrics::record_owf_fallback("h2", "h1", classify_owf_fallback_reason(&err));
+            super::record_fallback(options.source, "h2", "h1", classify_owf_fallback_reason(&err));
             warn!(
                 url = %options.url,
                 error = %format!("{err:#}"),

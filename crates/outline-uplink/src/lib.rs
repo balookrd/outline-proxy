@@ -4,7 +4,9 @@
 //! [`UplinkRegistry`], which holds one [`UplinkManager`] per configured group.
 
 pub mod config;
+mod diagnostics;
 pub mod dial;
+pub use diagnostics::send_diagnostic_batch;
 mod error_classify;
 mod loss;
 pub mod owf_share_link;

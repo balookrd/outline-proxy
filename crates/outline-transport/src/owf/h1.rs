@@ -321,8 +321,10 @@ pub(super) async fn connect_owf_h1_with_kind(
     let fp_label = fp_family_label(crate::fingerprint_profile::select(options.url));
     let res = connect_owf_h1_inner(options, cookie_name, is_udp).await;
     match &res {
-        Ok(_) => outline_metrics::record_owf_dial("h1", fp_label, "ok"),
-        Err(err) => outline_metrics::record_owf_dial("h1", fp_label, classify_owf_dial_stage(err)),
+        Ok(_) => super::record_dial(options.source, "h1", fp_label, "ok"),
+        Err(err) => {
+            super::record_dial(options.source, "h1", fp_label, classify_owf_dial_stage(err))
+        },
     }
     res
 }

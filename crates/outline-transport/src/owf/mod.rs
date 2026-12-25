@@ -50,3 +50,17 @@ pub(crate) fn dual_stack_outer_budget(
 #[cfg(test)]
 #[path = "tests/mod.rs"]
 mod tests;
+
+fn record_dial(source: DialSource, carrier: &'static str, fp: &'static str, stage: &'static str) {
+    outline_metrics::record_owf_dial(carrier, fp, stage);
+    if source == DialSource::Traffic {
+        outline_metrics::record_diagnostic_event(carrier, stage);
+    }
+}
+
+fn record_fallback(source: DialSource, from: &'static str, to: &'static str, reason: &'static str) {
+    outline_metrics::record_owf_fallback(from, to, reason);
+    if source == DialSource::Traffic {
+        outline_metrics::record_diagnostic_event(from, "fallback");
+    }
+}

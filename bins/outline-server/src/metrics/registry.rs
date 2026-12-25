@@ -489,6 +489,10 @@ pub(super) fn register_descriptions() {
          stream_id / capacity / h1_session)."
     );
     describe_counter!(
+        "outline_ss_client_diagnostic_events_total",
+        "Client diagnostic events accepted over authenticated OWF, by user, family and stage."
+    );
+    describe_counter!(
         "outline_ss_owf_session_close_total",
         "Authenticated OWF sessions closed, by carrier (h3 / h2 / h1) and cause \
          (clean / silent_eof / reset_after_open / unsupported_version / protocol_error / \

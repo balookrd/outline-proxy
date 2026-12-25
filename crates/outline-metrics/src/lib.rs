@@ -312,3 +312,11 @@ struct Metrics {
 mod stub;
 #[cfg(not(feature = "prometheus"))]
 pub use stub::*;
+
+/// Records a bounded Android diagnostic event when that feature is enabled.
+pub fn record_diagnostic_event(carrier: &'static str, stage: &'static str) {
+    #[cfg(all(feature = "diagnostics", not(feature = "prometheus")))]
+    diagnostics::DIAGNOSTICS.record(carrier, stage);
+    #[cfg(any(not(feature = "diagnostics"), feature = "prometheus"))]
+    let _ = (carrier, stage);
+}

@@ -33,7 +33,8 @@ fn annotate_carrier_failure(error: anyhow::Error, mode: TransportMode) -> anyhow
     if crate::find_typed::<OwfCarrierBroken>(&error).is_some()
         && crate::find_typed::<OwfCarrierFailure>(&error).is_none()
     {
-        error.context(OwfCarrierFailure { mode })
+        let message = format!("OWF carrier failed ({mode}): {error:#}");
+        error.context(OwfCarrierFailure { mode }).context(message)
     } else {
         error
     }
@@ -437,6 +438,26 @@ impl OwfTcpWriter {
     /// OWF supports half-close via `OwfFrame::Fin`.
     pub fn supports_half_close(&self) -> bool {
         true
+    }
+
+    /// Sends a diagnostic control OPEN on a newly authenticated carrier.
+    pub async fn send_diagnostics(
+        &mut self,
+        reader: &mut OwfTcpReader,
+        batch: outline_wire::owf::diagnostics::DiagnosticBatch,
+    ) -> Result<()> {
+        if !matches!(self.pending_open, Some(OwfFrame::Open(OwfOpenMode::Fresh { .. }))) {
+            bail!("OWF diagnostics requires an unsent fresh OPEN");
+        }
+        self.pending_open = Some(OwfFrame::Open(OwfOpenMode::Diagnostics(batch)));
+        reader.expect_resume_hit = false;
+        self.flush_pending_open().await?;
+        let ack = reader.wait_for_open_ok().await?;
+        anyhow::ensure!(
+            ack.issued_session.is_none() && ack.resume_hit.is_none() && !ack.dgram_ok,
+            "unexpected OWF diagnostics acknowledgement"
+        );
+        Ok(())
     }
 
     /// Replaces the unsent Resume OPEN with a cancellation and waits for acknowledgement.

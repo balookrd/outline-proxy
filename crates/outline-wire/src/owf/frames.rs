@@ -26,7 +26,7 @@ const OPEN_FLAG_HAS_HOME_AFFINITY: u8 = 0x08;
 const OPEN_FLAG_DGRAM_CAPABLE: u8 = 0x10;
 const OPEN_FLAG_HAS_DEVICE_ID: u8 = 0x20;
 const OPEN_FLAG_CANCEL_RESUME: u8 = 0x40;
-const OPEN_FLAGS_RESERVED_MASK: u8 = 0x80;
+const OPEN_FLAG_DIAGNOSTICS: u8 = 0x80;
 
 /// Opaque 8-byte client device identifier transmitted inside OWF `OPEN` frames.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -124,6 +124,7 @@ pub enum OwfOpenMode {
     CancelResume {
         session_id: SessionId,
     },
+    Diagnostics(super::diagnostics::DiagnosticBatch),
 }
 
 impl OwfOpenMode {
@@ -131,7 +132,7 @@ impl OwfOpenMode {
     pub fn device_id(&self) -> Option<OwfDeviceId> {
         match self {
             Self::Fresh { device_id, .. } | Self::Resume { device_id, .. } => *device_id,
-            Self::CancelResume { .. } => None,
+            Self::CancelResume { .. } | Self::Diagnostics(_) => None,
         }
     }
 }
@@ -426,6 +427,10 @@ pub fn try_encode_frame_into(frame: &OwfFrame, out: &mut BytesMut) -> Result<(),
                     if let Some(id) = device_id {
                         body.put_slice(&id.0);
                     }
+                },
+                OwfOpenMode::Diagnostics(batch) => {
+                    body.put_u8(OPEN_FLAG_DIAGNOSTICS);
+                    batch.encode(&mut body);
                 },
                 OwfOpenMode::CancelResume { session_id } => {
                     body.put_u8(OPEN_FLAG_CANCEL_RESUME);
@@ -1120,8 +1125,13 @@ fn decode_open(body: &[u8]) -> Result<OwfOpenMode, OwfDecodeError> {
         return Err(OwfDecodeError::UnsupportedVersion(ver));
     }
     let flags = body[1];
-    if flags & OPEN_FLAGS_RESERVED_MASK != 0 {
-        return Err(OwfDecodeError::ProtocolViolation("reserved OPEN flags set"));
+    if flags & OPEN_FLAG_DIAGNOSTICS != 0 {
+        if flags != OPEN_FLAG_DIAGNOSTICS {
+            return Err(OwfDecodeError::ProtocolViolation("conflicting diagnostics OPEN flags"));
+        }
+        return super::diagnostics::DiagnosticBatch::decode(&body[2..])
+            .map(OwfOpenMode::Diagnostics)
+            .ok_or(OwfDecodeError::ProtocolViolation("invalid diagnostics batch"));
     }
     if flags & OPEN_FLAG_CANCEL_RESUME != 0 {
         if flags != OPEN_FLAG_CANCEL_RESUME {

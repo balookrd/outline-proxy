@@ -64,6 +64,25 @@ class TelemetryQueueTest {
         )
     }
 
+    @Test fun retryAfterRestartKeepsTheOriginalBatch() {
+        val directory = java.nio.file.Files.createTempDirectory("telemetry-retry").toFile()
+        try {
+            val file = java.io.File(directory, "queue")
+            val first = TelemetryQueue(file = file)
+            first.setCollecting(true)
+            first.record("h3", "timeout", 100)
+            val sent = first.batch(101)
+            val restored = TelemetryQueue(file = file)
+            restored.setCollecting(true)
+            restored.record("h2", "tls", 102)
+            assertEquals(sent, restored.batch(103))
+            restored.acknowledge(sent.map { it.id }.toSet())
+            assertEquals(listOf("h2"), restored.batch(104).map { it.carrier })
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
     @Test fun unacknowledgedEventsRemainForRetry() {
         val queue = TelemetryQueue()
         queue.setCollecting(true)

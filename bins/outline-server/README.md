@@ -1151,3 +1151,7 @@ The CI gate for the whole workspace is described in the root [AGENTS.md](../../A
 ## License
 
 See [LICENSE](../../LICENSE).
+
+### Client diagnostics
+
+An authenticated OWF diagnostic OPEN accepts up to 50 fixed-label events. The server exports `outline_ss_client_diagnostic_events_total{user,family,stage}`. The most recent 128 batch IDs per account are retained for up to 24 hours for retry deduplication; new batches are limited to one per second per account. The instance label identifies the receiving server. Deploy this server version before enabling updated Android clients.

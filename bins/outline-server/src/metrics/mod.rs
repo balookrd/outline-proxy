@@ -51,6 +51,7 @@ pub struct Metrics {
     pub(super) process_memory_snapshot: RwLock<Option<ProcessMemorySnapshot>>,
     pub(super) client_last_seen: DashMap<Arc<str>, AtomicI64>,
     pub(super) user_counters_cache: DashMap<Arc<str>, Arc<PerUserCounters>>,
+    diagnostic_batches: DashMap<Arc<str>, std::collections::VecDeque<([u8; 16], Instant)>>,
     /// Set of distinct SNIs already observed for the
     /// `outline_ss_tls_handshake_no_cert_chain_total` metric. We cache
     /// the `Arc<str>` so repeat hits on the same SNI reuse the same
@@ -83,6 +84,7 @@ impl Metrics {
             process_memory_snapshot: RwLock::new(process_memory::sample()),
             client_last_seen: DashMap::new(),
             user_counters_cache: DashMap::new(),
+            diagnostic_batches: DashMap::new(),
             tls_no_cert_chain_snis: DashMap::new(),
             frame_counters: frame_counters::FrameCounterMatrix::new(),
             device_tracker: Arc::new(DeviceTracker::new()),
@@ -965,6 +967,49 @@ impl Metrics {
             )
             .increment(1);
         });
+    }
+
+    /// Accept at most one new batch per second per authenticated account.
+    /// Recent retries are acknowledged without recounting. The cache is bounded per account.
+    pub(crate) fn record_client_diagnostics(
+        &self,
+        user: &Arc<str>,
+        batch: &outline_wire::owf::diagnostics::DiagnosticBatch,
+    ) -> bool {
+        let now = Instant::now();
+        let mut batches = self.diagnostic_batches.entry(Arc::clone(user)).or_default();
+        while batches
+            .front()
+            .is_some_and(|(_, at)| now.duration_since(*at) >= Duration::from_secs(86_400))
+        {
+            batches.pop_front();
+        }
+        if batches.iter().any(|(id, _)| *id == batch.id) {
+            return true;
+        }
+        if batches
+            .back()
+            .is_some_and(|(_, at)| now.duration_since(*at) < Duration::from_secs(1))
+        {
+            return false;
+        }
+        if batches.len() >= 128 {
+            batches.pop_front();
+        }
+        batches.push_back((batch.id, now));
+        drop(batches);
+        with_local_recorder(&self.recorder, || {
+            for (family, stage) in batch.labels() {
+                counter!(
+                    "outline_ss_client_diagnostic_events_total",
+                    "user" => Arc::clone(user),
+                    "family" => family,
+                    "stage" => stage,
+                )
+                .increment(1);
+            }
+        });
+        true
     }
 
     /// Counts an authenticated OWF session close and attributes reported cutoffs to the account.

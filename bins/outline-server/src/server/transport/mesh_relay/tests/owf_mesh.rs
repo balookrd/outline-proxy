@@ -2206,3 +2206,33 @@ async fn owf_mesh_udp_resume_client_reset_drops_parked_session_on_home() {
         "ClientReset during UDP resume pre-open await must send 2u8 (drop parked) to home"
     );
 }
+
+#[tokio::test]
+async fn authenticated_diagnostic_batches_are_counted_once_and_rate_limited() {
+    use outline_wire::owf::diagnostics::DiagnosticBatch;
+
+    let node = OwfClusterNode::new(b"diagnostic-test-psk", 0, HashMap::new(), false);
+    let alice = owf_test_user("alice", 3);
+    let batch = DiagnosticBatch::from_labels([1; 16], &[("h3", "timeout"), ("h2", "tls")]).unwrap();
+    let another = DiagnosticBatch::from_labels([2; 16], &[("h3", "timeout")]).unwrap();
+    for (batch, expected) in [
+        (batch.clone(), OwfOpenStatus::Ok),
+        (batch, OwfOpenStatus::Ok),
+        (another, OwfOpenStatus::TargetDeniedOrUnreachable),
+    ] {
+        let mut client = OwfClientHandle::spawn(&node.services, alice.clone(), 42_120, false);
+        client
+            .send_frame(&OwfFrame::Open(OwfOpenMode::Diagnostics(batch)))
+            .await;
+        assert_eq!(client.expect_open_ok().await.status, expected);
+        client.session_task.await.unwrap();
+    }
+    let rendered = node.cluster.metrics.render_prometheus();
+    assert!(rendered.lines().any(|line| {
+        line.starts_with("outline_ss_client_diagnostic_events_total")
+            && line.contains("user=\"alice\"")
+            && line.contains("family=\"h3\"")
+            && line.contains("stage=\"timeout\"")
+            && line.ends_with(" 1")
+    }));
+}

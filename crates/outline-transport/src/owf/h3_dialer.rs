@@ -112,7 +112,7 @@ pub(in crate::owf) async fn connect_owf_h3_or_fallback(
     match h3_res {
         Ok(connected) => {
             connect_guard.finish("success");
-            outline_metrics::record_owf_dial("h3", fp_label, "ok");
+            super::record_dial(options.source, "h3", fp_label, "ok");
             if options.source == DialSource::Traffic {
                 xhttp_mode_cache::record_success_for_mark(
                     ModeNamespace::Owf,
@@ -126,12 +126,12 @@ pub(in crate::owf) async fn connect_owf_h3_or_fallback(
         },
         Err(err) => {
             drop(connect_guard);
-            outline_metrics::record_owf_dial("h3", fp_label, classify_owf_dial_stage(&err));
+            super::record_dial(options.source, "h3", fp_label, classify_owf_dial_stage(&err));
             if find_typed::<OwfConfigRejected>(&err).is_some() {
                 return Err(err);
             }
             let udp_l4_blocked = find_typed::<crate::L4ConnectError>(&err).is_some();
-            outline_metrics::record_owf_fallback("h3", "h2", classify_owf_fallback_reason(&err));
+            super::record_fallback(options.source, "h3", "h2", classify_owf_fallback_reason(&err));
             warn!(
                 url = %options.url,
                 error = %format!("{err:#}"),

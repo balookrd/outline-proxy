@@ -3,6 +3,7 @@
 
 pub mod cookie;
 pub mod datagram;
+pub mod diagnostics;
 pub mod frames;
 
 pub use crate::padding_frames::H2_DATA_PAYLOAD_MAX;

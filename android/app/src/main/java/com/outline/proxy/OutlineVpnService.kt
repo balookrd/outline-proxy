@@ -36,6 +36,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.outline_android.drainDiagnostics
+import uniffi.outline_android.sendDiagnostics
 import uniffi.outline_android.setDiagnosticsEnabled
 import uniffi.outline_android.isRunning
 import uniffi.outline_android.onNetworkChanged
@@ -609,6 +610,8 @@ class OutlineVpnService : VpnService() {
         telemetryJob = serviceScope.launch(Dispatchers.IO) {
             var previousSelections = emptySet<Pair<String, String>>()
             var tick = 0
+            var nextAttempt = 0L
+            var failures = 0
             while (isActive) {
                 drainDiagnostics().forEach { event ->
                     val fields = event.split('\t')
@@ -626,6 +629,26 @@ class OutlineVpnService : VpnService() {
                         telemetryQueue.record(family, carrier, System.currentTimeMillis())
                     }
                     previousSelections = selections
+                }
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (now >= nextAttempt) {
+                    val pending = telemetryQueue.batch(System.currentTimeMillis())
+                    if (pending.isNotEmpty()) {
+                        val accepted = runCatching {
+                            sendDiagnostics(pending.first().id, pending.map { "${it.carrier}\t${it.reason}" })
+                        }.getOrDefault(false)
+                        if (!isActive) break
+                        if (accepted) {
+                            telemetryQueue.acknowledge(pending.map { it.id }.toSet())
+                            failures = 0
+                            nextAttempt = android.os.SystemClock.elapsedRealtime() + 1_000
+                        } else {
+                            failures = (failures + 1).coerceAtMost(10)
+                            val backoff = (1_000L shl failures).coerceAtMost(900_000L)
+                            nextAttempt = android.os.SystemClock.elapsedRealtime() + backoff +
+                                kotlin.random.Random.nextLong(0, backoff / 4 + 1)
+                        }
+                    }
                 }
                 delay(1_000)
             }

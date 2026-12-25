@@ -821,6 +821,15 @@ pub(in crate::server) async fn run_owf_session(
         },
     };
 
+    if let OwfOpenMode::Diagnostics(ref batch) = mode {
+        let status = if tcp_ctx.metrics.record_client_diagnostics(&user.id, batch) {
+            OwfOpenStatus::Ok
+        } else {
+            OwfOpenStatus::TargetDeniedOrUnreachable
+        };
+        send_open_error_and_finish(sink, status).await;
+        return;
+    }
     if let OwfOpenMode::CancelResume { session_id } = mode {
         use crate::server::cluster::{RouteDecision, decide};
         let registry = &services.orphan_registry;
@@ -865,7 +874,9 @@ pub(in crate::server) async fn run_owf_session(
         .open_client_session(Arc::clone(&user.id), AppProtocol::Owf);
 
     let disconnect_reason = match mode {
-        OwfOpenMode::CancelResume { .. } => unreachable!("CancelResume handled before relay setup"),
+        OwfOpenMode::CancelResume { .. } | OwfOpenMode::Diagnostics(_) => {
+            unreachable!("control OPEN handled before relay setup")
+        },
         OwfOpenMode::Fresh {
             is_udp: true,
             resume_capable,
