@@ -25,8 +25,7 @@ class TelemetryQueue(
     }
 
     @Synchronized fun record(carrier: String, reason: String, now: Long) {
-        if (!collecting || carrier !in setOf("h1", "h2", "h3") ||
-            reason !in setOf("timeout", "l4", "tls", "http_status", "accept_tag", "open_ok", "h1_cap", "other", "ok")) return
+        if (!collecting || !validEvent(carrier, reason)) return
         expire(now)
         events.add(Event(UUID.randomUUID().toString(), carrier, reason, now))
         while (events.size > maxEvents.coerceIn(0, 500)) events.removeAt(0)
@@ -44,6 +43,15 @@ class TelemetryQueue(
         if (!collecting) return
         events.removeAll { it.id in ids }
         persist()
+    }
+
+    private fun validEvent(carrier: String, reason: String): Boolean {
+        if (carrier == "ss" || carrier == "vless") {
+            return reason in setOf("direct", "ws_h1", "ws_h2", "ws_h3", "xhttp_h1", "xhttp_h2", "xhttp_h3")
+        }
+        if (carrier == "network") return reason in setOf("wifi", "mobile", "ethernet", "other", "none")
+        return carrier in setOf("h1", "h2", "h3") &&
+            reason in setOf("timeout", "l4", "tls", "http_status", "accept_tag", "open_ok", "h1_cap", "other", "ok", "fallback")
     }
 
     private fun expire(now: Long) {
@@ -73,8 +81,7 @@ class TelemetryQueue(
                 val fields = line.split('\t')
                 if (fields.size != 4) return@mapNotNull null
                 val time = fields[3].toLongOrNull() ?: return@mapNotNull null
-                if (fields[0].length != 36 || fields[1] !in setOf("h1", "h2", "h3") ||
-                    fields[2] !in setOf("timeout", "l4", "tls", "http_status", "accept_tag", "open_ok", "h1_cap", "other", "ok")) return@mapNotNull null
+                if (fields[0].length != 36 || !validEvent(fields[1], fields[2])) return@mapNotNull null
                 Event(fields[0], fields[1], fields[2], time)
             }
             events.addAll(restored)

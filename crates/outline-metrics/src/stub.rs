@@ -275,7 +275,11 @@ pub fn record_owf_dial(carrier: &'static str, _fp: &'static str, stage: &'static
     #[cfg(not(feature = "diagnostics"))]
     let _ = (carrier, stage);
 }
-pub fn record_owf_fallback(_from: &'static str, _to: &'static str, _reason: &'static str) {}
+pub fn record_owf_fallback(from: &'static str, to: &'static str, reason: &'static str) {
+    #[cfg(feature = "diagnostics")]
+    crate::diagnostics::DIAGNOSTICS.record(from, "fallback");
+    let _ = (from, to, reason);
+}
 pub fn record_owf_config_rejected(
     _carrier: &'static str,
     _reason: &'static str,

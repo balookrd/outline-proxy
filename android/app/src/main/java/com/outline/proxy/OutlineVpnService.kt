@@ -607,12 +607,25 @@ class OutlineVpnService : VpnService() {
         telemetryQueue.batch(System.currentTimeMillis())
         setDiagnosticsEnabled(true)
         telemetryJob = serviceScope.launch(Dispatchers.IO) {
+            var previousSelections = emptySet<Pair<String, String>>()
+            var tick = 0
             while (isActive) {
                 drainDiagnostics().forEach { event ->
                     val fields = event.split('\t')
                     if (fields.size == 2) {
                         telemetryQueue.record(fields[0], fields[1], System.currentTimeMillis())
                     }
+                }
+                if (tick++ % 5 == 0) {
+                    val status = runCatching { tunnelStatus() }.getOrNull()
+                    val selections = setOfNotNull(
+                        status?.tcpFamily?.let { family -> status.tcpCarrier?.let { family to it } },
+                        status?.udpFamily?.let { family -> status.udpCarrier?.let { family to it } },
+                    )
+                    (selections - previousSelections).forEach { (family, carrier) ->
+                        telemetryQueue.record(family, carrier, System.currentTimeMillis())
+                    }
+                    previousSelections = selections
                 }
                 delay(1_000)
             }
@@ -874,6 +887,16 @@ class OutlineVpnService : VpnService() {
         underlyingNetwork = network
         setUnderlyingNetworks(network?.let { arrayOf(it) })
         Log.i(TAG, "underlying network -> ${network ?: "system default"}")
+        val cm = getSystemService(ConnectivityManager::class.java)
+        val caps = network?.let { cm?.getNetworkCapabilities(it) }
+        val type = when {
+            network == null -> "none"
+            caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true -> "wifi"
+            caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true -> "mobile"
+            caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true -> "ethernet"
+            else -> "other"
+        }
+        telemetryQueue.record("network", type, System.currentTimeMillis())
         if (isHandover && isTunnelActive) {
             serviceScope.launch(Dispatchers.IO) {
                 runCatching { onNetworkChanged() }

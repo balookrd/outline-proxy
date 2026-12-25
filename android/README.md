@@ -568,4 +568,4 @@ The Rust core needs a few `cfg(android)` adaptations as features are added:
 
 ### Tunnel diagnostics
 
-The Android service collects bounded OWF dial-stage events while the VPN is enabled. Disconnecting or entering any automatic pause clears the queue and stops collection. Events contain carrier and fixed stage labels only. The queue retains at most 500 events for 24 hours in app-private storage. Server upload and Guardian correlation are pending.
+The Android service collects bounded OWF dial-stage and fallback events, network types, and SS/VLESS carrier selections while the VPN is enabled. Disconnecting or entering any automatic pause clears the queue and stops collection. Events contain carrier and fixed stage labels only. The queue retains at most 500 events for 24 hours in app-private storage. Server upload and Guardian correlation are pending.

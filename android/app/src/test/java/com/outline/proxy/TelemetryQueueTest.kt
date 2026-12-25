@@ -39,6 +39,31 @@ class TelemetryQueueTest {
         }
     }
 
+    @Test fun recordsCarrierFallbackAndNetworkChangesWithoutIdentifiers() {
+        val queue = TelemetryQueue()
+        queue.setCollecting(true)
+        queue.record("h3", "fallback", 100)
+        queue.record("network", "wifi", 101)
+        queue.record("network", "mobile", 102)
+        queue.record("network", "private-ssid", 103)
+        assertEquals(
+            listOf("h3" to "fallback", "network" to "wifi", "network" to "mobile"),
+            queue.batch(104).map { it.carrier to it.reason },
+        )
+    }
+
+    @Test fun recordsOnlyKnownProtocolSelections() {
+        val queue = TelemetryQueue()
+        queue.setCollecting(true)
+        queue.record("ss", "xhttp_h3", 100)
+        queue.record("vless", "xhttp_h2", 101)
+        queue.record("ss", "private-host", 102)
+        assertEquals(
+            listOf("ss" to "xhttp_h3", "vless" to "xhttp_h2"),
+            queue.batch(103).map { it.carrier to it.reason },
+        )
+    }
+
     @Test fun unacknowledgedEventsRemainForRetry() {
         val queue = TelemetryQueue()
         queue.setCollecting(true)
