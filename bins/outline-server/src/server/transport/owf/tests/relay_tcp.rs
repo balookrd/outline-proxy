@@ -233,3 +233,25 @@ async fn initial_open_reports_decoder_reason() {
         })
     ));
 }
+
+#[tokio::test]
+async fn reset_before_open_is_classified_as_client_reset() {
+    let mut source = super::OwfUplinkSource::H2(axum::body::Body::empty().into_data_stream());
+    let mut buffer = BytesMut::new();
+    try_encode_frame_into(&OwfFrame::Reset(OwfResetCode::Abort), &mut buffer).unwrap();
+    let mut decoder = OwfStreamDecoder::new_for_request();
+    let result = super::read_initial_open(&mut source, &mut buffer, &mut decoder).await;
+    assert!(
+        matches!(result, Err(super::InitialOpenError::ClientReset)),
+        "client Reset before OPEN must be classified as ClientReset"
+    );
+}
+
+#[tokio::test]
+async fn empty_uplink_before_open_stays_silent_eof() {
+    let mut source = super::OwfUplinkSource::H2(axum::body::Body::empty().into_data_stream());
+    let mut buffer = BytesMut::new();
+    let mut decoder = OwfStreamDecoder::new_for_request();
+    let result = super::read_initial_open(&mut source, &mut buffer, &mut decoder).await;
+    assert!(matches!(result, Err(super::InitialOpenError::SilentEof)));
+}

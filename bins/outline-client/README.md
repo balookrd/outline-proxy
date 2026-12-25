@@ -1190,7 +1190,7 @@ Both feed the Grafana row "Inactive Uplink Leak (Global / Per-Uplink)" in `outli
 
 `outline_ws_carrier_writer_terminations_total{writer, reason}` counts WebSocket carrier writer tasks that stopped because a sink write failed. `writer` is `ss` (SS over WS) or `frame` (VLESS byte-chunk / datagram writer); `reason` is `peer_closed` when the carrier was already closed (routine, logged at `debug`) or `error` for a real write failure (logged at `warn`). A sustained `reason="error"` rate means the uplink is failing writes. Grafana row: "Carrier Writer Terminations".
 
-`outline_ws_owf_stream_close_total{carrier, cause}` classifies closed OWF streams: `clean_fin`, `client_cancel` (local client/gateway cancellation before sending `OwfFrame::Reset(Abort)`), `upstream_reset`, `server_reset`, `protocol_reset`, `target_rejected` and `carrier_broken`. `dropped` is reserved for an unexplained reader drop with no recorded terminal cause. Only `carrier_broken` and `protocol_reset` feed `outline_ws_owf_broken_stream_bytes` and `outline_ws_owf_broken_stream_duration_seconds`.
+`outline_ws_owf_stream_close_total{carrier, cause}` classifies closed OWF streams: `clean_fin`, `client_cancel` (local client/gateway cancellation accompanied by sending `OwfFrame::Reset(Abort)`), `upstream_reset`, `server_reset`, `protocol_reset`, `target_rejected` and `carrier_broken`. `dropped` is reserved for an unexplained reader drop with no recorded terminal cause. Only `carrier_broken` and `protocol_reset` feed `outline_ws_owf_broken_stream_bytes` and `outline_ws_owf_broken_stream_duration_seconds`.
 
 Further counters:
 

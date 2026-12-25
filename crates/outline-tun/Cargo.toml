@@ -43,6 +43,11 @@ url = { workspace = true }
 [dev-dependencies]
 proptest = { workspace = true }
 outline-uplink = { path = "../outline-uplink", default-features = false, features = ["test-helpers"] }
+# Minimal in-process H2 mock server for the TUN local-close -> OWF Reset regression test.
+http = { workspace = true }
+http-body-util = { workspace = true }
+hyper = { workspace = true, features = ["server", "http1", "http2"] }
+hyper-util = { workspace = true, features = ["tokio"] }
 # Resume wire vocabulary (the `ORSM` / `ORDR` control frames), so the carrier-
 # migration tests can drive a mock server that emits exactly what the real one
 # does instead of hand-rolling the bytes.

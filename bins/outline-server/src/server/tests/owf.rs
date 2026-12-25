@@ -7033,3 +7033,71 @@ async fn owf_tcp_client_reset_is_recorded_as_client_reset_without_broken_session
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn owf_reset_before_open_is_recorded_as_client_reset_without_broken_session() -> Result<()> {
+    use super::super::transport::{OwfDownlinkSink, OwfUplinkSource, OwfUser, run_owf_session};
+
+    let secret = test_owf_secret();
+    let mut cfg = sample_config("127.0.0.1:0".parse().unwrap());
+    cfg.endpoints.push(owf_endpoint(OWF_PATH));
+    cfg.users = vec![owf_user("alice", &secret)];
+    let metrics = Metrics::new(&cfg);
+    let (_routes, services, _auth) = build_test_state(
+        &cfg,
+        Arc::clone(&metrics),
+        NatTable::new(Duration::from_secs(300)),
+        DnsCache::new(Duration::from_secs(30)),
+        false,
+        cfg.http_root_realm.clone(),
+    );
+    let user = OwfUser::from_entry(&cfg.users[0])?.expect("owf user");
+
+    // A client that cancels the stream while OPEN is still pending sends
+    // OwfFrame::Reset(Abort) before any OPEN frame.
+    let (up_tx, mut up_rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(8);
+    let uplink = OwfUplinkSource::H2(
+        axum::body::Body::from_stream(futures_util::stream::poll_fn(move |cx| up_rx.poll_recv(cx)))
+            .into_data_stream(),
+    );
+    let (dn_tx, _dn_rx) = mpsc::channel::<Bytes>(16);
+    let mut reset = BytesMut::new();
+    encode_frame_into(&OwfFrame::Reset(OwfResetCode::Abort), &mut reset);
+    up_tx.send(Ok(reset.freeze())).await.unwrap();
+    drop(up_tx);
+
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        run_owf_session(
+            uplink,
+            OwfDownlinkSink::H2(dn_tx),
+            Arc::clone(&services),
+            user,
+            "127.0.0.1:41041".parse().unwrap(),
+            crate::metrics::Protocol::XhttpH2,
+            None,
+        ),
+    )
+    .await?;
+
+    let rendered = metrics.render_prometheus();
+    assert!(
+        rendered.contains(
+            "outline_ss_owf_session_close_total{carrier=\"h2\",cause=\"client_reset\"} 1"
+        ),
+        "expected client_reset close cause in:\n{rendered}"
+    );
+    assert!(
+        !rendered.contains("cause=\"silent_eof\""),
+        "Reset before OPEN must not be classified as silent_eof in:\n{rendered}"
+    );
+    assert!(
+        !rendered.contains("outline_ss_owf_broken_session_bytes_"),
+        "Reset before OPEN must not record a broken-session histogram in:\n{rendered}"
+    );
+    assert!(
+        !rendered.contains("outline_ss_owf_broken_session_duration_seconds_"),
+        "Reset before OPEN must not record a broken-session duration in:\n{rendered}"
+    );
+    Ok(())
+}

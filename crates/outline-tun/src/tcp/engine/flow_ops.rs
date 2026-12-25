@@ -392,14 +392,16 @@ impl TunTcpEngine {
             )
         };
 
+        if let Some(packet) = rst_packet {
+            let _ = self.inner.writer.write_packet(&packet).await;
+            #[cfg(test)]
+            super::trace_teardown("rst");
+            metrics::record_tun_packet("down", ip_family_from_version(key.version), "tcp_rst");
+        }
         cancel_upstream_writer(upstream_carrier).await;
         let _ = close_signal.send(true);
         #[cfg(test)]
         super::trace_teardown("signal");
-        if let Some(packet) = rst_packet {
-            let _ = self.inner.writer.write_packet(&packet).await;
-            metrics::record_tun_packet("down", ip_family_from_version(key.version), "tcp_rst");
-        }
         metrics::record_tun_tcp_event(&group_name, &uplink_name, reason);
         debug!(flow_id, uplink = %uplink_name, reason, "aborted TUN TCP flow");
     }

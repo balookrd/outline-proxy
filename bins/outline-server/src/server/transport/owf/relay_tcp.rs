@@ -410,6 +410,7 @@ struct InitialOpen {
 
 enum InitialOpenError {
     SilentEof,
+    ClientReset,
     ResetAfterOpen(OwfOpenMode),
     UnsupportedVersion,
     ProtocolError {
@@ -630,7 +631,7 @@ async fn read_initial_open(
             match decoder.decode(uplink_buf) {
                 Ok(Some(OwfFrame::Pad(_))) => continue,
                 Ok(Some(OwfFrame::Open(mode))) => break 'read_open mode,
-                Ok(Some(OwfFrame::Reset(_))) => return Err(InitialOpenError::SilentEof),
+                Ok(Some(OwfFrame::Reset(_))) => return Err(InitialOpenError::ClientReset),
                 Ok(Some(_)) => return Err(initial_open_error("unexpected frame before OPEN")),
                 Ok(None) => break,
                 Err(OwfDecodeError::UnsupportedVersion(_)) => {
@@ -764,6 +765,20 @@ pub(in crate::server) async fn run_owf_session(
                 cause = "silent_eof",
                 duration_ms = dur.as_millis() as u64,
                 "OWF session closed before OPEN"
+            );
+            sink.finish().await;
+            return;
+        },
+        Err(InitialOpenError::ClientReset) => {
+            tcp_ctx
+                .metrics
+                .record_owf_session_close(carrier, "client_reset", &user.id);
+            debug!(
+                %peer_addr,
+                user = %user.id,
+                carrier,
+                cause = "client_reset",
+                "OWF session reset by client before OPEN"
             );
             sink.finish().await;
             return;

@@ -9,6 +9,13 @@ use super::{
     TunCapture, build_test_manager, eviction_test_flow_state, test_flow_key, test_tun_tcp_config,
 };
 use crate::tcp::{TcpFlowKey, UpstreamCarrier, UpstreamWriter};
+use outline_transport::owf::{
+    ConnectedOwfTcp, DialSource, OwfCookieCache, OwfDialOptions, OwfTcpReader, OwfTcpWriter,
+    connect_owf_tcp,
+};
+use outline_transport::{DnsCache, TransportMode};
+use socks5_proto::TargetAddr;
+use url::Url;
 
 #[test]
 fn local_close_reason_keeps_clean_fin_paths() {
@@ -39,7 +46,20 @@ struct TeardownFixture {
     _peer: TcpStream,
 }
 
-async fn flow_with_direct_carrier(client_port: u16) -> TeardownFixture {
+async fn socket_pair() -> (TcpStream, TcpStream) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let accept = tokio::spawn(async move { listener.accept().await.unwrap().0 });
+    let stream = TcpStream::connect(address).await.unwrap();
+    let peer = accept.await.unwrap();
+    (stream, peer)
+}
+
+async fn flow_with_carrier(
+    client_port: u16,
+    carrier: UpstreamCarrier,
+    peer: TcpStream,
+) -> TeardownFixture {
     let manager = build_test_manager("ws://127.0.0.1:1/".parse().unwrap()).await;
     let (writer, _capture) = TunCapture::new().await;
     let engine = TunTcpEngine::new(
@@ -52,13 +72,7 @@ async fn flow_with_direct_carrier(client_port: u16) -> TeardownFixture {
         Arc::new(outline_transport::DnsCache::default()),
     );
 
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let accept = tokio::spawn(async move { listener.accept().await.unwrap().0 });
-    let stream = TcpStream::connect(address).await.unwrap();
-    let peer = accept.await.unwrap();
-    let (_read_half, write_half) = stream.into_split();
-    let carrier = Arc::new(Mutex::new(UpstreamCarrier::new(UpstreamWriter::Direct(write_half))));
+    let carrier = Arc::new(Mutex::new(carrier));
 
     let key = test_flow_key(client_port);
     let mut state = eviction_test_flow_state(&engine, &manager, key.clone(), 1, Instant::now());
@@ -71,6 +85,123 @@ async fn flow_with_direct_carrier(client_port: u16) -> TeardownFixture {
         .unwrap();
 
     TeardownFixture { engine, key, close_rx, _peer: peer }
+}
+
+async fn flow_with_direct_carrier(client_port: u16) -> TeardownFixture {
+    let (stream, peer) = socket_pair().await;
+    let (_read_half, write_half) = stream.into_split();
+    flow_with_carrier(client_port, UpstreamCarrier::new(UpstreamWriter::Direct(write_half)), peer)
+        .await
+}
+
+async fn owf_h2_writer_fixture() -> (
+    OwfTcpWriter,
+    OwfTcpReader,
+    tokio::sync::oneshot::Receiver<Vec<outline_wire::owf::OwfFrame>>,
+    tokio::task::JoinHandle<()>,
+) {
+    use bytes::{Bytes, BytesMut};
+    use http::{Request, Response, StatusCode};
+    use http_body_util::{BodyExt, StreamBody, combinators::BoxBody};
+    use hyper::body::{Frame, Incoming};
+    use hyper::server::conn::http2::Builder as H2ServerBuilder;
+    use hyper::service::service_fn;
+    use hyper_util::rt::{TokioExecutor, TokioIo};
+    use outline_wire::owf::{
+        OwfAuthKey, OwfFrame, OwfSecret, OwfStreamDecoder, build_accept_marker_frame,
+        verify_cookie_headers,
+    };
+    use tokio::sync::mpsc;
+
+    let auth_key = OwfAuthKey::derive(&OwfSecret::from_bytes([0x42; 32]));
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let auth_srv = auth_key.clone();
+    let (done_tx, done_rx) = tokio::sync::oneshot::channel::<Vec<OwfFrame>>();
+    let done_tx = Arc::new(Mutex::new(Some(done_tx)));
+
+    let srv = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.expect("accept");
+        let svc = service_fn(move |req: Request<Incoming>| {
+            let auth = auth_srv.clone();
+            let done_tx = Arc::clone(&done_tx);
+            async move {
+                let now_sec = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs();
+                let (_user, nonce) = verify_cookie_headers(
+                    req.headers(),
+                    "sid",
+                    &format!("127.0.0.1:{}", addr.port()),
+                    "/owf",
+                    now_sec,
+                    std::iter::once(&auth),
+                )
+                .expect("valid cookie");
+
+                let (tx, rx) = mpsc::channel::<Bytes>(8);
+                let marker = build_accept_marker_frame(&auth, &nonce, &[0u8; 4]).unwrap();
+                tx.send(marker).await.unwrap();
+
+                let mut req_body = req.into_body();
+                tokio::spawn(async move {
+                    let _keep_tx_open = tx;
+                    let mut dec = OwfStreamDecoder::new();
+                    let mut buf = BytesMut::new();
+                    let mut received = Vec::new();
+                    while let Some(Ok(frame)) = req_body.frame().await {
+                        if let Some(data) = frame.data_ref() {
+                            buf.extend_from_slice(data);
+                            while let Ok(Some(f)) = dec.decode(&mut buf) {
+                                received.push(f);
+                            }
+                        }
+                    }
+                    if let Some(ch) = done_tx.lock().await.take() {
+                        let _ = ch.send(received);
+                    }
+                });
+
+                let body_stream = futures_util::stream::unfold(rx, |mut rx| async move {
+                    rx.recv()
+                        .await
+                        .map(|b| (Ok::<_, std::convert::Infallible>(Frame::data(b)), rx))
+                });
+                let resp_body: BoxBody<Bytes, std::convert::Infallible> =
+                    BodyExt::boxed(StreamBody::new(body_stream));
+                Ok::<_, std::convert::Infallible>(
+                    Response::builder().status(StatusCode::OK).body(resp_body).unwrap(),
+                )
+            }
+        });
+        let _ = H2ServerBuilder::new(TokioExecutor::new())
+            .serve_connection(TokioIo::new(stream), svc)
+            .await;
+    });
+
+    let url = Url::parse(&format!("http://127.0.0.1:{}/owf", addr.port())).unwrap();
+    let dns = DnsCache::default();
+    let cache = OwfCookieCache::new();
+    let ConnectedOwfTcp { writer, reader, .. } = connect_owf_tcp(OwfDialOptions {
+        cache: &dns,
+        url: &url,
+        mode: TransportMode::XhttpH2,
+        source: DialSource::Traffic,
+        network: Default::default(),
+        target: TargetAddr::Domain("example.com".into(), 443),
+        auth_key: &auth_key,
+        cookie_name: "sid",
+        cookie_cache: Some(&cache),
+        resume_capable: false,
+        home_affinity: None,
+        resume: None,
+        on_session_id: None,
+        device_id: None,
+    })
+    .await
+    .expect("connect_owf_tcp");
+    (writer, reader, done_rx, srv)
 }
 
 #[tokio::test]
@@ -92,10 +223,76 @@ async fn close_flow_clean_fin_finishes_writer_before_signaling_reader() {
 }
 
 #[tokio::test]
-async fn abort_flow_cancels_writer_before_signaling_reader() {
+async fn abort_flow_writes_rst_before_cancelling_writer_and_signaling_reader() {
     let fixture = flow_with_direct_carrier(40202).await;
     let (_, trace) =
         with_teardown_trace(fixture.engine.abort_flow_with_rst(&fixture.key, "idle_gc")).await;
+    assert_eq!(trace, ["rst", "writer_cancel", "signal"]);
+    assert!(*fixture.close_rx.borrow());
+}
+
+fn prometheus_counter(rendered: &str, series: &str) -> f64 {
+    rendered
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix(series)
+                .and_then(|rest| rest.strip_prefix(' '))
+                .and_then(|value| value.trim().parse::<f64>().ok())
+        })
+        .unwrap_or(0.0)
+}
+
+#[tokio::test]
+async fn close_flow_with_owf_writer_records_client_cancel_and_sends_reset() {
+    use outline_wire::owf::{OwfFrame, OwfResetCode};
+
+    const CLIENT_CANCEL: &str =
+        "outline_ws_owf_stream_close_total{carrier=\"h2\",cause=\"client_cancel\"}";
+    const DROPPED: &str = "outline_ws_owf_stream_close_total{carrier=\"h2\",cause=\"dropped\"}";
+
+    let (owf_writer, owf_reader, done_rx, _srv) = owf_h2_writer_fixture().await;
+    assert!(owf_writer.has_pending_open(), "fresh OWF writer must have a pending OPEN");
+    let (stream, peer) = socket_pair().await;
+    drop(stream);
+    let fixture = flow_with_carrier(
+        40203,
+        UpstreamCarrier::new(UpstreamWriter::TunneledOwf(owf_writer)),
+        peer,
+    )
+    .await;
+
+    let before = outline_metrics::render_prometheus(&[]).unwrap();
+    let (_, trace) =
+        with_teardown_trace(fixture.engine.close_flow(&fixture.key, "client_rst")).await;
     assert_eq!(trace, ["writer_cancel", "signal"]);
     assert!(*fixture.close_rx.borrow());
+
+    let frames = tokio::time::timeout(Duration::from_secs(3), done_rx)
+        .await
+        .expect("server must observe the cancelled OWF stream")
+        .expect("oneshot");
+    assert!(
+        frames
+            .iter()
+            .any(|f| matches!(f, OwfFrame::Reset(OwfResetCode::Abort))),
+        "local TUN close with pending OPEN must send Reset(Abort), got: {frames:?}"
+    );
+    assert!(
+        !frames.iter().any(|f| matches!(f, OwfFrame::Fin)),
+        "local TUN cancel must not send Fin, got: {frames:?}"
+    );
+
+    // Dropping the reader records the stream close cause; it must be
+    // client_cancel from the writer cancellation, not an unexplained drop.
+    drop(owf_reader);
+    let after = outline_metrics::render_prometheus(&[]).unwrap();
+    assert!(
+        prometheus_counter(&after, CLIENT_CANCEL) > prometheus_counter(&before, CLIENT_CANCEL),
+        "expected client_cancel stream close increment:\nbefore={before}\nafter={after}"
+    );
+    assert_eq!(
+        prometheus_counter(&after, DROPPED),
+        prometheus_counter(&before, DROPPED),
+        "local TUN close must not be recorded as dropped:\nbefore={before}\nafter={after}"
+    );
 }
