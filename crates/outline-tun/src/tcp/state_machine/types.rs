@@ -553,6 +553,10 @@ pub(in crate::tcp) struct TcpFlowState {
     /// code can borrow the handles and the last-emitted deltas disjointly.
     pub(in crate::tcp) flow_gauges: Option<CachedFlowGauges>,
     pub(in crate::tcp) timestamps: FlowTimestamps,
+    /// Bytes sent client→upstream by the pump (for H1 offload threshold).
+    pub(in crate::tcp) client_bytes: u64,
+    /// Bytes received upstream→client by the reader (for H1 offload threshold).
+    pub(in crate::tcp) server_bytes: u64,
     /// The `timestamps.last_seen` value currently reflected in the engine's
     /// `FlowEvictionIndex`. Kept next to the flow state so `record_flow_activity`
     /// can decide *without taking the engine-wide eviction lock* whether this

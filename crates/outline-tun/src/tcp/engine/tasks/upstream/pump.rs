@@ -236,6 +236,8 @@ impl TunTcpEngine {
                         }
                     }
                     up_bytes.add(sent_bytes);
+                    let mut state = flow.lock().await;
+                    state.client_bytes = state.client_bytes.saturating_add(sent_bytes as u64);
                 }
 
                 // Buffer drained. If the client half-closed, the flush is

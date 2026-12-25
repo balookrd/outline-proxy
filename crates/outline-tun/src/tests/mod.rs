@@ -1,3 +1,4 @@
+mod h1_offload;
 mod icmp_ptb;
 mod ipsec_bypass;
 mod sniff_watcher;

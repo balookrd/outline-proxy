@@ -19,6 +19,7 @@ mod device_stats;
 mod engine;
 pub(crate) mod error_classify;
 mod frag;
+mod h1_offload;
 mod icmp;
 mod quic_sniff;
 mod routing;

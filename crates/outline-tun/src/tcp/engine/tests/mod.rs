@@ -1959,6 +1959,8 @@ fn eviction_test_flow_state(
             idle_timeout: engine.inner.idle_timeout,
         },
         status: TcpFlowStatus::Established,
+        client_bytes: 0,
+        server_bytes: 0,
         rcv_nxt: 100,
         client_window_scale: 0,
         client_sack_permitted: false,

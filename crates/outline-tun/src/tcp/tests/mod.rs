@@ -3165,6 +3165,8 @@ pub(in crate::tcp) async fn tcp_flow_state_for_tests() -> super::TcpFlowState {
             idle_timeout: std::time::Duration::from_secs(60),
         },
         status: super::TcpFlowStatus::Established,
+        client_bytes: 0,
+        server_bytes: 0,
         rcv_nxt: 100,
         client_window_scale: 0,
         client_sack_permitted: false,
@@ -3310,4 +3312,11 @@ async fn probe_up_advances_once_the_pipe_has_filled() {
         state.bbr.pacing_gain, 1.25,
         "a probe that reached gain x BDP must hand over to the next phase",
     );
+}
+
+#[tokio::test]
+async fn tcp_flow_byte_counters_start_at_zero() {
+    let state = tcp_flow_state_for_tests().await;
+    assert_eq!(state.client_bytes, 0);
+    assert_eq!(state.server_bytes, 0);
 }

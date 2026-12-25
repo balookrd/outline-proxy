@@ -140,6 +140,8 @@ impl TunTcpEngine {
                             // instead would make the server re-send bytes we
                             // already hold. Recording only; no redial reads it yet.
                             state.resume.record_downlink_payload(chunk.len());
+                            state.server_bytes =
+                                state.server_bytes.saturating_add(chunk_len as u64);
                             state.pending_server_data.push_back(chunk);
                             let flush = flush_server_output(&mut state);
                             let backlog_pressure = assess_server_backlog_pressure(

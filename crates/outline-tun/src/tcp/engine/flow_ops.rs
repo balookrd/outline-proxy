@@ -102,6 +102,8 @@ impl TunTcpEngine {
                 idle_timeout,
             },
             status: TcpFlowStatus::SynReceived,
+            client_bytes: 0,
+            server_bytes: 0,
             rcv_nxt: packet.sequence_number.wrapping_add(1),
             client_window_scale: packet.window_scale.unwrap_or(0),
             client_sack_permitted: packet.sack_permitted,
