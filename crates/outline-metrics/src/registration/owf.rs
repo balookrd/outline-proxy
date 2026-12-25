@@ -111,8 +111,8 @@ pub(super) fn build(registry: &Registry) -> OwfFields {
         registry,
         IntCounter,
         "outline_ws_owf_h1_flow_cap_rejected_total",
-        "OWF HTTP/1.1 packet-up dials fast-failed because the per-server concurrent \
-         flow cap was reached."
+        "OWF HTTP/1.1 packet-up dials rejected by the per-server concurrent flow cap \
+         (after the 5s slot wait or when the 64-waiter limit is exhausted)."
     );
     let owf_h1_flow_wait_seconds = register_histogram_scalar!(
         registry,

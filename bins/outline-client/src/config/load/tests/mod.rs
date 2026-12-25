@@ -308,3 +308,30 @@ fn quic_udp_datagrams_parses_and_unknown_key_is_rejected() {
 
     assert!(toml::from_str::<ConfigFile>("[quic]\nudp_datagram = false\n").is_err());
 }
+
+#[cfg(feature = "tun")]
+#[test]
+fn default_tun_connect_timeout_leaves_room_after_h1_slot_wait() {
+    use clap::Parser;
+
+    use super::super::schema::ConfigFile;
+    use super::tun::load_tun_config;
+    use crate::config::args::Args;
+
+    let parsed: ConfigFile = toml::from_str(
+        "[tun]
+path = \"/dev/net/tun\"
+",
+    )
+    .unwrap();
+    let args = Args::parse_from(["test"]);
+    let cfg = load_tun_config(parsed.tun.as_ref(), &args, Path::new("."))
+        .unwrap()
+        .unwrap();
+    let wait = outline_transport::owf::OWF_H1_FLOW_ACQUIRE_TIMEOUT;
+    assert!(
+        cfg.tcp.connect_timeout >= wait * 2,
+        "default connect_timeout {:?} must leave room for the 5s H1 slot wait plus handshake",
+        cfg.tcp.connect_timeout
+    );
+}

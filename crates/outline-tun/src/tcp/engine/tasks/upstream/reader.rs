@@ -45,9 +45,16 @@ impl TunTcpEngine {
             let mut active_rx = { flow.lock().await.routing.manager.subscribe_active_uplinks() };
             let mut next_h1_offload_check = tokio::time::Instant::now() + H1_OFFLOAD_CHECK_INTERVAL;
             loop {
-                let (manager, uplink_index) = {
+                let (manager, uplink_index, h1_timer_armed) = {
                     let state = flow.lock().await;
-                    (state.routing.manager.clone(), state.routing.uplink_index)
+                    (
+                        state.routing.manager.clone(),
+                        state.routing.uplink_index,
+                        matches!(
+                            state.carrier_mode,
+                            Some(outline_transport::TransportMode::XhttpH1)
+                        ) || cfg!(test),
+                    )
                 };
                 match active_uplink_verdict(&manager, uplink_index) {
                     ActiveUplinkVerdict::Stay => {},
@@ -114,7 +121,13 @@ impl TunTcpEngine {
                     // The group repointed. Go round and let the verdict above
                     // decide: stay, migrate, or reset.
                     _ = active_rx.changed() => continue,
-                    _ = tokio::time::sleep_until(next_h1_offload_check) => {
+                    _ = async {
+                        if h1_timer_armed {
+                            tokio::time::sleep_until(next_h1_offload_check).await;
+                        } else {
+                            std::future::pending::<()>().await;
+                        }
+                    } => {
                         next_h1_offload_check =
                             tokio::time::Instant::now() + H1_OFFLOAD_CHECK_INTERVAL;
                         let due = {

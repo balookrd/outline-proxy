@@ -2098,3 +2098,89 @@ async fn pick_h1_offload_target_uses_active_udp_wire() {
         "fallback wire 1 has H2 and must be picked as the pinned offload wire"
     );
 }
+
+#[tokio::test]
+async fn candidate_order_deprioritizes_saturated_h1_by_real_slots() {
+    use outline_transport::DialNetworkOptions;
+
+    let mark = DialNetworkOptions::default().socket_mark();
+    let sat_a = outline_transport::owf::h1_permit_semaphore_for_server_for_test(
+        "sat-a.example.com",
+        443,
+        mark,
+    );
+    let sat_b = outline_transport::owf::h1_permit_semaphore_for_server_for_test(
+        "sat-b.example.com",
+        443,
+        mark,
+    );
+    let mut held = Vec::new();
+    for _ in 0..6 {
+        held.push(sat_a.clone().try_acquire_owned().expect("slot A"));
+    }
+    held.push(sat_b.clone().try_acquire_owned().expect("slot B"));
+    assert_eq!(
+        outline_transport::owf::available_slots_for(
+            &Url::parse("https://sat-a.example.com/api/v1/sync").unwrap(),
+            mark,
+        ),
+        0
+    );
+    assert_eq!(
+        outline_transport::owf::available_slots_for(
+            &Url::parse("https://sat-b.example.com/api/v1/sync").unwrap(),
+            mark,
+        ),
+        5
+    );
+
+    let manager = UplinkManager::new_for_test(
+        "main",
+        vec![
+            owf_uplink("up-sat", 5.0, "https://sat-a.example.com/api/v1/sync"),
+            owf_uplink("up-free", 1.0, "https://sat-b.example.com/api/v1/sync"),
+        ],
+        probe_enabled(),
+        lb_per_flow(),
+    )
+    .unwrap();
+    seed_tcp_mode(&manager, 0, TransportMode::XhttpH1);
+    seed_tcp_mode(&manager, 1, TransportMode::XhttpH1);
+
+    let order = manager
+        .tcp_candidates_for(&TargetAddr::Domain("sat.example".into(), 443), None)
+        .await;
+    assert_eq!(
+        order[0].index, 1,
+        "the H1 candidate with free slots must rank above the saturated one"
+    );
+    drop(held);
+}
+
+#[tokio::test]
+async fn pick_h1_offload_target_does_not_write_sticky_route() {
+    let mut lb = lb_per_flow();
+    lb.shared_resume = true;
+    let manager = UplinkManager::new_for_test(
+        "main",
+        vec![
+            owf_uplink("cur-h1", 1.0, "https://sticky-a.example.com/api/v1/sync"),
+            owf_uplink("target-h3", 1.0, "https://sticky-b.example.com/api/v1/sync"),
+        ],
+        probe_enabled(),
+        lb,
+    )
+    .unwrap();
+    seed_tcp_mode(&manager, 0, TransportMode::XhttpH1);
+    let target = TargetAddr::Domain("sticky-pick.example".into(), 443);
+    assert_eq!(
+        manager
+            .pick_h1_offload_target(TransportKind::Tcp, 0, Some(&target), None)
+            .await,
+        Some((1, 0))
+    );
+    assert!(
+        manager.inner.sticky_routes.read().await.is_empty(),
+        "target picking must not create sticky routes"
+    );
+}

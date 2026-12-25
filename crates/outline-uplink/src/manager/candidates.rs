@@ -149,20 +149,21 @@ impl UplinkManager {
     /// a non-H1 carrier. Returns `None` in strict modes, when no candidate
     /// has a non-H1 effective mode for the wire its redial would use, or when
     /// a cross-uplink move is requested without `shared_resume`.
+    ///
+    /// Read-only with respect to sticky routes: it builds the same class-ordered
+    /// candidates as `ordered_candidates` without consulting or writing sticky
+    /// state, so a target pick cannot pre-seed a route for a future flow.
     pub async fn pick_h1_offload_target(
         &self,
         transport: TransportKind,
         current_index: usize,
-        target: Option<&TargetAddr>,
-        client: Option<&str>,
+        _target: Option<&TargetAddr>,
+        _client: Option<&str>,
     ) -> Option<(usize, u8)> {
         if self.strict_active_uplink_for(transport) {
             return None;
         }
-        let candidates = match transport {
-            TransportKind::Tcp => self.tcp_candidates_for(target?, client).await,
-            TransportKind::Udp => self.udp_candidates_for(target, client).await,
-        };
+        let candidates = self.ordered_candidate_states(transport, Instant::now());
         let tun_wire_dial = self.inner.load_balancing.tun_wire_dial;
         let shared_resume = self.shared_resume();
         let mut best: Option<(u8, usize, u8)> = None;
@@ -1268,22 +1269,15 @@ impl UplinkManager {
             .await;
     }
 
-    async fn ordered_candidates(
+    fn ordered_candidate_states(
         &self,
         transport: TransportKind,
-        target: Option<&TargetAddr>,
-        client: Option<&str>,
-    ) -> Vec<UplinkCandidate> {
-        let routing_key =
-            routing_key(transport, target, client, self.inner.load_balancing.routing_scope);
-        let now = Instant::now();
-
+        now: Instant,
+    ) -> Vec<CandidateState> {
         let mut candidates = self.build_candidate_states(transport, now);
-
         if candidates.is_empty() {
-            return Vec::new();
+            return candidates;
         }
-
         if self.single_exit_uplink() {
             self.shuffle_healthy_candidates_weighted(&mut candidates, transport, now);
         } else {
@@ -1296,6 +1290,23 @@ impl UplinkManager {
         candidates.sort_by(|left, right| {
             (!left.healthy, left.h1_class()).cmp(&(!right.healthy, right.h1_class()))
         });
+        candidates
+    }
+
+    async fn ordered_candidates(
+        &self,
+        transport: TransportKind,
+        target: Option<&TargetAddr>,
+        client: Option<&str>,
+    ) -> Vec<UplinkCandidate> {
+        let routing_key =
+            routing_key(transport, target, client, self.inner.load_balancing.routing_scope);
+        let now = Instant::now();
+
+        let mut candidates = self.ordered_candidate_states(transport, now);
+        if candidates.is_empty() {
+            return Vec::new();
+        }
 
         let preferred_index = self
             .preferred_sticky_index(&routing_key, transport, &candidates)

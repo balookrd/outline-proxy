@@ -249,8 +249,7 @@ impl TunTcpEngine {
                 MigrationOutcome::Migrated(Box::new(reader))
             },
             Err(error) => {
-                if is_h1_offload && !plan.committed && plan.uplink_index != plan.source_uplink_index
-                {
+                if is_h1_offload && !plan.committed {
                     // Target failed before commit (dial/resume handshake). The
                     // old carrier was retired and parked, so fall back to
                     // resuming the same session on the source uplink instead of

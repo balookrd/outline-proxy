@@ -852,7 +852,7 @@ async fn open_active_owf_udp(
         }
     } else {
         if resume_only {
-            bail!(anyhow!("OWF UDP resume missed: no cached entry").context(OwfResumeMiss));
+            return Err(anyhow!("OWF UDP resume missed: no cached entry").context(OwfResumeMiss));
         }
         DialState::Fresh(connect_owf_udp_fresh_stream(&options).await?)
     };

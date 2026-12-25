@@ -128,7 +128,9 @@ pub(super) fn semaphore_for_server(
 }
 
 /// Number of free OWF H1 flow slots for the server named by `url` under `mark`.
-/// Returns 0 when the server has never been dialed in this process.
+/// Returns 0 when the server has never been dialed in this process; callers
+/// treat 0 as "no known free slot", which deliberately loses the fresh-server
+/// case (ordering then falls back to weight).
 pub fn available_slots_for(url: &Url, mark: crate::SocketMark) -> usize {
     let Ok(parsed) = parse_owf_url(url) else {
         return 0;
@@ -679,4 +681,27 @@ pub(super) async fn h1_handshake(
         }
     }));
     Ok((send_request, conn_task))
+}
+
+#[cfg(any(test, feature = "test-helpers"))]
+#[doc(hidden)]
+pub fn h1_permit_semaphore_for_server_for_test(
+    host: &str,
+    port: u16,
+    mark: crate::SocketMark,
+) -> Arc<Semaphore> {
+    slots_for_server(host, port, mark).0
+}
+
+/// Test helper: number of dials currently waiting for an H1 slot on `url`
+/// under `mark`, or `None` when no waiter semaphore exists yet.
+#[cfg(any(test, feature = "test-helpers"))]
+#[doc(hidden)]
+pub fn h1_waiters_in_use_for_test(url: &Url, mark: crate::SocketMark) -> Option<usize> {
+    let parsed = parse_owf_url(url).ok()?;
+    let map = H1_FLOW_SEMAPHORES.get()?;
+    let key = server_key(&parsed.host, parsed.port, mark);
+    let guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    let waiters = guard.get(&key)?.1.upgrade()?;
+    Some(H1_WAITERS_LIMIT - waiters.available_permits())
 }

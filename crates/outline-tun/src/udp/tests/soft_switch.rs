@@ -941,10 +941,19 @@ fn udp_ss_uplink(name: &str, url: Url, weight: f64) -> UplinkConfig {
 }
 
 fn build_test_per_flow_shared_udp_manager(uplinks: &[(&str, Url, f64)]) -> UplinkManager {
-    let configs = uplinks
-        .iter()
-        .map(|(name, url, weight)| udp_ss_uplink(name, url.clone(), *weight))
-        .collect();
+    build_test_per_flow_shared_udp_manager_with_configs(
+        uplinks
+            .iter()
+            .map(|(name, url, weight)| udp_ss_uplink(name, url.clone(), *weight))
+            .collect(),
+        false,
+    )
+}
+
+fn build_test_per_flow_shared_udp_manager_with_configs(
+    configs: Vec<UplinkConfig>,
+    tun_wire_dial: bool,
+) -> UplinkManager {
     let probe = ProbeConfig {
         interval: Duration::from_secs(30),
         timeout: Duration::from_secs(5),
@@ -967,9 +976,73 @@ fn build_test_per_flow_shared_udp_manager(uplinks: &[(&str, Url, f64)]) -> Uplin
         mode: LoadBalancingMode::ActiveActive,
         routing_scope: RoutingScope::PerFlow,
         shared_resume: true,
+        tun_wire_dial,
         ..test_udp_lb(0, true)
     };
     UplinkManager::new_for_test("test", configs, probe, lb).unwrap()
+}
+
+fn udp_fallback_ws(url: Url) -> outline_uplink::FallbackTransport {
+    outline_uplink::FallbackTransport {
+        transport: UplinkTransport::Ss,
+        tcp_ws_url: None,
+        tcp_xhttp_url: None,
+        tcp_mode: TransportMode::WsH1,
+        udp_ws_url: Some(url),
+        udp_xhttp_url: None,
+        udp_mode: TransportMode::WsH1,
+        vless_ws_url: None,
+        vless_xhttp_url: None,
+        vless_mode: TransportMode::WsH1,
+        ss_ws_url: None,
+        ss_xhttp_url: None,
+        ss_mode: None,
+        owf_secret: None,
+        owf_url: None,
+        owf_mode: TransportMode::XhttpH3,
+        owf_cookie_name: String::new(),
+        vless_id: None,
+        cipher: CipherKind::Chacha20IetfPoly1305,
+        password: "Secret0".to_string(),
+        fwmark: None,
+        dscp: None,
+        disable_udp_gso: false,
+        ipv6_first: false,
+        ipv4_only: false,
+        fingerprint_profile: None,
+    }
+}
+
+#[tokio::test]
+async fn h1_udp_offload_pins_target_wire_selected_by_picker() {
+    let source = ResumableUdpUpstream::start().await;
+    let primary = ResumableUdpUpstream::start().await;
+    let fallback = ResumableUdpUpstream::start().await;
+    let mut src_cfg = udp_ss_uplink("a", source.url(), 10.0);
+    src_cfg.weight = 10.0;
+    let mut target_cfg = udp_ss_uplink("b", primary.url(), 1.0);
+    target_cfg.weight = 1.0;
+    target_cfg.fallbacks = vec![udp_fallback_ws(fallback.url())];
+    let manager =
+        build_test_per_flow_shared_udp_manager_with_configs(vec![src_cfg, target_cfg], true);
+    for _ in 0..2 {
+        manager.record_wire_outcome(1, outline_uplink::TransportKind::Udp, 0, false, 2);
+    }
+    assert_eq!(manager.active_wire(1, outline_uplink::TransportKind::Udp), 1);
+    manager.test_set_udp_health(0, true, 10).await;
+    manager.test_set_udp_health(1, true, 20).await;
+    let engine = build_engine(manager.clone()).await;
+    let key = flow_key(42107);
+    send_client_datagram(&engine, 42107, b"hello").await;
+    source.wait_for_dials(1).await;
+    let (_, index) = wait_until_bound(&engine, &key).await;
+    assert_eq!(index, 0);
+
+    manager.test_set_udp_health(0, false, 10).await;
+    mark_udp_h1_offload_due(&engine, &key).await;
+    assert!(wait_for_migration(&engine, &key, 1).await);
+    fallback.wait_for_dials(1).await;
+    assert_eq!(primary.dials().len(), 0, "pinned wire 1 must not dial the primary wire 0");
 }
 
 async fn mark_udp_h1_offload_due(engine: &TunUdpEngine, key: &UdpFlowKey) {
@@ -1133,4 +1206,68 @@ async fn h1_udp_offload_respects_retry_cooldown() {
     handle.lock().await.last_h1_offload_at = None;
     assert!(wait_for_migration(&engine, &key, 1).await, "offload fires once cooldown clears");
     assert_eq!(upstream.dials().len(), 2);
+}
+
+#[tokio::test]
+async fn h1_udp_offload_triggers_by_bytes_without_age() {
+    let upstream = ResumableUdpUpstream::start().await;
+    let manager = build_test_per_flow_shared_udp_manager(&[
+        ("a", upstream.url(), 10.0),
+        ("b", upstream.url(), 1.0),
+    ]);
+    let engine = build_engine(manager.clone()).await;
+    let key = flow_key(42106);
+    send_client_datagram(&engine, 42106, b"hello").await;
+    upstream.wait_for_dials(1).await;
+    let (flow_id, index) = wait_until_bound(&engine, &key).await;
+    assert_eq!(index, 0);
+
+    // Send enough bytes to cross the 512 KiB threshold while the flow is still
+    // fresh (created_at is untouched, so only bytes can make it due).
+    for _ in 0..600 {
+        send_client_datagram(&engine, 42106, &[0u8; 1024]).await;
+    }
+    manager.test_set_udp_health(0, false, 10).await;
+    {
+        let handle = engine.inner.flows.read().await.get(&key).map(Arc::clone).unwrap();
+        let mut state = handle.lock().await;
+        state.carrier_mode = Some(TransportMode::XhttpH1);
+        state.last_h1_offload_at = None;
+    }
+    assert!(
+        wait_for_migration(&engine, &key, 1).await,
+        "a fresh H1 UDP flow over the byte threshold must be offloaded"
+    );
+    assert_eq!(flow_state(&engine, &key).await.map(|(id, _)| id), Some(flow_id));
+    wait_for_udp_dials(&upstream, 2).await;
+}
+
+#[test]
+fn udp_offload_snapshot_restores_owf_resume_entry_after_target_miss() {
+    use outline_transport::resumption::{OwfUdpResumeEntry, SessionId, UdpResumeStore};
+
+    let manager = build_test_per_flow_shared_udp_manager(&[(
+        "a",
+        Url::parse("ws://127.0.0.1:1/udp").unwrap(),
+        1.0,
+    )]);
+    let store = UdpResumeStore::private();
+    let entry = OwfUdpResumeEntry {
+        session_id: SessionId::from_bytes([0x77u8; 16]),
+        default_target: socks5_proto::TargetAddr::IpV4(Ipv4Addr::new(9, 9, 9, 9), 5353),
+    };
+    store
+        .owf()
+        .store_owf_udp(manager.owf_udp_resume_key("a"), entry.clone());
+    let (key, snapshot) = crate::udp::lifecycle::snapshot_owf_resume(&store, &manager, "a");
+    assert_eq!(snapshot, Some(entry.clone()));
+    // Simulate a resume-only target dial: the old entry is taken and, on a
+    // miss, no fresh id is committed.
+    let _ = store.owf().take_owf_udp(&key);
+    crate::udp::lifecycle::restore_owf_resume_snapshot(&store, &key, snapshot);
+    assert_eq!(
+        store.owf().load_owf_udp(&key),
+        Some(entry),
+        "source fallback must see the parked session id after a target miss"
+    );
 }

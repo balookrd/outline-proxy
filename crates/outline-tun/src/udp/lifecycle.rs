@@ -74,6 +74,30 @@ struct MigrateUdpFlow<'a> {
     downlink_bytes: &'a Arc<AtomicU64>,
 }
 
+/// Snapshot the flow's current OWF UDP resume entry before an offload target
+/// attempt. The transport-level `resume_only` dial restores it on a miss, and
+/// the caller restores it again before a source fallback if the target failed
+/// before the transport was touched.
+pub(super) fn snapshot_owf_resume(
+    store: &outline_transport::UdpResumeStore,
+    manager: &UplinkManager,
+    uplink_name: &str,
+) -> (String, Option<outline_transport::OwfUdpResumeEntry>) {
+    let key = manager.owf_udp_resume_key(uplink_name);
+    let entry = store.owf().load_owf_udp(&key);
+    (key, entry)
+}
+
+pub(super) fn restore_owf_resume_snapshot(
+    store: &outline_transport::UdpResumeStore,
+    key: &str,
+    snapshot: Option<outline_transport::OwfUdpResumeEntry>,
+) {
+    if let Some(entry) = snapshot {
+        store.owf().restore_owf_udp_if_absent(key, entry);
+    }
+}
+
 struct H1OffloadUdp<'a> {
     key: &'a UdpFlowKey,
     flow_id: u64,
@@ -510,6 +534,8 @@ impl TunUdpEngine {
             let mut pending = pending_datagrams.into_iter();
             let mut client_bytes: u64 = 0;
             let mut next_h1_offload_check = tokio::time::Instant::now() + H1_OFFLOAD_CHECK_INTERVAL;
+            let mut h1_timer_armed =
+                matches!(transport.owf_carrier_mode(), Some(TransportMode::XhttpH1)) || cfg!(test);
             loop {
                 // Follow a strict-active repoint. Checked before the wait below,
                 // not after it, so a flow with nothing to send still acts on the
@@ -536,7 +562,13 @@ impl TunUdpEngine {
                             })
                             .await
                         {
-                            true => continue,
+                            true => {
+                                h1_timer_armed = matches!(
+                                    transport.owf_carrier_mode(),
+                                    Some(TransportMode::XhttpH1)
+                                ) || cfg!(test);
+                                continue;
+                            },
                             // The redial failed: fall through to the teardown a
                             // switch would have given anyway.
                             false => {
@@ -552,7 +584,13 @@ impl TunUdpEngine {
                         biased;
                         // A repoint: go round and let the verdict decide.
                         _ = active_rx.changed() => continue,
-                        _ = tokio::time::sleep_until(next_h1_offload_check) => {
+                        _ = async {
+                            if h1_timer_armed {
+                                tokio::time::sleep_until(next_h1_offload_check).await;
+                            } else {
+                                std::future::pending::<()>().await;
+                            }
+                        } => {
                             next_h1_offload_check =
                                 tokio::time::Instant::now() + H1_OFFLOAD_CHECK_INTERVAL;
                             let total_bytes = client_bytes
@@ -581,6 +619,10 @@ impl TunUdpEngine {
                                     return;
                                 },
                                 UdpH1OffloadOutcome::Skipped | UdpH1OffloadOutcome::Migrated => {
+                                    h1_timer_armed = matches!(
+                                        transport.owf_carrier_mode(),
+                                        Some(TransportMode::XhttpH1)
+                                    ) || cfg!(test);
                                     continue;
                                 },
                             }
@@ -649,6 +691,10 @@ impl TunUdpEngine {
                                 transport = Arc::new(new_transport);
                                 uplink_index = cand.index;
                                 uplink_name = Arc::from(cand.uplink.name.as_str());
+                                h1_timer_armed = matches!(
+                                    transport.owf_carrier_mode(),
+                                    Some(TransportMode::XhttpH1)
+                                ) || cfg!(test);
                                 if !engine
                                     .bind_flow_uplink(
                                         &key,
@@ -967,8 +1013,7 @@ impl TunUdpEngine {
         } else {
             0
         };
-        let resume_key = manager.owf_udp_resume_key(&source_name);
-        let snapshot = resume_store.owf().load_owf_udp(&resume_key);
+        let (resume_key, snapshot) = snapshot_owf_resume(resume_store, manager, &source_name);
 
         *reader = None;
         if let Err(error) = transport.retire_for_migration().await {
@@ -1007,7 +1052,7 @@ impl TunUdpEngine {
                     {
                         metrics::record_tun_udp_event(
                             &group_label,
-                            uplink_name,
+                            &source_name,
                             "h1_offload_migrated",
                         );
                         return UdpH1OffloadOutcome::Migrated;
@@ -1024,9 +1069,7 @@ impl TunUdpEngine {
                 },
             }
         }
-        if let Some(entry) = snapshot {
-            resume_store.owf().restore_owf_udp_if_absent(&resume_key, entry);
-        }
+        restore_owf_resume_snapshot(resume_store, &resume_key, snapshot);
         if let Some(candidate) = manager.uplinks().get(source_index).map(|uplink| UplinkCandidate {
             index: source_index,
             uplink: uplink.clone(),
@@ -1055,7 +1098,7 @@ impl TunUdpEngine {
                     {
                         metrics::record_tun_udp_event(
                             &group_label,
-                            uplink_name,
+                            &source_name,
                             "h1_offload_returned",
                         );
                         return UdpH1OffloadOutcome::Migrated;
@@ -1072,7 +1115,7 @@ impl TunUdpEngine {
                 },
             }
         }
-        metrics::record_tun_udp_event(&group_label, uplink_name, "h1_offload_failed");
+        metrics::record_tun_udp_event(&group_label, &source_name, "h1_offload_failed");
         UdpH1OffloadOutcome::Failed
     }
 
@@ -1120,6 +1163,7 @@ impl TunUdpEngine {
             manager.clone(),
             Arc::clone(downlink_bytes),
         ));
+        metrics::record_uplink_selected("udp", manager.group_name(), uplink_name);
         true
     }
 

@@ -18,6 +18,9 @@ pub use cookie_cache::{OwfCookieCache, global_cookie_cache};
 pub use h1::{
     H1_WAITERS_LIMIT, OWF_H1_FLOW_ACQUIRE_TIMEOUT, OWF_H1_MAX_CONCURRENT_FLOWS, available_slots_for,
 };
+#[cfg(any(test, feature = "test-helpers"))]
+#[doc(hidden)]
+pub use h1::{h1_permit_semaphore_for_server_for_test, h1_waiters_in_use_for_test};
 pub use outline_wire::owf::{OwfDeviceId, OwfDeviceIdParseError};
 pub use tcp::{
     ConnectedOwfTcp, DialSource, OPEN_OK_TIMEOUT, OwfDialOptions, OwfTcpReader, OwfTcpWriter,

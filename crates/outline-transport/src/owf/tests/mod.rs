@@ -2000,6 +2000,18 @@ async fn dial_h1_test_flow(
     .await
 }
 
+async fn wait_until_h1_waiters(url: &Url, mark: crate::SocketMark, expected: usize) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while crate::owf::h1_waiters_in_use_for_test(url, mark) != Some(expected) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "waiters never reached {expected}: {:?}",
+            crate::owf::h1_waiters_in_use_for_test(url, mark)
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
 #[tokio::test]
 async fn h1_waiter_waits_and_acquires_after_slot_frees() {
     let auth_key = test_auth_key();
@@ -2073,6 +2085,7 @@ async fn h1_waiter_limit_rejects_immediately() {
     let (url, _accepts, _srv) = spawn_h1_cap_test_server(&auth_key).await;
     let dns = DnsCache::default();
     let cache = OwfCookieCache::new();
+    let mark = DialNetworkOptions::default().socket_mark();
     let mut flows = Vec::new();
     for _ in 0..6 {
         flows.push(dial_h1_test_flow(&url, &auth_key, &dns, &cache).await.expect("flow"));
@@ -2088,7 +2101,7 @@ async fn h1_waiter_limit_rejects_immediately() {
             dial_h1_test_flow(&url, &auth_key, &dns, &cache).await
         }));
     }
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    wait_until_h1_waiters(&url, mark, 64).await;
 
     let started = std::time::Instant::now();
     let err = match dial_h1_test_flow(&url, &auth_key, &dns, &cache).await {
@@ -2113,6 +2126,7 @@ async fn waiter_cancelled_releases_waiter_slot() {
     let (url, _accepts, _srv) = spawn_h1_cap_test_server(&auth_key).await;
     let dns = DnsCache::default();
     let cache = OwfCookieCache::new();
+    let mark = DialNetworkOptions::default().socket_mark();
     let mut flows = Vec::new();
     for _ in 0..6 {
         flows.push(dial_h1_test_flow(&url, &auth_key, &dns, &cache).await.expect("flow"));
@@ -2128,7 +2142,7 @@ async fn waiter_cancelled_releases_waiter_slot() {
             dial_h1_test_flow(&url, &auth_key, &dns, &cache).await
         }));
     }
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    wait_until_h1_waiters(&url, mark, 64).await;
     let started = std::time::Instant::now();
     let err = match dial_h1_test_flow(&url, &auth_key, &dns, &cache).await {
         Ok(_) => panic!("65th waiter must be rejected"),
@@ -2144,7 +2158,11 @@ async fn waiter_cancelled_releases_waiter_slot() {
     for waiter in waiters {
         waiter.abort();
     }
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while crate::owf::h1_waiters_in_use_for_test(&url, mark).unwrap_or(0) != 0 {
+        assert!(std::time::Instant::now() < deadline, "cancelled waiters did not release slots");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
 
     let replacement = {
         let url = url.clone();
@@ -7588,4 +7606,78 @@ async fn owf_udp_resume_only_miss_restores_entry_and_errors() {
         1,
         "resume-only must not fall back to a fresh dial stream"
     );
+}
+
+#[tokio::test]
+async fn h1_probe_source_fast_fails_with_cap_when_slots_full() {
+    let auth_key = test_auth_key();
+    let (url, _accepts, _srv) = spawn_h1_cap_test_server(&auth_key).await;
+    let dns = DnsCache::default();
+    let cache = OwfCookieCache::new();
+    let mut flows = Vec::new();
+    for _ in 0..6 {
+        flows.push(dial_h1_test_flow(&url, &auth_key, &dns, &cache).await.expect("flow"));
+    }
+    let started = std::time::Instant::now();
+    let err = match connect_owf_tcp(OwfDialOptions {
+        cache: &dns,
+        url: &url,
+        mode: TransportMode::XhttpH1,
+        source: DialSource::Probe,
+        network: DialNetworkOptions::default(),
+        target: TargetAddr::Domain("example.com".into(), 443),
+        auth_key: &auth_key,
+        cookie_name: "sid",
+        cookie_cache: Some(&cache),
+        resume_capable: false,
+        home_affinity: None,
+        resume: None,
+        on_session_id: None,
+        device_id: None,
+    })
+    .await
+    {
+        Ok(_) => panic!("probe source must fast-fail on a full H1 slot pool"),
+        Err(err) => err,
+    };
+    assert!(crate::is_owf_h1_flow_cap_reached(&err), "got: {err:#}");
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "probe dial must not wait for a slot: {:?}",
+        started.elapsed()
+    );
+    drop(flows);
+}
+
+#[tokio::test]
+async fn owf_udp_resume_only_without_cached_entry_is_miss() {
+    use crate::owf::{OwfUdpDialOptions, connect_owf_udp_resume_only};
+    use crate::resumption::UdpResumeStore;
+
+    let auth_key = test_auth_key();
+    let store = UdpResumeStore::private();
+    let url = Url::parse("http://127.0.0.1:1/owf").unwrap();
+    let dns = DnsCache::default();
+    let cache = OwfCookieCache::new();
+    let err = connect_owf_udp_resume_only(OwfUdpDialOptions {
+        cache: &dns,
+        url: &url,
+        mode: TransportMode::XhttpH2,
+        source: DialSource::Traffic,
+        network: DialNetworkOptions::default(),
+        auth_key: &auth_key,
+        cookie_name: "sid",
+        cookie_cache: Some(&cache),
+        resume_capable: true,
+        home_affinity: None,
+        on_session_id_fn: None,
+        uplink_binding: None,
+        resume_store: store,
+        resume_key: Some("cluster:none#owf-udp".to_owned()),
+        device_id: None,
+    })
+    .await
+    .err()
+    .expect("resume-only without a cached entry must error");
+    assert!(crate::is_owf_resume_miss(&err), "got: {err:#}");
 }

@@ -8,6 +8,7 @@ workspace = true
 
 [features]
 default = []
+test-helpers = []
 # QUIC plumbing under the HTTP/3 carrier: the quinn endpoint, the browser-shaped
 # transport parameters and the QUIC TLS config builder. Required by `h3`.
 quic = [

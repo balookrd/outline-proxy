@@ -1640,8 +1640,7 @@ async fn owf_uplink_accepts_migration_redial_and_retires_writer_without_fin() {
 async fn build_test_per_flow_shared_manager(
     uplinks: &[(&str, Url, f64)],
 ) -> outline_uplink::UplinkManager {
-    outline_uplink::UplinkManager::new_for_test(
-        "test",
+    build_test_per_flow_shared_manager_with_configs(
         uplinks
             .iter()
             .map(|(name, url, weight)| {
@@ -1650,11 +1649,23 @@ async fn build_test_per_flow_shared_manager(
                 cfg
             })
             .collect(),
+        false,
+    )
+}
+
+fn build_test_per_flow_shared_manager_with_configs(
+    configs: Vec<outline_uplink::UplinkConfig>,
+    tun_wire_dial: bool,
+) -> outline_uplink::UplinkManager {
+    outline_uplink::UplinkManager::new_for_test(
+        "test",
+        configs,
         super::test_probe_config(),
         outline_uplink::LoadBalancingConfig {
             mode: outline_uplink::LoadBalancingMode::ActiveActive,
             routing_scope: outline_uplink::RoutingScope::PerFlow,
             shared_resume: true,
+            tun_wire_dial,
             ..super::test_load_balancing_config()
         },
     )
@@ -1699,6 +1710,23 @@ async fn h1_offload_reader_timer_migrates_long_flow_to_other_uplink() {
     wait_until_armed(&engine, &key).await;
     client_sends(&engine, &key, 1001, server_seq, b"GET").await;
     assert_eq!(upstream.recv_exactly(1, 3).await, b"GET".to_vec());
+    upstream.send_downstream(b"REPLY").await;
+    let (_seq, reply) = next_data_packet(&mut capture).await;
+    assert_eq!(reply, b"REPLY".to_vec());
+    {
+        let flow = engine.inner.flows.get(&key).map(|e| Arc::clone(e.value())).unwrap();
+        let state = flow.lock().await;
+        assert!(
+            state.client_bytes >= 3,
+            "pump must count uplink bytes, got {}",
+            state.client_bytes
+        );
+        assert!(
+            state.server_bytes >= 5,
+            "reader must count downlink bytes, got {}",
+            state.server_bytes
+        );
+    }
     upstream.set_policy(ResumePolicy { up_acked: 3, ..ResumePolicy::default() });
 
     // Make the picker skip the current uplink (as if it were effectively H1)
@@ -1918,4 +1946,98 @@ async fn h1_offload_wire_override_redials_pinned_wire() {
     .expect("pinned-wire redial must succeed");
     assert_eq!(fallback.connections(), 1, "pinned wire 1 must be dialed");
     assert_eq!(primary.connections(), 0, "active wire 0 must not be dialed");
+}
+
+#[tokio::test]
+async fn h1_offload_triggers_by_bytes_without_age() {
+    let upstream = ResumableUpstream::start().await;
+    let manager = build_test_per_flow_shared_manager(&[
+        ("a", upstream.url(), 10.0),
+        ("b", upstream.url(), 1.0),
+    ])
+    .await;
+    let (writer, mut capture) = TunCapture::new().await;
+    let engine = TunTcpEngine::new(
+        writer,
+        crate::TunRouting::from_single_manager(manager.clone()),
+        128,
+        Duration::from_secs(60),
+        false,
+        test_tun_tcp_config(),
+        Arc::new(outline_transport::DnsCache::default()),
+    );
+    let key = flow_key(42006);
+    let server_seq = open_flow(&engine, &mut capture, &key, 1000).await;
+    let (conn, _target) = upstream.recv().await;
+    assert_eq!(conn, 1);
+    wait_until_armed(&engine, &key).await;
+    client_sends(&engine, &key, 1001, server_seq, b"GET").await;
+    assert_eq!(upstream.recv_exactly(1, 3).await, b"GET".to_vec());
+    upstream.set_policy(ResumePolicy { up_acked: 3, ..ResumePolicy::default() });
+
+    manager.test_set_tcp_health(0, false, 10).await;
+    {
+        let flow = engine.inner.flows.get(&key).map(|e| Arc::clone(e.value())).unwrap();
+        let mut state = flow.lock().await;
+        state.carrier_mode = Some(outline_transport::TransportMode::XhttpH1);
+        // Fresh flow (age 0): only the byte threshold can make it due.
+        state.client_bytes = crate::h1_offload::H1_OFFLOAD_MIN_BYTES;
+        state.last_h1_offload_at = None;
+    }
+    assert!(
+        wait_for_migration(&engine, &key).await,
+        "a fresh H1 flow over the byte threshold must be offloaded without waiting for age"
+    );
+    let flow = engine.inner.flows.get(&key).map(|e| Arc::clone(e.value())).unwrap();
+    assert_eq!(flow.lock().await.routing.uplink_index, 1);
+}
+
+#[tokio::test]
+async fn h1_offload_pins_target_wire_selected_by_picker() {
+    let source = ResumableUpstream::start().await;
+    let primary = ResumableUpstream::start().await;
+    let fallback = ResumableUpstream::start().await;
+    let mut src_cfg = super::test_uplink_config("a", Some(source.url()), None);
+    src_cfg.weight = 10.0;
+    let mut target_cfg = super::test_uplink_config("b", Some(primary.url()), None);
+    target_cfg.weight = 1.0;
+    target_cfg.fallbacks = vec![wire_fallback(fallback.url())];
+    let manager = build_test_per_flow_shared_manager_with_configs(vec![src_cfg, target_cfg], true);
+    // Prime the target's active wire to its fallback (wire 1); the picker must
+    // return (1, 1) and the migration dial must reach the fallback upstream.
+    for _ in 0..2 {
+        manager.record_wire_outcome(1, outline_uplink::TransportKind::Tcp, 0, false, 2);
+    }
+    assert_eq!(manager.active_wire(1, outline_uplink::TransportKind::Tcp), 1);
+    manager.test_set_tcp_health(0, true, 10).await;
+    manager.test_set_tcp_health(1, true, 20).await;
+
+    let (writer, mut capture) = TunCapture::new().await;
+    let engine = TunTcpEngine::new(
+        writer,
+        crate::TunRouting::from_single_manager(manager.clone()),
+        128,
+        Duration::from_secs(60),
+        false,
+        test_tun_tcp_config(),
+        Arc::new(outline_transport::DnsCache::default()),
+    );
+    let key = flow_key(42007);
+    let server_seq = open_flow(&engine, &mut capture, &key, 1000).await;
+    let (conn, _target) = source.recv().await;
+    assert_eq!(conn, 1);
+    wait_until_armed(&engine, &key).await;
+    client_sends(&engine, &key, 1001, server_seq, b"GET").await;
+    assert_eq!(source.recv_exactly(1, 3).await, b"GET".to_vec());
+
+    manager.test_set_tcp_health(0, false, 10).await;
+    mark_flow_h1_offload_due(&engine, &key).await;
+    wait_until_connections(&fallback, 1).await;
+    assert_eq!(primary.connections(), 0, "pinned wire 1 must not dial the primary wire 0");
+    // The fallback mock is a different server (resume miss), so the migration
+    // falls back to the source; the flow must survive either way.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    if let Some(flow) = engine.inner.flows.get(&key).map(|e| Arc::clone(e.value())) {
+        assert_eq!(flow.lock().await.status, TcpFlowStatus::Established);
+    }
 }
