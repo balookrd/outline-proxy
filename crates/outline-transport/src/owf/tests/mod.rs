@@ -3099,7 +3099,7 @@ async fn owf_h3_retire_for_migration_finishes_stream_without_fin_and_preserves_h
 async fn owf_udp_client_resumes_immediately_and_receives_buffered_packets_before_sending() {
     use outline_wire::owf::{OwfOpenMode, OwfResumeHit};
 
-    use crate::owf::{OwfUdpDialOptions, connect_owf_udp};
+    use crate::owf::{OwfUdpDialOptions, connect_owf_udp_resume_only};
     use crate::resumption::{OwfUdpResumeEntry, SessionId, UdpResumeStore};
 
     let auth_key = test_auth_key();
@@ -3225,7 +3225,7 @@ async fn owf_udp_client_resumes_immediately_and_receives_buffered_packets_before
     let url = Url::parse(&format!("http://127.0.0.1:{}/owf", addr.port())).unwrap();
     let dns = DnsCache::default();
     let cache = OwfCookieCache::new();
-    let connected = connect_owf_udp(OwfUdpDialOptions {
+    let connected = connect_owf_udp_resume_only(OwfUdpDialOptions {
         cache: &dns,
         url: &url,
         mode: TransportMode::XhttpH2,
@@ -7427,5 +7427,165 @@ async fn owf_h2_send_chunks_cancel_between_batches_marks_writer_finished() {
     assert!(
         after.is_err(),
         "writer must be marked finished after send_chunks cancelled mid-batch, got Ok"
+    );
+}
+
+#[test]
+fn owf_resume_miss_marker_is_detected() {
+    let err = anyhow::anyhow!("miss").context(crate::OwfResumeMiss);
+    assert!(crate::is_owf_resume_miss(&err));
+    assert!(!crate::is_owf_h1_flow_cap_reached(&err));
+    let other = anyhow::anyhow!("other");
+    assert!(!crate::is_owf_resume_miss(&other));
+}
+
+#[tokio::test]
+async fn owf_udp_resume_only_miss_restores_entry_and_errors() {
+    use outline_wire::owf::OwfOpenMode;
+
+    use crate::owf::{OwfUdpDialOptions, connect_owf_udp_resume_only};
+    use crate::resumption::{OwfUdpResumeEntry, SessionId, UdpResumeStore};
+
+    let auth_key = test_auth_key();
+    let sid_old = SessionId::from_bytes([0x51u8; 16]);
+    let sid_fresh = SessionId::from_bytes([0x52u8; 16]);
+    let old_target = TargetAddr::IpV4(Ipv4Addr::new(1, 1, 1, 1), 53);
+    let fresh_target = TargetAddr::IpV4(Ipv4Addr::new(8, 8, 4, 4), 53);
+
+    let store = UdpResumeStore::private();
+    let resume_key = "cluster:udp-resume-only#owf-udp";
+    store.owf().store_owf_udp(
+        resume_key,
+        OwfUdpResumeEntry {
+            session_id: sid_old,
+            default_target: old_target.clone(),
+        },
+    );
+
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let auth_srv = auth_key.clone();
+    let stream_idx = Arc::new(AtomicUsize::new(0));
+    let stream_idx_srv = Arc::clone(&stream_idx);
+
+    let _srv = AbortOnDrop::new(tokio::spawn(async move {
+        while let Ok((tcp, _)) = listener.accept().await {
+            let auth_srv = auth_srv.clone();
+            let stream_idx = Arc::clone(&stream_idx_srv);
+            tokio::spawn(async move {
+                let svc = service_fn(move |req: Request<Incoming>| {
+                    let auth = auth_srv.clone();
+                    let _idx = stream_idx.fetch_add(1, Ordering::SeqCst);
+                    async move {
+                        let now_sec = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap()
+                            .as_secs();
+                        let (_user, nonce) = verify_cookie_headers(
+                            req.headers(),
+                            "sid",
+                            &format!("127.0.0.1:{}", addr.port()),
+                            "/owf",
+                            now_sec,
+                            std::iter::once(&auth),
+                        )
+                        .expect("valid cookie");
+                        let (tx, rx) = mpsc::channel::<Bytes>(8);
+                        let marker = build_accept_marker_frame(&auth, &nonce, &[0u8; 4]);
+                        tx.send(marker).await.unwrap();
+                        let mut req_body = req.into_body();
+                        tokio::spawn(async move {
+                            let mut dec = OwfStreamDecoder::new();
+                            let mut buf = BytesMut::new();
+                            let mut replied = false;
+                            while let Some(Ok(frame)) = req_body.frame().await {
+                                if let Some(data) = frame.data_ref() {
+                                    buf.extend_from_slice(data);
+                                    while let Ok(Some(f)) = dec.decode(&mut buf) {
+                                        if matches!(f, OwfFrame::Open(OwfOpenMode::Resume { .. }))
+                                            && !replied
+                                        {
+                                            replied = true;
+                                            let mut out = BytesMut::new();
+                                            // A miss that returns a fresh session: resume_only
+                                            // must treat this as a miss and not commit it.
+                                            encode_frame_into(
+                                                &OwfFrame::OpenOk(OwfOpenOk {
+                                                    status: OwfOpenStatus::Ok,
+                                                    issued_session: Some(sid_fresh),
+                                                    resume_hit: None,
+                                                    dgram_ok: false,
+                                                }),
+                                                &mut out,
+                                            );
+                                            encode_frame_into(
+                                                &OwfFrame::Udp {
+                                                    target: None,
+                                                    payload: Bytes::from_static(b"fresh-pong"),
+                                                },
+                                                &mut out,
+                                            );
+                                            let _ = tx.send(out.freeze()).await;
+                                        }
+                                    }
+                                }
+                            }
+                        });
+                        let body_stream = futures_util::stream::unfold(rx, |mut rx| async move {
+                            rx.recv()
+                                .await
+                                .map(|b| (Ok::<_, std::convert::Infallible>(Frame::data(b)), rx))
+                        });
+                        let resp_body: BoxBody<Bytes, std::convert::Infallible> =
+                            StreamBody::new(body_stream).boxed();
+                        Ok::<_, std::convert::Infallible>(
+                            Response::builder().status(StatusCode::OK).body(resp_body).unwrap(),
+                        )
+                    }
+                });
+                let _ = H2ServerBuilder::new(TokioExecutor::new())
+                    .serve_connection(TokioIo::new(tcp), svc)
+                    .await;
+            });
+        }
+    }));
+
+    let url = Url::parse(&format!("http://127.0.0.1:{}/owf", addr.port())).unwrap();
+    let dns = DnsCache::default();
+    let cache = OwfCookieCache::new();
+    let err = connect_owf_udp_resume_only(OwfUdpDialOptions {
+        cache: &dns,
+        url: &url,
+        mode: TransportMode::XhttpH2,
+        source: DialSource::Traffic,
+        network: DialNetworkOptions::default(),
+        auth_key: &auth_key,
+        cookie_name: "sid",
+        cookie_cache: Some(&cache),
+        resume_capable: true,
+        home_affinity: None,
+        on_session_id_fn: None,
+        uplink_binding: None,
+        resume_store: store.clone(),
+        resume_key: Some(resume_key.to_owned()),
+        device_id: None,
+    })
+    .await
+    .err()
+    .expect("resume-only miss must error");
+    assert!(crate::is_owf_resume_miss(&err), "expected OwfResumeMiss, got: {err:#}");
+    assert_eq!(
+        store.owf().load_owf_udp(resume_key),
+        Some(OwfUdpResumeEntry {
+            session_id: sid_old,
+            default_target: old_target.clone()
+        }),
+        "old resume entry must be restored after resume-only miss"
+    );
+    let _ = fresh_target;
+    assert_eq!(
+        stream_idx.load(Ordering::SeqCst),
+        1,
+        "resume-only must not fall back to a fresh dial stream"
     );
 }

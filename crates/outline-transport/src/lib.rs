@@ -298,6 +298,24 @@ pub fn is_owf_h1_flow_cap_reached(err: &anyhow::Error) -> bool {
     find_typed::<OwfH1FlowCapReached>(err).is_some()
 }
 
+/// Typed marker placed in an `anyhow` error chain when an OWF UDP dial in
+/// resume-only mode found no parked session to resume.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OwfResumeMiss;
+
+impl fmt::Display for OwfResumeMiss {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("OWF UDP resume missed")
+    }
+}
+
+impl std::error::Error for OwfResumeMiss {}
+
+/// Returns `true` if `err` carries [`OwfResumeMiss`] in its chain.
+pub fn is_owf_resume_miss(err: &anyhow::Error) -> bool {
+    find_typed::<OwfResumeMiss>(err).is_some()
+}
+
 /// Typed marker for the high-level operation that produced a transport error.
 /// Placed as an `anyhow` context layer at the failure site so classifiers can
 /// identify the operation via `downcast_ref` rather than grepping the

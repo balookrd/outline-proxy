@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::udp::AllUdpUplinksFailed;
@@ -8,7 +9,9 @@ use tokio::sync::{Mutex, mpsc};
 use tokio::time::sleep;
 use tracing::{debug, warn};
 
+use crate::h1_offload::{H1_OFFLOAD_CHECK_INTERVAL, is_h1_offload_due};
 use outline_metrics as metrics;
+use outline_transport::TransportMode;
 use outline_transport::{
     AbortOnDrop, UdpSessionTransport, WsClosed, is_dropped_oversized_udp_error,
     payload_integrity_cause,
@@ -68,6 +71,28 @@ struct MigrateUdpFlow<'a> {
     reader: &'a mut Option<AbortOnDrop>,
     uplink_index: &'a mut usize,
     uplink_name: &'a mut Arc<str>,
+    downlink_bytes: &'a Arc<AtomicU64>,
+}
+
+struct H1OffloadUdp<'a> {
+    key: &'a UdpFlowKey,
+    flow_id: u64,
+    manager: &'a UplinkManager,
+    resume_store: &'a outline_transport::UdpResumeStore,
+    transport: &'a mut Arc<UdpSessionTransport>,
+    reader: &'a mut Option<AbortOnDrop>,
+    uplink_index: &'a mut usize,
+    uplink_name: &'a mut Arc<str>,
+    remote_target: &'a TargetAddr,
+    client_id: &'a str,
+    total_bytes: u64,
+    downlink_bytes: &'a Arc<AtomicU64>,
+}
+
+enum UdpH1OffloadOutcome {
+    Skipped,
+    Migrated,
+    Failed,
 }
 
 pub(super) enum CloseWork {
@@ -244,6 +269,8 @@ impl TunUdpEngine {
                     group_name: Arc::from(manager.group_name()),
                     created_at: now,
                     last_seen: now,
+                    carrier_mode: None,
+                    last_h1_offload_at: None,
                     eviction_indexed_at: now,
                     last_ptb_sent: None,
                     outbound_tx: outbound_tx.clone(),
@@ -429,8 +456,15 @@ impl TunUdpEngine {
             // Publish the resolved uplink onto the pending flow record. If the
             // flow was already torn down (idle eviction / migration during the
             // dial), stop — the transport drops here and its carrier closes.
+            let downlink_bytes = Arc::new(AtomicU64::new(0));
             if !engine
-                .bind_flow_uplink(&key, flow_id, uplink_index, &uplink_name)
+                .bind_flow_uplink(
+                    &key,
+                    flow_id,
+                    uplink_index,
+                    &uplink_name,
+                    transport.owf_carrier_mode(),
+                )
                 .await
             {
                 return;
@@ -456,6 +490,7 @@ impl TunUdpEngine {
                 uplink_index,
                 Arc::clone(&uplink_name),
                 manager.clone(),
+                Arc::clone(&downlink_bytes),
             ));
 
             // Uplink datagram+byte counters, cached across the drain. The group
@@ -473,6 +508,8 @@ impl TunUdpEngine {
             // Flush the datagrams buffered during the dial (the client's
             // handshake preface) in order first, then resume the live drain.
             let mut pending = pending_datagrams.into_iter();
+            let mut client_bytes: u64 = 0;
+            let mut next_h1_offload_check = tokio::time::Instant::now() + H1_OFFLOAD_CHECK_INTERVAL;
             loop {
                 // Follow a strict-active repoint. Checked before the wait below,
                 // not after it, so a flow with nothing to send still acts on the
@@ -495,6 +532,7 @@ impl TunUdpEngine {
                                 reader: &mut reader,
                                 uplink_index: &mut uplink_index,
                                 uplink_name: &mut uplink_name,
+                                downlink_bytes: &downlink_bytes,
                             })
                             .await
                         {
@@ -514,6 +552,39 @@ impl TunUdpEngine {
                         biased;
                         // A repoint: go round and let the verdict decide.
                         _ = active_rx.changed() => continue,
+                        _ = tokio::time::sleep_until(next_h1_offload_check) => {
+                            next_h1_offload_check =
+                                tokio::time::Instant::now() + H1_OFFLOAD_CHECK_INTERVAL;
+                            let total_bytes = client_bytes
+                                .saturating_add(downlink_bytes.load(Ordering::Relaxed));
+                            match engine
+                                .try_h1_offload_udp(H1OffloadUdp {
+                                    key: &key,
+                                    flow_id,
+                                    manager: &manager,
+                                    resume_store: &resume_store,
+                                    transport: &mut transport,
+                                    reader: &mut reader,
+                                    uplink_index: &mut uplink_index,
+                                    uplink_name: &mut uplink_name,
+                                    remote_target: &remote_target,
+                                    client_id: &client_id,
+                                    total_bytes,
+                                    downlink_bytes: &downlink_bytes,
+                                })
+                                .await
+                            {
+                                UdpH1OffloadOutcome::Failed => {
+                                    engine
+                                        .close_flow_if_current(&key, flow_id, "h1_offload_failed")
+                                        .await;
+                                    return;
+                                },
+                                UdpH1OffloadOutcome::Skipped | UdpH1OffloadOutcome::Migrated => {
+                                    continue;
+                                },
+                            }
+                        },
                         maybe = outbound_rx.recv() => match maybe {
                             Some(raw) => raw,
                             None => break,
@@ -526,11 +597,14 @@ impl TunUdpEngine {
                     Err(_) => continue,
                 };
                 match transport.send_packet(&payload).await {
-                    Ok(()) => up_counters
-                        .get(&group_label, &uplink_name, |group, uplink| {
-                            metrics::udp_flow_counters("up", group, uplink)
-                        })
-                        .record(payload.len()),
+                    Ok(()) => {
+                        client_bytes = client_bytes.saturating_add(payload.len() as u64);
+                        up_counters
+                            .get(&group_label, &uplink_name, |group, uplink| {
+                                metrics::udp_flow_counters("up", group, uplink)
+                            })
+                            .record(payload.len())
+                    },
                     Err(error) if is_dropped_oversized_udp_error(&error) => {
                         engine.emit_pmtud_after_oversize_drop(&key, &error).await;
                     },
@@ -576,7 +650,13 @@ impl TunUdpEngine {
                                 uplink_index = cand.index;
                                 uplink_name = Arc::from(cand.uplink.name.as_str());
                                 if !engine
-                                    .bind_flow_uplink(&key, flow_id, uplink_index, &uplink_name)
+                                    .bind_flow_uplink(
+                                        &key,
+                                        flow_id,
+                                        uplink_index,
+                                        &uplink_name,
+                                        transport.owf_carrier_mode(),
+                                    )
                                     .await
                                 {
                                     return;
@@ -588,10 +668,13 @@ impl TunUdpEngine {
                                     uplink_index,
                                     Arc::clone(&uplink_name),
                                     manager.clone(),
+                                    Arc::clone(&downlink_bytes),
                                 ));
                                 if let Err(retry_error) = transport.send_packet(&payload).await {
                                     warn!(flow_id, error = %format!("{retry_error:#}"), "TUN UDP resend after reconnect failed");
                                 } else {
+                                    client_bytes =
+                                        client_bytes.saturating_add(payload.len() as u64);
                                     // `uplink_name` was just swapped to the
                                     // replacement's `Arc`, so this re-resolves
                                     // onto the new uplink's series.
@@ -674,6 +757,7 @@ impl TunUdpEngine {
             reader,
             uplink_index,
             uplink_name,
+            downlink_bytes,
         } = args;
         let group_label: Arc<str> = Arc::from(manager.group_name());
         let Some(candidate) = manager
@@ -770,7 +854,16 @@ impl TunUdpEngine {
         *uplink_name = Arc::from(candidate.uplink.name.as_str());
         // Re-label the flow onto the new uplink, or the verdict above would see
         // it as stranded on the very next datagram and undo the migration.
-        if !self.bind_flow_uplink(key, flow_id, *uplink_index, uplink_name).await {
+        if !self
+            .bind_flow_uplink(
+                key,
+                flow_id,
+                *uplink_index,
+                uplink_name,
+                transport.owf_carrier_mode(),
+            )
+            .await
+        {
             // The flow was replaced or evicted while the redial was in flight;
             // the caller's teardown is a no-op against the newer generation.
             return false;
@@ -782,6 +875,7 @@ impl TunUdpEngine {
             *uplink_index,
             Arc::clone(uplink_name),
             manager.clone(),
+            Arc::clone(downlink_bytes),
         ));
         metrics::record_uplink_selected("udp", manager.group_name(), uplink_name);
         metrics::record_tun_udp_event(
@@ -802,12 +896,240 @@ impl TunUdpEngine {
         true
     }
 
+    /// Best-effort offload of a long-lived UDP flow from OWF H1 to a non-H1
+    /// uplink. On a failed target dial, restores the resume entry and falls
+    /// back to the source uplink; both failing returns `Failed` for the caller
+    /// to close the flow.
+    async fn try_h1_offload_udp(&self, args: H1OffloadUdp<'_>) -> UdpH1OffloadOutcome {
+        let H1OffloadUdp {
+            key,
+            flow_id,
+            manager,
+            resume_store,
+            transport,
+            reader,
+            uplink_index,
+            uplink_name,
+            remote_target,
+            client_id,
+            total_bytes,
+            downlink_bytes,
+        } = args;
+        let group_label: Arc<str> = Arc::from(manager.group_name());
+        let due = {
+            let handle = self.inner.flows.read().await.get(key).map(Arc::clone);
+            let Some(handle) = handle else {
+                return UdpH1OffloadOutcome::Skipped;
+            };
+            let state = handle.lock().await;
+            if state.id != flow_id {
+                return UdpH1OffloadOutcome::Skipped;
+            }
+            is_h1_offload_due(
+                state.carrier_mode,
+                state.created_at.elapsed(),
+                total_bytes,
+                state.last_h1_offload_at.map(|at| at.elapsed()),
+                resume_store.holds_any_id() == Some(true),
+            )
+        };
+        if !due {
+            return UdpH1OffloadOutcome::Skipped;
+        }
+        let Ok(_permit) = self.inner.h1_offload.clone().try_acquire_owned() else {
+            return UdpH1OffloadOutcome::Skipped;
+        };
+        {
+            let handle = self.inner.flows.read().await.get(key).map(Arc::clone);
+            if let Some(handle) = handle {
+                let mut state = handle.lock().await;
+                if state.id == flow_id {
+                    state.last_h1_offload_at = Some(Instant::now());
+                }
+            }
+        }
+        let picked = manager
+            .pick_h1_offload_target(
+                TransportKind::Udp,
+                *uplink_index,
+                Some(remote_target),
+                Some(client_id),
+            )
+            .await;
+        let Some((target_index, wire)) = picked else {
+            metrics::record_tun_udp_event(&group_label, uplink_name, "h1_offload_skipped");
+            return UdpH1OffloadOutcome::Skipped;
+        };
+        let source_index = *uplink_index;
+        let source_name = Arc::clone(uplink_name);
+        let source_wire = if manager.load_balancing().tun_wire_dial {
+            manager.active_wire(source_index, TransportKind::Udp)
+        } else {
+            0
+        };
+        let resume_key = manager.owf_udp_resume_key(&source_name);
+        let snapshot = resume_store.owf().load_owf_udp(&resume_key);
+
+        *reader = None;
+        if let Err(error) = transport.retire_for_migration().await {
+            debug!(
+                flow_id,
+                error = %format!("{error:#}"),
+                "TUN UDP H1 offload retire failed"
+            );
+        }
+
+        if let Some(candidate) = manager.uplinks().get(target_index).map(|uplink| UplinkCandidate {
+            index: target_index,
+            uplink: uplink.clone(),
+        }) {
+            match manager
+                .acquire_udp_on_wire_resume_only(&candidate, wire, "tun_udp", resume_store)
+                .await
+            {
+                Ok(fresh) => {
+                    let target_name: Arc<str> = Arc::from(candidate.uplink.name.as_str());
+                    if self
+                        .install_offloaded_udp(
+                            key,
+                            flow_id,
+                            fresh,
+                            manager,
+                            transport,
+                            reader,
+                            uplink_index,
+                            uplink_name,
+                            target_index,
+                            target_name,
+                            downlink_bytes,
+                        )
+                        .await
+                    {
+                        metrics::record_tun_udp_event(
+                            &group_label,
+                            uplink_name,
+                            "h1_offload_migrated",
+                        );
+                        return UdpH1OffloadOutcome::Migrated;
+                    }
+                    return UdpH1OffloadOutcome::Failed;
+                },
+                Err(error) => {
+                    debug!(
+                        flow_id,
+                        target = target_index,
+                        error = %format!("{error:#}"),
+                        "TUN UDP H1 offload target dial failed; falling back to source"
+                    );
+                },
+            }
+        }
+        if let Some(entry) = snapshot {
+            resume_store.owf().restore_owf_udp_if_absent(&resume_key, entry);
+        }
+        if let Some(candidate) = manager.uplinks().get(source_index).map(|uplink| UplinkCandidate {
+            index: source_index,
+            uplink: uplink.clone(),
+        }) {
+            match manager
+                .acquire_udp_on_wire(&candidate, source_wire, "tun_udp", resume_store)
+                .await
+            {
+                Ok(fresh) => {
+                    let name: Arc<str> = Arc::from(candidate.uplink.name.as_str());
+                    if self
+                        .install_offloaded_udp(
+                            key,
+                            flow_id,
+                            fresh,
+                            manager,
+                            transport,
+                            reader,
+                            uplink_index,
+                            uplink_name,
+                            source_index,
+                            name,
+                            downlink_bytes,
+                        )
+                        .await
+                    {
+                        metrics::record_tun_udp_event(
+                            &group_label,
+                            uplink_name,
+                            "h1_offload_returned",
+                        );
+                        return UdpH1OffloadOutcome::Migrated;
+                    }
+                    return UdpH1OffloadOutcome::Failed;
+                },
+                Err(error) => {
+                    debug!(
+                        flow_id,
+                        source = source_index,
+                        error = %format!("{error:#}"),
+                        "TUN UDP H1 offload fallback dial failed"
+                    );
+                },
+            }
+        }
+        metrics::record_tun_udp_event(&group_label, uplink_name, "h1_offload_failed");
+        UdpH1OffloadOutcome::Failed
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn install_offloaded_udp(
+        &self,
+        key: &UdpFlowKey,
+        flow_id: u64,
+        fresh: UdpSessionTransport,
+        manager: &UplinkManager,
+        transport: &mut Arc<UdpSessionTransport>,
+        reader: &mut Option<AbortOnDrop>,
+        uplink_index: &mut usize,
+        uplink_name: &mut Arc<str>,
+        target_index: usize,
+        target_name: Arc<str>,
+        downlink_bytes: &Arc<AtomicU64>,
+    ) -> bool {
+        let fresh = fresh.with_throttle_handle(outline_uplink::dial::throttle_handle(
+            manager,
+            target_index,
+            TransportKind::Udp,
+        ));
+        *transport = Arc::new(fresh);
+        *uplink_index = target_index;
+        *uplink_name = target_name;
+        if !self
+            .bind_flow_uplink(
+                key,
+                flow_id,
+                *uplink_index,
+                uplink_name,
+                transport.owf_carrier_mode(),
+            )
+            .await
+        {
+            return false;
+        }
+        *reader = Some(self.spawn_flow_reader(
+            key.clone(),
+            flow_id,
+            Arc::clone(transport),
+            *uplink_index,
+            Arc::clone(uplink_name),
+            manager.clone(),
+            Arc::clone(downlink_bytes),
+        ));
+        true
+    }
+
     async fn bind_flow_uplink(
         &self,
         key: &UdpFlowKey,
         flow_id: u64,
         uplink_index: usize,
         uplink_name: &Arc<str>,
+        carrier_mode: Option<TransportMode>,
     ) -> bool {
         let handle = self.inner.flows.read().await.get(key).map(Arc::clone);
         let Some(handle) = handle else {
@@ -817,6 +1139,7 @@ impl TunUdpEngine {
         if flow.id != flow_id {
             return false;
         }
+        flow.carrier_mode = carrier_mode;
         // Carry the flow's `tun_flows_active` entry over with it. The gauge is
         // keyed by `(group, uplink)`: the `+1` was booked when the flow was
         // created and the `-1` is booked, on close, against whatever uplink it
@@ -849,6 +1172,7 @@ impl TunUdpEngine {
         uplink_index: usize,
         uplink_name: Arc<str>,
         manager: UplinkManager,
+        downlink_bytes: Arc<AtomicU64>,
     ) -> AbortOnDrop {
         let engine = self.clone();
         AbortOnDrop::new(tokio::spawn(async move {
@@ -915,6 +1239,7 @@ impl TunUdpEngine {
                     }
 
                     down_counters.record(total_payload);
+                    downlink_bytes.fetch_add(total_payload as u64, Ordering::Relaxed);
                     // Proven delivery, the UDP mirror of the TCP downlink
                     // reader: datagrams coming back from the uplink are the only
                     // thing that can clear `healthy` on a deployment with no

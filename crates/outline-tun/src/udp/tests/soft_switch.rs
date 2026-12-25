@@ -82,6 +82,7 @@ struct ResumableUdpUpstream {
     state: Arc<SyncMutex<UpstreamState>>,
     dialled_tx: mpsc::UnboundedSender<()>,
     dialled_rx: tokio::sync::Mutex<mpsc::UnboundedReceiver<()>>,
+    listener_task: SyncMutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 impl ResumableUdpUpstream {
@@ -94,10 +95,11 @@ impl ResumableUdpUpstream {
             state: Arc::new(SyncMutex::new(UpstreamState::default())),
             dialled_tx,
             dialled_rx: tokio::sync::Mutex::new(dialled_rx),
+            listener_task: SyncMutex::new(None),
         });
         let state = Arc::clone(&upstream.state);
         let notify = upstream.dialled_tx.clone();
-        tokio::spawn(async move {
+        let listener_task = tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
                 let state = Arc::clone(&state);
                 let notify = notify.clone();
@@ -159,7 +161,14 @@ impl ResumableUdpUpstream {
                 });
             }
         });
+        *upstream.listener_task.lock() = Some(listener_task);
         upstream
+    }
+
+    fn stop(&self) {
+        if let Some(handle) = self.listener_task.lock().take() {
+            handle.abort();
+        }
     }
 
     fn url(&self) -> Url {
@@ -493,31 +502,8 @@ fn build_test_cluster_udp_manager_with_configs(
     build_test_udp_manager_with_configs(group, configs, warm_standby_udp, true)
 }
 
-fn build_test_udp_manager_with_configs(
-    group: &str,
-    configs: Vec<UplinkConfig>,
-    warm_standby_udp: usize,
-    shared_resume: bool,
-) -> UplinkManager {
-    let probe = ProbeConfig {
-        interval: Duration::from_secs(30),
-        timeout: Duration::from_secs(5),
-        max_concurrent: 2,
-        max_dials: 1,
-        min_failures: 1,
-        attempts: 1,
-        skip_when_active: true,
-        liveness_interval: Duration::from_secs(300),
-        standby_interval: Duration::ZERO,
-        endpoint_check: false,
-        endpoint_check_timeout: Duration::from_millis(2000),
-        ws: WsProbeConfig { enabled: false },
-        http: None,
-        dns: None,
-        tcp: None,
-        tls: None,
-    };
-    let lb = LoadBalancingConfig {
+fn test_udp_lb(warm_standby_udp: usize, shared_resume: bool) -> LoadBalancingConfig {
+    LoadBalancingConfig {
         mode: LoadBalancingMode::ActivePassive,
         routing_scope: RoutingScope::Global,
         shared_resume,
@@ -573,7 +559,35 @@ fn build_test_udp_manager_with_configs(
         reselect_at: Vec::new(),
         reselect_interval: None,
         reselect_sync: false,
+    }
+}
+
+fn build_test_udp_manager_with_configs(
+    group: &str,
+    configs: Vec<UplinkConfig>,
+    warm_standby_udp: usize,
+    shared_resume: bool,
+) -> UplinkManager {
+    let probe = ProbeConfig {
+        interval: Duration::from_secs(30),
+        timeout: Duration::from_secs(5),
+        max_concurrent: 2,
+        max_dials: 1,
+        min_failures: 1,
+        attempts: 1,
+        skip_when_active: true,
+        liveness_interval: Duration::from_secs(300),
+        standby_interval: Duration::ZERO,
+        endpoint_check: false,
+        endpoint_check_timeout: Duration::from_millis(2000),
+        ws: WsProbeConfig { enabled: false },
+        http: None,
+        dns: None,
+        tcp: None,
+        tls: None,
     };
+    let lb = test_udp_lb(warm_standby_udp, shared_resume);
+
     UplinkManager::new_for_test(group, configs, probe, lb).unwrap()
 }
 
@@ -885,4 +899,238 @@ fn owf_udp_carried_an_id_uses_per_uplink_key_when_shared_resume_is_false() {
         ),
         "shared_resume = true must share the OWF UDP resume key across uplinks"
     );
+}
+
+fn udp_ss_uplink(name: &str, url: Url, weight: f64) -> UplinkConfig {
+    UplinkConfig {
+        name: name.to_string(),
+        transport: UplinkTransport::Ss,
+        tcp_ws_url: None,
+        tcp_xhttp_url: None,
+        tcp_mode: TransportMode::WsH1,
+        udp_ws_url: Some(url),
+        udp_xhttp_url: None,
+        udp_mode: TransportMode::WsH1,
+        vless_ws_url: None,
+        vless_xhttp_url: None,
+        vless_mode: TransportMode::WsH1,
+        ss_ws_url: None,
+        ss_xhttp_url: None,
+        ss_mode: None,
+        owf_secret: None,
+        owf_url: None,
+        owf_mode: TransportMode::XhttpH3,
+        owf_cookie_name: String::new(),
+        cipher: CipherKind::Chacha20IetfPoly1305,
+        password: "Secret0".to_string(),
+        weight,
+        fwmark: None,
+        dscp: None,
+        disable_udp_gso: false,
+        ipv6_first: false,
+        ipv4_only: false,
+        vless_id: None,
+        fingerprint_profile: None,
+        fallbacks: Vec::new(),
+        shuffle_wires: false,
+        carrier_downgrade: true,
+        padding: None,
+        shuffle_timer: None,
+        allow_exit: true,
+    }
+}
+
+fn build_test_per_flow_shared_udp_manager(uplinks: &[(&str, Url, f64)]) -> UplinkManager {
+    let configs = uplinks
+        .iter()
+        .map(|(name, url, weight)| udp_ss_uplink(name, url.clone(), *weight))
+        .collect();
+    let probe = ProbeConfig {
+        interval: Duration::from_secs(30),
+        timeout: Duration::from_secs(5),
+        max_concurrent: 2,
+        max_dials: 1,
+        min_failures: 1,
+        attempts: 1,
+        skip_when_active: true,
+        liveness_interval: Duration::from_secs(300),
+        standby_interval: Duration::ZERO,
+        endpoint_check: false,
+        endpoint_check_timeout: Duration::from_millis(2000),
+        ws: WsProbeConfig { enabled: false },
+        http: None,
+        dns: None,
+        tcp: None,
+        tls: None,
+    };
+    let lb = LoadBalancingConfig {
+        mode: LoadBalancingMode::ActiveActive,
+        routing_scope: RoutingScope::PerFlow,
+        shared_resume: true,
+        ..test_udp_lb(0, true)
+    };
+    UplinkManager::new_for_test("test", configs, probe, lb).unwrap()
+}
+
+async fn mark_udp_h1_offload_due(engine: &TunUdpEngine, key: &UdpFlowKey) {
+    let handle = engine
+        .inner
+        .flows
+        .read()
+        .await
+        .get(key)
+        .map(Arc::clone)
+        .expect("flow");
+    let mut state = handle.lock().await;
+    state.carrier_mode = Some(TransportMode::XhttpH1);
+    state.created_at = std::time::Instant::now() - Duration::from_secs(10);
+    state.last_h1_offload_at = None;
+}
+
+async fn wait_for_udp_dials(upstream: &ResumableUdpUpstream, expected: usize) {
+    for _ in 0..300 {
+        if upstream.dials().len() >= expected {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("upstream never reached {expected} dials (got {})", upstream.dials().len());
+}
+
+#[tokio::test]
+async fn long_h1_udp_flow_offloads_to_non_h1_uplink() {
+    let upstream = ResumableUdpUpstream::start().await;
+    let manager = build_test_per_flow_shared_udp_manager(&[
+        ("a", upstream.url(), 10.0),
+        ("b", upstream.url(), 1.0),
+    ]);
+    let engine = build_engine(manager.clone()).await;
+    let key = flow_key(42101);
+    send_client_datagram(&engine, 42101, b"hello").await;
+    upstream.wait_for_dials(1).await;
+    let (flow_id, index) = wait_until_bound(&engine, &key).await;
+    assert_eq!(index, 0, "flow born on a");
+
+    manager.test_set_udp_health(0, false, 10).await;
+    mark_udp_h1_offload_due(&engine, &key).await;
+
+    assert!(
+        wait_for_migration(&engine, &key, 1).await,
+        "long H1 UDP flow must be offloaded to the target uplink"
+    );
+    assert_eq!(
+        flow_state(&engine, &key).await.map(|(id, _)| id),
+        Some(flow_id),
+        "flow record must survive offload"
+    );
+    wait_for_udp_dials(&upstream, 2).await;
+    let dials = upstream.dials();
+    assert_eq!(dials[1].presented.as_deref(), Some(dials[0].issued.as_str()));
+    assert!(dials[1].hit, "old carrier must be retired before the offload redial");
+}
+
+#[tokio::test]
+async fn h1_udp_offload_target_failure_falls_back_to_source() {
+    let upstream = ResumableUdpUpstream::start().await;
+    let dead = Url::parse("ws://127.0.0.1:1/udp").unwrap();
+    let manager =
+        build_test_per_flow_shared_udp_manager(&[("a", upstream.url(), 10.0), ("b", dead, 1.0)]);
+    let engine = build_engine(manager.clone()).await;
+    let key = flow_key(42102);
+    send_client_datagram(&engine, 42102, b"hello").await;
+    upstream.wait_for_dials(1).await;
+    let (flow_id, index) = wait_until_bound(&engine, &key).await;
+    assert_eq!(index, 0);
+
+    manager.test_set_udp_health(0, false, 10).await;
+    mark_udp_h1_offload_due(&engine, &key).await;
+
+    wait_for_udp_dials(&upstream, 2).await;
+    let (id, idx) = flow_state(&engine, &key)
+        .await
+        .expect("flow must survive source fallback");
+    assert_eq!(id, flow_id);
+    assert_eq!(idx, 0, "fallback must keep the flow on its source");
+    let dials = upstream.dials();
+    assert_eq!(dials[1].presented.as_deref(), Some(dials[0].issued.as_str()));
+    assert!(dials[1].hit);
+}
+
+#[tokio::test]
+async fn h1_udp_offload_both_failures_closes_flow() {
+    let upstream = ResumableUdpUpstream::start().await;
+    let dead = Url::parse("ws://127.0.0.1:1/udp").unwrap();
+    let manager =
+        build_test_per_flow_shared_udp_manager(&[("a", upstream.url(), 10.0), ("b", dead, 1.0)]);
+    let engine = build_engine(manager.clone()).await;
+    let key = flow_key(42103);
+    send_client_datagram(&engine, 42103, b"hello").await;
+    upstream.wait_for_dials(1).await;
+    let _ = wait_until_bound(&engine, &key).await;
+
+    // Source also goes away: the fallback dial cannot connect either.
+    upstream.stop();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    manager.test_set_udp_health(0, false, 10).await;
+    mark_udp_h1_offload_due(&engine, &key).await;
+
+    let mut gone = false;
+    for _ in 0..300 {
+        if flow_state(&engine, &key).await.is_none() {
+            gone = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(gone, "both offload dials failing must close the flow");
+}
+
+#[tokio::test]
+async fn h1_udp_offload_without_target_skips_and_keeps_flow() {
+    let upstream = ResumableUdpUpstream::start().await;
+    let manager = build_test_per_flow_shared_udp_manager(&[("a", upstream.url(), 1.0)]);
+    let engine = build_engine(manager.clone()).await;
+    let key = flow_key(42104);
+    send_client_datagram(&engine, 42104, b"hello").await;
+    upstream.wait_for_dials(1).await;
+    let (flow_id, _) = wait_until_bound(&engine, &key).await;
+
+    manager.test_set_udp_health(0, false, 10).await;
+    mark_udp_h1_offload_due(&engine, &key).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+
+    assert_eq!(flow_state(&engine, &key).await.map(|(id, _)| id), Some(flow_id));
+    assert_eq!(upstream.dials().len(), 1, "skip must not dial any target");
+}
+
+#[tokio::test]
+async fn h1_udp_offload_respects_retry_cooldown() {
+    let upstream = ResumableUdpUpstream::start().await;
+    let manager = build_test_per_flow_shared_udp_manager(&[
+        ("a", upstream.url(), 10.0),
+        ("b", upstream.url(), 1.0),
+    ]);
+    let engine = build_engine(manager.clone()).await;
+    let key = flow_key(42105);
+    send_client_datagram(&engine, 42105, b"hello").await;
+    upstream.wait_for_dials(1).await;
+    let _ = wait_until_bound(&engine, &key).await;
+
+    manager.test_set_udp_health(0, false, 10).await;
+    mark_udp_h1_offload_due(&engine, &key).await;
+    let handle = engine
+        .inner
+        .flows
+        .read()
+        .await
+        .get(&key)
+        .map(Arc::clone)
+        .expect("flow");
+    handle.lock().await.last_h1_offload_at = Some(std::time::Instant::now());
+
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(upstream.dials().len(), 1, "cooldown blocks offload");
+    handle.lock().await.last_h1_offload_at = None;
+    assert!(wait_for_migration(&engine, &key, 1).await, "offload fires once cooldown clears");
+    assert_eq!(upstream.dials().len(), 2);
 }

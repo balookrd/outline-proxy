@@ -23,7 +23,10 @@ pub use tcp::{
     ConnectedOwfTcp, DialSource, OPEN_OK_TIMEOUT, OwfDialOptions, OwfTcpReader, OwfTcpWriter,
     connect_owf_tcp, resolve_owf_url_fp_pin_silent,
 };
-pub use udp::{ConnectedOwfUdp, OwfUdpDialOptions, OwfUdpTransport, connect_owf_udp};
+pub use udp::{
+    ConnectedOwfUdp, OwfUdpDialOptions, OwfUdpTransport, connect_owf_udp,
+    connect_owf_udp_resume_only,
+};
 
 /// Extra headroom above per-address L4 dial budgets for lock acquisition and
 /// `OPEN`/`accept_tag` exchange so the outer timeout does not pre-empt L4

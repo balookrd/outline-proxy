@@ -866,6 +866,32 @@ impl UplinkManager {
         source: &'static str,
         resume_store: &outline_transport::UdpResumeStore,
     ) -> Result<UdpSessionTransport> {
+        self.acquire_udp_on_wire_with_resume_mode(candidate, wire, source, resume_store, false)
+            .await
+    }
+
+    /// Like [`Self::acquire_udp_on_wire`], but for OWF wires requires the
+    /// cached resume entry to hit (see `connect_owf_udp_resume_only`). Other
+    /// transports ignore the flag.
+    pub async fn acquire_udp_on_wire_resume_only(
+        &self,
+        candidate: &UplinkCandidate,
+        wire: u8,
+        source: &'static str,
+        resume_store: &outline_transport::UdpResumeStore,
+    ) -> Result<UdpSessionTransport> {
+        self.acquire_udp_on_wire_with_resume_mode(candidate, wire, source, resume_store, true)
+            .await
+    }
+
+    async fn acquire_udp_on_wire_with_resume_mode(
+        &self,
+        candidate: &UplinkCandidate,
+        wire: u8,
+        source: &'static str,
+        resume_store: &outline_transport::UdpResumeStore,
+        resume_only: bool,
+    ) -> Result<UdpSessionTransport> {
         use outline_transport::UplinkConnectionBinding;
         let spec = crate::WireSpec::of(&candidate.uplink, wire)
             .ok_or_else(|| anyhow!("uplink {} has no wire {}", candidate.uplink.name, wire))?;
@@ -878,7 +904,7 @@ impl UplinkManager {
             || UplinkConnectionBinding::new(self.inner.group_name.as_str(), "udp", spec.name);
         if spec.transport == UplinkTransport::Owf {
             return self
-                .connect_owf_udp_on_wire(candidate, &spec, resume_store, binding())
+                .connect_owf_udp_on_wire(candidate, &spec, resume_store, binding(), resume_only)
                 .await;
         }
 
@@ -1142,6 +1168,7 @@ impl UplinkManager {
         spec: &crate::WireSpec<'_>,
         resume_store: &outline_transport::UdpResumeStore,
         binding: outline_transport::UplinkConnectionBinding,
+        resume_only: bool,
     ) -> Result<UdpSessionTransport> {
         let cache = self.inner.dns_cache.as_ref();
         let owf_url = spec.owf_url.ok_or_else(|| {
@@ -1160,26 +1187,33 @@ impl UplinkManager {
             mgr.record_issued_session_id_for_uplink(candidate_idx, sent_affinity, epoch, id);
         });
         let started = Instant::now();
+        let owf_options = outline_transport::owf::OwfUdpDialOptions {
+            cache,
+            url: owf_url,
+            mode,
+            source: outline_transport::owf::DialSource::Traffic,
+            network: spec.dial_network(),
+            auth_key: &auth_key,
+            cookie_name: spec.owf_cookie_name,
+            cookie_cache: Some(outline_transport::owf::global_cookie_cache()),
+            resume_capable: true,
+            home_affinity,
+            device_id: self.inner.owf_device_id,
+            on_session_id_fn: Some(on_session_id_fn),
+            uplink_binding: Some(binding),
+            resume_store: resume_store.clone(),
+            resume_key: Some(resume_key),
+        };
         let connected = Box::pin(crate::dial::dial_in_wire_scope(
             &candidate.uplink,
             spec.fingerprint_profile,
-            outline_transport::owf::connect_owf_udp(outline_transport::owf::OwfUdpDialOptions {
-                cache,
-                url: owf_url,
-                mode,
-                source: outline_transport::owf::DialSource::Traffic,
-                network: spec.dial_network(),
-                auth_key: &auth_key,
-                cookie_name: spec.owf_cookie_name,
-                cookie_cache: Some(outline_transport::owf::global_cookie_cache()),
-                resume_capable: true,
-                home_affinity,
-                device_id: self.inner.owf_device_id,
-                on_session_id_fn: Some(on_session_id_fn),
-                uplink_binding: Some(binding),
-                resume_store: resume_store.clone(),
-                resume_key: Some(resume_key),
-            }),
+            async {
+                if resume_only {
+                    outline_transport::owf::connect_owf_udp_resume_only(owf_options).await
+                } else {
+                    outline_transport::owf::connect_owf_udp(owf_options).await
+                }
+            },
         ))
         .await
         .with_context(|| TransportOperation::Connect { target: format!("to {}", owf_url) })?;

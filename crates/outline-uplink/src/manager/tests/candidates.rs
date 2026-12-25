@@ -2054,3 +2054,47 @@ async fn pick_h1_offload_target_skips_strict_confirms_unhealthy_and_requires_sha
         None
     );
 }
+
+fn owf_fallback_h2() -> FallbackTransport {
+    let mut fb = owf_fallback_h1();
+    fb.owf_mode = TransportMode::XhttpH2;
+    fb.tcp_mode = TransportMode::XhttpH2;
+    fb.udp_mode = TransportMode::XhttpH2;
+    fb
+}
+
+#[tokio::test]
+async fn pick_h1_offload_target_uses_active_udp_wire() {
+    let mut lb = lb_per_flow();
+    lb.shared_resume = true;
+    lb.tun_wire_dial = true;
+    let mut up = owf_uplink("up", 1.0, "https://primary.example.com/api/v1/sync");
+    up.fallbacks = vec![owf_fallback_h2()];
+    let manager = UplinkManager::new_for_test("main", vec![up], probe_enabled(), lb).unwrap();
+    let now = tokio::time::Instant::now();
+    manager.inner.with_status_mut(0, |status| {
+        status
+            .udp
+            .descent
+            .seed_window(now + Duration::from_secs(60), TransportMode::XhttpH1);
+    });
+    let target = TargetAddr::Domain("udp-pick.example".into(), 443);
+    assert_eq!(
+        manager
+            .pick_h1_offload_target(TransportKind::Udp, 0, Some(&target), None)
+            .await,
+        None,
+        "active UDP wire 0 is effectively H1"
+    );
+    for _ in 0..2 {
+        manager.record_wire_outcome(0, TransportKind::Udp, 0, false, 2);
+    }
+    assert_eq!(manager.active_wire(0, TransportKind::Udp), 1);
+    assert_eq!(
+        manager
+            .pick_h1_offload_target(TransportKind::Udp, 0, Some(&target), None)
+            .await,
+        Some((0, 1)),
+        "fallback wire 1 has H2 and must be picked as the pinned offload wire"
+    );
+}

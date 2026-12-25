@@ -16,6 +16,7 @@ use socks5_proto::TargetAddr;
 use tokio::sync::{Mutex, Notify, mpsc};
 use url::Url;
 
+use crate::OwfResumeMiss;
 use crate::config::TransportMode;
 use crate::dial_plan::DialNetworkOptions;
 use crate::guards::AbortOnDrop;
@@ -264,6 +265,7 @@ impl OwfUdpTransport {
                 resume_key: cfg.resume_key.clone(),
             },
             down_tx,
+            false,
         )
         .await?;
         *self.down_tx.lock() = None;
@@ -645,8 +647,25 @@ impl OwfUdpTransport {
 /// Eagerly opens an OWF UDP stream (`200 OK` + `accept_tag`, plus `DatagramDemux` on H3)
 /// without sending `OPEN` until the first [`OwfUdpTransport::send_packet`] call.
 pub async fn connect_owf_udp(options: OwfUdpDialOptions<'_>) -> Result<ConnectedOwfUdp> {
+    connect_owf_udp_with_mode(options, false).await
+}
+
+/// Like [`connect_owf_udp`], but fails with [`OwfResumeMiss`] instead of
+/// falling back to a fresh stream when the cached resume entry misses, and
+/// restores the cached entry. Used by H1 offload to keep a failed target
+/// attempt from overwriting the parked session id needed for a source fallback.
+pub async fn connect_owf_udp_resume_only(
+    options: OwfUdpDialOptions<'_>,
+) -> Result<ConnectedOwfUdp> {
+    connect_owf_udp_with_mode(options, true).await
+}
+
+async fn connect_owf_udp_with_mode(
+    options: OwfUdpDialOptions<'_>,
+    resume_only: bool,
+) -> Result<ConnectedOwfUdp> {
     let (tx, rx) = crate::carrier_queue::channel::<Result<Bytes>>();
-    let opened = open_active_owf_udp(options, tx).await?;
+    let opened = open_active_owf_udp(options, tx, resume_only).await?;
     let transport = OwfUdpTransport {
         lazy: None,
         session: SyncMutex::new(Some(Arc::new(opened.active))),
@@ -720,6 +739,7 @@ async fn connect_owf_udp_resume_stream(
 async fn open_active_owf_udp(
     options: OwfUdpDialOptions<'_>,
     down_tx: crate::carrier_queue::BudgetedSender<Result<Bytes>>,
+    resume_only: bool,
 ) -> Result<OpenedActiveOwfUdp> {
     enum DialState {
         Resumed {
@@ -797,6 +817,10 @@ async fn open_active_owf_udp(
                 }
             },
             Ok(open_ok) if open_ok.status == OwfOpenStatus::Ok && open_ok.resume_hit.is_none() => {
+                if resume_only {
+                    drop(connected);
+                    return Err(anyhow!("OWF UDP resume missed").context(OwfResumeMiss));
+                }
                 restore_guard.entry = None;
                 drop(connected);
                 DialState::Fresh(connect_owf_udp_fresh_stream(&options).await?)
@@ -809,6 +833,10 @@ async fn open_active_owf_udp(
                 if find_typed::<TargetConnectRejected>(&err)
                     .is_some_and(|r| r.0 == OwfOpenStatus::ResumeMiss) =>
             {
+                if resume_only {
+                    drop(connected);
+                    return Err(anyhow!("OWF UDP resume missed").context(OwfResumeMiss));
+                }
                 restore_guard.entry = None;
                 drop(connected);
                 DialState::Fresh(connect_owf_udp_fresh_stream(&options).await?)
@@ -823,6 +851,9 @@ async fn open_active_owf_udp(
             },
         }
     } else {
+        if resume_only {
+            bail!(anyhow!("OWF UDP resume missed: no cached entry").context(OwfResumeMiss));
+        }
         DialState::Fresh(connect_owf_udp_fresh_stream(&options).await?)
     };
 

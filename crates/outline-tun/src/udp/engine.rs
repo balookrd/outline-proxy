@@ -67,6 +67,8 @@ pub(super) struct TunUdpEngineInner {
     /// Async cleanup pool: flows removed from the table are sent here so
     /// `transport.close()` runs off the hot path without holding any map lock.
     pub(super) close_tx: mpsc::Sender<CloseWork>,
+    /// Bounds concurrent H1 offload migrations.
+    pub(super) h1_offload: Arc<tokio::sync::Semaphore>,
     /// When `false` (default), the PMTUD path refuses to advertise a path
     /// MTU below the QUIC v1 Initial-datagram minimum (1200 v4 / 1280 v6,
     /// RFC 9000 §14.1) — sending such a PTB would tell compliant QUIC
@@ -262,6 +264,9 @@ impl TunUdpEngine {
                 max_carrier_flows,
                 idle_timeout,
                 close_tx,
+                h1_offload: Arc::new(tokio::sync::Semaphore::new(
+                    crate::h1_offload::H1_OFFLOAD_MAX_IN_FLIGHT,
+                )),
                 pmtud_emit_below_quic_initial,
                 sniff_quic,
                 route_by_sni,
