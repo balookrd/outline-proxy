@@ -1192,6 +1192,8 @@ scrape_configs:
 
 `outline_ws_carrier_writer_terminations_total{writer, reason}` считает writer-задачи WebSocket-носителя, остановившиеся из-за ошибки записи. `writer` — `ss` (SS поверх WS) или `frame` (writer VLESS-чанков / датаграмм); `reason` — `peer_closed`, если носитель уже был закрыт (штатно, лог на `debug`), или `error` для настоящей ошибки записи (лог на `warn`). Устойчивый rate `reason="error"` значит, что аплинк не может писать. Строка Grafana: «Carrier Writer Terminations».
 
+`outline_ws_owf_stream_close_total{carrier, cause}` классифицирует закрытые OWF-потоки: `clean_fin`, `client_cancel` (локальная отмена потоком клиента или шлюза перед отправкой `OwfFrame::Reset(Abort)`), `upstream_reset`, `server_reset`, `protocol_reset`, `target_rejected` и `carrier_broken`. `dropped` остаётся только для необъяснимого дропа reader без записанной терминальной причины. В `outline_ws_owf_broken_stream_bytes` и `outline_ws_owf_broken_stream_duration_seconds` попадают только `carrier_broken` и `protocol_reset`.
+
 Прочие счётчики:
 
 - `outline_ws_tun_udp_forward_errors_total{reason}` — TUN UDP-пакеты, которые не удалось отправить в upstream: `all_uplinks_failed`, `transport_error`, `connect_failed`, `other`.

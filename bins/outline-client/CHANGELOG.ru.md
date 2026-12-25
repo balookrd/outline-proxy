@@ -26,6 +26,7 @@
 
 ### Исправлено
 
+- **Локальные закрытия OWF-потоков отправляют `Reset(Abort)` и пишут `client_cancel` вместо `dropped`/`carrier_broken`.** `OwfTerminalCause::ClientCancelled` (метка `client_cancel`, не считается обрывом) и `OwfTcpWriter::cancel_local_close()` отправляют `OwfFrame::Reset(OwfResetCode::Abort)` до завершения send-половины на H1/H2/H3, чтобы сервер мог классифицировать локальное закрытие клиентом/шлюзом как `client_reset`, а не сбой носителя. Уже установленные терминальные причины (`clean_fin`, `carrier_broken`, …) сохраняются и `Reset` не отправляют; `dropped` теперь остаётся только для необъяснимого дропа reader.
 - **Запасной дозвон HTTP/3 использует QUIC Initial по 1200 Б.** Первая попытка на IPv4 использует размер выбранного браузерного профиля. Если через 800 мс рукопожатие ещё не завершилось, существующая попытка с нового порта использует минимум QUIC, чтобы соединиться на маршрутах, отбрасывающих более крупные пакеты.
 
 - **Чистое двустороннее закрытие (`OwfFrame::Fin`) для OWF TCP-проб и `OwfUdpTransport::close()`.** Ранее TCP-пробы (`tls`, `http`, `tcp`) и `OwfUdpTransport::close()` сразу дропали/абортили reader после отправки `OwfFrame::Fin`, что порождало QUIC `STOP_SENDING` на проводе и ложные срабатывания `outline_ss_owf_session_close_total{cause="carrier_broken"}` на сервере. Теперь оба пути ждут встречный `OwfFrame::Fin` до `250 мс` перед закрытием потока.

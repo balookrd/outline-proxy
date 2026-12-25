@@ -924,6 +924,61 @@ impl OwfTcpWriter {
         }
     }
 
+    /// Cancels the uplink stream during a local (client or gateway) close.
+    ///
+    /// Sends `OwfFrame::Reset(Abort)` before tearing down the send half and
+    /// records [`OwfTerminalCause::ClientCancelled`] so the server classifies
+    /// the close as a client cancellation instead of a carrier failure. If a
+    /// terminal cause is already recorded, closes via [`Self::finish`] without
+    /// overwriting it or sending `Reset`.
+    pub async fn cancel_local_close(&mut self) -> Result<()> {
+        if self.terminal.get().is_some() {
+            return self.finish().await;
+        }
+        self.terminal.set(OwfTerminalCause::ClientCancelled);
+        self.finished = true;
+        self.pending_open = None;
+        let mut out = BytesMut::new();
+        try_encode_frame_into(&OwfFrame::Reset(OwfResetCode::Abort), &mut out)?;
+        let reset_bytes = out.freeze();
+        match self.sink.take() {
+            Some(WriterSink::H1 { h1_guard }) => {
+                if let Err(err) = h1_guard.send_post(reset_bytes, true).await {
+                    return Err(self
+                        .terminal
+                        .writer_error("OWF H1 cancel_local_close failed", Some(err)));
+                }
+                Ok(())
+            },
+            Some(WriterSink::H2 { frame_tx, .. }) => {
+                let _ = frame_tx.send_control(Ok(Frame::data(reset_bytes))).await;
+                drop(frame_tx);
+                Ok(())
+            },
+            #[cfg(feature = "h3")]
+            Some(WriterSink::H3 { h3_guard }) => {
+                let mut guard = h3_guard.send_half.lock().await;
+                let Some(mut send_half) = guard.take() else {
+                    return Err(self.terminal.writer_error("OWF H3 writer sink closed", None));
+                };
+                if let Err(err) = send_half.send_data(reset_bytes).await {
+                    let _ =
+                        crate::h3::vendored::finish_send_side_without_grease(&mut send_half).await;
+                    return Err(self
+                        .terminal
+                        .writer_error("OWF H3 Reset send_data failed", Some(anyhow!(err))));
+                }
+                if let Err(err) = send_half.finish().await {
+                    return Err(self
+                        .terminal
+                        .writer_error("OWF H3 finish failed", Some(anyhow!(err))));
+                }
+                Ok(())
+            },
+            None => Ok(()),
+        }
+    }
+
     /// Closes the uplink stream for migration without sending `OwfFrame::Fin`
     /// (`0x04`) so the server parks the session instead of tearing it down.
     ///

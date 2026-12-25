@@ -53,6 +53,7 @@ pub(in crate::owf) enum OwfUdpReadError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::owf) enum OwfTerminalCause {
     CleanFin,
+    ClientCancelled,
     UpstreamReset,
     ServerReset(OwfResetCode),
     ProtocolReset,
@@ -64,6 +65,7 @@ impl OwfTerminalCause {
     pub(in crate::owf) const fn metric_label(self) -> &'static str {
         match self {
             Self::CleanFin => "clean_fin",
+            Self::ClientCancelled => "client_cancel",
             Self::UpstreamReset => "upstream_reset",
             Self::ServerReset(_) => "server_reset",
             Self::ProtocolReset => "protocol_reset",
@@ -185,6 +187,9 @@ impl OwfTerminalState {
         match self.get() {
             Some(OwfTerminalCause::CleanFin) => {
                 anyhow!("{context}: OWF stream closed by FIN").context(WsClosed)
+            },
+            Some(OwfTerminalCause::ClientCancelled) => {
+                anyhow!("{context}: OWF stream cancelled locally").context(WsClosed)
             },
             Some(OwfTerminalCause::UpstreamReset) => {
                 anyhow!("{context}: OWF upstream target reset").context(OwfUpstreamReset)

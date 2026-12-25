@@ -26,6 +26,7 @@ Starting with `v26.11.0`, the crate and binary were renamed from `outline-ws-rus
 
 ### Fixed
 
+- **Local OWF stream closes send `Reset(Abort)` and report `client_cancel` instead of `dropped`/`carrier_broken`.** `OwfTerminalCause::ClientCancelled` (metric label `client_cancel`, not broken) and `OwfTcpWriter::cancel_local_close()` send `OwfFrame::Reset(OwfResetCode::Abort)` before tearing down the send half on H1/H2/H3, so the server can classify a local client/gateway close as `client_reset` instead of a carrier failure. Existing terminal causes (`clean_fin`, `carrier_broken`, …) are preserved and do not send `Reset`; `dropped` is now reserved for an unexplained reader drop.
 - **Hedged HTTP/3 dials start with 1200-byte QUIC Initials.** The primary IPv4 dial uses the selected browser's Initial size. If the handshake remains unfinished after 800 ms, the existing fresh-port attempt uses the QUIC minimum so it can connect over paths that drop the larger packets.
 
 - **Clean reciprocal `FIN` teardown for OWF TCP probes and `OwfUdpTransport::close()`.** Previously, TCP probes (`tls`, `http`, `tcp`) and `OwfUdpTransport::close()` dropped/aborted the reader immediately after sending `OwfFrame::Fin`, emitting QUIC `STOP_SENDING` on the wire and inflating server-side `outline_ss_owf_session_close_total{cause="carrier_broken"}`. Both paths now wait up to `250 ms` for the server's reciprocal `OwfFrame::Fin` before tearing down the stream.

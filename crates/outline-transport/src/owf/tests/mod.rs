@@ -1,3 +1,4 @@
+mod client_cancel;
 mod diagnostics;
 mod udp;
 
