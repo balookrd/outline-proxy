@@ -91,6 +91,13 @@ impl UpstreamWriter {
         }
     }
 
+    pub(in crate::tcp) async fn cancel_local_close(&mut self) -> Result<()> {
+        match self {
+            Self::TunneledOwf(w) => w.cancel_local_close().await,
+            _ => self.close().await,
+        }
+    }
+
     pub(in crate::tcp) async fn retire_for_migration(&mut self) -> Result<()> {
         match self {
             Self::TunneledOwf(w) => w.retire_for_migration().await,

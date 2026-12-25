@@ -29,6 +29,7 @@ mod dial_admission;
 mod direct_backpressure;
 mod global_budget;
 mod health_recovery;
+mod local_close;
 mod migrate;
 mod resume;
 mod window_autotune;

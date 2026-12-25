@@ -374,6 +374,14 @@ pub(super) async fn close_upstream_writer(carrier: Option<Arc<Mutex<UpstreamCarr
     let _ = carrier.writer.close().await;
 }
 
+pub(super) async fn cancel_upstream_writer(carrier: Option<Arc<Mutex<UpstreamCarrier>>>) {
+    let Some(carrier) = carrier else {
+        return;
+    };
+    let mut carrier = carrier.lock().await;
+    let _ = carrier.writer.cancel_local_close().await;
+}
+
 pub(super) async fn key_uplink_name(flow: &Arc<Mutex<TcpFlowState>>) -> Arc<str> {
     flow.lock().await.routing.uplink_name.clone()
 }

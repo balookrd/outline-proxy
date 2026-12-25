@@ -22,7 +22,10 @@ use super::super::{
     TcpFlowKey,
 };
 use super::eviction::eviction_index_needs_refresh;
-use super::{TunTcpEngine, close_upstream_writer, ip_family_from_version, ip_to_target};
+use super::{
+    TunTcpEngine, cancel_upstream_writer, close_upstream_writer, ip_family_from_version,
+    ip_to_target,
+};
 use crate::TunRoute;
 
 impl TunTcpEngine {
@@ -389,12 +392,12 @@ impl TunTcpEngine {
             )
         };
 
+        cancel_upstream_writer(upstream_carrier).await;
         let _ = close_signal.send(true);
         if let Some(packet) = rst_packet {
             let _ = self.inner.writer.write_packet(&packet).await;
             metrics::record_tun_packet("down", ip_family_from_version(key.version), "tcp_rst");
         }
-        close_upstream_writer(upstream_carrier).await;
         metrics::record_tun_tcp_event(&group_name, &uplink_name, reason);
         debug!(flow_id, uplink = %uplink_name, reason, "aborted TUN TCP flow");
     }
@@ -416,8 +419,12 @@ impl TunTcpEngine {
                     state.signals.close_signal.clone(),
                 )
             };
+            if local_close_needs_cancel(reason) {
+                cancel_upstream_writer(upstream_carrier).await;
+            } else {
+                close_upstream_writer(upstream_carrier).await;
+            }
             let _ = close_signal.send(true);
-            close_upstream_writer(upstream_carrier).await;
             metrics::record_tun_tcp_event(&group_name, &uplink_name, reason);
             debug!(flow_id, uplink = %uplink_name, reason, "closed TUN TCP flow");
         }
@@ -445,4 +452,12 @@ impl TunTcpEngine {
             .eviction_index
             .upsert(state.key.clone(), state.id, last_seen);
     }
+}
+
+/// Whether tearing a flow down for `reason` is a local close that should
+/// cancel the OWF stream (`Reset(Abort)` + `client_cancel`) rather than take
+/// the clean FIN path (`upstream_closed`, `last_ack_acked`). An existing
+/// terminal carrier failure is preserved by `cancel_local_close` itself.
+pub(super) fn local_close_needs_cancel(reason: &str) -> bool {
+    !matches!(reason, "upstream_closed" | "last_ack_acked")
 }
