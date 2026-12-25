@@ -3167,6 +3167,8 @@ pub(in crate::tcp) async fn tcp_flow_state_for_tests() -> super::TcpFlowState {
         status: super::TcpFlowStatus::Established,
         client_bytes: 0,
         server_bytes: 0,
+        carrier_mode: None,
+        last_h1_offload_at: None,
         rcv_nxt: 100,
         client_window_scale: 0,
         client_sack_permitted: false,

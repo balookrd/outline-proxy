@@ -15,7 +15,7 @@ use crate::TunRoute;
 use crate::utils::{maybe_shrink_vec, maybe_shrink_vecdeque};
 use crate::vnet::VirtioNetHdr;
 use outline_transport::owf::OwfTcpWriter;
-use outline_transport::{SocketTcpWriter, VlessTcpWriter, WsTcpWriter};
+use outline_transport::{SocketTcpWriter, TransportMode, VlessTcpWriter, WsTcpWriter};
 use outline_uplink::UplinkManager;
 
 use super::super::TcpFlowKey;
@@ -557,6 +557,10 @@ pub(in crate::tcp) struct TcpFlowState {
     pub(in crate::tcp) client_bytes: u64,
     /// Bytes received upstream→client by the reader (for H1 offload threshold).
     pub(in crate::tcp) server_bytes: u64,
+    /// Actual carrier mode of the flow's current upstream writer (OWF only).
+    pub(in crate::tcp) carrier_mode: Option<TransportMode>,
+    /// Last H1 offload attempt timestamp (retry cooldown).
+    pub(in crate::tcp) last_h1_offload_at: Option<Instant>,
     /// The `timestamps.last_seen` value currently reflected in the engine's
     /// `FlowEvictionIndex`. Kept next to the flow state so `record_flow_activity`
     /// can decide *without taking the engine-wide eviction lock* whether this

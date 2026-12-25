@@ -19,6 +19,7 @@ use super::super::super::{
 };
 use super::backlog::BacklogGate;
 use super::migrate::{MigrationOutcome, MigrationTrigger};
+use crate::h1_offload::{H1_OFFLOAD_CHECK_INTERVAL, is_h1_offload_due};
 
 impl TunTcpEngine {
     pub(in crate::tcp::engine) fn spawn_upstream_reader(
@@ -42,6 +43,7 @@ impl TunTcpEngine {
             // next downstream byte — which, on a soft switch, is precisely the
             // long-lived quiet connection the migration exists to save.
             let mut active_rx = { flow.lock().await.routing.manager.subscribe_active_uplinks() };
+            let mut next_h1_offload_check = tokio::time::Instant::now() + H1_OFFLOAD_CHECK_INTERVAL;
             loop {
                 let (manager, uplink_index) = {
                     let state = flow.lock().await;
@@ -112,6 +114,79 @@ impl TunTcpEngine {
                     // The group repointed. Go round and let the verdict above
                     // decide: stay, migrate, or reset.
                     _ = active_rx.changed() => continue,
+                    _ = tokio::time::sleep_until(next_h1_offload_check) => {
+                        next_h1_offload_check =
+                            tokio::time::Instant::now() + H1_OFFLOAD_CHECK_INTERVAL;
+                        let due = {
+                            let state = flow.lock().await;
+                            let last_attempt_age =
+                                state.last_h1_offload_at.map(|at| at.elapsed());
+                            is_h1_offload_due(
+                                state.carrier_mode,
+                                state.timestamps.created_at.elapsed(),
+                                state.client_bytes.saturating_add(state.server_bytes),
+                                last_attempt_age,
+                                state.resume.session_id.is_some(),
+                            ) && state
+                                .resume
+                                .migration_block(
+                                    engine.inner.tcp.carrier_migration,
+                                    Instant::now(),
+                                )
+                                .is_none()
+                        };
+                        if !due {
+                            continue;
+                        }
+                        let Ok(_offload_permit) =
+                            engine.inner.h1_offload.clone().try_acquire_owned()
+                        else {
+                            continue;
+                        };
+                        let (manager, uplink_index, target, group_name, uplink_name) = {
+                            let mut state = flow.lock().await;
+                            state.last_h1_offload_at = Some(Instant::now());
+                            (
+                                state.routing.manager.clone(),
+                                state.routing.uplink_index,
+                                state.routing.target.clone(),
+                                state.routing.group_name.clone(),
+                                state.routing.uplink_name.clone(),
+                            )
+                        };
+                        let picked = manager
+                            .pick_h1_offload_target(
+                                outline_uplink::TransportKind::Tcp,
+                                uplink_index,
+                                Some(&target),
+                                None,
+                            )
+                            .await;
+                        let Some((target_index, wire)) = picked else {
+                            metrics::record_tun_tcp_event(
+                                &group_name,
+                                &uplink_name,
+                                "h1_offload_skipped",
+                            );
+                            continue;
+                        };
+                        sync_reader_session_id(&flow, &upstream_reader).await;
+                        let trigger = MigrationTrigger::H1Offload {
+                            target: target_index,
+                            wire,
+                            retire: Box::new(upstream_reader),
+                        };
+                        match engine.try_migrate_carrier_for(&key, &flow, trigger).await {
+                            MigrationOutcome::Migrated(fresh_reader) => {
+                                upstream_reader = *fresh_reader;
+                                continue;
+                            },
+                            MigrationOutcome::NotMigrated => {
+                                engine.abort_flow_with_rst(&key, "h1_offload_failed").await;
+                                return;
+                            },
+                        }
+                    },
                     result = upstream_reader.read_chunk() => result,
                 };
                 match read_result {

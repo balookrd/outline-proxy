@@ -142,6 +142,7 @@ pub(super) async fn redial_tcp_uplink_for_migration(
     resume_request: SessionId,
     client_acked_offset: u64,
     symmetric_replay: bool,
+    wire_override: Option<u8>,
 ) -> Result<(TcpWriter, TcpReader, Option<SessionId>)> {
     // Padding scope wraps the dial *and* the transport build — see
     // `connect_tcp_uplink` for why the scope cannot stop at the dial.
@@ -154,6 +155,7 @@ pub(super) async fn redial_tcp_uplink_for_migration(
             resume_request,
             client_acked_offset,
             symmetric_replay,
+            wire_override,
         ),
     )
     .await?;
@@ -203,13 +205,16 @@ async fn redial_tcp_uplink_for_migration_inner(
     resume_request: SessionId,
     client_acked_offset: u64,
     symmetric_replay: bool,
+    wire_override: Option<u8>,
 ) -> Result<(TcpWriter, TcpReader, Option<SessionId>)> {
     let keepalive_interval = uplinks.load_balancing().tcp_ws_keepalive_interval;
-    let wire = if uplinks.load_balancing().tun_wire_dial {
-        uplinks.active_wire(candidate.index, TransportKind::Tcp)
-    } else {
-        0
-    };
+    let wire = wire_override.unwrap_or_else(|| {
+        if uplinks.load_balancing().tun_wire_dial {
+            uplinks.active_wire(candidate.index, TransportKind::Tcp)
+        } else {
+            0
+        }
+    });
     // Wire 0 is projected infallibly: every uplink has a primary, so routing it
     // through the fallible `of()` produced a "has no wire 0" arm that cannot be
     // reached — and it was the *only* arm a gate-off node could ever take, which

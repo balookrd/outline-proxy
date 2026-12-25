@@ -104,6 +104,14 @@ pub(super) enum MigrationTrigger {
     /// it must be closed before the redial presents the id. See
     /// [`TunTcpEngine::try_migrate_carrier_for`].
     SoftSwitch { target: usize, retire: Box<TcpReader> },
+    /// A long-lived OWF H1 flow is offloaded to a non-H1 carrier on `target`
+    /// via the pinned `wire`. On a pre-commit target failure the migration
+    /// falls back to resuming on the source uplink instead of tearing down.
+    H1Offload {
+        target: usize,
+        wire: u8,
+        retire: Box<TcpReader>,
+    },
 }
 
 /// Everything the migration needs, snapshotted under the flow lock so the slow
@@ -128,6 +136,12 @@ struct MigrationPlan {
     carrier: Arc<Mutex<UpstreamCarrier>>,
     group_name: Arc<str>,
     uplink_name: Arc<str>,
+    /// Uplink the flow was bound to before this migration (fallback target).
+    source_uplink_index: usize,
+    /// Explicit wire override for this redial (H1 offload pins its wire).
+    wire_override: Option<u8>,
+    /// Set once `attach_resumed_carrier` has committed the new carrier.
+    committed: bool,
 }
 
 /// Metric label for a failure to reproduce the uplink tail the server asked
@@ -176,11 +190,13 @@ impl TunTcpEngine {
         trigger: MigrationTrigger,
     ) -> MigrationOutcome {
         let allow_cluster_failover = matches!(trigger, MigrationTrigger::CarrierDeath);
-        let to = match &trigger {
-            MigrationTrigger::CarrierDeath => None,
-            MigrationTrigger::SoftSwitch { target, .. } => Some(*target),
+        let is_h1_offload = matches!(trigger, MigrationTrigger::H1Offload { .. });
+        let (to, wire_override) = match &trigger {
+            MigrationTrigger::CarrierDeath => (None, None),
+            MigrationTrigger::SoftSwitch { target, .. } => (Some(*target), None),
+            MigrationTrigger::H1Offload { target, wire, .. } => (Some(*target), Some(*wire)),
         };
-        let Some(mut plan) = self.plan_migration(flow, to).await else {
+        let Some(mut plan) = self.plan_migration(flow, to, wire_override).await else {
             self.cancel_abandoned_owf_resume(flow).await;
             return MigrationOutcome::NotMigrated;
         };
@@ -198,9 +214,13 @@ impl TunTcpEngine {
         // path tears the flow down anyway. Mirrors the SOCKS soft switch, where
         // the old transport is dropped with the session's relay tasks before
         // `try_soft_switch_migrate` dials.
-        if let MigrationTrigger::SoftSwitch { retire, .. } = trigger {
-            let _ = plan.carrier.lock().await.writer.retire_for_migration().await;
-            drop(retire);
+        match trigger {
+            MigrationTrigger::CarrierDeath => {},
+            MigrationTrigger::SoftSwitch { retire, .. }
+            | MigrationTrigger::H1Offload { retire, .. } => {
+                let _ = plan.carrier.lock().await.writer.retire_for_migration().await;
+                drop(retire);
+            },
         }
 
         let result = self
@@ -217,16 +237,59 @@ impl TunTcpEngine {
                     &plan.uplink_name,
                     "carrier_migrated",
                 );
+                if is_h1_offload {
+                    metrics::record_tun_tcp_event(
+                        &plan.group_name,
+                        &plan.uplink_name,
+                        "h1_offload_migrated",
+                    );
+                }
                 // Release the pump onto the carrier the commit installed.
                 notify.notify_one();
                 MigrationOutcome::Migrated(Box::new(reader))
             },
             Err(error) => {
+                if is_h1_offload && !plan.committed && plan.uplink_index != plan.source_uplink_index
+                {
+                    // Target failed before commit (dial/resume handshake). The
+                    // old carrier was retired and parked, so fall back to
+                    // resuming the same session on the source uplink instead of
+                    // tearing a working flow down.
+                    plan.uplink_index = plan.source_uplink_index;
+                    plan.rebind_to = None;
+                    plan.wire_override = None;
+                    plan.committed = false;
+                    match self.migrate_to_fresh_carrier(key, flow, &mut plan, false).await {
+                        Ok(reader) => {
+                            metrics::record_tun_tcp_event(
+                                &plan.group_name,
+                                &plan.uplink_name,
+                                "h1_offload_returned",
+                            );
+                            notify.notify_one();
+                            return MigrationOutcome::Migrated(Box::new(reader));
+                        },
+                        Err(fallback_error) => {
+                            debug!(
+                                uplink = %plan.uplink_name,
+                                error = %format!("{fallback_error:#}"),
+                                "TUN TCP H1 offload fallback resume also failed"
+                            );
+                        },
+                    }
+                }
                 {
                     let mut state = flow.lock().await;
                     state.resume.abandon_migration();
                 }
                 self.cancel_abandoned_owf_resume(flow).await;
+                if is_h1_offload {
+                    metrics::record_tun_tcp_event(
+                        &plan.group_name,
+                        &plan.uplink_name,
+                        "h1_offload_failed",
+                    );
+                }
                 // Release the pump onto the teardown path: without this it would
                 // sit parked on a flow the reader is about to FIN.
                 notify.notify_one();
@@ -304,6 +367,7 @@ impl TunTcpEngine {
         &self,
         flow: &Arc<Mutex<TcpFlowState>>,
         to: Option<usize>,
+        wire_override: Option<u8>,
     ) -> Option<MigrationPlan> {
         let now = Instant::now();
         let mut state = flow.lock().await;
@@ -329,18 +393,22 @@ impl TunTcpEngine {
             // carrier has nothing to replace.
             return None;
         };
-        let uplink_index = to.unwrap_or(state.routing.uplink_index);
+        let source_uplink_index = state.routing.uplink_index;
+        let uplink_index = to.unwrap_or(source_uplink_index);
         state.resume.begin_migration(now);
         Some(MigrationPlan {
             manager: state.routing.manager.clone(),
             uplink_index,
-            rebind_to: (uplink_index != state.routing.uplink_index).then_some(uplink_index),
+            rebind_to: (uplink_index != source_uplink_index).then_some(uplink_index),
             target: state.routing.target.clone(),
             session_id,
             client_acked_offset: state.resume.client_acked_offset(),
             carrier,
             group_name: state.routing.group_name.clone(),
             uplink_name: state.routing.uplink_name.clone(),
+            source_uplink_index,
+            wire_override,
+            committed: false,
         })
     }
 
@@ -372,6 +440,7 @@ impl TunTcpEngine {
                 plan.session_id,
                 plan.client_acked_offset,
                 symmetric_replay,
+                plan.wire_override,
             ),
         )
         .await;
@@ -413,6 +482,7 @@ impl TunTcpEngine {
                                     plan.session_id,
                                     plan.client_acked_offset,
                                     symmetric_replay,
+                                    plan.wire_override,
                                 ),
                             )
                             .await
@@ -493,7 +563,7 @@ impl TunTcpEngine {
         &self,
         key: &TcpFlowKey,
         flow: &Arc<Mutex<TcpFlowState>>,
-        plan: &MigrationPlan,
+        plan: &mut MigrationPlan,
         writer_slot: &mut Option<TcpWriter>,
         reader: &mut TcpReader,
         consume_timeout: std::time::Duration,
@@ -503,6 +573,7 @@ impl TunTcpEngine {
         let writer = writer_slot
             .as_mut()
             .ok_or_else(|| anyhow!("carrier migration: writer slot is empty"))?;
+        let new_carrier_mode = writer.owf_carrier_mode();
         // VLESS holds its request header back until the first `send_chunk`, so
         // without this the server would never parse the handshake, never reach
         // the resume take, and never emit the frames we are about to wait for.
@@ -617,6 +688,8 @@ impl TunTcpEngine {
             })?;
             let next_session_id = issued_session_id.or_else(|| reader.issued_session_id());
             state.resume.commit_migration(next_session_id);
+            state.carrier_mode = new_carrier_mode;
+            plan.committed = true;
             // A soft switch re-dialled a *different* uplink, so from here the
             // flow belongs to that one: its gauges must move to the new series
             // (unwound against the old name first, exactly as the initial

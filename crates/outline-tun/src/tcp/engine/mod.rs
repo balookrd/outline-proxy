@@ -87,6 +87,8 @@ pub(super) struct TunTcpEngineInner {
     /// Flows push new deadlines here whenever their state changes; the
     /// single `spawn_maintenance_loop` task consumes entries in time order.
     pub(super) scheduler: Arc<scheduler::FlowScheduler>,
+    /// Bounds concurrent H1 offload migrations.
+    pub(super) h1_offload: Arc<tokio::sync::Semaphore>,
 }
 
 impl TunTcpEngine {
@@ -121,6 +123,9 @@ impl TunTcpEngine {
                 tcp: Arc::new(tcp),
                 dns_cache,
                 scheduler: Arc::new(scheduler::FlowScheduler::new()),
+                h1_offload: Arc::new(tokio::sync::Semaphore::new(
+                    crate::h1_offload::H1_OFFLOAD_MAX_IN_FLIGHT,
+                )),
             }),
         };
         engine.spawn_cleanup_loop();

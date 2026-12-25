@@ -626,6 +626,7 @@ impl TunTcpEngine {
             };
             drop(dial_admission);
 
+            let carrier_mode = upstream_reader.owf_carrier_mode();
             let upstream_carrier =
                 Arc::new(Mutex::new(UpstreamCarrier::new(match upstream_writer {
                     TcpWriter::Ws(w) => UpstreamWriter::TunneledWs(w),
@@ -649,6 +650,7 @@ impl TunTcpEngine {
                 // migration re-dials this same target.
                 state.routing.target = target.clone();
                 state.routing.upstream_carrier = Some(Arc::clone(&upstream_carrier));
+                state.carrier_mode = carrier_mode;
                 // Arm the flow's resume accounting with the Session ID this flow
                 // was just issued: from here the pump mirrors every uplink chunk
                 // into the flow's replay ring and the reader counts every
