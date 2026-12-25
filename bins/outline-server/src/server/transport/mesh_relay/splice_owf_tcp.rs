@@ -314,6 +314,9 @@ pub(super) async fn splice_owf_tcp_home(
                             super::super::owf::relay_tcp::OwfUplinkDecodeStep::CleanMutualFin => {
                                 break HomeTcpExit::CleanMutualFin;
                             },
+                            super::super::owf::relay_tcp::OwfUplinkDecodeStep::ClientReset => {
+                                break HomeTcpExit::AbortedOrReset;
+                            },
                             super::super::owf::relay_tcp::OwfUplinkDecodeStep::AbortedOrReset => {
                                 break HomeTcpExit::AbortedOrReset;
                             },

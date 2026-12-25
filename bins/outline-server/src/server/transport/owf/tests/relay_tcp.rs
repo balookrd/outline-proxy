@@ -3,12 +3,15 @@ use std::collections::HashSet;
 use bytes::BytesMut;
 use futures_util::poll;
 use outline_wire::early_shape::{EarlyShaper, ShapeDirection};
-use outline_wire::owf::{OwfFrame, OwfOpenOk, OwfOpenStatus, OwfStreamDecoder};
+use outline_wire::owf::{
+    OwfFrame, OwfOpenOk, OwfOpenStatus, OwfResetCode, OwfStreamDecoder, try_encode_frame_into,
+};
 use tokio::sync::mpsc;
 
 use super::{
-    BULK_DOWNLINK_CAP_MAX, BULK_DOWNLINK_CAP_MIN, OwfDownlinkSink, new_server_shaper,
-    send_downlink_data, send_open_ok_with_optional_data, split_bulk_downlink,
+    BULK_DOWNLINK_CAP_MAX, BULK_DOWNLINK_CAP_MIN, OwfDownlinkSink, OwfUplinkDecodeStep,
+    OwfUplinkTarget, drain_owf_tcp_uplink_frames, new_server_shaper, send_downlink_data,
+    send_open_ok_with_optional_data, split_bulk_downlink,
 };
 use crate::metrics::{Metrics, Protocol};
 use crate::server::tests::sample_config;
@@ -138,6 +141,81 @@ fn split_bulk_downlink_randomizes_cap_below_16kib() {
     let small_parts = split_bulk_downlink(&small);
     assert_eq!(small_parts.len(), 1);
     assert_eq!(small_parts[0], small.as_slice());
+}
+
+#[derive(Default)]
+struct RecordingUplinkTarget {
+    write_data_calls: usize,
+    shutdown_target_calls: usize,
+    resets: Vec<OwfResetCode>,
+}
+
+impl OwfUplinkTarget for RecordingUplinkTarget {
+    async fn write_data(&mut self, _data: &[u8]) -> Result<(), ()> {
+        self.write_data_calls += 1;
+        Ok(())
+    }
+
+    async fn shutdown_target(&mut self) {
+        self.shutdown_target_calls += 1;
+    }
+
+    async fn send_reset(&mut self, code: OwfResetCode) {
+        self.resets.push(code);
+    }
+}
+
+#[tokio::test]
+async fn client_reset_frame_is_classified_as_client_reset() {
+    let mut decoder = OwfStreamDecoder::new();
+    let mut uplink_buf = BytesMut::new();
+    try_encode_frame_into(&OwfFrame::Reset(OwfResetCode::Abort), &mut uplink_buf).unwrap();
+    let mut client_fin_received = false;
+    let mut up_acked = 0;
+    let mut target = RecordingUplinkTarget::default();
+
+    let step = drain_owf_tcp_uplink_frames(
+        &mut decoder,
+        &mut uplink_buf,
+        &mut client_fin_received,
+        &mut up_acked,
+        false,
+        &mut target,
+    )
+    .await;
+
+    assert!(matches!(step, OwfUplinkDecodeStep::ClientReset));
+    assert!(
+        target.resets.is_empty(),
+        "client RESET must not trigger a server RESET: {:?}",
+        target.resets
+    );
+    assert_eq!(target.write_data_calls, 0);
+    assert_eq!(target.shutdown_target_calls, 0);
+}
+
+#[tokio::test]
+async fn protocol_error_frame_still_returns_aborted_or_reset() {
+    let mut decoder = OwfStreamDecoder::new();
+    let mut uplink_buf = BytesMut::from(&[0xff, 0x00][..]);
+    let mut client_fin_received = false;
+    let mut up_acked = 0;
+    let mut target = RecordingUplinkTarget::default();
+
+    let step = drain_owf_tcp_uplink_frames(
+        &mut decoder,
+        &mut uplink_buf,
+        &mut client_fin_received,
+        &mut up_acked,
+        false,
+        &mut target,
+    )
+    .await;
+
+    assert!(matches!(step, OwfUplinkDecodeStep::AbortedOrReset));
+    assert_eq!(target.resets, vec![OwfResetCode::ProtocolError]);
+    assert_eq!(target.write_data_calls, 0);
+    assert_eq!(target.shutdown_target_calls, 0);
 }
 
 #[tokio::test]

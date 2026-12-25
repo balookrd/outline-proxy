@@ -1622,6 +1622,7 @@ async fn run_owf_tcp_resume(
 
 enum TcpRelayExit {
     CleanMutualFin,
+    ClientReset,
     AbortedOrReset,
     CarrierBroken,
     ServerShutdown,
@@ -1630,6 +1631,7 @@ enum TcpRelayExit {
 pub(in crate::server::transport) enum OwfUplinkDecodeStep {
     Continue,
     CleanMutualFin,
+    ClientReset,
     AbortedOrReset,
 }
 
@@ -1715,7 +1717,7 @@ pub(in crate::server::transport) async fn drain_owf_tcp_uplink_frames(
                 }
             },
             Ok(Some(OwfFrame::Reset(_))) => {
-                return OwfUplinkDecodeStep::AbortedOrReset;
+                return OwfUplinkDecodeStep::ClientReset;
             },
             Ok(Some(_)) | Err(_) => {
                 target.send_reset(OwfResetCode::ProtocolError).await;
@@ -1997,6 +1999,9 @@ async fn run_owf_tcp_post_open_ok(
                             OwfUplinkDecodeStep::CleanMutualFin => {
                                 break TcpRelayExit::CleanMutualFin;
                             },
+                            OwfUplinkDecodeStep::ClientReset => {
+                                break TcpRelayExit::ClientReset;
+                            },
                             OwfUplinkDecodeStep::AbortedOrReset => {
                                 break TcpRelayExit::AbortedOrReset;
                             },
@@ -2044,6 +2049,18 @@ async fn run_owf_tcp_post_open_ok(
                 .metrics
                 .record_owf_session_close(carrier, "clean", &user.id);
             drop(live_guard);
+            sink.finish().await;
+            DisconnectReason::Normal
+        },
+        TcpRelayExit::ClientReset => {
+            services
+                .tcp_server
+                .metrics
+                .record_owf_session_close(carrier, "client_reset", &user.id);
+            drop(live_guard);
+            if let Some(id) = active_session_id {
+                services.orphan_registry.remove_if_owned(id, &user.id);
+            }
             sink.finish().await;
             DisconnectReason::Normal
         },
