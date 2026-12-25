@@ -372,6 +372,8 @@ pub(super) async fn close_upstream_writer(carrier: Option<Arc<Mutex<UpstreamCarr
     };
     let mut carrier = carrier.lock().await;
     let _ = carrier.writer.close().await;
+    #[cfg(test)]
+    trace_teardown("writer_finish");
 }
 
 pub(super) async fn cancel_upstream_writer(carrier: Option<Arc<Mutex<UpstreamCarrier>>>) {
@@ -380,6 +382,34 @@ pub(super) async fn cancel_upstream_writer(carrier: Option<Arc<Mutex<UpstreamCar
     };
     let mut carrier = carrier.lock().await;
     let _ = carrier.writer.cancel_local_close().await;
+    #[cfg(test)]
+    trace_teardown("writer_cancel");
+}
+
+// Ordering trace for teardown tests. It is a no-op outside a
+// `with_teardown_trace` scope, so parallel tests never interfere.
+#[cfg(test)]
+tokio::task_local! {
+    static TEARDOWN_TRACE: std::cell::RefCell<Vec<&'static str>>;
+}
+
+#[cfg(test)]
+fn trace_teardown(step: &'static str) {
+    let _ = TEARDOWN_TRACE.try_with(|trace| trace.borrow_mut().push(step));
+}
+
+/// Runs `future` while recording teardown steps and returns them in order.
+#[cfg(test)]
+pub(super) async fn with_teardown_trace<R>(
+    future: impl std::future::Future<Output = R>,
+) -> (R, Vec<&'static str>) {
+    TEARDOWN_TRACE
+        .scope(std::cell::RefCell::new(Vec::new()), async {
+            let result = future.await;
+            let trace = TEARDOWN_TRACE.with(|trace| trace.borrow().clone());
+            (result, trace)
+        })
+        .await
 }
 
 pub(super) async fn key_uplink_name(flow: &Arc<Mutex<TcpFlowState>>) -> Arc<str> {

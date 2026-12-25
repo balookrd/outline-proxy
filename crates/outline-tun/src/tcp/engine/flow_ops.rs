@@ -394,6 +394,8 @@ impl TunTcpEngine {
 
         cancel_upstream_writer(upstream_carrier).await;
         let _ = close_signal.send(true);
+        #[cfg(test)]
+        super::trace_teardown("signal");
         if let Some(packet) = rst_packet {
             let _ = self.inner.writer.write_packet(&packet).await;
             metrics::record_tun_packet("down", ip_family_from_version(key.version), "tcp_rst");
@@ -425,6 +427,8 @@ impl TunTcpEngine {
                 close_upstream_writer(upstream_carrier).await;
             }
             let _ = close_signal.send(true);
+            #[cfg(test)]
+            super::trace_teardown("signal");
             metrics::record_tun_tcp_event(&group_name, &uplink_name, reason);
             debug!(flow_id, uplink = %uplink_name, reason, "closed TUN TCP flow");
         }
@@ -456,7 +460,9 @@ impl TunTcpEngine {
 
 /// Whether tearing a flow down for `reason` is a local close that should
 /// cancel the OWF stream (`Reset(Abort)` + `client_cancel`) rather than take
-/// the clean FIN path (`upstream_closed`, `last_ack_acked`). An existing
+/// the clean FIN path. Default-true on purpose: every teardown reason except
+/// `upstream_closed` and `last_ack_acked` is a local close, so a new
+/// non-cancel close reason must be added to the denylist here. An existing
 /// terminal carrier failure is preserved by `cancel_local_close` itself.
 pub(super) fn local_close_needs_cancel(reason: &str) -> bool {
     !matches!(reason, "upstream_closed" | "last_ack_acked")
