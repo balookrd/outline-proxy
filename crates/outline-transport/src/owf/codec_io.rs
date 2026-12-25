@@ -626,7 +626,7 @@ impl OwfTcpWriter {
             h1_guard
                 .send_post(post_bytes, false)
                 .await
-                .map_err(|err| self.terminal.writer_error("OWF H1 send_post failed", Some(err)))?;
+                .map_err(|err| self.terminal.carrier_error("OWF H1 send_post failed", Some(err)))?;
             outline_metrics::record_owf_record_size("h1", "up", post_len);
         }
         self.finished = prev_finished;
@@ -655,7 +655,7 @@ impl OwfTcpWriter {
             frame_tx
                 .send(Ok(Frame::data(bytes)), len)
                 .await
-                .map_err(|_| terminal.writer_error("OWF H2 request body closed", None))?;
+                .map_err(|_| terminal.carrier_error("OWF H2 request body closed", None))?;
             outline_metrics::record_owf_record_size("h2", "up", len);
             partial_guard.armed = true;
         }
@@ -684,7 +684,7 @@ impl OwfTcpWriter {
         };
         let mut guard = h3_guard.send_half.lock().await;
         let Some(mut send_half) = guard.take() else {
-            return Err(terminal.writer_error("OWF H3 writer sink closed", None));
+            return Err(terminal.carrier_error("OWF H3 writer sink closed", None));
         };
         for rec in records {
             let bytes = rec.freeze();
@@ -695,7 +695,7 @@ impl OwfTcpWriter {
             partial_guard.armed = true;
             if let Err(err) = send_half.send_data(bytes).await {
                 let _ = crate::h3::vendored::finish_send_side_without_grease(&mut send_half).await;
-                return Err(terminal.writer_error("OWF H3 send_data failed", Some(anyhow!(err))));
+                return Err(terminal.carrier_error("OWF H3 send_data failed", Some(anyhow!(err))));
             }
             outline_metrics::record_owf_record_size("h3", "up", len);
         }
@@ -763,7 +763,7 @@ impl OwfTcpWriter {
                         outline_metrics::record_owf_record_size("h1", "up", post_len);
                     })
                     .map_err(|err| {
-                        self.terminal.writer_error("OWF H1 UDP send_post failed", Some(err))
+                        self.terminal.carrier_error("OWF H1 UDP send_post failed", Some(err))
                     })
             },
             WriterKind::H2 => {
@@ -789,7 +789,7 @@ impl OwfTcpWriter {
                     frame_tx
                         .send(Ok(Frame::data(bytes)), len)
                         .await
-                        .map_err(|_| terminal.writer_error("OWF H2 request body closed", None))?;
+                        .map_err(|_| terminal.carrier_error("OWF H2 request body closed", None))?;
                     outline_metrics::record_owf_record_size("h2", "up", len);
                     partial_guard.armed = true;
                 }
@@ -812,7 +812,7 @@ impl OwfTcpWriter {
                 };
                 let mut guard = h3_guard.send_half.lock().await;
                 let Some(mut send_half) = guard.take() else {
-                    return Err(self.terminal.writer_error("OWF H3 writer sink closed", None));
+                    return Err(self.terminal.carrier_error("OWF H3 writer sink closed", None));
                 };
                 let chunk = current.freeze();
                 let chunk_len = chunk.len();
@@ -828,7 +828,7 @@ impl OwfTcpWriter {
                                 .await;
                         Err(self
                             .terminal
-                            .writer_error("OWF H3 UDP send_data failed", Some(anyhow!(err))))
+                            .carrier_error("OWF H3 UDP send_data failed", Some(anyhow!(err))))
                     },
                 }
             },
@@ -880,7 +880,7 @@ impl OwfTcpWriter {
                     if self.terminal.get() == Some(OwfTerminalCause::CleanFin) {
                         return Ok(());
                     }
-                    return Err(self.terminal.writer_error("OWF H1 finish failed", Some(err)));
+                    return Err(self.terminal.carrier_error("OWF H1 finish failed", Some(err)));
                 }
                 Ok(())
             },
@@ -896,7 +896,7 @@ impl OwfTcpWriter {
                     return match self.terminal.get() {
                         Some(OwfTerminalCause::CleanFin) => Ok(()),
                         Some(_) | None => {
-                            Err(self.terminal.writer_error("OWF H3 writer sink closed", None))
+                            Err(self.terminal.carrier_error("OWF H3 writer sink closed", None))
                         },
                     };
                 };
@@ -908,7 +908,7 @@ impl OwfTcpWriter {
                     }
                     return Err(self
                         .terminal
-                        .writer_error("OWF H3 FIN send_data failed", Some(anyhow!(err))));
+                        .carrier_error("OWF H3 FIN send_data failed", Some(anyhow!(err))));
                 }
                 if let Err(err) = send_half.finish().await {
                     if self.terminal.get() == Some(OwfTerminalCause::CleanFin) {
@@ -916,7 +916,7 @@ impl OwfTcpWriter {
                     }
                     return Err(self
                         .terminal
-                        .writer_error("OWF H3 finish failed", Some(anyhow!(err))));
+                        .carrier_error("OWF H3 finish failed", Some(anyhow!(err))));
                 }
                 Ok(())
             },

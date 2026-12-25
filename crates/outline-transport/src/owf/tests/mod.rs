@@ -4421,6 +4421,148 @@ async fn owf_terminal_state_classifies_writer_errors_without_carrier_broken() {
 
 #[cfg(feature = "h3")]
 #[tokio::test]
+async fn owf_h3_writer_transport_failure_marks_carrier_broken_terminal_cause() {
+    use crate::OwfCarrierBroken;
+    use crate::owf::tcp::OwfTerminalCause;
+
+    let auth_key = test_auth_key();
+    let (cert_der, server_config) = test_quic_server_config();
+    crate::tls::install_test_tls_root(cert_der.clone());
+
+    let udp = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("udp bind");
+    let port = udp.local_addr().unwrap().port();
+    let endpoint = quinn::Endpoint::new(
+        quinn::EndpointConfig::default(),
+        Some(server_config),
+        udp,
+        Arc::new(quinn::TokioRuntime),
+    )
+    .expect("quinn server endpoint");
+
+    let (close_tx, close_rx) = tokio::sync::oneshot::channel::<()>();
+    let close_rx = Arc::new(tokio::sync::Mutex::new(Some(close_rx)));
+    let auth_srv = auth_key.clone();
+    let _srv = AbortOnDrop::new(tokio::spawn(async move {
+        while let Some(incoming) = endpoint.accept().await {
+            let auth = auth_srv.clone();
+            let close_rx = Arc::clone(&close_rx);
+            tokio::spawn(async move {
+                let conn = incoming.await.expect("quic accept");
+                let close_handle = conn.clone();
+                let mut h3_conn = h3::server::Connection::new(h3_quinn::Connection::new(conn))
+                    .await
+                    .expect("h3 conn");
+                let Ok(Some(resolver)) = h3_conn.accept().await else {
+                    return;
+                };
+                let (req, mut stream) = resolver.resolve_request().await.expect("resolve");
+                let now_sec = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs();
+                let (_user, nonce) = verify_cookie_headers(
+                    req.headers(),
+                    "sid",
+                    &format!("localhost:{port}"),
+                    "/owf",
+                    now_sec,
+                    std::iter::once(&auth),
+                )
+                .expect("valid cookie");
+                let resp = Response::builder().status(StatusCode::OK).body(()).unwrap();
+                stream.send_response(resp).await.expect("send_response");
+                let marker = build_accept_marker_frame(&auth, &nonce, &[0u8; 4]);
+                stream.send_data(marker).await.expect("send marker");
+
+                let mut dec = OwfStreamDecoder::new();
+                let mut buf = BytesMut::new();
+                let mut sent_ok = false;
+                while let Ok(Some(mut chunk)) = stream.recv_data().await {
+                    use bytes::Buf;
+                    let len = chunk.remaining();
+                    buf.extend_from_slice(&chunk.copy_to_bytes(len));
+                    while let Ok(Some(frame)) = dec.decode(&mut buf) {
+                        if matches!(frame, OwfFrame::Open(_)) && !sent_ok {
+                            sent_ok = true;
+                            let mut out = BytesMut::new();
+                            encode_frame_into(
+                                &OwfFrame::OpenOk(OwfOpenOk {
+                                    status: OwfOpenStatus::Ok,
+                                    issued_session: None,
+                                    resume_hit: None,
+                                    dgram_ok: false,
+                                }),
+                                &mut out,
+                            );
+                            encode_frame_into(
+                                &OwfFrame::Data(Bytes::from_static(b"pong")),
+                                &mut out,
+                            );
+                            let _ = stream.send_data(out.freeze()).await;
+                            if let Some(rx) = close_rx.lock().await.take() {
+                                let close_handle = close_handle.clone();
+                                tokio::spawn(async move {
+                                    let _ = rx.await;
+                                    close_handle.close(0u32.into(), b"test carrier close");
+                                });
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    }));
+
+    let url = Url::parse(&format!("https://localhost:{port}/owf")).unwrap();
+    let dns = DnsCache::default();
+    let cache = OwfCookieCache::new();
+    let ConnectedOwfTcp { mut writer, mut reader, .. } = connect_owf_tcp(OwfDialOptions {
+        cache: &dns,
+        url: &url,
+        mode: TransportMode::XhttpH3,
+        source: DialSource::Traffic,
+        network: DialNetworkOptions::default(),
+        target: TargetAddr::Domain("example.com".into(), 443),
+        auth_key: &auth_key,
+        cookie_name: "sid",
+        cookie_cache: Some(&cache),
+        resume_capable: false,
+        home_affinity: None,
+        resume: None,
+        on_session_id: None,
+        device_id: None,
+    })
+    .await
+    .expect("connect_owf_tcp H3");
+
+    writer.send_chunk(b"ping").await.expect("send ping");
+    assert_eq!(reader.read_chunk().await.expect("read pong"), Some(Bytes::from_static(b"pong")));
+
+    let _ = close_tx.send(());
+    let err = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            match writer.send_chunk(b"after-close").await {
+                Ok(()) => tokio::time::sleep(Duration::from_millis(20)).await,
+                Err(err) => break err,
+            }
+        }
+    })
+    .await
+    .expect("writer send must fail after the carrier closed");
+    assert!(
+        find_typed::<OwfCarrierBroken>(&err).is_some(),
+        "writer transport error must stay classified as OwfCarrierBroken: {err:#}"
+    );
+    assert_eq!(
+        writer.shared_terminal().get(),
+        Some(OwfTerminalCause::CarrierBroken),
+        "a writer transport failure must mark the shared terminal cause so dropping the reader \
+         records carrier_broken instead of dropped"
+    );
+}
+
+#[cfg(feature = "h3")]
+#[tokio::test]
 async fn owf_h3_pool_does_not_share_connections_with_xhttp_h3_pool() {
     let (cert_der, server_config) = test_quic_server_config();
     crate::tls::install_test_tls_root(cert_der);

@@ -199,6 +199,13 @@ pub fn is_owf_upstream_reset(err: &anyhow::Error) -> bool {
     find_typed::<OwfUpstreamReset>(err).is_some()
 }
 
+/// Returns `true` if `err` is an OWF carrier transport failure
+/// ([`OwfCarrierBroken`] / [`OwfCarrierFailure`]) rather than a stream-level
+/// reset or target rejection.
+pub fn is_owf_carrier_failure(err: &anyhow::Error) -> bool {
+    find_typed::<OwfCarrierBroken>(err).is_some() || find_typed::<OwfCarrierFailure>(err).is_some()
+}
+
 /// Typed marker placed in an `anyhow` error chain when an OWF server sends an
 /// explicit `OwfFrame::Reset(OwfResetCode::Abort | ResourceLimit)` frame over a
 /// live carrier.

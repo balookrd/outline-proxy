@@ -163,6 +163,20 @@ impl OwfTerminalState {
         *self.cause.lock()
     }
 
+    /// Records a carrier transport failure on the shared stream state before
+    /// classifying the writer error. Writer I/O errors happen before (or
+    /// without) the reader ever observing the broken transport; without the
+    /// terminal cause a subsequent reader drop would report `dropped` instead
+    /// of `carrier_broken`.
+    pub(in crate::owf) fn carrier_error(
+        &self,
+        context: &str,
+        raw_err: Option<anyhow::Error>,
+    ) -> anyhow::Error {
+        self.set(OwfTerminalCause::CarrierBroken);
+        self.writer_error(context, raw_err)
+    }
+
     pub(in crate::owf) fn writer_error(
         &self,
         context: &str,

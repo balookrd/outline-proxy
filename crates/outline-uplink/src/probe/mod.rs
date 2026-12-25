@@ -54,6 +54,28 @@ fn is_non_carrier_owf_probe_error(err: &anyhow::Error) -> bool {
         || outline_transport::is_target_connect_rejected(err)
 }
 
+fn owf_probe_carrier_ok(
+    app_ok: Option<bool>,
+    dial_confirmed: bool,
+    app_err: Option<&anyhow::Error>,
+) -> bool {
+    if app_ok == Some(true) {
+        return true;
+    }
+    if let Some(err) = app_err {
+        // A carrier failure observed after the dial returned still means the
+        // outer carrier broke mid-probe: the dial-success flag must not mask
+        // it, or H3→H2 mode downgrade never triggers.
+        if outline_transport::is_owf_carrier_failure(err) {
+            return false;
+        }
+        if is_non_carrier_owf_probe_error(err) {
+            return true;
+        }
+    }
+    dial_confirmed
+}
+
 /// Outcome of a single transport plane's (TCP or UDP) probe cycle.
 ///
 /// Splits the two signals the old single `bool` conflated:
@@ -356,9 +378,7 @@ async fn run_tcp_probe(
 
     if let Some(flag) = owf_carrier_flag.as_ref() {
         carrier_probe_ran = true;
-        carrier_ok = app_ok == Some(true)
-            || flag.load(Ordering::Acquire)
-            || app_err.as_ref().is_some_and(is_non_carrier_owf_probe_error);
+        carrier_ok = owf_probe_carrier_ok(app_ok, flag.load(Ordering::Acquire), app_err.as_ref());
         if forced_transport_ok.is_none()
             && app_err
                 .as_ref()
@@ -530,9 +550,7 @@ async fn run_udp_probe(
 
     if let Some(flag) = owf_carrier_flag.as_ref() {
         carrier_probe_ran = true;
-        carrier_ok = app_ok == Some(true)
-            || flag.load(Ordering::Acquire)
-            || app_err.as_ref().is_some_and(is_non_carrier_owf_probe_error);
+        carrier_ok = owf_probe_carrier_ok(app_ok, flag.load(Ordering::Acquire), app_err.as_ref());
         if forced_transport_ok.is_none()
             && app_err
                 .as_ref()
@@ -604,6 +622,8 @@ async fn run_owf_carrier_probe(
     )
     .await?;
     let downgraded_from = connected.downgraded_from;
-    drop(connected);
+    let mut writer = outline_transport::TcpWriter::Owf(connected.writer);
+    let mut reader = outline_transport::TcpReader::Owf(connected.reader);
+    transport::close_probe_tcp_transport(&uplink.name, "ws", &mut writer, &mut reader).await;
     Ok(downgraded_from)
 }

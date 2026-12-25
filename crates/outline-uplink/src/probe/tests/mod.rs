@@ -295,3 +295,37 @@ fn non_carrier_owf_probe_errors_do_not_demote_carrier() {
         "plain L4/carrier error must still fail carrier_ok"
     );
 }
+
+#[test]
+fn owf_probe_carrier_failure_after_dial_demotes_carrier() {
+    use outline_transport::{OwfCarrierBroken, OwfCarrierFailure, OwfUpstreamReset, TransportMode};
+
+    let carrier_broken = anyhow!("OWF carrier stream interrupted before FIN")
+        .context(OwfCarrierFailure { mode: TransportMode::XhttpH3 })
+        .context(OwfCarrierBroken);
+    assert!(
+        !crate::probe::owf_probe_carrier_ok(Some(false), true, Some(&carrier_broken)),
+        "a mid-probe OWF carrier failure must demote the carrier even though the dial completed"
+    );
+
+    let dial_carrier_error = anyhow!("connection lost").context(OwfCarrierBroken);
+    assert!(
+        !crate::probe::owf_probe_carrier_ok(Some(false), false, Some(&dial_carrier_error)),
+        "a carrier failure during the dial must demote the carrier"
+    );
+
+    let upstream_reset = anyhow!("upstream reset").context(OwfUpstreamReset);
+    assert!(
+        crate::probe::owf_probe_carrier_ok(Some(false), true, Some(&upstream_reset)),
+        "an upstream reset delivered over a healthy carrier must not demote it"
+    );
+
+    let app_timeout = anyhow!("probe stage 'tls' timed out after 10s");
+    assert!(
+        crate::probe::owf_probe_carrier_ok(Some(false), true, Some(&app_timeout)),
+        "a target/exit-leg timeout after a confirmed carrier must keep carrier_ok"
+    );
+
+    assert!(crate::probe::owf_probe_carrier_ok(Some(true), false, None));
+    assert!(!crate::probe::owf_probe_carrier_ok(Some(false), false, None));
+}

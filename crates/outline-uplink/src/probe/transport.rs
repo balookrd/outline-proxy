@@ -234,8 +234,10 @@ pub(super) async fn close_probe_tcp_transport(
             error = %format!("{error:#}"),
             "probe transport close returned error during teardown"
         );
-        return;
     }
+    // Even when writer.close() failed (typically because the carrier is
+    // already gone), poll the OWF reader so its terminal cause reflects the
+    // transport failure instead of being dropped as `cause="dropped"`.
     if matches!(reader, TcpReader::Owf(_)) {
         const DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(250);
         const MAX_DRAIN_BYTES: usize = 64 * 1024;
