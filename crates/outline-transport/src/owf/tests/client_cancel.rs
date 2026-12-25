@@ -152,7 +152,6 @@ async fn h2_fixture(
 async fn h1_fixture(
     auth_key: &OwfAuthKey,
 ) -> (OwfTcpWriter, OwfTcpReader, Arc<tokio::sync::Mutex<Vec<OwfFrame>>>, AbortOnDrop) {
-    use futures_util::StreamExt as _;
     use hyper::server::conn::http1::Builder as H1ServerBuilder;
 
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.expect("bind");
@@ -165,19 +164,15 @@ async fn h1_fixture(
     let frames_srv = Arc::clone(&frames);
 
     let srv = AbortOnDrop::new(tokio::spawn(async move {
-        let (_downlink_tx, downlink_rx) = mpsc::channel::<Bytes>(8);
-        let downlink_rx = Arc::new(tokio::sync::Mutex::new(Some(downlink_rx)));
         while let Ok((stream, _)) = listener.accept().await {
             let auth = auth_srv.clone();
             let authority = authority_srv.clone();
             let frames = Arc::clone(&frames_srv);
-            let dl_rx = Arc::clone(&downlink_rx);
             tokio::spawn(async move {
                 let svc = service_fn(move |req: Request<Incoming>| {
                     let auth = auth.clone();
                     let authority = authority.clone();
                     let frames = Arc::clone(&frames);
-                    let dl_rx = Arc::clone(&dl_rx);
                     async move {
                         let now_sec = std::time::SystemTime::now()
                             .duration_since(std::time::UNIX_EPOCH)
@@ -208,18 +203,17 @@ async fn h1_fixture(
                                 &OwfFrame::Data(Bytes::from_static(b"h1-pong")),
                                 &mut payload,
                             );
-                            let rx = dl_rx.lock().await.take().expect("single GET");
-                            let body_stream = futures_util::stream::once(std::future::ready(Ok::<
-                                _,
-                                std::convert::Infallible,
-                            >(
-                                Frame::data(payload.freeze()),
-                            )))
-                            .chain(futures_util::stream::unfold(rx, |mut rx| async move {
-                                rx.recv().await.map(|b| {
-                                    (Ok::<_, std::convert::Infallible>(Frame::data(b)), rx)
-                                })
-                            }));
+                            let (tx, rx) = mpsc::channel::<Bytes>(8);
+                            tx.send(payload.freeze()).await.unwrap();
+                            let body_stream =
+                                futures_util::stream::unfold((rx, tx), |(mut rx, tx)| async move {
+                                    rx.recv().await.map(|b| {
+                                        (
+                                            Ok::<_, std::convert::Infallible>(Frame::data(b)),
+                                            (rx, tx),
+                                        )
+                                    })
+                                });
                             let resp_body: BoxBody<Bytes, std::convert::Infallible> =
                                 BodyExt::boxed(StreamBody::new(body_stream));
                             return Ok::<_, std::convert::Infallible>(
@@ -385,7 +379,7 @@ fn client_cancelled_cause_is_non_broken_metric_label() {
 }
 
 #[test]
-fn terminal_try_set_keeps_first_cause_atomically() {
+fn terminal_try_set_keeps_first_cause() {
     use crate::owf::tcp::OwfTerminalState;
     let state = OwfTerminalState::default();
     assert!(state.try_set(OwfTerminalCause::ClientCancelled));
@@ -492,7 +486,39 @@ async fn cancel_local_close_sends_reset_abort_over_h1() {
 
 #[cfg(feature = "h3")]
 #[tokio::test]
-async fn cancel_local_close_h3_send_half_taken_uses_finish_path() {
+async fn cancel_local_close_h3_send_half_taken_fresh_cause_returns_ws_closed() {
+    use crate::find_typed;
+
+    let auth_key = test_auth_key();
+    let (mut writer, mut reader, _done_rx, _srv) = h3_fixture(&auth_key).await;
+    writer.send_chunk(b"hello").await.expect("send hello");
+    assert_eq!(reader.read_chunk().await.expect("read pong"), Some(Bytes::from_static(b"pong")));
+    assert!(writer.take_h3_send_half_for_test().await, "H3 send half must be present");
+
+    let err = writer
+        .cancel_local_close()
+        .await
+        .expect_err("missing H3 send half must fail after recording ClientCancelled");
+    assert!(
+        find_typed::<crate::WsClosed>(&err).is_some(),
+        "unexpected error (expected WsClosed): {err:#}"
+    );
+    assert!(
+        find_typed::<crate::OwfCarrierBroken>(&err).is_none(),
+        "missing H3 send half under a fresh cancel must not be classified as carrier_broken: {err:#}"
+    );
+    assert_eq!(
+        writer.shared_terminal().get(),
+        Some(OwfTerminalCause::ClientCancelled),
+        "missing H3 send half must keep the fresh ClientCancelled cause"
+    );
+    assert!(!OwfTerminalCause::ClientCancelled.is_broken());
+    drop(reader);
+}
+
+#[cfg(feature = "h3")]
+#[tokio::test]
+async fn cancel_local_close_h3_send_half_taken_with_existing_cause_uses_finish_path() {
     use crate::find_typed;
 
     for (cause, expect_ok) in

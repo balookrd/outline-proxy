@@ -16,22 +16,9 @@ use hyper_util::rt::{TokioExecutor, TokioIo};
 #[cfg(feature = "h3")]
 use outline_wire::h3_datagram::DatagramDemux;
 use outline_wire::owf::{
-    OwfAuthKey, OwfFrame, OwfOpenMode, OwfOpenOk, OwfOpenStatus, OwfResetCode, OwfStreamDecoder,
-    build_accept_marker_frame as try_build_accept_marker_frame, try_encode_frame_into,
+    OwfFrame, OwfOpenMode, OwfOpenOk, OwfOpenStatus, OwfResetCode, OwfStreamDecoder,
     verify_cookie_headers,
 };
-
-fn encode_frame_into(frame: &OwfFrame, out: &mut BytesMut) {
-    try_encode_frame_into(frame, out).unwrap();
-}
-
-fn build_accept_marker_frame(
-    auth_key: &OwfAuthKey,
-    cookie_nonce: &[u8; 8],
-    extra_pad: &[u8],
-) -> Bytes {
-    try_build_accept_marker_frame(auth_key, cookie_nonce, extra_pad).unwrap()
-}
 #[cfg(feature = "h3")]
 use outline_wire::owf::{decode_owf_h3_datagram_body, encode_owf_h3_datagram};
 use socks5_proto::TargetAddr;
@@ -45,6 +32,8 @@ use crate::config::TransportMode;
 use crate::dial_plan::DialNetworkOptions;
 use crate::guards::AbortOnDrop;
 use crate::owf::{DialSource, OwfCookieCache, OwfUdpDialOptions, OwfUdpTransport, connect_owf_udp};
+
+use super::{build_accept_marker_frame, encode_frame_into};
 
 fn socks5_udp_pack(target: &TargetAddr, payload: &[u8]) -> Bytes {
     let mut out = target.to_wire_bytes().expect("valid TargetAddr");
