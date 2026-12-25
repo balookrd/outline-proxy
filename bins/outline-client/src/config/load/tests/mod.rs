@@ -321,6 +321,7 @@ fn default_tun_connect_timeout_leaves_room_after_h1_slot_wait() {
     let parsed: ConfigFile = toml::from_str(
         "[tun]
 path = \"/dev/net/tun\"
+name = \"tun0\"
 ",
     )
     .unwrap();
