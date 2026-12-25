@@ -345,9 +345,9 @@ pub fn set_diagnostics_enabled(enabled: bool) {
 #[uniffi::export]
 pub fn drain_diagnostics() -> Vec<String> {
     outline_metrics::diagnostics::DIAGNOSTICS
-        .drain()
+        .drain_timed()
         .into_iter()
-        .map(|(carrier, stage)| format!("{carrier}\t{stage}"))
+        .map(|(carrier, stage, time)| format!("{carrier}\t{stage}\t{time}"))
         .collect()
 }
 
@@ -366,11 +366,26 @@ pub fn send_diagnostics(batch_id: String, events: Vec<String>) -> bool {
     let Ok(id) = u128::from_str_radix(&compact_id, 16) else {
         return false;
     };
-    let labels: Option<Vec<_>> = events.iter().map(|event| event.split_once('\t')).collect();
-    let Some(labels) = labels else {
+    let parsed: Option<Vec<_>> = events
+        .iter()
+        .map(|event| {
+            let mut fields = event.split('\t');
+            let family = fields.next()?;
+            let stage = fields.next()?;
+            let timestamp = fields.next()?.parse::<u32>().ok()?;
+            if fields.next().is_some() {
+                return None;
+            }
+            Some(((family, stage), timestamp))
+        })
+        .collect();
+    let Some(parsed) = parsed else {
         return false;
     };
-    let Some(batch) = DiagnosticBatch::from_labels(id.to_be_bytes(), &labels) else {
+    let labels: Vec<_> = parsed.iter().map(|(label, _)| *label).collect();
+    let Some(batch) = DiagnosticBatch::from_labels(id.to_be_bytes(), &labels)
+        .and_then(|batch| batch.with_timestamps(parsed.iter().map(|(_, time)| *time).collect()))
+    else {
         return false;
     };
     let (handle, config_path) = {
@@ -395,13 +410,7 @@ pub fn send_diagnostics(batch_id: String, events: Vec<String>) -> bool {
             let Ok(config) = outline_client::config::load_config(&args.config, &args).await else {
                 return false;
             };
-            for uplink in config
-                .groups
-                .iter()
-                .flat_map(|group| &group.uplinks)
-                .filter(|uplink| uplink.owf_url.is_some() && uplink.owf_secret.is_some())
-                .take(3)
-            {
+            for uplink in config.groups.iter().flat_map(|group| &group.uplinks).take(3) {
                 if outline_uplink::send_diagnostic_batch(uplink, batch.clone())
                     .await
                     .is_ok()
@@ -411,10 +420,11 @@ pub fn send_diagnostics(batch_id: String, events: Vec<String>) -> bool {
             }
             false
         };
+        let delivery = tokio::time::timeout(Duration::from_secs(40), delivery);
         tokio::pin!(delivery);
         let result = loop {
             tokio::select! {
-                result = &mut delivery => break result,
+                result = &mut delivery => break result.unwrap_or(false),
                 _ = tokio::time::sleep(Duration::from_millis(100)) => {
                     if outline_metrics::diagnostics::DIAGNOSTICS.generation() != Some(generation) {
                         break false;

@@ -8,7 +8,7 @@ pub struct DiagnosticQueue(Mutex<State>);
 struct State {
     enabled: bool,
     generation: u64,
-    events: VecDeque<(&'static str, &'static str)>,
+    events: VecDeque<(&'static str, &'static str, u64)>,
 }
 
 impl DiagnosticQueue {
@@ -34,10 +34,21 @@ impl DiagnosticQueue {
         if state.events.len() == 500 {
             state.events.pop_front();
         }
-        state.events.push_back((carrier, reason));
+        let time = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        state.events.push_back((carrier, reason, time));
     }
 
     pub fn drain(&self) -> Vec<(&'static str, &'static str)> {
+        self.drain_timed()
+            .into_iter()
+            .map(|(carrier, reason, _)| (carrier, reason))
+            .collect()
+    }
+
+    pub fn drain_timed(&self) -> Vec<(&'static str, &'static str, u64)> {
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
         state.events.drain(..).collect()
     }

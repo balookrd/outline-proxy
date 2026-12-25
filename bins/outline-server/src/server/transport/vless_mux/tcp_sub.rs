@@ -45,16 +45,23 @@ where
     Msg: Send + 'static,
 {
     let target_display = target.to_string();
-    let stream = match connect_tcp_target(
-        server.dns_cache.as_ref(),
-        &target,
-        state.user.fwmark(),
-        server.prefer_ipv4_upstream,
-        server.outbound_ipv6.as_deref(),
-        &server.outbound_filter,
-    )
-    .await
-    {
+    let stream = match if super::super::diagnostic_control::is_target(&target) {
+        super::super::diagnostic_control::connect(
+            state.user.label_arc(),
+            Arc::clone(&server.metrics),
+        )
+        .await
+    } else {
+        connect_tcp_target(
+            server.dns_cache.as_ref(),
+            &target,
+            state.user.fwmark(),
+            server.prefer_ipv4_upstream,
+            server.outbound_ipv6.as_deref(),
+            &server.outbound_filter,
+        )
+        .await
+    } {
         Ok(s) => s,
         Err(error) => {
             warn!(

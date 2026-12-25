@@ -1367,16 +1367,19 @@ where
     Msg: Send + 'static,
 {
     let connect_started = std::time::Instant::now();
-    let stream = match connect_tcp_target(
-        server.dns_cache.as_ref(),
-        target,
-        user.fwmark(),
-        server.prefer_ipv4_upstream,
-        server.outbound_ipv6.as_deref(),
-        &server.outbound_filter,
-    )
-    .await
-    {
+    let stream = match if super::diagnostic_control::is_target(target) {
+        super::diagnostic_control::connect(Arc::clone(user_id), Arc::clone(&server.metrics)).await
+    } else {
+        connect_tcp_target(
+            server.dns_cache.as_ref(),
+            target,
+            user.fwmark(),
+            server.prefer_ipv4_upstream,
+            server.outbound_ipv6.as_deref(),
+            &server.outbound_filter,
+        )
+        .await
+    } {
         Ok(stream) => {
             server.metrics.record_tcp_connect(
                 Arc::clone(user_id),

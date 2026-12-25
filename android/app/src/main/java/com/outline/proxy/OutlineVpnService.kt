@@ -615,8 +615,9 @@ class OutlineVpnService : VpnService() {
             while (isActive) {
                 drainDiagnostics().forEach { event ->
                     val fields = event.split('\t')
-                    if (fields.size == 2) {
-                        telemetryQueue.record(fields[0], fields[1], System.currentTimeMillis())
+                    if (fields.size == 3) {
+                        val time = fields[2].toLongOrNull()
+                        if (time != null) telemetryQueue.record(fields[0], fields[1], time * 1000)
                     }
                 }
                 if (tick++ % 5 == 0) {
@@ -635,7 +636,7 @@ class OutlineVpnService : VpnService() {
                     val pending = telemetryQueue.batch(System.currentTimeMillis())
                     if (pending.isNotEmpty()) {
                         val accepted = runCatching {
-                            sendDiagnostics(pending.first().id, pending.map { "${it.carrier}\t${it.reason}" })
+                            sendDiagnostics(pending.first().id, pending.map { "${it.carrier}\t${it.reason}\t${it.time / 1000}" })
                         }.getOrDefault(false)
                         if (!isActive) break
                         if (accepted) {

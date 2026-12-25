@@ -197,6 +197,34 @@ impl UplinkManager {
                     return Ok((value, wire));
                 },
                 Err(error) => {
+                    let mode = match transport {
+                        crate::TransportKind::Tcp => {
+                            self.effective_tcp_mode_for_wire(candidate.index, wire).await
+                        },
+                        crate::TransportKind::Udp => {
+                            self.effective_udp_mode_for_wire(candidate.index, wire).await
+                        },
+                    };
+                    if !outline_transport::is_target_connect_rejected(&error)
+                        && let Some(family) =
+                            WireSpec::of(&candidate.uplink, wire).and_then(|spec| {
+                                spec.diagnostic_family(
+                                    match transport {
+                                        crate::TransportKind::Tcp => crate::Plane::Tcp,
+                                        crate::TransportKind::Udp => crate::Plane::Udp,
+                                    },
+                                    mode,
+                                )
+                            })
+                    {
+                        let cause = crate::error_classify::classify_runtime_failure_cause(&error);
+                        let stage = match cause {
+                            "timeout" => "timeout",
+                            "connect" => "connect",
+                            _ => "other",
+                        };
+                        outline_metrics::record_diagnostic_event(family, stage);
+                    }
                     // See the success arm above: gate-off must not record.
                     // Non-uplink OWF rejections (target connect, upstream reset, server stream reset,
                     // config/accept_tag, or local H1 flow semaphore cap) mirror `failures.rs` and must

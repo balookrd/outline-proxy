@@ -489,6 +489,10 @@ pub(super) fn register_descriptions() {
          stream_id / capacity / h1_session)."
     );
     describe_counter!(
+        "outline_ss_client_diagnostic_recent_events_total",
+        "Client diagnostic events received within 15 minutes of their reported time; legacy batches have no timestamp."
+    );
+    describe_counter!(
         "outline_ss_client_diagnostic_events_total",
         "Client diagnostic events accepted over authenticated OWF, by user, family and stage."
     );

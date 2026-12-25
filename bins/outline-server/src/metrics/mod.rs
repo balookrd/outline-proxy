@@ -998,8 +998,12 @@ impl Metrics {
         }
         batches.push_back((batch.id, now));
         drop(batches);
+        let unix_now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
         with_local_recorder(&self.recorder, || {
-            for (family, stage) in batch.labels() {
+            for (index, (family, stage)) in batch.labels().enumerate() {
                 counter!(
                     "outline_ss_client_diagnostic_events_total",
                     "user" => Arc::clone(user),
@@ -1007,6 +1011,17 @@ impl Metrics {
                     "stage" => stage,
                 )
                 .increment(1);
+                let recent = batch.timestamps().is_none_or(|times| {
+                    let event = u64::from(times[index]);
+                    event <= unix_now.saturating_add(300) && unix_now.saturating_sub(event) <= 900
+                });
+                if recent {
+                    counter!(
+                        "outline_ss_client_diagnostic_recent_events_total",
+                        "user" => Arc::clone(user), "family" => family, "stage" => stage,
+                    )
+                    .increment(1);
+                }
             }
         });
         true

@@ -64,6 +64,18 @@ class TelemetryQueueTest {
         )
     }
 
+    @Test fun recordsOnlyKnownFailureLabelsWithOriginalTimes() {
+        val queue = TelemetryQueue()
+        queue.setCollecting(true)
+        queue.record("ss_udp_ws_h3", "runtime", 100)
+        queue.record("vless_xhttp_h2", "connect", 101)
+        queue.record("vless_udp_private", "runtime", 102)
+        queue.record("ss_ws_h3", "private-error", 103)
+        val events = queue.batch(104)
+        assertEquals(listOf("ss_udp_ws_h3", "vless_xhttp_h2"), events.map { it.carrier })
+        assertEquals(listOf(100L, 101L), events.map { it.time })
+    }
+
     @Test fun retryAfterRestartKeepsTheOriginalBatch() {
         val directory = java.nio.file.Files.createTempDirectory("telemetry-retry").toFile()
         try {

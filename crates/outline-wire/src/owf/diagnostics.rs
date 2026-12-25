@@ -51,12 +51,120 @@ const EVENT_LABELS: &[(&str, &str)] = &[
     ("vless", "xhttp_h1"),
     ("vless", "xhttp_h2"),
     ("vless", "xhttp_h3"),
+    ("ss_direct", "timeout"),
+    ("ss_direct", "connect"),
+    ("ss_direct", "runtime"),
+    ("ss_direct", "other"),
+    ("ss_ws_h1", "timeout"),
+    ("ss_ws_h1", "connect"),
+    ("ss_ws_h1", "runtime"),
+    ("ss_ws_h1", "other"),
+    ("ss_ws_h2", "timeout"),
+    ("ss_ws_h2", "connect"),
+    ("ss_ws_h2", "runtime"),
+    ("ss_ws_h2", "other"),
+    ("ss_ws_h3", "timeout"),
+    ("ss_ws_h3", "connect"),
+    ("ss_ws_h3", "runtime"),
+    ("ss_ws_h3", "other"),
+    ("ss_xhttp_h1", "timeout"),
+    ("ss_xhttp_h1", "connect"),
+    ("ss_xhttp_h1", "runtime"),
+    ("ss_xhttp_h1", "other"),
+    ("ss_xhttp_h2", "timeout"),
+    ("ss_xhttp_h2", "connect"),
+    ("ss_xhttp_h2", "runtime"),
+    ("ss_xhttp_h2", "other"),
+    ("ss_xhttp_h3", "timeout"),
+    ("ss_xhttp_h3", "connect"),
+    ("ss_xhttp_h3", "runtime"),
+    ("ss_xhttp_h3", "other"),
+    ("vless_direct", "timeout"),
+    ("vless_direct", "connect"),
+    ("vless_direct", "runtime"),
+    ("vless_direct", "other"),
+    ("vless_ws_h1", "timeout"),
+    ("vless_ws_h1", "connect"),
+    ("vless_ws_h1", "runtime"),
+    ("vless_ws_h1", "other"),
+    ("vless_ws_h2", "timeout"),
+    ("vless_ws_h2", "connect"),
+    ("vless_ws_h2", "runtime"),
+    ("vless_ws_h2", "other"),
+    ("vless_ws_h3", "timeout"),
+    ("vless_ws_h3", "connect"),
+    ("vless_ws_h3", "runtime"),
+    ("vless_ws_h3", "other"),
+    ("vless_xhttp_h1", "timeout"),
+    ("vless_xhttp_h1", "connect"),
+    ("vless_xhttp_h1", "runtime"),
+    ("vless_xhttp_h1", "other"),
+    ("vless_xhttp_h2", "timeout"),
+    ("vless_xhttp_h2", "connect"),
+    ("vless_xhttp_h2", "runtime"),
+    ("vless_xhttp_h2", "other"),
+    ("vless_xhttp_h3", "timeout"),
+    ("vless_xhttp_h3", "connect"),
+    ("vless_xhttp_h3", "runtime"),
+    ("vless_xhttp_h3", "other"),
+    ("h1", "runtime"),
+    ("h2", "runtime"),
+    ("h3", "runtime"),
+    ("ss_udp_ws_h1", "timeout"),
+    ("ss_udp_ws_h1", "connect"),
+    ("ss_udp_ws_h1", "runtime"),
+    ("ss_udp_ws_h1", "other"),
+    ("ss_udp_ws_h2", "timeout"),
+    ("ss_udp_ws_h2", "connect"),
+    ("ss_udp_ws_h2", "runtime"),
+    ("ss_udp_ws_h2", "other"),
+    ("ss_udp_ws_h3", "timeout"),
+    ("ss_udp_ws_h3", "connect"),
+    ("ss_udp_ws_h3", "runtime"),
+    ("ss_udp_ws_h3", "other"),
+    ("ss_udp_xhttp_h1", "timeout"),
+    ("ss_udp_xhttp_h1", "connect"),
+    ("ss_udp_xhttp_h1", "runtime"),
+    ("ss_udp_xhttp_h1", "other"),
+    ("ss_udp_xhttp_h2", "timeout"),
+    ("ss_udp_xhttp_h2", "connect"),
+    ("ss_udp_xhttp_h2", "runtime"),
+    ("ss_udp_xhttp_h2", "other"),
+    ("ss_udp_xhttp_h3", "timeout"),
+    ("ss_udp_xhttp_h3", "connect"),
+    ("ss_udp_xhttp_h3", "runtime"),
+    ("ss_udp_xhttp_h3", "other"),
+    ("vless_udp_ws_h1", "timeout"),
+    ("vless_udp_ws_h1", "connect"),
+    ("vless_udp_ws_h1", "runtime"),
+    ("vless_udp_ws_h1", "other"),
+    ("vless_udp_ws_h2", "timeout"),
+    ("vless_udp_ws_h2", "connect"),
+    ("vless_udp_ws_h2", "runtime"),
+    ("vless_udp_ws_h2", "other"),
+    ("vless_udp_ws_h3", "timeout"),
+    ("vless_udp_ws_h3", "connect"),
+    ("vless_udp_ws_h3", "runtime"),
+    ("vless_udp_ws_h3", "other"),
+    ("vless_udp_xhttp_h1", "timeout"),
+    ("vless_udp_xhttp_h1", "connect"),
+    ("vless_udp_xhttp_h1", "runtime"),
+    ("vless_udp_xhttp_h1", "other"),
+    ("vless_udp_xhttp_h2", "timeout"),
+    ("vless_udp_xhttp_h2", "connect"),
+    ("vless_udp_xhttp_h2", "runtime"),
+    ("vless_udp_xhttp_h2", "other"),
+    ("vless_udp_xhttp_h3", "timeout"),
+    ("vless_udp_xhttp_h3", "connect"),
+    ("vless_udp_xhttp_h3", "runtime"),
+    ("vless_udp_xhttp_h3", "other"),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiagnosticBatch {
     pub id: [u8; 16],
     codes: Vec<u8>,
+    timestamps: Option<Vec<u32>>,
 }
 
 impl DiagnosticBatch {
@@ -73,7 +181,19 @@ impl DiagnosticBatch {
                     .map(|index| (index + 1) as u8)
             })
             .collect::<Option<Vec<_>>>()?;
-        Some(Self { id, codes })
+        Some(Self { id, codes, timestamps: None })
+    }
+
+    pub fn with_timestamps(mut self, timestamps: Vec<u32>) -> Option<Self> {
+        if timestamps.len() != self.codes.len() {
+            return None;
+        }
+        self.timestamps = Some(timestamps);
+        Some(self)
+    }
+
+    pub fn timestamps(&self) -> Option<&[u32]> {
+        self.timestamps.as_deref()
     }
 
     pub fn labels(&self) -> impl Iterator<Item = (&'static str, &'static str)> + '_ {
@@ -85,6 +205,11 @@ impl DiagnosticBatch {
         out.put_slice(&self.id);
         out.put_u8(self.codes.len() as u8);
         out.put_slice(&self.codes);
+        if let Some(timestamps) = &self.timestamps {
+            for timestamp in timestamps {
+                out.put_u32(*timestamp);
+            }
+        }
     }
 
     pub(super) fn decode(body: &[u8]) -> Option<Self> {
@@ -92,10 +217,13 @@ impl DiagnosticBatch {
             return None;
         }
         let count = usize::from(body[16]);
-        if count == 0 || count > MAX_DIAGNOSTIC_EVENTS || body.len() != 17 + count {
+        if count == 0
+            || count > MAX_DIAGNOSTIC_EVENTS
+            || (body.len() != 17 + count && body.len() != 17 + count * 5)
+        {
             return None;
         }
-        if body[17..]
+        if body[17..17 + count]
             .iter()
             .any(|code| *code == 0 || usize::from(*code) > EVENT_LABELS.len())
         {
@@ -103,7 +231,19 @@ impl DiagnosticBatch {
         }
         Some(Self {
             id: body[..16].try_into().ok()?,
-            codes: body[17..].to_vec(),
+            codes: body[17..17 + count].to_vec(),
+            timestamps: if body.len() == 17 + count * 5 {
+                Some(
+                    body[17 + count..]
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|v| u32::from_be_bytes(*v))
+                        .collect(),
+                )
+            } else {
+                None
+            },
         })
     }
 }

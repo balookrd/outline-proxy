@@ -24,3 +24,22 @@ fn overflow_keeps_the_latest_events() {
     assert_eq!(events.last(), Some(&("h2", "protocol")));
     assert!(queue.drain().is_empty());
 }
+
+#[test]
+fn draining_preserves_the_time_the_event_was_recorded() {
+    let queue = DiagnosticQueue::default();
+    queue.set_enabled(true);
+    let before = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    queue.record("h3", "timeout");
+    let after = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let events = queue.drain_timed();
+    assert_eq!(events.len(), 1);
+    assert_eq!((events[0].0, events[0].1), ("h3", "timeout"));
+    assert!((before..=after).contains(&events[0].2));
+}

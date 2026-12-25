@@ -485,16 +485,20 @@ where
     }
 
     let connect_started = std::time::Instant::now();
-    let stream = match connect_tcp_target(
-        server.dns_cache.as_ref(),
-        &target,
-        user.fwmark(),
-        server.prefer_ipv4_upstream,
-        server.outbound_ipv6.as_deref(),
-        &server.outbound_filter,
-    )
-    .await
-    {
+    let stream = match if super::super::diagnostic_control::is_target(&target) {
+        super::super::diagnostic_control::connect(user.label_arc(), Arc::clone(&server.metrics))
+            .await
+    } else {
+        connect_tcp_target(
+            server.dns_cache.as_ref(),
+            &target,
+            user.fwmark(),
+            server.prefer_ipv4_upstream,
+            server.outbound_ipv6.as_deref(),
+            &server.outbound_filter,
+        )
+        .await
+    } {
         Ok(stream) => {
             server.metrics.record_tcp_connect(
                 user.label_arc(),

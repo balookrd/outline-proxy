@@ -2236,3 +2236,55 @@ async fn authenticated_diagnostic_batches_are_counted_once_and_rate_limited() {
             && line.ends_with(" 1")
     }));
 }
+
+#[tokio::test]
+async fn delayed_diagnostics_do_not_trigger_fresh_failure_counters() {
+    use outline_wire::owf::diagnostics::DiagnosticBatch;
+    let node = OwfClusterNode::new(b"diagnostic-test-psk", 0, HashMap::new(), false);
+    let batch = DiagnosticBatch::from_labels([9; 16], &[("h3", "timeout")])
+        .unwrap()
+        .with_timestamps(vec![1])
+        .unwrap();
+    let mut client =
+        OwfClientHandle::spawn(&node.services, owf_test_user("alice", 3), 42_121, false);
+    client
+        .send_frame(&OwfFrame::Open(OwfOpenMode::Diagnostics(batch)))
+        .await;
+    assert_eq!(client.expect_open_ok().await.status, OwfOpenStatus::Ok);
+    client.session_task.await.unwrap();
+    let rendered = node.cluster.metrics.render_prometheus();
+    assert!(
+        rendered
+            .lines()
+            .any(|l| l.starts_with("outline_ss_client_diagnostic_events_total")
+                && l.contains("user=\"alice\""))
+    );
+    assert!(
+        !rendered
+            .lines()
+            .any(|l| l.starts_with("outline_ss_client_diagnostic_recent_events_total")
+                && l.ends_with(" 1"))
+    );
+    let fresh = DiagnosticBatch::from_labels([10; 16], &[("h3", "timeout")])
+        .unwrap()
+        .with_timestamps(vec![
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs() as u32,
+        ])
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let mut client =
+        OwfClientHandle::spawn(&node.services, owf_test_user("alice", 3), 42_122, false);
+    client
+        .send_frame(&OwfFrame::Open(OwfOpenMode::Diagnostics(fresh)))
+        .await;
+    assert_eq!(client.expect_open_ok().await.status, OwfOpenStatus::Ok);
+    client.session_task.await.unwrap();
+    assert!(node.cluster.metrics.render_prometheus().lines().any(|l| {
+        l.starts_with("outline_ss_client_diagnostic_recent_events_total")
+            && l.contains("user=\"alice\"")
+            && l.ends_with(" 1")
+    }));
+}

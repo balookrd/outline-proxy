@@ -393,3 +393,37 @@ async fn dial_over_wires_ignores_non_uplink_owf_errors_for_wire_outcome() {
         }
     }
 }
+
+#[cfg(all(feature = "diagnostics", not(feature = "metrics")))]
+#[tokio::test]
+async fn failed_vless_wire_reports_its_actual_carrier_without_addresses() {
+    use crate::tests::fallback::{manager_with_uplink, vless_xhttp_primary};
+    use outline_metrics::diagnostics::DIAGNOSTICS;
+    let manager = manager_with_uplink(vless_xhttp_primary(), 2);
+    let candidate = manager.tcp_candidates_for_test(0).await;
+    DIAGNOSTICS.set_enabled(true);
+    let result: Result<((), u8)> = manager
+        .dial_over_wires(&candidate, TransportKind::Tcp, true, |_| async {
+            Err(anyhow!("connection refused"))
+        })
+        .await;
+    assert!(result.is_err());
+    let events = DIAGNOSTICS.drain();
+    DIAGNOSTICS.set_enabled(false);
+    assert_eq!(events, vec![("vless_xhttp_h3", "connect")]);
+}
+
+#[test]
+fn diagnostic_labels_follow_the_actual_tcp_or_udp_carrier() {
+    use crate::{Plane, WireSpec, tests::fallback::vless_xhttp_primary};
+    let config = vless_xhttp_primary();
+    let spec = WireSpec::from_uplink(&config);
+    assert_eq!(
+        spec.diagnostic_family(Plane::Tcp, spec.dial_mode(Plane::Tcp)),
+        Some("vless_xhttp_h3")
+    );
+    assert_eq!(
+        spec.diagnostic_family(Plane::Udp, spec.dial_mode(Plane::Udp)),
+        Some("vless_udp_xhttp_h3")
+    );
+}

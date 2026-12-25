@@ -27,6 +27,7 @@ use super::setup::protocol_from_http_version;
 use super::state::{AppState, empty_transport_route, empty_vless_transport_route};
 
 pub(in crate::server) mod carrier_padding;
+mod diagnostic_control;
 mod fallback;
 mod h3_datagram;
 mod held_header;

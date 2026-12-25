@@ -1138,3 +1138,34 @@ fn diagnostics_open_accepts_bounded_authenticated_batch() {
         Ok(Some(OwfFrame::Open(_)))
     ));
 }
+
+#[test]
+fn diagnostics_accepts_timestamped_events_and_rejects_truncated_timestamps() {
+    let mut wire = BytesMut::from(&[0x02, 0x1d, OWF_VERSION, 0x80][..]);
+    wire.extend_from_slice(&[7; 16]);
+    wire.extend_from_slice(&[2, 1, 2]);
+    wire.extend_from_slice(&1_800_000_000u32.to_be_bytes());
+    wire.extend_from_slice(&1_800_000_001u32.to_be_bytes());
+    assert!(matches!(
+        OwfStreamDecoder::new_for_request().decode(&mut wire),
+        Ok(Some(OwfFrame::Open(OwfOpenMode::Diagnostics(_))))
+    ));
+    let mut truncated = BytesMut::from(&[0x02, 0x1c, OWF_VERSION, 0x80][..]);
+    truncated.extend_from_slice(&[7; 16]);
+    truncated.extend_from_slice(&[2, 1, 2]);
+    truncated.extend_from_slice(&[0; 7]);
+    assert!(OwfStreamDecoder::new_for_request().decode(&mut truncated).is_err());
+}
+
+#[test]
+fn diagnostics_accepts_bounded_ss_and_vless_failure_stages() {
+    use crate::owf::diagnostics::DiagnosticBatch;
+    assert!(
+        DiagnosticBatch::from_labels(
+            [1; 16],
+            &[("ss_ws_h3", "timeout"), ("vless_xhttp_h2", "runtime")]
+        )
+        .is_some()
+    );
+    assert!(DiagnosticBatch::from_labels([1; 16], &[("ss_ws_h3", "arbitrary text")]).is_none());
+}

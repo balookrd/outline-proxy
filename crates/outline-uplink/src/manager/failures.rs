@@ -273,6 +273,43 @@ impl UplinkManager {
         attempted_wire: Option<u8>,
         error: &anyhow::Error,
     ) {
+        let wire = attempted_wire.unwrap_or_else(|| self.active_wire(index, transport));
+        let mode = match transport {
+            crate::TransportKind::Tcp => self.effective_tcp_mode_for_wire(index, wire).await,
+            crate::TransportKind::Udp => self.effective_udp_mode_for_wire(index, wire).await,
+        };
+        if let Some(family) = crate::wire_spec::WireSpec::of(&self.inner.uplinks[index], wire)
+            .and_then(|spec| {
+                spec.diagnostic_family(
+                    match transport {
+                        crate::TransportKind::Tcp => crate::Plane::Tcp,
+                        crate::TransportKind::Udp => crate::Plane::Udp,
+                    },
+                    mode,
+                )
+            })
+        {
+            if !outline_transport::is_target_connect_rejected(error) {
+                let stage = match classify_runtime_failure_cause(error) {
+                    "timeout" => "timeout",
+                    "connect" => "connect",
+                    _ => "runtime",
+                };
+                outline_metrics::record_diagnostic_event(family, stage);
+            }
+        } else if let Some(failure) =
+            outline_transport::find_typed::<outline_transport::OwfCarrierFailure>(error)
+        {
+            let carrier = match failure.mode {
+                outline_transport::TransportMode::XhttpH1 => "h1",
+                outline_transport::TransportMode::XhttpH2 => "h2",
+                outline_transport::TransportMode::XhttpH3 => "h3",
+                _ => "",
+            };
+            if !carrier.is_empty() {
+                outline_metrics::record_diagnostic_event(carrier, "runtime");
+            }
+        }
         // Wire-attribution gate: a failure that the caller pins to a wire
         // other than the manager's current active wire is treated as
         // session-local churn and never penalises the parent uplink.
