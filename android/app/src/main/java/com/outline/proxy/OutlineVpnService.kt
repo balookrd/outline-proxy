@@ -35,6 +35,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.outline_android.drainDiagnostics
+import uniffi.outline_android.setDiagnosticsEnabled
 import uniffi.outline_android.isRunning
 import uniffi.outline_android.onNetworkChanged
 import uniffi.outline_android.setDialTimeoutSecs
@@ -555,6 +557,9 @@ class OutlineVpnService : VpnService() {
         )
     }
 
+    private var telemetryJob: Job? = null
+    private val telemetryQueue by lazy { TelemetryQueue(file = java.io.File(filesDir, "tunnel-telemetry.queue")) }
+
     private fun connect(configToml: String) {
         if (isRunning()) {
             Log.w(TAG, "client already running")
@@ -598,6 +603,20 @@ class OutlineVpnService : VpnService() {
         }
         tunInterface = tun
         startServiceForeground(buildNotification())
+        telemetryQueue.setCollecting(true)
+        telemetryQueue.batch(System.currentTimeMillis())
+        setDiagnosticsEnabled(true)
+        telemetryJob = serviceScope.launch(Dispatchers.IO) {
+            while (isActive) {
+                drainDiagnostics().forEach { event ->
+                    val fields = event.split('\t')
+                    if (fields.size == 2) {
+                        telemetryQueue.record(fields[0], fields[1], System.currentTimeMillis())
+                    }
+                }
+                delay(1_000)
+            }
+        }
 
         serviceScope.launch(Dispatchers.IO) {
             val state = KeepAliveState(this@OutlineVpnService)
@@ -882,6 +901,10 @@ class OutlineVpnService : VpnService() {
      * path, pause path, and by [onDestroy].
      */
     private fun teardownTunnel() {
+        setDiagnosticsEnabled(false)
+        telemetryJob?.cancel()
+        telemetryJob = null
+        telemetryQueue.setCollecting(false)
         isTunnelActive = false
         stopNotificationUpdates()
         KeepAliveState(this).connectedSince = 0L

@@ -12,6 +12,9 @@
 //! consumers (main binary + subcrates that only record metrics) compile
 //! unchanged.
 
+#[cfg(feature = "diagnostics")]
+pub mod diagnostics;
+
 mod snapshot_types;
 pub use snapshot_types::*;
 

@@ -565,3 +565,7 @@ The Rust core needs a few `cfg(android)` adaptations as features are added:
 ## Device ID (`device_id`)
 
 `DeviceIdStore` derives a stable 16-character lowercase hex `device_id` (first 8 bytes of SHA-256 over `Settings.Secure.ANDROID_ID`, or a persisted random fallback) and injects `device_id = "..."` into the generated top-level TOML before passing it to `outline-android` (unless already present). OWF sessions include `device_id` in the `OPEN` frame for `DeviceTracker` telemetry on the server.
+
+### Tunnel diagnostics
+
+The Android service collects bounded OWF dial-stage events while the VPN is enabled. Disconnecting or entering any automatic pause clears the queue and stops collection. Events contain carrier and fixed stage labels only. The queue retains at most 500 events for 24 hours in app-private storage. Server upload and Guardian correlation are pending.

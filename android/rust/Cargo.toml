@@ -42,6 +42,8 @@ crate-type = ["cdylib", "lib"]
 # stack (quinn + aws-lc-rs QUIC) so xhttp_h3 / ws_h3 uplinks work.
 outline-client = { path = "../../bins/outline-client", default-features = false, features = ["h3", "tun"] }
 
+outline-metrics = { path = "../../crates/outline-metrics", default-features = false, features = ["diagnostics"] }
+
 uniffi = { version = "0.32", features = ["tokio", "cli"] }
 tokio = { version = "1.44", features = ["rt-multi-thread", "sync", "time"] }
 clap = { version = "4.5", features = ["derive", "env"] }

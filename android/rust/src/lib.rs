@@ -330,3 +330,18 @@ pub fn tunnel_status() -> Option<TunnelStatus> {
         udp_latency_ms: to_millis(status.udp_latency),
     })
 }
+
+// Diagnostic events contain only fixed transport labels and stage names.
+#[uniffi::export]
+pub fn set_diagnostics_enabled(enabled: bool) {
+    outline_metrics::diagnostics::DIAGNOSTICS.set_enabled(enabled);
+}
+
+#[uniffi::export]
+pub fn drain_diagnostics() -> Vec<String> {
+    outline_metrics::diagnostics::DIAGNOSTICS
+        .drain()
+        .into_iter()
+        .map(|(carrier, stage)| format!("{carrier}\t{stage}"))
+        .collect()
+}

@@ -1368,6 +1368,7 @@ dependencies = [
  "clap",
  "libc",
  "outline-client",
+ "outline-metrics",
  "paranoid-android",
  "thiserror 2.0.21",
  "tokio",

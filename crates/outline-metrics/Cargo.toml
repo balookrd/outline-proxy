@@ -10,6 +10,7 @@ workspace = true
 default = ["prometheus"]
 prometheus = ["dep:prometheus"]
 tun = []
+diagnostics = []
 
 [dependencies]
 anyhow = { workspace = true }
