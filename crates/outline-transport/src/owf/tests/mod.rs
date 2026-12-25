@@ -20,11 +20,11 @@ use outline_wire::owf::{
     verify_cookie_headers,
 };
 
-fn encode_frame_into(frame: &OwfFrame, out: &mut BytesMut) {
+pub(super) fn encode_frame_into(frame: &OwfFrame, out: &mut BytesMut) {
     try_encode_frame_into(frame, out).unwrap();
 }
 
-fn build_accept_marker_frame(
+pub(super) fn build_accept_marker_frame(
     auth_key: &OwfAuthKey,
     cookie_nonce: &[u8; 8],
     extra_pad: &[u8],

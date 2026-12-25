@@ -155,9 +155,19 @@ impl OwfTerminalState {
     }
 
     pub(in crate::owf) fn set(&self, cause: OwfTerminalCause) {
+        let _ = self.try_set(cause);
+    }
+
+    /// Atomically records `cause` if no terminal cause has been recorded yet.
+    /// Returns `true` when this call set the cause and `false` when another
+    /// cause was already present.
+    pub(in crate::owf) fn try_set(&self, cause: OwfTerminalCause) -> bool {
         let mut guard = self.cause.lock();
         if guard.is_none() {
             *guard = Some(cause);
+            true
+        } else {
+            false
         }
     }
 

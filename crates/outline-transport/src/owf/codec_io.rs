@@ -407,6 +407,14 @@ impl OwfTcpWriter {
         self.pending_open.is_some()
     }
 
+    #[cfg(all(test, feature = "h3"))]
+    pub(in crate::owf) async fn take_h3_send_half_for_test(&mut self) -> bool {
+        let Some(WriterSink::H3 { h3_guard }) = self.sink.as_ref() else {
+            return false;
+        };
+        h3_guard.send_half.lock().await.take().is_some()
+    }
+
     /// Updates the `TargetAddr` inside a pending fresh `OPEN` frame prior to the first write.
     pub(super) fn set_open_target(&mut self, new_target: TargetAddr) {
         if let Some(OwfFrame::Open(OwfOpenMode::Fresh { target, .. })) = self.pending_open.as_mut()
@@ -932,12 +940,12 @@ impl OwfTcpWriter {
     /// terminal cause is already recorded, closes via [`Self::finish`] without
     /// overwriting it or sending `Reset`.
     pub async fn cancel_local_close(&mut self) -> Result<()> {
-        if self.terminal.get().is_some() {
+        if !self.terminal.try_set(OwfTerminalCause::ClientCancelled) {
             return self.finish().await;
         }
-        self.terminal.set(OwfTerminalCause::ClientCancelled);
         self.finished = true;
         self.pending_open = None;
+        self.terminal.mark_open_sent();
         let mut out = BytesMut::new();
         try_encode_frame_into(&OwfFrame::Reset(OwfResetCode::Abort), &mut out)?;
         let reset_bytes = out.freeze();

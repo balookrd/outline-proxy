@@ -4,14 +4,13 @@ use std::time::Duration;
 
 use bytes::{Bytes, BytesMut};
 use http::{Request, Response, StatusCode};
-use http_body_util::{BodyExt, StreamBody, combinators::BoxBody};
+use http_body_util::{BodyExt, Full, StreamBody, combinators::BoxBody};
 use hyper::body::{Frame, Incoming};
 use hyper::server::conn::http2::Builder as H2ServerBuilder;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use outline_wire::owf::{
     OwfAuthKey, OwfFrame, OwfOpenOk, OwfOpenStatus, OwfResetCode, OwfStreamDecoder,
-    build_accept_marker_frame as try_build_accept_marker_frame, try_encode_frame_into,
     verify_cookie_headers,
 };
 use socks5_proto::TargetAddr;
@@ -29,21 +28,7 @@ use crate::owf::{
     connect_owf_tcp,
 };
 
-fn test_auth_key() -> OwfAuthKey {
-    OwfAuthKey::derive(&outline_wire::owf::OwfSecret::from_bytes([0x42; 32]))
-}
-
-fn encode_frame_into(frame: &OwfFrame, out: &mut BytesMut) {
-    try_encode_frame_into(frame, out).unwrap();
-}
-
-fn build_accept_marker_frame(
-    auth_key: &OwfAuthKey,
-    cookie_nonce: &[u8; 8],
-    extra_pad: &[u8],
-) -> Bytes {
-    try_build_accept_marker_frame(auth_key, cookie_nonce, extra_pad).unwrap()
-}
+use super::{build_accept_marker_frame, encode_frame_into, test_auth_key};
 
 fn open_ok_and_pong() -> Bytes {
     let mut out = BytesMut::new();
@@ -164,6 +149,127 @@ async fn h2_fixture(
     (writer, reader, done_rx, srv)
 }
 
+async fn h1_fixture(
+    auth_key: &OwfAuthKey,
+) -> (OwfTcpWriter, OwfTcpReader, Arc<tokio::sync::Mutex<Vec<OwfFrame>>>, AbortOnDrop) {
+    use futures_util::StreamExt as _;
+    use hyper::server::conn::http1::Builder as H1ServerBuilder;
+
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let authority = format!("127.0.0.1:{}", addr.port());
+    let authority_srv = authority.clone();
+    let base_path = "/owf";
+    let auth_srv = auth_key.clone();
+    let frames = Arc::new(tokio::sync::Mutex::new(Vec::<OwfFrame>::new()));
+    let frames_srv = Arc::clone(&frames);
+
+    let srv = AbortOnDrop::new(tokio::spawn(async move {
+        let (_downlink_tx, downlink_rx) = mpsc::channel::<Bytes>(8);
+        let downlink_rx = Arc::new(tokio::sync::Mutex::new(Some(downlink_rx)));
+        while let Ok((stream, _)) = listener.accept().await {
+            let auth = auth_srv.clone();
+            let authority = authority_srv.clone();
+            let frames = Arc::clone(&frames_srv);
+            let dl_rx = Arc::clone(&downlink_rx);
+            tokio::spawn(async move {
+                let svc = service_fn(move |req: Request<Incoming>| {
+                    let auth = auth.clone();
+                    let authority = authority.clone();
+                    let frames = Arc::clone(&frames);
+                    let dl_rx = Arc::clone(&dl_rx);
+                    async move {
+                        let now_sec = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap()
+                            .as_secs();
+                        let (_user, nonce) = verify_cookie_headers(
+                            req.headers(),
+                            "sid",
+                            &authority,
+                            base_path,
+                            now_sec,
+                            std::iter::once(&auth),
+                        )
+                        .expect("valid cookie");
+                        if req.method() == http::Method::GET {
+                            let marker = build_accept_marker_frame(&auth, &nonce, &[0u8; 4]);
+                            let mut payload = BytesMut::from(marker.as_ref());
+                            encode_frame_into(
+                                &OwfFrame::OpenOk(OwfOpenOk {
+                                    status: OwfOpenStatus::Ok,
+                                    issued_session: None,
+                                    resume_hit: None,
+                                    dgram_ok: false,
+                                }),
+                                &mut payload,
+                            );
+                            encode_frame_into(
+                                &OwfFrame::Data(Bytes::from_static(b"h1-pong")),
+                                &mut payload,
+                            );
+                            let rx = dl_rx.lock().await.take().expect("single GET");
+                            let body_stream = futures_util::stream::once(std::future::ready(Ok::<
+                                _,
+                                std::convert::Infallible,
+                            >(
+                                Frame::data(payload.freeze()),
+                            )))
+                            .chain(futures_util::stream::unfold(rx, |mut rx| async move {
+                                rx.recv().await.map(|b| {
+                                    (Ok::<_, std::convert::Infallible>(Frame::data(b)), rx)
+                                })
+                            }));
+                            let resp_body: BoxBody<Bytes, std::convert::Infallible> =
+                                BodyExt::boxed(StreamBody::new(body_stream));
+                            return Ok::<_, std::convert::Infallible>(
+                                Response::builder().status(StatusCode::OK).body(resp_body).unwrap(),
+                            );
+                        }
+                        let body = req.into_body().collect().await.expect("collect").to_bytes();
+                        let mut dec = OwfStreamDecoder::new();
+                        let mut buf = BytesMut::from(body.as_ref());
+                        while let Ok(Some(f)) = dec.decode(&mut buf) {
+                            frames.lock().await.push(f);
+                        }
+                        let resp_body: BoxBody<Bytes, std::convert::Infallible> =
+                            Full::new(Bytes::new()).boxed();
+                        Ok::<_, std::convert::Infallible>(
+                            Response::builder().status(StatusCode::OK).body(resp_body).unwrap(),
+                        )
+                    }
+                });
+                let _ = H1ServerBuilder::new()
+                    .serve_connection(TokioIo::new(stream), svc)
+                    .await;
+            });
+        }
+    }));
+
+    let url = Url::parse(&format!("http://{authority}{base_path}")).unwrap();
+    let dns = DnsCache::default();
+    let cache = OwfCookieCache::new();
+    let ConnectedOwfTcp { writer, reader, .. } = connect_owf_tcp(OwfDialOptions {
+        cache: &dns,
+        url: &url,
+        mode: TransportMode::XhttpH1,
+        source: DialSource::Traffic,
+        network: DialNetworkOptions::default(),
+        target: TargetAddr::Domain("example.com".into(), 443),
+        auth_key,
+        cookie_name: "sid",
+        cookie_cache: Some(&cache),
+        resume_capable: false,
+        home_affinity: None,
+        resume: None,
+        on_session_id: None,
+        device_id: None,
+    })
+    .await
+    .expect("connect_owf_tcp H1");
+    (writer, reader, frames, srv)
+}
+
 #[cfg(feature = "h3")]
 async fn h3_fixture(
     auth_key: &OwfAuthKey,
@@ -278,6 +384,41 @@ fn client_cancelled_cause_is_non_broken_metric_label() {
     assert!(!OwfTerminalCause::ClientCancelled.is_broken());
 }
 
+#[test]
+fn terminal_try_set_keeps_first_cause_atomically() {
+    use crate::owf::tcp::OwfTerminalState;
+    let state = OwfTerminalState::default();
+    assert!(state.try_set(OwfTerminalCause::ClientCancelled));
+    assert!(!state.try_set(OwfTerminalCause::CleanFin));
+    assert!(!state.try_set(OwfTerminalCause::ClientCancelled));
+    assert_eq!(state.get(), Some(OwfTerminalCause::ClientCancelled));
+}
+
+#[tokio::test]
+async fn cancel_local_close_marks_open_sent_when_open_is_pending() {
+    let auth_key = test_auth_key();
+    let (mut writer, _reader, done_rx, _srv) = h2_fixture(&auth_key).await;
+    assert!(writer.has_pending_open(), "fresh writer must still have a pending OPEN frame");
+
+    writer.cancel_local_close().await.expect("cancel_local_close");
+    assert_eq!(writer.shared_terminal().get(), Some(OwfTerminalCause::ClientCancelled));
+    assert!(!writer.has_pending_open());
+    tokio::time::timeout(Duration::from_millis(200), writer.shared_terminal().wait_open_sent())
+        .await
+        .expect("cancel_local_close must mark OPEN as sent before returning");
+
+    let frames = tokio::time::timeout(Duration::from_secs(3), done_rx)
+        .await
+        .expect("server must observe the H2 stream end")
+        .expect("oneshot");
+    assert!(
+        frames
+            .iter()
+            .any(|f| matches!(f, OwfFrame::Reset(OwfResetCode::Abort))),
+        "expected OwfFrame::Reset(Abort), got: {frames:?}"
+    );
+}
+
 #[tokio::test]
 async fn cancel_local_close_sends_reset_abort_without_fin() {
     let auth_key = test_auth_key();
@@ -307,6 +448,77 @@ async fn cancel_local_close_sends_reset_abort_without_fin() {
         !frames.iter().any(|f| matches!(f, OwfFrame::Fin)),
         "cancel_local_close must not send OwfFrame::Fin, got: {frames:?}"
     );
+}
+
+#[tokio::test]
+async fn cancel_local_close_sends_reset_abort_over_h1() {
+    let auth_key = test_auth_key();
+    let (mut writer, mut reader, frames, _srv) = h1_fixture(&auth_key).await;
+
+    writer.send_chunk(b"hello").await.expect("send hello");
+    assert_eq!(
+        reader.read_chunk().await.expect("read pong"),
+        Some(Bytes::from_static(b"h1-pong"))
+    );
+
+    writer.cancel_local_close().await.expect("cancel_local_close");
+    assert_eq!(
+        writer.shared_terminal().get(),
+        Some(OwfTerminalCause::ClientCancelled),
+        "cancel_local_close must record ClientCancelled"
+    );
+
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if frames
+                .lock()
+                .await
+                .iter()
+                .any(|f| matches!(f, OwfFrame::Reset(OwfResetCode::Abort)))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("server must observe Reset(Abort) over H1");
+    let frames = frames.lock().await;
+    assert!(
+        !frames.iter().any(|f| matches!(f, OwfFrame::Fin)),
+        "cancel_local_close must not send OwfFrame::Fin, got: {frames:?}"
+    );
+}
+
+#[cfg(feature = "h3")]
+#[tokio::test]
+async fn cancel_local_close_h3_send_half_taken_uses_finish_path() {
+    use crate::find_typed;
+
+    for (cause, expect_ok) in
+        [(OwfTerminalCause::CleanFin, true), (OwfTerminalCause::CarrierBroken, false)]
+    {
+        let auth_key = test_auth_key();
+        let (mut writer, mut reader, _done_rx, _srv) = h3_fixture(&auth_key).await;
+        writer.send_chunk(b"hello").await.expect("send hello");
+        assert_eq!(
+            reader.read_chunk().await.expect("read pong"),
+            Some(Bytes::from_static(b"pong"))
+        );
+        assert!(writer.take_h3_send_half_for_test().await, "H3 send half must be present");
+
+        writer.shared_terminal().set(cause);
+        let res = writer.cancel_local_close().await;
+        assert_eq!(res.is_ok(), expect_ok, "cause {cause:?}: {res:?}");
+        assert_eq!(writer.shared_terminal().get(), Some(cause));
+        if let Err(err) = res {
+            assert!(
+                find_typed::<crate::OwfCarrierBroken>(&err).is_some(),
+                "unexpected error for cause {cause:?}: {err:#}"
+            );
+        }
+        drop(reader);
+    }
 }
 
 #[cfg(feature = "h3")]
