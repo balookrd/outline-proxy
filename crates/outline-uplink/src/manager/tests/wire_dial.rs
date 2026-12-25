@@ -427,3 +427,57 @@ fn diagnostic_labels_follow_the_actual_tcp_or_udp_carrier() {
         Some("vless_udp_xhttp_h3")
     );
 }
+
+#[tokio::test]
+async fn wire_dial_h1_flow_cap_sets_backoff_and_success_clears_it() {
+    use outline_transport::OwfH1FlowCapReached;
+
+    use crate::config::{OwfSecret, TransportMode, UplinkTransport};
+    use crate::types::{TransportKind, UplinkManager};
+
+    let mut uplink = crate::tests::make_uplink("owf", "wss://unused.example.com/tcp");
+    uplink.transport = UplinkTransport::Owf;
+    uplink.owf_url = Some("https://owf.example.com/api/v1/sync".parse().unwrap());
+    uplink.owf_mode = TransportMode::XhttpH1;
+    uplink.owf_secret = Some(OwfSecret::from_bytes([0x44; 32]));
+    let manager = UplinkManager::new_for_test(
+        "main",
+        vec![uplink],
+        crate::tests::fallback::make_probe(2),
+        crate::tests::lb(),
+    )
+    .unwrap();
+    let now = tokio::time::Instant::now();
+    manager.inner.with_status_mut(0, |status| {
+        status
+            .tcp
+            .descent
+            .seed_window(now + std::time::Duration::from_secs(60), TransportMode::XhttpH1);
+    });
+    let candidate = manager.tcp_candidates_for_test(0).await;
+
+    let result: Result<()> = manager
+        .dial_over_wires::<(), _, _>(&candidate, TransportKind::Tcp, true, |_wire| async move {
+            Err(anyhow!("cap reached").context(OwfH1FlowCapReached))
+        })
+        .await
+        .map(|_| ());
+    assert!(result.is_err(), "cap error must exhaust the single wire");
+    assert!(
+        manager.read_status_for_test(0).tcp.h1_cap_until.is_some(),
+        "OwfH1FlowCapReached must set the H1 cap backoff"
+    );
+
+    let ok: Result<()> = manager
+        .dial_over_wires::<(), _, _>(&candidate, TransportKind::Tcp, true, |_wire| async move {
+            Ok(WireAttempt::Built(()))
+        })
+        .await
+        .map(|_| ());
+    assert!(ok.is_ok());
+    assert_eq!(
+        manager.read_status_for_test(0).tcp.h1_cap_until,
+        None,
+        "a successful H1 dial must clear the backoff"
+    );
+}

@@ -782,8 +782,17 @@ impl UplinkManager {
         index: usize,
         wire_index: u8,
     ) -> crate::config::TransportMode {
+        self.effective_tcp_mode_for_wire_now(index, wire_index)
+    }
+
+    /// Synchronous counterpart of [`Self::effective_tcp_mode_for_wire`].
+    pub(crate) fn effective_tcp_mode_for_wire_now(
+        &self,
+        index: usize,
+        wire_index: u8,
+    ) -> crate::config::TransportMode {
         if wire_index == 0 {
-            return self.effective_tcp_mode(index).await;
+            return self.effective_tcp_mode_now(index);
         }
         let uplink = &self.inner.uplinks[index];
         let slot_idx = (wire_index - 1) as usize;
@@ -804,8 +813,17 @@ impl UplinkManager {
         index: usize,
         wire_index: u8,
     ) -> crate::config::TransportMode {
+        self.effective_udp_mode_for_wire_now(index, wire_index)
+    }
+
+    /// Synchronous counterpart of [`Self::effective_udp_mode_for_wire`].
+    pub(crate) fn effective_udp_mode_for_wire_now(
+        &self,
+        index: usize,
+        wire_index: u8,
+    ) -> crate::config::TransportMode {
         if wire_index == 0 {
-            return self.effective_udp_mode(index).await;
+            return self.effective_udp_mode_now(index);
         }
         let uplink = &self.inner.uplinks[index];
         let slot_idx = (wire_index - 1) as usize;

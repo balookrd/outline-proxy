@@ -1687,3 +1687,370 @@ async fn single_exit_non_exit_cannot_seed_affinity_while_preferred_exit_is_alive
         "allow_exit = false uplink may seed pinned_home_id as emergency fallback when all preferred exits are down"
     );
 }
+
+fn owf_uplink(name: &str, weight: f64, url: &str) -> UplinkConfig {
+    let mut uplink = healthy_uplink(name, weight);
+    uplink.transport = UplinkTransport::Owf;
+    uplink.tcp_ws_url = None;
+    uplink.udp_ws_url = None;
+    uplink.owf_url = Some(Url::parse(url).unwrap());
+    uplink.owf_mode = TransportMode::XhttpH3;
+    uplink.owf_secret = Some(outline_wire::owf::OwfSecret::from_bytes([0x5a; 32]));
+    uplink.owf_cookie_name = "sid".to_string();
+    uplink
+}
+
+fn seed_tcp_mode(manager: &UplinkManager, index: usize, mode: TransportMode) {
+    let now = tokio::time::Instant::now();
+    manager.inner.with_status_mut(index, |status| {
+        status.tcp.descent.seed_window(now + Duration::from_secs(60), mode);
+    });
+}
+
+fn clear_tcp_mode(manager: &UplinkManager, index: usize) {
+    manager
+        .inner
+        .with_status_mut(index, |status| status.tcp.descent.reset());
+}
+
+fn owf_fallback_h1() -> FallbackTransport {
+    FallbackTransport {
+        transport: UplinkTransport::Owf,
+        tcp_ws_url: None,
+        tcp_xhttp_url: None,
+        tcp_mode: TransportMode::XhttpH1,
+        udp_ws_url: None,
+        udp_xhttp_url: None,
+        udp_mode: TransportMode::XhttpH1,
+        owf_secret: Some(outline_wire::owf::OwfSecret::from_bytes([0x33; 32])),
+        owf_url: Some(Url::parse("https://fb.example.com/api/v1/sync").unwrap()),
+        owf_mode: TransportMode::XhttpH1,
+        ..ss_fallback("owf-h1")
+    }
+}
+
+#[tokio::test]
+async fn candidate_order_prefers_h3_over_h1_on_another_uplink() {
+    let manager = UplinkManager::new_for_test(
+        "main",
+        vec![
+            owf_uplink("up-h1", 5.0, "https://h1.example.com/api/v1/sync"),
+            owf_uplink("up-h3", 1.0, "https://h3.example.com/api/v1/sync"),
+        ],
+        probe_enabled(),
+        lb_per_flow(),
+    )
+    .unwrap();
+    seed_tcp_mode(&manager, 0, TransportMode::XhttpH1);
+
+    let target_a = TargetAddr::Domain("a.example".into(), 443);
+    let order = manager.tcp_candidates_for(&target_a, None).await;
+    assert_eq!(
+        order[0].index, 1,
+        "healthy H3 uplink must rank above an H1 sibling even with lower weight"
+    );
+
+    // Both H1 again: the class is equal, so weight ordering is preserved.
+    seed_tcp_mode(&manager, 1, TransportMode::XhttpH1);
+    let target_b = TargetAddr::Domain("b.example".into(), 443);
+    let order = manager.tcp_candidates_for(&target_b, None).await;
+    assert_eq!(order[0].index, 0, "when both are H1, the existing weight order stands");
+}
+
+#[tokio::test]
+async fn candidate_order_deprioritizes_backoff_h1_until_ttl() {
+    let manager = UplinkManager::new_for_test(
+        "main",
+        vec![
+            owf_uplink("up-h1-a", 5.0, "https://a.example.com/api/v1/sync"),
+            owf_uplink("up-h1-b", 1.0, "https://b.example.com/api/v1/sync"),
+        ],
+        probe_enabled(),
+        lb_per_flow(),
+    )
+    .unwrap();
+    seed_tcp_mode(&manager, 0, TransportMode::XhttpH1);
+    seed_tcp_mode(&manager, 1, TransportMode::XhttpH1);
+    let now = tokio::time::Instant::now();
+    manager.inner.with_status_mut(0, |status| {
+        status.tcp.h1_cap_until = Some(now + Duration::from_secs(5));
+    });
+
+    let order = manager
+        .tcp_candidates_for(&TargetAddr::Domain("c.example".into(), 443), None)
+        .await;
+    assert_eq!(order[0].index, 1, "backoff H1 must rank below a clean H1 sibling");
+
+    manager.inner.with_status_mut(0, |status| {
+        status.tcp.h1_cap_until = Some(now - Duration::from_secs(1));
+    });
+    let order = manager
+        .tcp_candidates_for(&TargetAddr::Domain("d.example".into(), 443), None)
+        .await;
+    assert_eq!(order[0].index, 0, "expired backoff must restore the weight order");
+}
+
+#[tokio::test]
+async fn sticky_route_does_not_promote_worse_h1_class() {
+    // No score-driven sticky migration: this test pins only the class guard.
+    let mut lb = lb_per_flow();
+    lb.hysteresis = Duration::from_secs(3600);
+    let manager = UplinkManager::new_for_test(
+        "main",
+        vec![
+            owf_uplink("up-h1", 1.0, "https://s1.example.com/api/v1/sync"),
+            owf_uplink("up-h3", 5.0, "https://s2.example.com/api/v1/sync"),
+        ],
+        probe_enabled(),
+        lb,
+    )
+    .unwrap();
+    manager.test_set_tcp_health(0, true, 1).await;
+    manager.test_set_tcp_health(1, true, 100).await;
+    let target = TargetAddr::Domain("sticky.example".into(), 443);
+    seed_tcp_mode(&manager, 0, TransportMode::XhttpH1);
+    manager
+        .confirm_selected_uplink_for(TransportKind::Tcp, Some(&target), None, 0)
+        .await;
+
+    let order = manager.tcp_candidates_for(&target, None).await;
+    assert_eq!(order[0].index, 1, "sticky must not promote an H1 uplink over H3");
+
+    // Sticky entry is preserved: once both are H3, sticky wins over weight.
+    clear_tcp_mode(&manager, 0);
+    let order = manager.tcp_candidates_for(&target, None).await;
+    assert_eq!(order[0].index, 0, "sticky route must survive a skipped promotion");
+}
+
+#[tokio::test]
+async fn single_exit_order_partitions_by_h1_class_before_weighted_shuffle() {
+    let mut lb = lb_per_flow();
+    lb.shared_resume = true;
+    lb.single_exit = true;
+    let mut up_h1 = owf_uplink("up-h1", 100.0, "https://single-a.example.com/api/v1/sync");
+    up_h1.allow_exit = true;
+    let mut up_h3 = owf_uplink("up-h3", 1.0, "https://single-b.example.com/api/v1/sync");
+    up_h3.allow_exit = true;
+    let manager =
+        UplinkManager::new_for_test("cluster", vec![up_h1, up_h3], probe_enabled(), lb).unwrap();
+    manager.test_set_tcp_health(0, true, 10).await;
+    manager.test_set_tcp_health(1, true, 20).await;
+    seed_tcp_mode(&manager, 0, TransportMode::XhttpH1);
+
+    for i in 0..20 {
+        let target = TargetAddr::Domain(format!("single-{i}.example"), 443);
+        let order = manager.tcp_candidates_for(&target, None).await;
+        let first = &order[0];
+        if first.index == 0 {
+            // Any single failure of the class partition shows up here.
+            panic!("single_exit shuffle placed H1 above H3 on target {i}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn strict_active_passive_order_ignores_h1_class() {
+    let manager = UplinkManager::new_for_test(
+        "strict",
+        vec![
+            owf_uplink("up-h1", 5.0, "https://strict-a.example.com/api/v1/sync"),
+            owf_uplink("up-h3", 1.0, "https://strict-b.example.com/api/v1/sync"),
+        ],
+        probe_enabled(),
+        lb_global(),
+    )
+    .unwrap();
+    seed_tcp_mode(&manager, 0, TransportMode::XhttpH1);
+    let order = manager
+        .tcp_candidates_for(&TargetAddr::Domain("strict.example".into(), 443), None)
+        .await;
+    assert_eq!(order[0].index, 0, "strict ordering must follow operator priority, not H1 class");
+}
+
+#[tokio::test]
+async fn candidate_order_uses_active_wire_when_tun_wire_dial_enabled() {
+    let mut lb = lb_per_flow();
+    lb.tun_wire_dial = true;
+    let mut up_fallback_h1 = owf_uplink("up-fb", 1.0, "https://fb.example.com/api/v1/sync");
+    up_fallback_h1.fallbacks = vec![owf_fallback_h1()];
+    let manager = UplinkManager::new_for_test(
+        "main",
+        vec![up_fallback_h1, owf_uplink("up-h3", 5.0, "https://clean.example.com/api/v1/sync")],
+        probe_enabled(),
+        lb,
+    )
+    .unwrap();
+    // Wire 0 is H2; failing it moves active_wire to the H1 fallback.
+    seed_tcp_mode(&manager, 0, TransportMode::XhttpH2);
+    for _ in 0..2 {
+        manager.record_wire_outcome(0, TransportKind::Tcp, 0, false, 2);
+    }
+    assert_eq!(manager.active_wire(0, TransportKind::Tcp), 1);
+    manager.test_set_tcp_health(0, true, 10).await;
+    manager.test_set_tcp_health(1, true, 20).await;
+    let order = manager
+        .tcp_candidates_for(&TargetAddr::Domain("wire.example".into(), 443), None)
+        .await;
+    assert_eq!(
+        order[0].index, 1,
+        "candidate must be ranked by the effective mode of its active wire (H1), not primary (H2)"
+    );
+}
+
+fn candidate_with_class(
+    index: usize,
+    h1_mode: bool,
+    h1_saturated: bool,
+    h1_backing_off: bool,
+) -> crate::manager::candidates::CandidateState {
+    crate::manager::candidates::CandidateState {
+        index,
+        uplink: crate::types::Uplink::from(owf_uplink(
+            "class",
+            1.0,
+            "https://class.example.com/api/v1/sync",
+        )),
+        healthy: true,
+        score: None,
+        status: crate::manager::status::SelectionView::default(),
+        h1_mode,
+        h1_saturated,
+        h1_backing_off,
+    }
+}
+
+#[test]
+fn candidate_h1_class_ranks_saturation_and_backoff() {
+    let h3 = candidate_with_class(0, false, false, false);
+    let h1_clean = candidate_with_class(1, true, false, false);
+    let h1_backoff = candidate_with_class(2, true, false, true);
+    let h1_saturated = candidate_with_class(3, true, true, false);
+    let mut states = vec![h1_saturated.clone(), h1_backoff.clone(), h1_clean.clone(), h3.clone()];
+    states.sort_by(|left, right| left.h1_class().cmp(&right.h1_class()));
+    let order: Vec<usize> = states.iter().map(|state| state.index).collect();
+    assert_eq!(order, vec![0, 1, 2, 3]);
+}
+
+#[tokio::test]
+async fn owf_h1_cap_note_sets_ttl_without_health_penalty() {
+    let manager = UplinkManager::new_for_test(
+        "main",
+        vec![owf_uplink("up", 1.0, "https://cap.example.com/api/v1/sync")],
+        probe_enabled(),
+        lb_per_flow(),
+    )
+    .unwrap();
+    manager.test_set_tcp_health(0, true, 20).await;
+    let before = manager.read_status_for_test(0);
+    let now = tokio::time::Instant::now();
+    manager.note_owf_h1_cap(0, TransportKind::Tcp, now);
+    let after = manager.read_status_for_test(0);
+    assert_eq!(after.tcp.h1_cap_until, Some(now + Duration::from_secs(5)));
+    assert_eq!(after.tcp.healthy, before.tcp.healthy);
+    assert_eq!(after.tcp.cooldown_until, before.tcp.cooldown_until);
+    assert_eq!(after.tcp.penalty.value_secs, before.tcp.penalty.value_secs);
+    assert_eq!(after.tcp.consecutive_runtime_failures, before.tcp.consecutive_runtime_failures);
+    assert_eq!(after.tcp.descent.until(), before.tcp.descent.until());
+}
+
+#[tokio::test]
+async fn pick_h1_offload_target_prefers_h3_then_h2_and_pins_wire() {
+    let mut lb = lb_per_flow();
+    lb.shared_resume = true;
+    let manager = UplinkManager::new_for_test(
+        "main",
+        vec![
+            owf_uplink("cur-h1", 1.0, "https://cur.example.com/api/v1/sync"),
+            owf_uplink("up-h2", 1.0, "https://h2.example.com/api/v1/sync"),
+            owf_uplink("up-h3", 1.0, "https://h3.example.com/api/v1/sync"),
+        ],
+        probe_enabled(),
+        lb,
+    )
+    .unwrap();
+    seed_tcp_mode(&manager, 0, TransportMode::XhttpH1);
+    seed_tcp_mode(&manager, 1, TransportMode::XhttpH2);
+    seed_tcp_mode(&manager, 2, TransportMode::XhttpH3);
+    let target = TargetAddr::Domain("pick.example".into(), 443);
+    let picked = manager
+        .pick_h1_offload_target(TransportKind::Tcp, 0, Some(&target), None)
+        .await;
+    assert_eq!(picked, Some((2, 0)), "H3 target must win over H2");
+
+    seed_tcp_mode(&manager, 2, TransportMode::XhttpH1);
+    let picked = manager
+        .pick_h1_offload_target(TransportKind::Tcp, 0, Some(&target), None)
+        .await;
+    assert_eq!(picked, Some((1, 0)), "H2 used when no H3 target exists");
+}
+
+#[tokio::test]
+async fn pick_h1_offload_target_skips_strict_confirms_unhealthy_and_requires_shared_resume() {
+    let target = TargetAddr::Domain("pick2.example".into(), 443);
+    // Strict mode never picks an offload target.
+    let strict = UplinkManager::new_for_test(
+        "strict",
+        vec![
+            owf_uplink("cur-h1", 1.0, "https://sc.example.com/api/v1/sync"),
+            owf_uplink("other-h3", 1.0, "https://open.example.com/api/v1/sync"),
+        ],
+        probe_enabled(),
+        lb_global(),
+    )
+    .unwrap();
+    seed_tcp_mode(&strict, 0, TransportMode::XhttpH1);
+    assert_eq!(
+        strict
+            .pick_h1_offload_target(TransportKind::Tcp, 0, Some(&target), None)
+            .await,
+        None
+    );
+
+    // Non-strict, but shared_resume off: cross-uplink target is refused.
+    let mut no_shared = lb_per_flow();
+    no_shared.shared_resume = false;
+    let manager = UplinkManager::new_for_test(
+        "main",
+        vec![
+            owf_uplink("cur-h1", 1.0, "https://cur2.example.com/api/v1/sync"),
+            owf_uplink("other-h3", 1.0, "https://open2.example.com/api/v1/sync"),
+        ],
+        probe_enabled(),
+        no_shared.clone(),
+    )
+    .unwrap();
+    seed_tcp_mode(&manager, 0, TransportMode::XhttpH1);
+    assert_eq!(
+        manager
+            .pick_h1_offload_target(TransportKind::Tcp, 0, Some(&target), None)
+            .await,
+        None
+    );
+
+    // With shared_resume the healthy target is returned; unhealthy is skipped.
+    no_shared.shared_resume = true;
+    let shared = UplinkManager::new_for_test(
+        "main",
+        vec![
+            owf_uplink("cur-h1", 1.0, "https://cur3.example.com/api/v1/sync"),
+            owf_uplink("other-h3", 1.0, "https://open3.example.com/api/v1/sync"),
+        ],
+        probe_enabled(),
+        no_shared,
+    )
+    .unwrap();
+    seed_tcp_mode(&shared, 0, TransportMode::XhttpH1);
+    assert_eq!(
+        shared
+            .pick_h1_offload_target(TransportKind::Tcp, 0, Some(&target), None)
+            .await,
+        Some((1, 0))
+    );
+    shared.test_set_tcp_health(1, false, 10).await;
+    assert_eq!(
+        shared
+            .pick_h1_offload_target(TransportKind::Tcp, 0, Some(&target), None)
+            .await,
+        None
+    );
+}

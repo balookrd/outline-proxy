@@ -160,6 +160,12 @@ impl UplinkManager {
     ///
     /// [`extend_mode_downgrade`]: crate::manager::mode_downgrade
     pub async fn effective_tcp_mode(&self, index: usize) -> crate::config::TransportMode {
+        self.effective_tcp_mode_now(index)
+    }
+
+    /// Synchronous counterpart of [`Self::effective_tcp_mode`] for candidate
+    /// ordering, which builds states without awaiting.
+    pub(crate) fn effective_tcp_mode_now(&self, index: usize) -> crate::config::TransportMode {
         let uplink = &self.inner.uplinks[index];
         let configured = uplink.tcp_dial_mode();
         if !matches!(
@@ -175,6 +181,10 @@ impl UplinkManager {
     /// Same as `effective_tcp_mode`, but for the UDP-over-WS /
     /// UDP-over-QUIC / UDP-over-XHTTP transport.
     pub(crate) async fn effective_udp_mode(&self, index: usize) -> crate::config::TransportMode {
+        self.effective_udp_mode_now(index)
+    }
+
+    pub(crate) fn effective_udp_mode_now(&self, index: usize) -> crate::config::TransportMode {
         let uplink = &self.inner.uplinks[index];
         let configured = uplink.udp_dial_mode();
         if !matches!(

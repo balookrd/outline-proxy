@@ -402,3 +402,14 @@ fn blending_keeps_each_links_loss_attributed_to_its_own_wire() {
         "expected the midpoint of each link's own inflated value (~350ms), got {ranked:?}",
     );
 }
+
+#[test]
+fn selection_view_carries_h1_cap_until() {
+    let now = Instant::now();
+    let until = now + Duration::from_secs(5);
+    let mut status = UplinkStatus::default();
+    status.tcp.h1_cap_until = Some(until);
+    let view = status.selection_view(&lb(), now);
+    assert_eq!(view.of(TransportKind::Tcp).h1_cap_until, Some(until));
+    assert_eq!(view.of(TransportKind::Udp).h1_cap_until, None);
+}

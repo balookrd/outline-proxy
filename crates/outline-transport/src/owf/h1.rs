@@ -118,6 +118,7 @@ fn slots_for_server(
     (permits, waiters)
 }
 
+#[cfg(test)]
 pub(super) fn semaphore_for_server(
     host: &str,
     port: u16,
@@ -147,17 +148,36 @@ async fn acquire_h1_flow_permit(
     host: &str,
     port: u16,
     mark: crate::SocketMark,
+    wait_timeout: Duration,
 ) -> Result<OwnedSemaphorePermit> {
     let (permits, waiters) = slots_for_server(host, port, mark);
+    let started = std::time::Instant::now();
+    if let Ok(permit) = permits.clone().try_acquire_owned() {
+        outline_metrics::record_owf_h1_flow_wait(started.elapsed());
+        return Ok(permit);
+    }
+    if wait_timeout.is_zero() {
+        outline_metrics::record_owf_h1_flow_cap_rejected();
+        return Err(anyhow!(
+            "OWF H1 concurrent flow cap ({OWF_H1_MAX_CONCURRENT_FLOWS}) reached for {host}:{port}"
+        )
+        .context(OwfH1FlowCapReached));
+    }
     let Ok(waiter_permit) = waiters.clone().try_acquire_owned() else {
         outline_metrics::record_owf_h1_flow_cap_rejected();
         return Err(anyhow!(
-            "OWF H1 concurrent flow cap ({OWF_H1_MAX_CONCURRENT_FLOWS}) reached for {host}:{port}:              waiter limit ({H1_WAITERS_LIMIT}) exhausted"
+            "OWF H1 concurrent flow cap ({OWF_H1_MAX_CONCURRENT_FLOWS}) reached for {host}:{port}: waiter limit ({H1_WAITERS_LIMIT}) exhausted"
         )
         .context(OwfH1FlowCapReached));
     };
-    let started = std::time::Instant::now();
-    match timeout(OWF_H1_FLOW_ACQUIRE_TIMEOUT, permits.clone().acquire_owned()).await {
+    // Re-check after taking the waiter slot: a permit may have freed while we
+    // queued for the waiter permit.
+    if let Ok(permit) = permits.clone().try_acquire_owned() {
+        outline_metrics::record_owf_h1_flow_wait(started.elapsed());
+        drop(waiter_permit);
+        return Ok(permit);
+    }
+    match timeout(wait_timeout, permits.clone().acquire_owned()).await {
         Ok(Ok(permit)) => {
             outline_metrics::record_owf_h1_flow_wait(started.elapsed());
             drop(waiter_permit);
@@ -387,8 +407,17 @@ async fn connect_owf_h1_inner(
     is_udp: bool,
 ) -> Result<ConnectedOwfTcp> {
     let parsed = parse_owf_url(options.url)?;
-    let permit =
-        acquire_h1_flow_permit(&parsed.host, parsed.port, options.network.socket_mark()).await?;
+    let wait_timeout = match options.source {
+        super::DialSource::Traffic => OWF_H1_FLOW_ACQUIRE_TIMEOUT,
+        super::DialSource::Probe => Duration::ZERO,
+    };
+    let permit = acquire_h1_flow_permit(
+        &parsed.host,
+        parsed.port,
+        options.network.socket_mark(),
+        wait_timeout,
+    )
+    .await?;
 
     let profile = crate::fingerprint_profile::select(options.url);
     let browser_case = h1_browser_case(profile);

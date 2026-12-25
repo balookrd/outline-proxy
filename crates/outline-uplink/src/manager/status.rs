@@ -7,7 +7,7 @@ use tokio::time::Instant;
 
 use crate::rtt::RttEwma;
 use crate::selection::{StatusView, TransportStatusView};
-use crate::types::TransportKind;
+use crate::types::{TransportKind, UplinkManager};
 
 use super::carrier_descent_state::CarrierDescentState;
 
@@ -36,6 +36,9 @@ pub(crate) struct PerTransportStatus {
     pub(crate) rtt_ewma: RttEwma,
     pub(crate) penalty: PenaltyState,
     pub(crate) cooldown_until: Option<Instant>,
+    /// Short-lived H1 flow-cap backoff set on `OwfH1FlowCapReached`; never
+    /// affects health, cooldown, penalty or carrier descent.
+    pub(crate) h1_cap_until: Option<Instant>,
     pub(crate) consecutive_failures: u32,
     pub(crate) consecutive_successes: u32,
     /// Consecutive data-plane (runtime) failures observed by the dispatch
@@ -349,6 +352,23 @@ pub(crate) struct UplinkStatus {
     pub(crate) next_standby_probe_at: Option<Instant>,
 }
 
+impl UplinkManager {
+    /// Records an OWF H1 flow-cap rejection as a short backoff for candidate
+    /// ordering. Deliberately does not touch health, cooldown, penalty or
+    /// carrier descent.
+    pub(crate) fn note_owf_h1_cap(&self, index: usize, transport: TransportKind, now: Instant) {
+        self.inner.with_status_mut(index, |status| {
+            status.of_mut(transport).h1_cap_until = Some(now + std::time::Duration::from_secs(5));
+        });
+    }
+
+    pub(crate) fn clear_owf_h1_cap(&self, index: usize, transport: TransportKind) {
+        self.inner.with_status_mut(index, |status| {
+            status.of_mut(transport).h1_cap_until = None;
+        });
+    }
+}
+
 impl UplinkStatus {
     /// Borrow the per-transport status for the given transport kind.
     pub(crate) fn of(&self, kind: TransportKind) -> &PerTransportStatus {
@@ -431,6 +451,7 @@ impl UplinkStatus {
 pub(crate) struct TransportSelectionView {
     pub(crate) healthy: Option<bool>,
     pub(crate) cooldown_until: Option<Instant>,
+    pub(crate) h1_cap_until: Option<Instant>,
     pub(crate) consecutive_successes: u32,
     pub(crate) penalty: PenaltyState,
     pub(crate) descent_window_until: Option<Instant>,
@@ -602,6 +623,7 @@ impl PerTransportStatus {
         TransportSelectionView {
             healthy: self.healthy,
             cooldown_until: self.cooldown_until,
+            h1_cap_until: self.h1_cap_until,
             consecutive_successes: self.consecutive_successes,
             penalty: self.penalty,
             descent_window_until: self.descent.until(),

@@ -4,7 +4,7 @@ use std::time::Duration;
 use anyhow::{Result, bail};
 use tokio::time::Instant;
 
-use crate::config::{LoadBalancingMode, RoutingScope, UplinkTransport};
+use crate::config::{LoadBalancingMode, RoutingScope, TransportMode, UplinkTransport};
 use socks5_proto::TargetAddr;
 
 use super::super::routing_key::{routing_key, strict_route_key};
@@ -30,6 +30,18 @@ pub(crate) struct CandidateState {
     /// reads `last_error` or the per-wire `Vec`s, and cloning them per candidate
     /// per connection allocated on the hot path for nothing.
     pub(crate) status: SelectionView,
+    pub(crate) h1_mode: bool,
+    pub(crate) h1_saturated: bool,
+    pub(crate) h1_backing_off: bool,
+}
+
+impl CandidateState {
+    /// Class used to order candidates: non-H1 first, then clean H1, then H1
+    /// that is saturated or in cap-backoff. Lexicographic `(mode, saturated,
+    /// backoff)` keeps the ordering total and stable.
+    pub(crate) fn h1_class(&self) -> (bool, bool, bool) {
+        (self.h1_mode, self.h1_saturated, self.h1_backing_off)
+    }
 }
 
 fn higher_weight_first(left_weight: f64, right_weight: f64) -> Ordering {
@@ -131,6 +143,61 @@ impl UplinkManager {
             self.ordered_candidates(TransportKind::Udp, target, client).await
         };
         group_candidates_by_transport(candidates)
+    }
+
+    /// Picks a target uplink and wire for offloading a long-lived H1 flow to
+    /// a non-H1 carrier. Returns `None` in strict modes, when no candidate
+    /// has a non-H1 effective mode for the wire its redial would use, or when
+    /// a cross-uplink move is requested without `shared_resume`.
+    pub async fn pick_h1_offload_target(
+        &self,
+        transport: TransportKind,
+        current_index: usize,
+        target: Option<&TargetAddr>,
+        client: Option<&str>,
+    ) -> Option<(usize, u8)> {
+        if self.strict_active_uplink_for(transport) {
+            return None;
+        }
+        let candidates = match transport {
+            TransportKind::Tcp => self.tcp_candidates_for(target?, client).await,
+            TransportKind::Udp => self.udp_candidates_for(target, client).await,
+        };
+        let tun_wire_dial = self.inner.load_balancing.tun_wire_dial;
+        let shared_resume = self.shared_resume();
+        let mut best: Option<(u8, usize, u8)> = None;
+        for candidate in candidates {
+            if candidate.index != current_index && !shared_resume {
+                continue;
+            }
+            if self.is_transport_unhealthy_or_in_cooldown(candidate.index, transport) {
+                continue;
+            }
+            if candidate.index >= self.inner.uplinks.len() {
+                continue;
+            }
+            let wire = if tun_wire_dial {
+                self.active_wire(candidate.index, transport)
+            } else {
+                0
+            };
+            let mode = match transport {
+                TransportKind::Tcp => self.effective_tcp_mode_for_wire_now(candidate.index, wire),
+                TransportKind::Udp => self.effective_udp_mode_for_wire_now(candidate.index, wire),
+            };
+            if mode == TransportMode::XhttpH1 {
+                continue;
+            }
+            let rank = match mode {
+                TransportMode::XhttpH3 => 0u8,
+                TransportMode::XhttpH2 => 1u8,
+                _ => 2u8,
+            };
+            if best.is_none_or(|(best_rank, _, _)| rank < best_rank) {
+                best = Some((rank, candidate.index, wire));
+            }
+        }
+        best.map(|(_, index, wire)| (index, wire))
     }
 
     async fn failover_candidates_for_transport(
@@ -899,6 +966,42 @@ impl UplinkManager {
         Some((pos, active_rtt, best_rtt))
     }
 
+    fn h1_class_fields(
+        &self,
+        index: usize,
+        uplink: &Uplink,
+        transport: TransportKind,
+        view: &super::status::TransportSelectionView,
+        now: Instant,
+    ) -> (bool, bool, bool) {
+        if uplink.transport != UplinkTransport::Owf {
+            return (false, false, false);
+        }
+        let h1_backing_off = view.h1_cap_until.is_some_and(|until| until > now);
+        let wire = if self.inner.load_balancing.tun_wire_dial {
+            self.active_wire(index, transport)
+        } else {
+            0
+        };
+        let mode = match transport {
+            TransportKind::Tcp => self.effective_tcp_mode_for_wire_now(index, wire),
+            TransportKind::Udp => self.effective_udp_mode_for_wire_now(index, wire),
+        };
+        let h1_mode = mode == TransportMode::XhttpH1;
+        let h1_saturated = if h1_mode {
+            let Some(spec) = crate::WireSpec::of(uplink, wire) else {
+                return (true, true, h1_backing_off);
+            };
+            let Some(url) = spec.owf_url else {
+                return (true, true, h1_backing_off);
+            };
+            outline_transport::owf::available_slots_for(url, spec.dial_network().socket_mark()) == 0
+        } else {
+            false
+        };
+        (h1_mode, h1_saturated, h1_backing_off)
+    }
+
     fn build_candidate_states(
         &self,
         transport: TransportKind,
@@ -954,12 +1057,17 @@ impl UplinkManager {
                         view,
                     )
                 });
+                let (h1_mode, h1_saturated, h1_backing_off) =
+                    self.h1_class_fields(index, uplink, transport, status.of(transport), now);
                 CandidateState {
                     index,
                     uplink: uplink.clone(),
                     healthy,
                     score,
                     status,
+                    h1_mode,
+                    h1_saturated,
+                    h1_backing_off,
                 }
             })
             .collect()
@@ -1182,13 +1290,26 @@ impl UplinkManager {
             candidates.sort_by(|left, right| self.primary_order(left, right));
         }
 
+        // H1 class partition: non-H1 first, then unsaturated/clean H1, then
+        // saturated/backoff H1. Stable sort keeps weight/score/shuffle order
+        // within each class.
+        candidates.sort_by(|left, right| {
+            (!left.healthy, left.h1_class()).cmp(&(!right.healthy, right.h1_class()))
+        });
+
         let preferred_index = self
             .preferred_sticky_index(&routing_key, transport, &candidates)
             .await;
         if let Some(index) = preferred_index {
             if let Some(pos) = candidates.iter().position(|candidate| candidate.index == index) {
-                let sticky = candidates.remove(pos);
-                candidates.insert(0, sticky);
+                let best_class = candidates
+                    .first()
+                    .map(|candidate| (candidate.healthy, candidate.h1_class()));
+                let sticky_class = (candidates[pos].healthy, candidates[pos].h1_class());
+                if Some(sticky_class) == best_class {
+                    let sticky = candidates.remove(pos);
+                    candidates.insert(0, sticky);
+                }
             }
         } else if let Some(first) = candidates.first() {
             self.store_sticky_route(&routing_key, first.index).await;

@@ -375,6 +375,9 @@ impl UplinkManager {
             || outline_transport::is_owf_h1_flow_cap_reached(error)
             || outline_transport::is_owf_upstream_reset(error)
         {
+            if outline_transport::is_owf_h1_flow_cap_reached(error) {
+                self.note_owf_h1_cap(index, transport, tokio::time::Instant::now());
+            }
             debug!(
                 uplink = %self.inner.uplinks[index].name,
                 uplink_index = index,

@@ -162,6 +162,19 @@ impl UplinkManager {
                     );
                 },
                 Ok(WireAttempt::Built(value)) => {
+                    if candidate.uplink.transport == crate::config::UplinkTransport::Owf {
+                        let mode = match transport {
+                            TransportKind::Tcp => {
+                                self.effective_tcp_mode_for_wire_now(candidate.index, wire)
+                            },
+                            TransportKind::Udp => {
+                                self.effective_udp_mode_for_wire_now(candidate.index, wire)
+                            },
+                        };
+                        if mode == crate::config::TransportMode::XhttpH1 {
+                            self.clear_owf_h1_cap(candidate.index, transport);
+                        }
+                    }
                     // Gate-off must record nothing: `tun_wire_dial` exists so
                     // the binary can be deployed inert and enabled one node at
                     // a time, and a gate-off node only ever tries wire 0. If
@@ -197,6 +210,13 @@ impl UplinkManager {
                     return Ok((value, wire));
                 },
                 Err(error) => {
+                    if outline_transport::is_owf_h1_flow_cap_reached(&error) {
+                        self.note_owf_h1_cap(
+                            candidate.index,
+                            transport,
+                            tokio::time::Instant::now(),
+                        );
+                    }
                     let mode = match transport {
                         crate::TransportKind::Tcp => {
                             self.effective_tcp_mode_for_wire(candidate.index, wire).await
