@@ -234,6 +234,72 @@ async fn wait_for_parked_session(registry: &OrphanRegistry, id: SessionId) {
 }
 
 #[tokio::test]
+async fn owf_cluster_cancel_resume_is_idempotent_and_preserves_a_live_session() {
+    let psk = b"owf-cancel-resume-test-key";
+    let home = OwfClusterNode::new(psk, 0, HashMap::new(), false);
+    let edge = OwfClusterNode::new(psk, 1, HashMap::from([(home.shard, home.mesh_addr())]), false);
+    let target = tokio::net::TcpListener::bind(loopback()).await.unwrap();
+    let port = target.local_addr().unwrap().port();
+    let echo = tokio::spawn(async move {
+        let (mut socket, _) = target.accept().await.unwrap();
+        let (mut reader, mut writer) = socket.split();
+        tokio::io::copy(&mut reader, &mut writer).await.unwrap();
+    });
+    let alice = owf_test_user("alice", 3);
+    let bob = owf_test_user("bob", 4);
+    let mut live = OwfClientHandle::spawn(&home.services, alice.clone(), 42_100, false);
+    live.send_frame(&OwfFrame::Open(OwfOpenMode::Fresh {
+        is_udp: false,
+        resume_capable: true,
+        dgram_capable: false,
+        target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, port),
+        home_affinity: None,
+        device_id: None,
+    }))
+    .await;
+    let id = live.expect_open_ok().await.issued_session.unwrap();
+
+    let cancel = |user, port| {
+        let services = Arc::clone(&edge.services);
+        async move {
+            let mut client = OwfClientHandle::spawn(&services, user, port, false);
+            client
+                .send_frame(&OwfFrame::Open(OwfOpenMode::CancelResume { session_id: id }))
+                .await;
+            let response = client.expect_open_ok().await;
+            assert_eq!(response.status, OwfOpenStatus::Ok);
+            assert!(response.issued_session.is_none());
+            assert!(response.resume_hit.is_none());
+            assert!(client.next_frame().await.is_none());
+            client.session_task.await.unwrap();
+        }
+    };
+
+    // The owner cannot cancel an active stream, even through the correct home.
+    cancel(alice.clone(), 42_101).await;
+    live.send_frame(&OwfFrame::Data(Bytes::from_static(b"still live")))
+        .await;
+    assert_eq!(live.read_data_exact(10).await, b"still live");
+    live.abort_carrier();
+    wait_for_parked_session(&home.registry, id).await;
+
+    // An authenticated but different account gets the same acknowledgement
+    // without removing the owner's park.
+    cancel(bob, 42_102).await;
+    assert!(home.registry.has_park(id));
+
+    cancel(alice.clone(), 42_103).await;
+    assert!(!home.registry.has_park(id));
+    cancel(alice, 42_104).await;
+    assert!(!home.registry.has_park(id));
+    assert!(!edge.registry.has_park(id));
+    tokio::time::timeout(Duration::from_secs(5), echo)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
 async fn owf_mesh_header_and_reply_roundtrip() {
     for (framing, expected_shape) in
         [(MeshFraming::Tcp, MeshShape::OwfTcp), (MeshFraming::Udp, MeshShape::OwfUdp)]

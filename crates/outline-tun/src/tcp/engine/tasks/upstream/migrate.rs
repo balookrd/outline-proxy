@@ -181,6 +181,7 @@ impl TunTcpEngine {
             MigrationTrigger::SoftSwitch { target, .. } => Some(*target),
         };
         let Some(mut plan) = self.plan_migration(flow, to).await else {
+            self.cancel_abandoned_owf_resume(flow).await;
             return MigrationOutcome::NotMigrated;
         };
 
@@ -225,6 +226,7 @@ impl TunTcpEngine {
                     let mut state = flow.lock().await;
                     state.resume.abandon_migration();
                 }
+                self.cancel_abandoned_owf_resume(flow).await;
                 // Release the pump onto the teardown path: without this it would
                 // sit parked on a flow the reader is about to FIN.
                 notify.notify_one();
@@ -242,6 +244,62 @@ impl TunTcpEngine {
     /// this flow must not migrate at all. Claiming under the flow lock is what
     /// keeps the budget honest and puts the flow into `InFlight` — the state the
     /// pump reads to know it must not feed the replay ring for now.
+    /// Queue best-effort cleanup once, without blocking the flow's teardown.
+    pub(super) async fn cancel_abandoned_owf_resume(&self, flow: &Arc<Mutex<TcpFlowState>>) {
+        use tokio::sync::Semaphore;
+
+        static PENDING: Semaphore = Semaphore::const_new(128);
+        static DIALS: Semaphore = Semaphore::const_new(8);
+        let Ok(pending) = PENDING.try_acquire() else { return };
+        let (manager, index, session_id, target) = {
+            let mut state = flow.lock().await;
+            if state.resume.migration_in_flight() {
+                return;
+            }
+            let Some(session_id) = state.resume.session_id.take() else { return };
+            state.resume.abandon_migration();
+            (
+                state.routing.manager.clone(),
+                state.routing.uplink_index,
+                session_id,
+                state.routing.target.clone(),
+            )
+        };
+        tokio::spawn(async move {
+            let _pending = pending;
+            let _ = timeout(std::time::Duration::from_secs(30), async {
+                let Ok(_dial) = DIALS.acquire().await else { return };
+                let attempt_budget = std::time::Duration::from_secs(8);
+                if let Ok(candidate) = migration_candidate(&manager, index)
+                    && matches!(
+                        timeout(
+                            attempt_budget,
+                            manager.cancel_owf_tcp_resume(&candidate, session_id)
+                        )
+                        .await,
+                        Ok(Ok(()))
+                    )
+                {
+                    return;
+                }
+                if manager.shared_resume()
+                    && let Some(candidate) = manager
+                        .tcp_failover_candidates(&target, index)
+                        .await
+                        .into_iter()
+                        .find(|candidate| candidate.index != index)
+                {
+                    let _ = timeout(
+                        attempt_budget,
+                        manager.cancel_owf_tcp_resume(&candidate, session_id),
+                    )
+                    .await;
+                }
+            })
+            .await;
+        });
+    }
+
     async fn plan_migration(
         &self,
         flow: &Arc<Mutex<TcpFlowState>>,

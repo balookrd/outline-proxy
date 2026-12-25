@@ -19,7 +19,7 @@ use tokio::{
     sync::mpsc,
     time::Instant,
 };
-use tracing::debug;
+use tracing::{debug, warn};
 
 use super::super::carrier_padding::owf_padding_range;
 use super::super::h3_datagram::H3DatagramRoute;
@@ -412,7 +412,11 @@ enum InitialOpenError {
     SilentEof,
     ResetAfterOpen(OwfOpenMode),
     UnsupportedVersion,
-    ProtocolError(Option<OwfOpenMode>),
+    ProtocolError {
+        mode: Option<OwfOpenMode>,
+        stage: &'static str,
+        reason: &'static str,
+    },
     ResourceLimit(Option<OwfOpenMode>),
 }
 
@@ -593,11 +597,32 @@ pub(in crate::server) async fn finish_pre_open_await_error(
     }
 }
 
+pub(super) fn owf_decode_error_reason(error: OwfDecodeError) -> &'static str {
+    use outline_wire::TargetAddrError;
+
+    match error {
+        OwfDecodeError::ProtocolViolation(reason) => reason,
+        OwfDecodeError::UnsupportedVersion(_) => "unsupported OWF version",
+        OwfDecodeError::TargetAddr(error) => match error {
+            TargetAddrError::EmptyBuffer => "missing target address",
+            TargetAddrError::ShortAddress { .. } => "truncated target address",
+            TargetAddrError::UnsupportedAddressType(_) => "unsupported target address type",
+            TargetAddrError::DomainTooLong => "target domain too long",
+            TargetAddrError::DomainNotUtf8 => "target domain is not valid UTF-8",
+        },
+    }
+}
+
 async fn read_initial_open(
     uplink: &mut OwfUplinkSource,
     uplink_buf: &mut BytesMut,
     decoder: &mut OwfStreamDecoder,
 ) -> Result<InitialOpen, InitialOpenError> {
+    let initial_open_error = |reason| InitialOpenError::ProtocolError {
+        mode: None,
+        stage: "initial_open",
+        reason,
+    };
     let deadline = Instant::now() + OPEN_READ_TIMEOUT;
     let mut saw_any_chunk = !uplink_buf.is_empty();
     let mode = 'read_open: loop {
@@ -606,12 +631,12 @@ async fn read_initial_open(
                 Ok(Some(OwfFrame::Pad(_))) => continue,
                 Ok(Some(OwfFrame::Open(mode))) => break 'read_open mode,
                 Ok(Some(OwfFrame::Reset(_))) => return Err(InitialOpenError::SilentEof),
-                Ok(Some(_)) => return Err(InitialOpenError::ProtocolError(None)),
+                Ok(Some(_)) => return Err(initial_open_error("unexpected frame before OPEN")),
                 Ok(None) => break,
                 Err(OwfDecodeError::UnsupportedVersion(_)) => {
                     return Err(InitialOpenError::UnsupportedVersion);
                 },
-                Err(_) => return Err(InitialOpenError::ProtocolError(None)),
+                Err(error) => return Err(initial_open_error(owf_decode_error_reason(error))),
             }
         }
         match tokio::time::timeout_at(deadline, uplink.next_chunk()).await {
@@ -629,9 +654,14 @@ async fn read_initial_open(
                 if !saw_any_chunk && uplink_buf.is_empty() {
                     return Err(InitialOpenError::SilentEof);
                 }
-                return Err(InitialOpenError::ProtocolError(None));
+                return Err(initial_open_error(if uplink_buf.is_empty() {
+                    "uplink ended before OPEN"
+                } else {
+                    "uplink ended with an incomplete frame before OPEN"
+                }));
             },
-            Ok(Some(Err(()))) | Err(_) => return Err(InitialOpenError::ProtocolError(None)),
+            Ok(Some(Err(()))) => return Err(initial_open_error("uplink read failed before OPEN")),
+            Err(_) => return Err(initial_open_error("timed out waiting for OPEN")),
         }
     };
 
@@ -665,10 +695,20 @@ async fn read_initial_open(
                 // Keep decoding `uplink_buf` in `AfterFin` phase so trailing invalid frames fail.
             },
             Ok(Some(OwfFrame::Reset(_))) => return Err(InitialOpenError::ResetAfterOpen(mode)),
-            Ok(Some(_)) | Err(_) => return Err(InitialOpenError::ProtocolError(Some(mode))),
-            Ok(None) => {
-                maybe_shrink_buf(uplink_buf);
-                break;
+            unexpected => {
+                let reason = match unexpected {
+                    Ok(Some(_)) => "unexpected buffered frame after OPEN",
+                    Err(error) => owf_decode_error_reason(error),
+                    Ok(None) => {
+                        maybe_shrink_buf(uplink_buf);
+                        break;
+                    },
+                };
+                return Err(InitialOpenError::ProtocolError {
+                    mode: Some(mode),
+                    stage: "buffered_after_open",
+                    reason,
+                });
             },
         }
     }
@@ -747,21 +787,22 @@ pub(in crate::server) async fn run_owf_session(
             send_open_error_and_finish(sink, OwfOpenStatus::UnsupportedVersion).await;
             return;
         },
-        Err(InitialOpenError::ProtocolError(open_mode)) => {
+        Err(InitialOpenError::ProtocolError { mode, stage, reason }) => {
             let dur = session_started_at.elapsed();
             tcp_ctx
                 .metrics
                 .record_owf_session_close(carrier, "protocol_error", &user.id);
             tcp_ctx.metrics.record_owf_broken_session(carrier, 0, 0, dur);
-            debug!(
-                %peer_addr,
+            warn!(
                 user = %user.id,
                 carrier,
                 cause = "protocol_error",
+                stage,
+                reason,
                 duration_ms = dur.as_millis() as u64,
-                "OWF session protocol error during initial OPEN"
+                "OWF session protocol error"
             );
-            if let Some(OwfOpenMode::Resume { session_id, .. }) = open_mode {
+            if let Some(OwfOpenMode::Resume { session_id, .. }) = mode {
                 services.orphan_registry.remove_if_owned(session_id, &user.id);
             }
             send_reset_and_finish(sink, OwfResetCode::ProtocolError).await;
@@ -780,13 +821,39 @@ pub(in crate::server) async fn run_owf_session(
         },
     };
 
-    let transport = match &mode {
-        OwfOpenMode::Fresh { is_udp: true, .. } | OwfOpenMode::Resume { is_udp: true, .. } => {
-            Transport::Udp
-        },
-        OwfOpenMode::Fresh { is_udp: false, .. } | OwfOpenMode::Resume { is_udp: false, .. } => {
-            Transport::Tcp
-        },
+    if let OwfOpenMode::CancelResume { session_id } = mode {
+        use crate::server::cluster::{RouteDecision, decide};
+        let registry = &services.orphan_registry;
+        let status = match decide(registry.cluster_identity(), Some(session_id)) {
+            RouteDecision::Local => {
+                registry.cancel_owf_tcp(session_id, &user.id).await;
+                OwfOpenStatus::Ok
+            },
+            RouteDecision::Relay(shard) => match services.cluster() {
+                Some(cluster) => match super::super::mesh_relay::cancel_owf_tcp_at_home(
+                    cluster, shard, session_id, &user.id,
+                )
+                .await
+                {
+                    Ok(()) => OwfOpenStatus::Ok,
+                    Err(error) => {
+                        debug!(?error, "OWF CancelResume could not reach its mesh home");
+                        OwfOpenStatus::ResumeMiss
+                    },
+                },
+                None => OwfOpenStatus::ResumeMiss,
+            },
+        };
+        send_open_error_and_finish(sink, status).await;
+        return;
+    }
+    let transport = if matches!(
+        mode,
+        OwfOpenMode::Fresh { is_udp: true, .. } | OwfOpenMode::Resume { is_udp: true, .. }
+    ) {
+        Transport::Udp
+    } else {
+        Transport::Tcp
     };
     let session_guard =
         tcp_ctx
@@ -798,6 +865,7 @@ pub(in crate::server) async fn run_owf_session(
         .open_client_session(Arc::clone(&user.id), AppProtocol::Owf);
 
     let disconnect_reason = match mode {
+        OwfOpenMode::CancelResume { .. } => unreachable!("CancelResume handled before relay setup"),
         OwfOpenMode::Fresh {
             is_udp: true,
             resume_capable,

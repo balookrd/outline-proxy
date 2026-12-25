@@ -107,6 +107,19 @@ The OWF protocol (`crates/outline-wire/src/owf/frames.rs`) embeds session resump
   - `OwfOpenStatus`: `ResumeMiss` (`0x05`) when no matching park exists (including owner mismatch, shape mismatch, or TTL expiry) and `ResumeTruncated` (`0x07`) when `down_acked` falls outside the retained `DownlinkRing` or exceeds the server's sent offset.
   - The server-side `OPEN_OK` hold-back (`FIRST_RESPONSE_HOLD_WITH_DATA` / `SERVER_FIRST_HOLD`) is `0 ms` whenever `HAS_RESUME` or `IS_UDP` is set.
 
+### CancelResume for OWF TCP
+
+When TUN abandons a TCP carrier migration, it makes a bounded, best-effort
+cancellation on a separate authenticated OWF stream. The request is an
+`OPEN` with flag `0x40` alone, followed by the 16-byte `SessionId` and no
+target or data. It does not delay local TCP teardown. The edge routes the
+request to the session's home shard when necessary. The home checks ownership
+and removes only a matching parked OWF TCP entry. It may wait for an existing
+park reservation, but never preempts a live stream. The same empty
+`OPEN_OK(Ok)` acknowledges an absent entry, so repeats are safe and the
+response does not disclose ownership. Lost or unsupported requests leave the
+usual park TTL in effect.
+
 ### Negotiation matrix
 
 ```

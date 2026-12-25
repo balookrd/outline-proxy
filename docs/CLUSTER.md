@@ -306,6 +306,15 @@ There is no per-chunk data frame. The stream ends with a QUIC `finish`
 
 A peer on an older build maps `Capacity` and `NoSession` to `Abort`.
 
+### OWF cancellation
+
+Mesh framing byte `2` carries a one-shot OWF TCP `CancelResume`.
+The authenticated edge sends an OWF OPEN header with the session id and then
+the ordinary USER frame. The home verifies that it owns the shard and removes
+only the named user's parked OWF TCP entry. Clean stream EOF acknowledges the
+operation, including a no-op. No relay is attached or live session preempted.
+Older peers reject the unknown framing before accessing the registry.
+
 ### Two-phase setup
 
 The edge cannot name the user in its OPEN: it must decide what to send in the

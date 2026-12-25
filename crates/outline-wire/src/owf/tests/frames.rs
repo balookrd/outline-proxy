@@ -180,6 +180,7 @@ proptest! {
                 down_acked,
                 device_id,
             },
+            OwfOpenMode::CancelResume { .. } => unreachable!("traffic OPEN generator"),
         };
         let frames_c2s_tcp = vec![
             OwfFrame::Open(open_tcp),
@@ -242,6 +243,7 @@ proptest! {
                     device_id,
                 }
             },
+            OwfOpenMode::CancelResume { .. } => unreachable!("traffic OPEN generator"),
         };
         let frames_c2s_udp = vec![
             OwfFrame::Open(open_udp),
@@ -1007,6 +1009,7 @@ fn open_fresh_and_resume_device_id_round_trip_and_truncated_error() {
             match &mode {
                 OwfOpenMode::Fresh { device_id, .. } | OwfOpenMode::Resume { device_id, .. } =>
                     *device_id,
+                OwfOpenMode::CancelResume { .. } => None,
             }
         );
         let mut wire = BytesMut::new();
@@ -1038,8 +1041,8 @@ fn open_fresh_and_resume_device_id_round_trip_and_truncated_error() {
         }
     }
 
-    // Reserved bits 0x40 / 0x80 above OPEN_FLAG_HAS_DEVICE_ID (0x20) must still be rejected.
-    for bad_flag in [0x40u8, 0x80u8, 0x60u8] {
+    // Bit 0x80 is reserved even if combined with a known flag.
+    for bad_flag in [0x80u8, 0xa0u8, 0xc0u8] {
         let mut bad_open = BytesMut::from(&[0x02, 0x02, OWF_VERSION, bad_flag][..]);
         let mut dec = OwfStreamDecoder::new_for_request();
         assert!(matches!(
@@ -1105,4 +1108,21 @@ fn owf_decoder_rejects_invalid_non_pad_headers_before_body_arrives() {
         matches!(dec.decode(&mut data_hdr), Err(OwfDecodeError::ProtocolViolation(_))),
         "DATA header after FIN must be rejected before waiting for body"
     );
+}
+
+#[test]
+fn cancel_resume_open_roundtrips_and_rejects_flags_or_extra_data() {
+    let frame = OwfFrame::Open(OwfOpenMode::CancelResume {
+        session_id: SessionId::from_bytes([7; 16]),
+    });
+    let mut bytes = BytesMut::new();
+    try_encode_frame_into(&frame, &mut bytes).unwrap();
+    let mut valid = bytes.clone();
+    assert_eq!(OwfStreamDecoder::new_for_request().decode(&mut valid).unwrap(), Some(frame));
+    let mut conflicting = bytes.clone();
+    conflicting[3] |= 0x04; // HAS_RESUME
+    assert!(OwfStreamDecoder::new_for_request().decode(&mut conflicting).is_err());
+    bytes[1] += 1; // One-byte TLV length.
+    bytes.extend_from_slice(&[0]);
+    assert!(OwfStreamDecoder::new_for_request().decode(&mut bytes).is_err());
 }

@@ -981,7 +981,7 @@ impl Metrics {
                 "cause" => cause,
             )
             .increment(1);
-            if matches!(cause, "silent_eof" | "protocol_error") {
+            if matches!(cause, "silent_eof" | "protocol_error" | "carrier_broken") {
                 counter!(
                     "outline_ss_owf_user_session_close_total",
                     "carrier" => carrier,

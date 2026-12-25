@@ -411,6 +411,22 @@ impl OwfTcpWriter {
         true
     }
 
+    /// Replaces the unsent Resume OPEN with a cancellation and waits for acknowledgement.
+    pub async fn cancel_pending_resume(&mut self, reader: &mut OwfTcpReader) -> Result<()> {
+        let Some(OwfFrame::Open(OwfOpenMode::Resume { session_id, .. })) = self.pending_open else {
+            bail!("OWF CancelResume requires an unsent Resume OPEN");
+        };
+        self.pending_open = Some(OwfFrame::Open(OwfOpenMode::CancelResume { session_id }));
+        reader.expect_resume_hit = false;
+        self.flush_pending_open().await?;
+        let ack = reader.wait_for_open_ok().await?;
+        anyhow::ensure!(
+            ack.issued_session.is_none() && ack.resume_hit.is_none() && !ack.dgram_ok,
+            "unexpected OWF CancelResume acknowledgement"
+        );
+        Ok(())
+    }
+
     /// Flushes the pending `OPEN` frame (plus random `PAD`) for server-first
     /// protocols when the 50 ms coalescing timer fires without client payload.
     pub async fn flush_pending_open(&mut self) -> Result<()> {

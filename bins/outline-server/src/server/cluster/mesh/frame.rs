@@ -464,6 +464,7 @@ impl UserFrame {
 pub(in crate::server) enum MeshFraming {
     Tcp,
     Udp,
+    CancelResume,
 }
 
 /// Which proxy protocol the edge terminated for a relayed stream.
@@ -501,6 +502,7 @@ impl MeshFraming {
         match self {
             MeshFraming::Tcp => 0,
             MeshFraming::Udp => 1,
+            MeshFraming::CancelResume => 2,
         }
     }
 
@@ -508,6 +510,7 @@ impl MeshFraming {
         Ok(match v {
             0 => MeshFraming::Tcp,
             1 => MeshFraming::Udp,
+            2 => MeshFraming::CancelResume,
             other => bail!("unknown mesh framing {other}"),
         })
     }
@@ -563,16 +566,12 @@ impl OpenHeader {
     /// precedes the first of them — so it defers, and the home answers with the
     /// shape it actually holds. See the module doc.
     pub(in crate::server) fn committed_shape(&self) -> Option<MeshShape> {
-        match self.protocol {
-            MeshProtocol::Ss => Some(match self.framing {
-                MeshFraming::Tcp => MeshShape::Stream,
-                MeshFraming::Udp => MeshShape::Datagram,
-            }),
-            MeshProtocol::Vless => None,
-            MeshProtocol::Owf => Some(match self.framing {
-                MeshFraming::Tcp => MeshShape::OwfTcp,
-                MeshFraming::Udp => MeshShape::OwfUdp,
-            }),
+        match (self.protocol, self.framing) {
+            (MeshProtocol::Ss, MeshFraming::Tcp) => Some(MeshShape::Stream),
+            (MeshProtocol::Ss, MeshFraming::Udp) => Some(MeshShape::Datagram),
+            (MeshProtocol::Owf, MeshFraming::Tcp) => Some(MeshShape::OwfTcp),
+            (MeshProtocol::Owf, MeshFraming::Udp) => Some(MeshShape::OwfUdp),
+            _ => None,
         }
     }
 
@@ -645,6 +644,9 @@ impl OpenHeader {
         }
         let client_down_acked = r.u64()?;
         let session_id = r.array16()?;
+        if framing == MeshFraming::CancelResume && (flags != FLAG_OWF || client_down_acked != 0) {
+            bail!("invalid mesh CancelResume header");
+        }
         let peer_addr = if flags & FLAG_HAS_PEER_ADDR != 0 {
             let ip = match r.u8()? {
                 4 => IpAddr::V4(Ipv4Addr::from(r.array4()?)),

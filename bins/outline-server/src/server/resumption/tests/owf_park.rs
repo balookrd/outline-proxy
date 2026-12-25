@@ -76,6 +76,8 @@ async fn owf_tcp_park_enforces_owner_and_shape_isolation_and_reset_removal() {
         }),
     );
 
+    assert!(!reg.cancel_owf_tcp(id, "bob").await);
+
     // Probe isolation: only Exact(OwfTcp) admits an OwfTcp park.
     assert_eq!(
         reg.probe_park(id, ParkQuery::Exact(ParkShape::OwfTcp)),
@@ -120,6 +122,11 @@ async fn owf_tcp_park_enforces_owner_and_shape_isolation_and_reset_removal() {
         _ => panic!("expected OwfTcp hit"),
     }
 
+    let resumed = reg.register_live_owf(id, Arc::clone(&alice), ParkShape::OwfTcp);
+    assert!(!reg.cancel_owf_tcp(id, "alice").await);
+    assert!(!resumed.is_preempted());
+    drop(resumed);
+
     // Legacy TCP park MUST NOT be consumed by an OWF query, and MUST remain for LegacyNonOwf.
     let listener2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr2 = listener2.local_addr().unwrap();
@@ -150,40 +157,41 @@ async fn owf_tcp_park_enforces_owner_and_shape_isolation_and_reset_removal() {
             .await,
         ResumeOutcome::Miss(ResumeMiss::Unknown)
     ));
+    assert!(!reg.cancel_owf_tcp(legacy_id, "alice").await);
     assert!(matches!(
         reg.take_for_resume(legacy_id, "alice").await,
         ResumeOutcome::Hit(Parked::Tcp(_))
     ));
 
-    // Owner RESET removal evicts the parked entry cleanly.
+    // An owner cancellation waits for an in-flight park and removes it once.
     let listener3 = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr3 = listener3.local_addr().unwrap();
     let client_fut3 = tokio::net::TcpStream::connect(addr3);
     let (stream3, _) = tokio::join!(client_fut3, listener3.accept());
     let (r3, w3) = stream3.unwrap().into_split();
     let reset_id = reg.mint_session_id().unwrap();
-    reg.park(
-        reset_id,
-        Parked::OwfTcp(ParkedOwfTcp {
-            read_half: r3,
-            write_half: w3,
-            up_acked: 0,
-            downlink_ring: DownlinkRing::new(reg.effective_owf_downlink_buffer_bytes()),
-            client_fin_received: false,
-            server_fin_sent: false,
-            target_host: Arc::from("example.com:443"),
-            owner: Arc::clone(&alice),
-            user_counters: metrics.user_counters(&alice),
-            device_entry: None,
-            upstream_guard: metrics.open_tcp_upstream_connection(
-                Arc::clone(&alice),
-                Protocol::Http3,
-                AppProtocol::Owf,
-            ),
-        }),
-    );
-    assert!(reg.remove_if_owned(reset_id, "alice"));
-    assert!(!reg.remove_if_owned(reset_id, "alice"));
+    let reservation = reg.reserve_park(reset_id);
+    let parked = Parked::OwfTcp(ParkedOwfTcp {
+        read_half: r3,
+        write_half: w3,
+        up_acked: 0,
+        downlink_ring: DownlinkRing::new(reg.effective_owf_downlink_buffer_bytes()),
+        client_fin_received: false,
+        server_fin_sent: false,
+        target_host: Arc::from("example.com:443"),
+        owner: Arc::clone(&alice),
+        user_counters: metrics.user_counters(&alice),
+        device_entry: None,
+        upstream_guard: metrics.open_tcp_upstream_connection(
+            Arc::clone(&alice),
+            Protocol::Http3,
+            AppProtocol::Owf,
+        ),
+    });
+    let (removed, ()) =
+        tokio::join!(reg.cancel_owf_tcp(reset_id, "alice"), async { reservation.commit(parked) },);
+    assert!(removed);
+    assert!(!reg.cancel_owf_tcp(reset_id, "alice").await);
     assert!(matches!(
         reg.take_for_resume_matching(reset_id, "alice", ParkQuery::Exact(ParkShape::OwfTcp))
             .await,
@@ -295,6 +303,8 @@ async fn live_owf_session_is_preempted_only_on_matching_owner_and_shape() {
     let id = reg.mint_session_id().unwrap();
 
     let mut live = reg.register_live_owf(id, Arc::clone(&alice), ParkShape::OwfTcp);
+    assert!(!reg.cancel_owf_tcp(id, "alice").await);
+    assert!(!live.is_preempted());
 
     assert_eq!(
         reg.probe_park(id, ParkQuery::Exact(ParkShape::OwfTcp)),

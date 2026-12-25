@@ -355,7 +355,12 @@ pub(super) async fn forward_vless_udp_client_frames(
                 .increment(payload.len() as u64);
         }
         if let Err(error) = sink.send(&payload).await {
-            warn!(path = %path, error = %error, "vless udp send failed");
+            let errno = error.chain().find_map(|source| {
+                source
+                    .downcast_ref::<std::io::Error>()
+                    .and_then(std::io::Error::raw_os_error)
+            });
+            warn!(?protocol, errno, error = %format_args!("{error:#}"), "vless udp send failed");
             return Err(error);
         }
         sent += 1;

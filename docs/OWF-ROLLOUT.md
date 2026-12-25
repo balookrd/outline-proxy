@@ -270,6 +270,10 @@ Verify the telemetry checklist before moving to the next client node:
 
 ### 4.4. OWF DPI diagnostics & telemetry
 
+Deploy CancelResume support on both mesh nodes before shipping clients with the new cancellation request. Older peers keep the regular park TTL. See [session resumption](../bins/outline-server/docs/SESSION-RESUMPTION.md#cancelresume-for-owf-tcp).
+
+When an OWF session closes with `protocol_error`, the server warning includes the carrier, account label, `stage`, and `reason`. For VLESS UDP send failures, the warning includes the transport, error chain, and numeric `errno` when the operating system supplies one. These warnings omit addresses, request paths, and frame payloads.
+
 To diagnose DPI throttling/resets, active probing, and masking overhead, OWF
 exports low-cardinality Prometheus metrics on both sides:
 
@@ -318,6 +322,9 @@ exports low-cardinality Prometheus metrics on both sides:
     `outline_ss_owf_broken_session_duration_seconds{carrier}` — session close
     causes and byte/lifetime histograms for abnormal closes (`silent_eof`,
     `protocol_error`, `carrier_broken`, etc.).
+  - `outline_ss_owf_user_session_close_total{carrier,cause,user}` counts
+    `silent_eof`, `protocol_error`, and `carrier_broken` for authenticated
+    sessions by account.
   - `outline_ss_owf_frame_bytes_total{carrier,direction,kind}` and
     `outline_ss_owf_record_size_bytes{carrier,direction}` — `payload`, `pad`
     (including `accept_marker` and UDP), and `cover` byte counts and wire record

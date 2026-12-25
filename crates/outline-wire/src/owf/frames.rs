@@ -25,7 +25,8 @@ const OPEN_FLAG_HAS_RESUME: u8 = 0x04;
 const OPEN_FLAG_HAS_HOME_AFFINITY: u8 = 0x08;
 const OPEN_FLAG_DGRAM_CAPABLE: u8 = 0x10;
 const OPEN_FLAG_HAS_DEVICE_ID: u8 = 0x20;
-const OPEN_FLAGS_RESERVED_MASK: u8 = 0xc0;
+const OPEN_FLAG_CANCEL_RESUME: u8 = 0x40;
+const OPEN_FLAGS_RESERVED_MASK: u8 = 0x80;
 
 /// Opaque 8-byte client device identifier transmitted inside OWF `OPEN` frames.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -120,6 +121,9 @@ pub enum OwfOpenMode {
         down_acked: u64,
         device_id: Option<OwfDeviceId>,
     },
+    CancelResume {
+        session_id: SessionId,
+    },
 }
 
 impl OwfOpenMode {
@@ -127,6 +131,7 @@ impl OwfOpenMode {
     pub fn device_id(&self) -> Option<OwfDeviceId> {
         match self {
             Self::Fresh { device_id, .. } | Self::Resume { device_id, .. } => *device_id,
+            Self::CancelResume { .. } => None,
         }
     }
 }
@@ -421,6 +426,10 @@ pub fn try_encode_frame_into(frame: &OwfFrame, out: &mut BytesMut) -> Result<(),
                     if let Some(id) = device_id {
                         body.put_slice(&id.0);
                     }
+                },
+                OwfOpenMode::CancelResume { session_id } => {
+                    body.put_u8(OPEN_FLAG_CANCEL_RESUME);
+                    body.put_slice(session_id.as_bytes());
                 },
             }
             if body.len() > MAX_FRAME_LEN {
@@ -1113,6 +1122,19 @@ fn decode_open(body: &[u8]) -> Result<OwfOpenMode, OwfDecodeError> {
     let flags = body[1];
     if flags & OPEN_FLAGS_RESERVED_MASK != 0 {
         return Err(OwfDecodeError::ProtocolViolation("reserved OPEN flags set"));
+    }
+    if flags & OPEN_FLAG_CANCEL_RESUME != 0 {
+        if flags != OPEN_FLAG_CANCEL_RESUME {
+            return Err(OwfDecodeError::ProtocolViolation(
+                "CANCEL_RESUME cannot carry other OPEN flags",
+            ));
+        }
+        let mut pos = 2;
+        let session_id = read_session_id(body, &mut pos)?;
+        if pos != body.len() {
+            return Err(OwfDecodeError::ProtocolViolation("trailing bytes in CANCEL_RESUME"));
+        }
+        return Ok(OwfOpenMode::CancelResume { session_id });
     }
     let is_udp = flags & OPEN_FLAG_IS_UDP != 0;
     let resume_capable = flags & OPEN_FLAG_RESUME_CAPABLE != 0;

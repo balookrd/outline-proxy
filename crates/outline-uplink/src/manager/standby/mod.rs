@@ -312,6 +312,29 @@ impl UplinkManager {
         ))
     }
 
+    /// Sends a cancellation on the primary OWF wire, even if ordinary traffic
+    /// currently uses a legacy fallback.
+    pub async fn cancel_owf_tcp_resume(
+        &self,
+        candidate: &UplinkCandidate,
+        session_id: outline_transport::SessionId,
+    ) -> Result<()> {
+        let (_, epoch) = self.current_home_affinity_with_epoch();
+        let placeholder = socks5_proto::TargetAddr::IpV4(std::net::Ipv4Addr::UNSPECIFIED, 0);
+        let mut connected = self
+            .connect_owf_tcp_on_wire_inner(
+                candidate,
+                0,
+                &placeholder,
+                false,
+                None,
+                epoch,
+                Some((session_id, 0)),
+            )
+            .await?;
+        connected.writer.cancel_pending_resume(&mut connected.reader).await
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn connect_owf_tcp_on_wire_inner(
         &self,

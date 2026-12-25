@@ -68,7 +68,8 @@ mod splice_vless_udp;
 // What the rest of the server calls. Everything else stays inside this module:
 // each submodule imports what it uses, from the crate and from its siblings.
 pub(in crate::server) use self::edge::{
-    EdgeUpstream, edge_echo, edge_session_id, edge_udp_echo, edge_upstream, open_edge_relay,
+    EdgeUpstream, cancel_owf_tcp_at_home, edge_echo, edge_session_id, edge_udp_echo, edge_upstream,
+    open_edge_relay,
 };
 pub(in crate::server) use self::home::run_mesh_listener;
 pub(in crate::server) use self::splice_owf_tcp::{

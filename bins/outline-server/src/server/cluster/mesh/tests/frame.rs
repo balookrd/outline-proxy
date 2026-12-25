@@ -151,10 +151,11 @@ fn a_v4_frame_is_refused_outright() {
 }
 
 #[test]
-fn mesh_framing_covers_only_the_two_shapes() {
+fn mesh_framing_preserves_the_relay_values_and_reserves_a_cancel_command() {
     assert_eq!(MeshFraming::from_u8(0).unwrap(), MeshFraming::Tcp);
     assert_eq!(MeshFraming::from_u8(1).unwrap(), MeshFraming::Udp);
-    assert!(MeshFraming::from_u8(2).is_err());
+    assert_eq!(MeshFraming::from_u8(2).unwrap(), MeshFraming::CancelResume);
+    assert!(MeshFraming::from_u8(3).is_err());
 }
 
 /// An SS OPEN names its own shape, so the ack has nothing left to say: it must

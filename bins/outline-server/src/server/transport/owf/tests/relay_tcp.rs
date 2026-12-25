@@ -139,3 +139,19 @@ fn split_bulk_downlink_randomizes_cap_below_16kib() {
     assert_eq!(small_parts.len(), 1);
     assert_eq!(small_parts[0], small.as_slice());
 }
+
+#[tokio::test]
+async fn initial_open_reports_decoder_reason() {
+    let mut source = super::OwfUplinkSource::H2(axum::body::Body::empty().into_data_stream());
+    let mut buffer = BytesMut::from(&[0xff, 0x00][..]);
+    let mut decoder = OwfStreamDecoder::new_for_request();
+    let result = super::read_initial_open(&mut source, &mut buffer, &mut decoder).await;
+    assert!(matches!(
+        result,
+        Err(super::InitialOpenError::ProtocolError {
+            mode: None,
+            stage: "initial_open",
+            reason: "unknown frame type",
+        })
+    ));
+}

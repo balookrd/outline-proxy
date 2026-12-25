@@ -144,6 +144,42 @@ pub(in crate::server) async fn open_edge_relay(
     Some((pooled, shape))
 }
 
+/// Sends an authenticated, one-shot cancellation to the session's home.
+pub(in crate::server) async fn cancel_owf_tcp_at_home(
+    cluster: &ClusterCtx,
+    shard: ShardId,
+    session_id: SessionId,
+    user: &str,
+) -> anyhow::Result<()> {
+    use crate::server::cluster::mesh::{MAX_USER_LEN, UserFrame};
+
+    anyhow::ensure!(!user.is_empty() && user.len() <= MAX_USER_LEN, "invalid mesh user length");
+    let header = OpenHeader {
+        framing: MeshFraming::CancelResume,
+        protocol: MeshProtocol::Owf,
+        session_id: *session_id.as_bytes(),
+        resume_capable: false,
+        ack_prefix: false,
+        symmetric_replay: false,
+        client_down_acked: 0,
+        peer_addr: None,
+        home_affinity: false,
+    };
+    tokio::time::timeout(cluster.relay_budget, async {
+        let mut relay = cluster.pool.open_relay(shard, &header).await?;
+        relay
+            .stream
+            .send
+            .write_all(&UserFrame { user: user.to_owned() }.encode())
+            .await?;
+        relay.stream.send.finish()?;
+        // A successful operation (including a missing park) returns clean EOF.
+        relay.stream.recv.read_to_end(0).await?;
+        Ok(())
+    })
+    .await?
+}
+
 /// Everything an edge needs to serve a client whose upstream it just took over
 /// the mesh: the relay itself, and the response echo that tells the client its
 /// session continued.

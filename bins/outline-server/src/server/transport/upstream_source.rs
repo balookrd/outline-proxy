@@ -132,7 +132,7 @@ impl MeshRelayCounters {
     /// `tcp` rather than inventing a series.
     fn new(framing: Option<MeshFraming>, metrics: &Metrics) -> Self {
         let transport = match framing {
-            Some(MeshFraming::Tcp) | None => "tcp",
+            Some(MeshFraming::Tcp | MeshFraming::CancelResume) | None => "tcp",
             Some(MeshFraming::Udp) => "udp",
         };
         Self {

@@ -221,6 +221,7 @@ impl TunTcpEngine {
                             CarrierVerdict::Migrated => continue,
                             CarrierVerdict::Closed => return,
                             CarrierVerdict::Abandoned => {
+                                engine.cancel_abandoned_owf_resume(&flow).await;
                                 engine
                                     .report_tcp_runtime_failure_and_abort(
                                         &key,

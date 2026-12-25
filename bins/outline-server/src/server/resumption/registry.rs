@@ -596,21 +596,48 @@ impl OrphanRegistry {
         ResumeOutcome::Miss(ResumeMiss::Unknown)
     }
 
+    /// Cancels an owned OWF TCP park without taking or preempting a live session.
+    /// Waits only for an existing park reservation, never initiates one.
+    pub(crate) async fn cancel_owf_tcp(&self, id: SessionId, owner: &str) -> bool {
+        if let Some(notify) = self.reservations.get(&id).map(|entry| Arc::clone(entry.value())) {
+            let notified = notify.notified();
+            if self.reservations.contains_key(&id) {
+                let _ = tokio::time::timeout(RESERVATION_WAIT, notified).await;
+            }
+        }
+        self.remove_park_if_owned(
+            id,
+            owner,
+            |park| matches!(park, Parked::OwfTcp(_)),
+            "cancel_resume",
+        )
+    }
+
     /// Removes a parked session on explicit client RESET only when owned by
     /// `authenticated_user`. Returns `true` if an entry was removed.
     pub(crate) fn remove_if_owned(&self, id: SessionId, authenticated_user: &str) -> bool {
+        self.remove_park_if_owned(id, authenticated_user, |_| true, "client_reset")
+    }
+
+    fn remove_park_if_owned(
+        &self,
+        id: SessionId,
+        authenticated_user: &str,
+        matches: impl FnOnce(&Parked) -> bool,
+        reason: &'static str,
+    ) -> bool {
         if !self.enabled() {
             return false;
         }
         let Some((_, entry)) = self
             .by_id
-            .remove_if(&id, |_, e| e.owner.as_ref() == authenticated_user)
+            .remove_if(&id, |_, e| e.owner.as_ref() == authenticated_user && matches(&e.parked))
         else {
             return false;
         };
         let kind = entry.parked.kind();
         self.detach_from_per_user(&entry.owner, &id);
-        self.metrics.record_orphan_evicted(kind, "client_reset");
+        self.metrics.record_orphan_evicted(kind, reason);
         self.refresh_kind_gauge(kind);
         drop(entry);
         true

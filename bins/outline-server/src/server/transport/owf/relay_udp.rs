@@ -16,7 +16,7 @@ use tokio::{
     sync::{Semaphore, mpsc},
     time::Instant,
 };
-use tracing::debug;
+use tracing::{debug, warn};
 
 use super::super::UdpServerCtx;
 use super::super::carrier_padding::owf_padding_range;
@@ -27,7 +27,8 @@ use super::super::mesh_relay::{
 use super::super::resume_headers::EdgeResumeAdvert;
 use super::relay_tcp::{
     OwfDownlinkSink, OwfUplinkSource, draw_owf_pad_len, map_connect_error, maybe_shrink_buf,
-    send_fin_and_finish, send_open_error_and_finish, send_reset_and_finish, send_reset_bytes,
+    owf_decode_error_reason, send_fin_and_finish, send_open_error_and_finish,
+    send_reset_and_finish, send_reset_bytes,
 };
 use super::{OWF_CONNECT_BUDGET, OwfUser};
 use crate::{
@@ -487,7 +488,11 @@ pub(in crate::server) async fn park_owf_udp(
 
 enum UdpRelayExit {
     CleanFinOrIdle,
-    AbortedOrReset { send_protocol_error: bool },
+    AbortedOrReset,
+    ProtocolError {
+        stage: &'static str,
+        reason: &'static str,
+    },
     CarrierBroken,
     ServerShutdown,
 }
@@ -1158,21 +1163,24 @@ pub(super) async fn run_owf_udp_session(
                                 },
                                             Ok(None) => {
                                                 if !uplink_buf.is_empty() {
-                                                    loop_exit = Some(UdpRelayExit::AbortedOrReset {
-                                                        send_protocol_error: true,
+                                                    loop_exit = Some(UdpRelayExit::ProtocolError {
+                                                        stage: "udp_after_fin",
+                                                        reason: "incomplete frame after FIN",
                                                     });
                                                 }
                                                 break;
                                             },
                                             Ok(Some(OwfFrame::Reset(_))) => {
-                                                loop_exit = Some(UdpRelayExit::AbortedOrReset {
-                                                    send_protocol_error: false,
-                                                });
+                                                loop_exit = Some(UdpRelayExit::AbortedOrReset);
                                                 break;
                                             },
-                                            Ok(Some(_)) | Err(_) => {
-                                                loop_exit = Some(UdpRelayExit::AbortedOrReset {
-                                                    send_protocol_error: true,
+                                            unexpected => {
+                                                loop_exit = Some(UdpRelayExit::ProtocolError {
+                                                    stage: "udp_after_fin",
+                                                    reason: match unexpected {
+                                                        Err(error) => owf_decode_error_reason(error),
+                                                        _ => "unexpected frame after FIN",
+                                                    },
                                                 });
                                                 break;
                                             },
@@ -1184,18 +1192,20 @@ pub(super) async fn run_owf_udp_session(
                                     break;
                                 },
                                 Ok(Some(OwfFrame::Reset(_))) => {
-                                    loop_exit = Some(UdpRelayExit::AbortedOrReset {
-                                        send_protocol_error: false,
-                                    });
-                                    break;
-                                },
-                                Ok(Some(_)) | Err(_) => {
-                                    loop_exit = Some(UdpRelayExit::AbortedOrReset {
-                                        send_protocol_error: true,
-                                    });
+                                    loop_exit = Some(UdpRelayExit::AbortedOrReset);
                                     break;
                                 },
                                 Ok(None) => break,
+                                unexpected => {
+                                    loop_exit = Some(UdpRelayExit::ProtocolError {
+                                        stage: "udp_stream",
+                                        reason: match unexpected {
+                                            Err(error) => owf_decode_error_reason(error),
+                                            _ => "unexpected frame on UDP stream",
+                                        },
+                                    });
+                                    break;
+                                },
                             }
                         }
                         maybe_shrink_buf(&mut uplink_buf);
@@ -1227,29 +1237,38 @@ pub(super) async fn run_owf_udp_session(
     let owf_close_cause = match exit {
         UdpRelayExit::CleanFinOrIdle | UdpRelayExit::ServerShutdown => "clean",
         UdpRelayExit::CarrierBroken => "carrier_broken",
-        UdpRelayExit::AbortedOrReset { send_protocol_error: true } => "protocol_error",
-        UdpRelayExit::AbortedOrReset { send_protocol_error: false } => "upstream_error",
+        UdpRelayExit::ProtocolError { .. } => "protocol_error",
+        UdpRelayExit::AbortedOrReset => "upstream_error",
     };
     udp_ctx
         .metrics
         .record_owf_session_close(carrier, owf_close_cause, &user.id);
-    if matches!(
-        exit,
-        UdpRelayExit::CarrierBroken | UdpRelayExit::AbortedOrReset { send_protocol_error: true }
-    ) {
+    if matches!(exit, UdpRelayExit::CarrierBroken | UdpRelayExit::ProtocolError { .. }) {
         let dur = started_at.elapsed();
         udp_ctx.metrics.record_owf_broken_session(carrier, 0, 0, dur);
-        debug!(
-            user = %user.id,
-            carrier,
-            cause = owf_close_cause,
-            duration_ms = dur.as_millis() as u64,
-            "OWF server UDP session ended abnormally"
-        );
+        if let UdpRelayExit::ProtocolError { stage, reason } = exit {
+            warn!(
+                user = %user.id,
+                carrier,
+                cause = owf_close_cause,
+                stage,
+                reason,
+                duration_ms = dur.as_millis() as u64,
+                "OWF session protocol error"
+            );
+        } else {
+            debug!(
+                user = %user.id,
+                carrier,
+                cause = owf_close_cause,
+                duration_ms = dur.as_millis() as u64,
+                "OWF server UDP session ended abnormally"
+            );
+        }
     }
 
     let result = match exit {
-        UdpRelayExit::AbortedOrReset { .. } => "error",
+        UdpRelayExit::AbortedOrReset | UdpRelayExit::ProtocolError { .. } => "error",
         UdpRelayExit::CleanFinOrIdle
         | UdpRelayExit::CarrierBroken
         | UdpRelayExit::ServerShutdown => "ok",
@@ -1295,9 +1314,9 @@ pub(super) async fn run_owf_udp_session(
             send_fin_and_finish(sink).await;
             DisconnectReason::Normal
         },
-        UdpRelayExit::AbortedOrReset { send_protocol_error } => {
+        UdpRelayExit::AbortedOrReset | UdpRelayExit::ProtocolError { .. } => {
             drop(live_guard);
-            if send_protocol_error {
+            if matches!(exit, UdpRelayExit::ProtocolError { .. }) {
                 let _ = send_reset_bytes(&mut sink, OwfResetCode::ProtocolError).await;
             }
             if let Some(id) = active_session_id {

@@ -496,7 +496,8 @@ pub(super) fn register_descriptions() {
     );
     describe_counter!(
         "outline_ss_owf_user_session_close_total",
-        "Authenticated OWF sessions closed with silent_eof or protocol_error, by carrier, cause and user."
+        "Authenticated OWF sessions closed with silent_eof, protocol_error, or carrier_broken, \
+         by carrier, cause and user."
     );
     describe_histogram!(
         "outline_ss_owf_broken_session_bytes",

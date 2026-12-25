@@ -125,10 +125,8 @@ impl TunTcpEngine {
                             if matches!(state.status, TcpFlowStatus::Closed) {
                                 return;
                             }
-                            if state.resume.session_id.is_none()
-                                && let Some(sid) = upstream_reader.issued_session_id()
-                            {
-                                state.resume.session_id = Some(sid);
+                            if let Some(sid) = upstream_reader.issued_session_id() {
+                                state.resume.remember_session_id(sid);
                             }
                             state.timestamps.last_seen = Instant::now();
                             engine.record_flow_activity(&mut state);
@@ -319,9 +317,7 @@ impl TunTcpEngine {
 async fn sync_reader_session_id(flow: &Arc<Mutex<TcpFlowState>>, reader: &TcpReader) {
     if let Some(sid) = reader.issued_session_id() {
         let mut state = flow.lock().await;
-        if state.resume.session_id.is_none() {
-            state.resume.session_id = Some(sid);
-        }
+        state.resume.remember_session_id(sid);
     }
 }
 

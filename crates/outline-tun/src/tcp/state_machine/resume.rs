@@ -354,6 +354,13 @@ impl FlowResume {
         self.first_attempt_at = None;
     }
 
+    /// Records a server-issued id without resurrecting an abandoned flow.
+    pub(in crate::tcp) fn remember_session_id(&mut self, id: SessionId) {
+        if self.phase != MigrationPhase::Abandoned {
+            self.session_id.get_or_insert(id);
+        }
+    }
+
     /// Gives up on migrating this flow, for good. The caller then falls through
     /// to the unchanged teardown.
     pub(in crate::tcp) fn abandon_migration(&mut self) {

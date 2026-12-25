@@ -222,6 +222,7 @@ pub(super) fn park_query(header: &OpenHeader) -> Option<ParkQuery> {
         (MeshFraming::Udp, MeshProtocol::Vless) => None,
         (MeshFraming::Tcp, MeshProtocol::Owf) => Some(ParkQuery::Exact(ParkShape::OwfTcp)),
         (MeshFraming::Udp, MeshProtocol::Owf) => Some(ParkQuery::Exact(ParkShape::OwfUdp)),
+        (MeshFraming::CancelResume, _) => None,
     }
 }
 
@@ -248,6 +249,20 @@ pub(super) async fn serve_relayed(
     services: &Services,
 ) -> Result<()> {
     let session_id = SessionId::from_bytes(header.session_id);
+    if header.framing == MeshFraming::CancelResume {
+        if crate::server::cluster::decide(
+            services.orphan_registry.cluster_identity(),
+            Some(session_id),
+        ) != crate::server::cluster::RouteDecision::Local
+        {
+            bail!("mesh CancelResume sent to a different home");
+        }
+        let user =
+            tokio::time::timeout(USER_FRAME_WAIT, read_user_frame(&mut stream.recv)).await??;
+        services.orphan_registry.cancel_owf_tcp(session_id, &user.user).await;
+        stream.send.finish()?;
+        return Ok(());
+    }
     if header.home_affinity {
         return serve_home_affinity_fresh(header, stream, session_id, cluster, services).await;
     }
@@ -628,6 +643,7 @@ async fn serve_owf_resume(
     let want_shape = match header.framing {
         MeshFraming::Tcp => ParkShape::OwfTcp,
         MeshFraming::Udp => ParkShape::OwfUdp,
+        MeshFraming::CancelResume => bail!("mesh CancelResume is not a relay"),
     };
     let query = ParkQuery::Exact(want_shape);
     match registry.probe_park(session_id, query) {

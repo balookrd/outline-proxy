@@ -266,6 +266,10 @@ curl -fsS -X POST http://127.0.0.1:9191/control/apply \
 
 ### 4.4. Диагностика DPI и телеметрия OWF
 
+Перед выпуском клиента с CancelResume обновите оба узла mesh. На старых узлах паркинг завершится по обычному TTL. Подробнее в [описании возобновления сессий](../bins/outline-server/docs/SESSION-RESUMPTION.ru.md#cancelresume-для-owf-tcp).
+
+При закрытии сессии OWF с `protocol_error` сервер пишет предупреждение с носителем, меткой учётки, этапом `stage` и причиной `reason`. При ошибке отправки VLESS UDP предупреждение содержит транспорт, цепочку ошибок и числовой `errno`, если его вернула ОС. Эти предупреждения не содержат адресов, путей запросов и содержимого кадров.
+
 Для анализа DPI-блокировок, активного зондирования и тюнинга маскировки OWF
 экспортирует low-cardinality метрики на обеих сторонах:
 
@@ -315,6 +319,9 @@ curl -fsS -X POST http://127.0.0.1:9191/control/apply \
     `outline_ss_owf_broken_session_duration_seconds{carrier}` — причины и
     характеристики аварийного завершения сессий (`silent_eof`, `protocol_error`,
     `carrier_broken` и др.).
+  - `outline_ss_owf_user_session_close_total{carrier,cause,user}` учитывает
+    `silent_eof`, `protocol_error` и `carrier_broken` для аутентифицированных
+    сессий с разбивкой по учёткам.
   - `outline_ss_owf_frame_bytes_total{carrier,direction,kind}` и
     `outline_ss_owf_record_size_bytes{carrier,direction}` — учёт байт
     `payload`, `pad` (включая `accept_marker` и UDP) и `cover`, а также
