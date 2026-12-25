@@ -2172,6 +2172,23 @@ async fn waiter_cancelled_releases_waiter_slot() {
 }
 
 #[tokio::test]
+async fn owf_tcp_carrier_mode_reports_actual_mode() {
+    let auth_key = test_auth_key();
+    let (url, _accepts, _srv) = spawn_h1_cap_test_server(&auth_key).await;
+    let dns = DnsCache::default();
+    let cache = OwfCookieCache::new();
+    let connected = dial_h1_test_flow(&url, &auth_key, &dns, &cache)
+        .await
+        .expect("H1 flow");
+    assert_eq!(connected.writer.carrier_mode(), TransportMode::XhttpH1);
+    assert_eq!(connected.reader.carrier_mode(), TransportMode::XhttpH1);
+    let writer = crate::TcpWriter::Owf(connected.writer);
+    assert_eq!(writer.owf_carrier_mode(), Some(TransportMode::XhttpH1));
+    let reader = crate::TcpReader::Owf(connected.reader);
+    assert_eq!(reader.owf_carrier_mode(), Some(TransportMode::XhttpH1));
+}
+
+#[tokio::test]
 async fn owf_h1_semaphore_caps_concurrent_flows_at_6_per_server_and_holds_until_reader_drops() {
     use futures_util::StreamExt as _;
     use hyper::server::conn::http1::Builder as H1ServerBuilder;
@@ -3232,6 +3249,7 @@ async fn owf_udp_client_resumes_immediately_and_receives_buffered_packets_before
     })
     .await
     .expect("connect_owf_udp resume");
+    assert_eq!(connected.transport.carrier_mode(), Some(TransportMode::XhttpH2));
 
     assert!(
         saw_open.load(Ordering::SeqCst),
@@ -3727,11 +3745,13 @@ async fn owf_udp_h1_retire_for_migration_closes_without_fin_and_resumes() {
     })
     .await
     .expect("H1 fresh connect");
+    let conn1_transport = crate::UdpSessionTransport::Owf(conn1.transport);
+    assert_eq!(conn1_transport.owf_carrier_mode(), Some(TransportMode::XhttpH1));
 
     let mut pkt = target.to_wire_bytes().unwrap();
     pkt.extend_from_slice(b"h1-q1");
-    conn1.transport.send_packet(&pkt).await.expect("H1 send q1");
-    let reply1 = tokio::time::timeout(Duration::from_secs(2), conn1.transport.read_packet())
+    conn1_transport.send_packet(&pkt).await.expect("H1 send q1");
+    let reply1 = tokio::time::timeout(Duration::from_secs(2), conn1_transport.read_packet())
         .await
         .expect("H1 read a1")
         .expect("H1 a1 ok");
@@ -3745,8 +3765,7 @@ async fn owf_udp_h1_retire_for_migration_closes_without_fin_and_resumes() {
         })
     );
 
-    conn1
-        .transport
+    conn1_transport
         .retire_for_migration()
         .await
         .expect("H1 retire_for_migration");

@@ -705,6 +705,14 @@ pub enum UdpSessionTransport {
 }
 
 impl UdpSessionTransport {
+    /// Actual OWF carrier mode when this transport is OWF; `None` otherwise.
+    pub fn owf_carrier_mode(&self) -> Option<crate::TransportMode> {
+        match self {
+            Self::Owf(t) => t.carrier_mode(),
+            _ => None,
+        }
+    }
+
     /// Installs a carrier control-signal handler (server-initiated downstream
     /// throttle) on the underlying datagram transport. `None` leaves it inert.
     /// Acts on the padded WS/XHTTP carriers — SS-UDP and VLESS-UDP — whose

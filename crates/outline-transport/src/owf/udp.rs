@@ -80,6 +80,7 @@ pub struct ConnectedOwfUdp {
 
 struct ActiveOwfUdp {
     writer: Mutex<OwfTcpWriter>,
+    mode: TransportMode,
     terminal: Arc<super::error::OwfTerminalState>,
     default_target: Arc<OnceLock<TargetAddr>>,
     open_notify: Arc<Notify>,
@@ -176,6 +177,12 @@ impl OwfUdpTransport {
             closed: AtomicBool::new(false),
             retired: AtomicBool::new(false),
         }
+    }
+
+    /// Actual carrier mode of the active OWF UDP session, or `None` before
+    /// the session has been dialed.
+    pub fn carrier_mode(&self) -> Option<TransportMode> {
+        self.session.lock().as_ref().map(|active| active.mode)
     }
 
     pub fn with_resume_capable(mut self, resume_capable: bool) -> Self {
@@ -903,9 +910,11 @@ async fn open_active_owf_udp(
     );
 
     let terminal = writer.shared_terminal();
+    let carrier_mode = writer.carrier_mode();
     Ok(OpenedActiveOwfUdp {
         active: ActiveOwfUdp {
             writer: Mutex::new(writer),
+            mode: carrier_mode,
             terminal,
             default_target,
             open_notify,

@@ -311,6 +311,11 @@ pub(in crate::owf) fn build_shaped_owf_records(
 }
 
 impl OwfTcpWriter {
+    /// Actual carrier mode this writer is bound to.
+    pub fn carrier_mode(&self) -> TransportMode {
+        self.kind.transport_mode()
+    }
+
     fn from_parts(
         sink: WriterSink,
         kind: WriterKind,
@@ -1053,6 +1058,11 @@ pub struct OwfTcpReader {
 }
 
 impl OwfTcpReader {
+    /// Actual carrier mode this reader is bound to.
+    pub fn carrier_mode(&self) -> TransportMode {
+        self.source.transport_mode()
+    }
+
     fn record_clean_fin(&mut self) {
         self.eof = true;
         self.terminal.set(OwfTerminalCause::CleanFin);

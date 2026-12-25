@@ -7,6 +7,7 @@ pub use writer::{SocketTcpWriter, TcpShadowsocksWriter, WsTcpWriter};
 use crate::owf::{OwfTcpReader, OwfTcpWriter};
 use crate::vless::{VlessTcpReader, VlessTcpWriter};
 
+use crate::TransportMode;
 use anyhow::Result;
 use bytes::Bytes;
 
@@ -39,6 +40,14 @@ impl TcpWriter {
             Self::Socket(w) => w.supports_half_close(),
             Self::Vless(w) => w.supports_half_close(),
             Self::Owf(w) => w.supports_half_close(),
+        }
+    }
+
+    /// Actual OWF carrier mode when this writer is OWF; `None` for other transports.
+    pub fn owf_carrier_mode(&self) -> Option<TransportMode> {
+        match self {
+            Self::Owf(w) => Some(w.carrier_mode()),
+            _ => None,
         }
     }
 
@@ -106,6 +115,14 @@ pub enum TcpReader {
 }
 
 impl TcpReader {
+    /// Actual OWF carrier mode when this reader is OWF; `None` for other transports.
+    pub fn owf_carrier_mode(&self) -> Option<TransportMode> {
+        match self {
+            Self::Owf(r) => Some(r.carrier_mode()),
+            _ => None,
+        }
+    }
+
     pub fn with_request_salt(self, salt: Option<[u8; 32]>) -> Self {
         match self {
             Self::Ws(r) => Self::Ws(Box::new(r.with_request_salt(salt))),
