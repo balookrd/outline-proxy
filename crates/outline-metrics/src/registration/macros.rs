@@ -40,6 +40,19 @@ macro_rules! register_histogram {
     }};
 }
 
+macro_rules! register_histogram_scalar {
+    ($reg:expr, $ty:ty, $name:literal, $help:literal, [$($bucket:expr),* $(,)?]) => {{
+        let m = <$ty>::with_opts(
+            ::prometheus::HistogramOpts::new($name, $help).buckets(vec![$($bucket),*]),
+        )
+        .expect(concat!($name, " metric"));
+        $reg.register(Box::new(m.clone()))
+            .expect(concat!("register ", $name));
+        m
+    }};
+}
+
 pub(crate) use register_histogram;
+pub(crate) use register_histogram_scalar;
 pub(crate) use register_labeled;
 pub(crate) use register_scalar;

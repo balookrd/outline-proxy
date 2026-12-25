@@ -128,6 +128,7 @@ impl Metrics {
             owf_h2_carriers_dialed_total: o.owf_h2_carriers_dialed_total,
             owf_h2_redials_total: o.owf_h2_redials_total,
             owf_h1_flow_cap_rejected_total: o.owf_h1_flow_cap_rejected_total,
+            owf_h1_flow_wait_seconds: o.owf_h1_flow_wait_seconds,
             owf_h1_post_errors_total: o.owf_h1_post_errors_total,
             owf_frame_bytes_total: o.owf_frame_bytes_total,
             owf_record_size_bytes: o.owf_record_size_bytes,

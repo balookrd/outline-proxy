@@ -1628,6 +1628,7 @@ fn owf_dpi_diagnostic_metrics_render_with_expected_labels() {
     record_owf_h2_carrier_dialed("ok");
     record_owf_h2_redial("accept_tag_timeout");
     record_owf_h1_flow_cap_rejected();
+    record_owf_h1_flow_wait(std::time::Duration::from_millis(250));
     record_owf_h1_post_error("timeout");
     add_owf_frame_bytes("h2", "up", "pad", 128);
     add_owf_frame_bytes("h2", "up", "cover", 256);
@@ -1649,6 +1650,8 @@ fn owf_dpi_diagnostic_metrics_render_with_expected_labels() {
         "outline_ws_owf_h2_carriers_dialed_total{result=\"ok\"}",
         "outline_ws_owf_h2_redials_total{reason=\"accept_tag_timeout\"}",
         "outline_ws_owf_h1_flow_cap_rejected_total",
+        "outline_ws_owf_h1_flow_wait_seconds_bucket{le=\"0.5\"} 1",
+        "outline_ws_owf_h1_flow_wait_seconds_count 1",
         "outline_ws_owf_h1_post_errors_total{reason=\"timeout\"}",
         "outline_ws_owf_frame_bytes_total{carrier=\"h2\",direction=\"up\",kind=\"pad\"}",
         "outline_ws_owf_frame_bytes_total{carrier=\"h2\",direction=\"up\",kind=\"cover\"}",

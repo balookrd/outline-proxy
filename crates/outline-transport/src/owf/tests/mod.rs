@@ -1900,6 +1900,277 @@ async fn owf_h1_wrong_accept_tag_rejects_before_sending_post_0() {
     assert_eq!(post_hits.load(Ordering::SeqCst), 0, "no POST must be sent after bad accept_tag");
 }
 
+async fn spawn_h1_cap_test_server(auth_key: &OwfAuthKey) -> (Url, Arc<AtomicUsize>, AbortOnDrop) {
+    use futures_util::StreamExt as _;
+    use hyper::server::conn::http1::Builder as H1ServerBuilder;
+
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let authority = format!("127.0.0.1:{}", addr.port());
+    let base_path = "/api/v1/sync";
+
+    let tcp_accepts = Arc::new(AtomicUsize::new(0));
+    let tcp_accepts_srv = Arc::clone(&tcp_accepts);
+    let auth_srv = auth_key.clone();
+    let authority_srv = authority.clone();
+
+    let srv = AbortOnDrop::new(tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            tcp_accepts_srv.fetch_add(1, Ordering::SeqCst);
+            let auth = auth_srv.clone();
+            let authority = authority_srv.clone();
+            tokio::spawn(async move {
+                let svc = service_fn(move |req: Request<Incoming>| {
+                    let auth = auth.clone();
+                    let authority = authority.clone();
+                    async move {
+                        let now_sec = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap()
+                            .as_secs();
+                        let (_idx, nonce) = verify_cookie_headers(
+                            req.headers(),
+                            "sid",
+                            &authority,
+                            base_path,
+                            now_sec,
+                            std::iter::once(&auth),
+                        )
+                        .expect("valid cookie");
+                        if req.method() == http::Method::GET {
+                            let marker = build_accept_marker_frame(&auth, &nonce, &[0u8; 4]);
+                            let (_tx, rx) = mpsc::channel::<Bytes>(4);
+                            let body_stream = futures_util::stream::once(std::future::ready(Ok::<
+                                _,
+                                std::convert::Infallible,
+                            >(
+                                Frame::data(marker),
+                            )))
+                            .chain(futures_util::stream::unfold(rx, |mut rx| async move {
+                                rx.recv().await.map(|b| {
+                                    (Ok::<_, std::convert::Infallible>(Frame::data(b)), rx)
+                                })
+                            }));
+                            let resp_body: BoxBody<Bytes, std::convert::Infallible> =
+                                BodyExt::boxed(StreamBody::new(body_stream));
+                            return Ok::<_, std::convert::Infallible>(
+                                Response::builder().status(StatusCode::OK).body(resp_body).unwrap(),
+                            );
+                        }
+                        let resp_body: BoxBody<Bytes, std::convert::Infallible> =
+                            Full::new(Bytes::new()).boxed();
+                        Ok::<_, std::convert::Infallible>(
+                            Response::builder().status(StatusCode::OK).body(resp_body).unwrap(),
+                        )
+                    }
+                });
+                let _ = H1ServerBuilder::new()
+                    .serve_connection(TokioIo::new(stream), svc)
+                    .await;
+            });
+        }
+    }));
+
+    let url = Url::parse(&format!("http://{authority}{base_path}")).unwrap();
+    (url, tcp_accepts, srv)
+}
+
+async fn dial_h1_test_flow(
+    url: &Url,
+    auth_key: &OwfAuthKey,
+    dns: &DnsCache,
+    cache: &OwfCookieCache,
+) -> anyhow::Result<ConnectedOwfTcp> {
+    connect_owf_tcp(OwfDialOptions {
+        cache: dns,
+        url,
+        mode: TransportMode::XhttpH1,
+        source: DialSource::Traffic,
+        network: DialNetworkOptions::default(),
+        target: TargetAddr::Domain("example.com".into(), 443),
+        auth_key,
+        cookie_name: "sid",
+        cookie_cache: Some(cache),
+        resume_capable: false,
+        home_affinity: None,
+        resume: None,
+        on_session_id: None,
+        device_id: None,
+    })
+    .await
+}
+
+#[tokio::test]
+async fn h1_waiter_waits_and_acquires_after_slot_frees() {
+    let auth_key = test_auth_key();
+    let (url, _accepts, _srv) = spawn_h1_cap_test_server(&auth_key).await;
+    let dns = DnsCache::default();
+    let cache = OwfCookieCache::new();
+    let mark = DialNetworkOptions::default().socket_mark();
+    assert_eq!(crate::owf::available_slots_for(&url, mark), 0);
+
+    let mut flows = Vec::new();
+    for _ in 0..6 {
+        flows.push(dial_h1_test_flow(&url, &auth_key, &dns, &cache).await.expect("flow"));
+    }
+    assert_eq!(crate::owf::available_slots_for(&url, mark), 0);
+
+    let waiter = {
+        let url = url.clone();
+        let auth_key = auth_key.clone();
+        tokio::spawn(async move {
+            let dns = DnsCache::default();
+            let cache = OwfCookieCache::new();
+            dial_h1_test_flow(&url, &auth_key, &dns, &cache).await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!waiter.is_finished(), "7th flow must wait for a slot, not fail fast");
+
+    drop(flows.remove(0));
+    let acquired = tokio::time::timeout(Duration::from_secs(3), waiter)
+        .await
+        .expect("waiter must acquire the freed slot")
+        .expect("waiter join")
+        .expect("waiter dial");
+    assert_eq!(crate::owf::available_slots_for(&url, mark), 0);
+
+    drop(flows.remove(0));
+    assert_eq!(crate::owf::available_slots_for(&url, mark), 1);
+    drop(acquired);
+    drop(flows);
+}
+
+#[tokio::test]
+async fn h1_wait_timeout_is_five_seconds() {
+    let auth_key = test_auth_key();
+    let (url, _accepts, _srv) = spawn_h1_cap_test_server(&auth_key).await;
+    let dns = DnsCache::default();
+    let cache = OwfCookieCache::new();
+    let mut flows = Vec::new();
+    for _ in 0..6 {
+        flows.push(dial_h1_test_flow(&url, &auth_key, &dns, &cache).await.expect("flow"));
+    }
+
+    let started = std::time::Instant::now();
+    let err = match dial_h1_test_flow(&url, &auth_key, &dns, &cache).await {
+        Ok(_) => panic!("7th flow must time out"),
+        Err(e) => e,
+    };
+    let elapsed = started.elapsed();
+    assert!(
+        crate::is_owf_h1_flow_cap_reached(&err),
+        "expected OwfH1FlowCapReached, got: {err:#}"
+    );
+    assert!(elapsed >= Duration::from_secs(4), "timed out too early: {elapsed:?}");
+    assert!(elapsed < Duration::from_secs(7), "timed out too late: {elapsed:?}");
+    drop(flows);
+}
+
+#[tokio::test]
+async fn h1_waiter_limit_rejects_immediately() {
+    let auth_key = test_auth_key();
+    let (url, _accepts, _srv) = spawn_h1_cap_test_server(&auth_key).await;
+    let dns = DnsCache::default();
+    let cache = OwfCookieCache::new();
+    let mut flows = Vec::new();
+    for _ in 0..6 {
+        flows.push(dial_h1_test_flow(&url, &auth_key, &dns, &cache).await.expect("flow"));
+    }
+
+    let mut waiters = Vec::new();
+    for _ in 0..64 {
+        let url = url.clone();
+        let auth_key = auth_key.clone();
+        waiters.push(tokio::spawn(async move {
+            let dns = DnsCache::default();
+            let cache = OwfCookieCache::new();
+            dial_h1_test_flow(&url, &auth_key, &dns, &cache).await
+        }));
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let started = std::time::Instant::now();
+    let err = match dial_h1_test_flow(&url, &auth_key, &dns, &cache).await {
+        Ok(_) => panic!("65th waiter must be rejected"),
+        Err(e) => e,
+    };
+    assert!(crate::is_owf_h1_flow_cap_reached(&err));
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "65th waiter must be rejected without waiting: {:?}",
+        started.elapsed()
+    );
+    for waiter in waiters {
+        waiter.abort();
+    }
+    drop(flows);
+}
+
+#[tokio::test]
+async fn waiter_cancelled_releases_waiter_slot() {
+    let auth_key = test_auth_key();
+    let (url, _accepts, _srv) = spawn_h1_cap_test_server(&auth_key).await;
+    let dns = DnsCache::default();
+    let cache = OwfCookieCache::new();
+    let mut flows = Vec::new();
+    for _ in 0..6 {
+        flows.push(dial_h1_test_flow(&url, &auth_key, &dns, &cache).await.expect("flow"));
+    }
+
+    let mut waiters = Vec::new();
+    for _ in 0..64 {
+        let url = url.clone();
+        let auth_key = auth_key.clone();
+        waiters.push(tokio::spawn(async move {
+            let dns = DnsCache::default();
+            let cache = OwfCookieCache::new();
+            dial_h1_test_flow(&url, &auth_key, &dns, &cache).await
+        }));
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let started = std::time::Instant::now();
+    let err = match dial_h1_test_flow(&url, &auth_key, &dns, &cache).await {
+        Ok(_) => panic!("65th waiter must be rejected"),
+        Err(e) => e,
+    };
+    assert!(crate::is_owf_h1_flow_cap_reached(&err));
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "65th waiter must be rejected without waiting: {:?}",
+        started.elapsed()
+    );
+
+    for waiter in waiters {
+        waiter.abort();
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let replacement = {
+        let url = url.clone();
+        let auth_key = auth_key.clone();
+        tokio::spawn(async move {
+            let dns = DnsCache::default();
+            let cache = OwfCookieCache::new();
+            dial_h1_test_flow(&url, &auth_key, &dns, &cache).await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        !replacement.is_finished(),
+        "cancelled waiters must release waiter slots for a replacement"
+    );
+
+    drop(flows.remove(0));
+    let acquired = tokio::time::timeout(Duration::from_secs(3), replacement)
+        .await
+        .expect("replacement waiter must acquire the freed slot")
+        .expect("replacement join")
+        .expect("replacement dial");
+    drop(acquired);
+    drop(flows);
+}
+
 #[tokio::test]
 async fn owf_h1_semaphore_caps_concurrent_flows_at_6_per_server_and_holds_until_reader_drops() {
     use futures_util::StreamExt as _;
@@ -2006,7 +2277,7 @@ async fn owf_h1_semaphore_caps_concurrent_flows_at_6_per_server_and_holds_until_
         tcp_accepts.load(Ordering::SeqCst)
     );
 
-    // 7th parallel flow must fail with OwfH1FlowCapReached within ~2s.
+    // 7th parallel flow must fail with OwfH1FlowCapReached within the 5s wait budget.
     let t0 = std::time::Instant::now();
     let err7 = match dial_one().await {
         Ok(_) => panic!("7th H1 flow must fail when 6 slots are held"),
@@ -2017,8 +2288,8 @@ async fn owf_h1_semaphore_caps_concurrent_flows_at_6_per_server_and_holds_until_
         "expected OwfH1FlowCapReached, got: {err7:#}"
     );
     assert!(
-        t0.elapsed() <= Duration::from_secs(3),
-        "cap wait exceeded 2s budget: {:?}",
+        t0.elapsed() <= Duration::from_secs(6),
+        "cap wait exceeded 5s budget: {:?}",
         t0.elapsed()
     );
 

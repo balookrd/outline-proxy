@@ -88,6 +88,11 @@ pub fn record_owf_h1_flow_cap_rejected() {
     METRICS.owf_h1_flow_cap_rejected_total.inc();
 }
 
+/// Records the wait time an OWF HTTP/1.1 `packet-up` dial spent acquiring a per-server flow slot.
+pub fn record_owf_h1_flow_wait(wait: std::time::Duration) {
+    METRICS.owf_h1_flow_wait_seconds.observe(wait.as_secs_f64());
+}
+
 /// Records an OWF HTTP/1.1 `packet-up` `POST` failure by reason (`timeout` / `http_status` / `io` / `body`).
 pub fn record_owf_h1_post_error(reason: &'static str) {
     METRICS.owf_h1_post_errors_total.with_label_values(&[reason]).inc();

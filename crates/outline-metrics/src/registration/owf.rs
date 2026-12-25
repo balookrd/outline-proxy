@@ -1,5 +1,7 @@
-use super::macros::{register_histogram, register_labeled, register_scalar};
-use prometheus::{HistogramVec, IntCounter, IntCounterVec, IntGaugeVec, Registry};
+use super::macros::{
+    register_histogram, register_histogram_scalar, register_labeled, register_scalar,
+};
+use prometheus::{Histogram, HistogramVec, IntCounter, IntCounterVec, IntGaugeVec, Registry};
 
 pub(super) struct OwfFields {
     pub(super) owf_dial_total: IntCounterVec,
@@ -12,6 +14,7 @@ pub(super) struct OwfFields {
     pub(super) owf_h2_carriers_dialed_total: IntCounterVec,
     pub(super) owf_h2_redials_total: IntCounterVec,
     pub(super) owf_h1_flow_cap_rejected_total: IntCounter,
+    pub(super) owf_h1_flow_wait_seconds: Histogram,
     pub(super) owf_h1_post_errors_total: IntCounterVec,
     pub(super) owf_frame_bytes_total: IntCounterVec,
     pub(super) owf_record_size_bytes: HistogramVec,
@@ -111,6 +114,13 @@ pub(super) fn build(registry: &Registry) -> OwfFields {
         "OWF HTTP/1.1 packet-up dials fast-failed because the per-server concurrent \
          flow cap was reached."
     );
+    let owf_h1_flow_wait_seconds = register_histogram_scalar!(
+        registry,
+        Histogram,
+        "outline_ws_owf_h1_flow_wait_seconds",
+        "Time OWF HTTP/1.1 packet-up dials wait for a per-server concurrent flow slot.",
+        [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 4.0, 5.0]
+    );
     let owf_h1_post_errors_total = register_labeled!(
         registry,
         IntCounterVec,
@@ -147,6 +157,7 @@ pub(super) fn build(registry: &Registry) -> OwfFields {
         owf_h2_carriers_dialed_total,
         owf_h2_redials_total,
         owf_h1_flow_cap_rejected_total,
+        owf_h1_flow_wait_seconds,
         owf_h1_post_errors_total,
         owf_frame_bytes_total,
         owf_record_size_bytes,

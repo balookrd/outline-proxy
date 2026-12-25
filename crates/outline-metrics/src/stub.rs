@@ -289,6 +289,8 @@ pub fn set_owf_h2_pool_carriers(_active: usize, _idle: usize) {}
 pub fn record_owf_h2_carrier_dialed(_result: &'static str) {}
 pub fn record_owf_h2_redial(_reason: &'static str) {}
 pub fn record_owf_h1_flow_cap_rejected() {}
+
+pub fn record_owf_h1_flow_wait(_wait: std::time::Duration) {}
 pub fn record_owf_h1_post_error(_reason: &'static str) {}
 pub fn add_owf_frame_bytes(
     _carrier: &'static str,

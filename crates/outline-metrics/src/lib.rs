@@ -49,16 +49,18 @@ mod tun;
 #[cfg(all(feature = "prometheus", feature = "tun"))]
 use prometheus::IntGauge;
 #[cfg(feature = "prometheus")]
-use prometheus::{Gauge, GaugeVec, HistogramVec, IntCounter, IntCounterVec, IntGaugeVec, Registry};
+use prometheus::{
+    Gauge, GaugeVec, Histogram, HistogramVec, IntCounter, IntCounterVec, IntGaugeVec, Registry,
+};
 #[cfg(feature = "prometheus")]
 use std::sync::LazyLock;
 
 #[cfg(feature = "prometheus")]
 pub use self::owf::{
     add_owf_frame_bytes, record_owf_broken_stream, record_owf_config_rejected, record_owf_dial,
-    record_owf_fallback, record_owf_h1_flow_cap_rejected, record_owf_h1_post_error,
-    record_owf_h2_carrier_dialed, record_owf_h2_redial, record_owf_record_size,
-    record_owf_stream_close, set_owf_h2_pool_carriers,
+    record_owf_fallback, record_owf_h1_flow_cap_rejected, record_owf_h1_flow_wait,
+    record_owf_h1_post_error, record_owf_h2_carrier_dialed, record_owf_h2_redial,
+    record_owf_record_size, record_owf_stream_close, set_owf_h2_pool_carriers,
 };
 #[cfg(feature = "prometheus")]
 pub use self::process::{init, update_process_memory};
@@ -301,6 +303,7 @@ struct Metrics {
     owf_h2_carriers_dialed_total: IntCounterVec,
     owf_h2_redials_total: IntCounterVec,
     owf_h1_flow_cap_rejected_total: IntCounter,
+    owf_h1_flow_wait_seconds: Histogram,
     owf_h1_post_errors_total: IntCounterVec,
     owf_frame_bytes_total: IntCounterVec,
     owf_record_size_bytes: HistogramVec,

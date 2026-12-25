@@ -24,6 +24,7 @@ use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
 use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
 use tracing::debug;
+use url::Url;
 
 use super::accept_tag::read_and_verify_accept_marker;
 use super::codec_io::{OwfOpenInit, OwfReaderResumeInit, OwfTcpReader, OwfTcpWriter};
@@ -47,13 +48,17 @@ use crate::{
 };
 
 /// Maximum concurrent OWF HTTP/1.1 `packet-up` flows per server `(host, port, fwmark)`.
-/// Each H1 flow holds 2 TLS sockets, keeping total sockets per server <= 12 (well below
-/// the server's `max_connections_per_ip` default of 32).
+/// Each H1 flow holds 2 TLS sockets, keeping total sockets per server <= 12.
 pub const OWF_H1_MAX_CONCURRENT_FLOWS: usize = 6;
 
-/// Bounded wait for acquiring a per-server OWF HTTP/1.1 flow slot before fast-failing
-/// with [`OwfH1FlowCapReached`].
-pub const OWF_H1_FLOW_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(2);
+/// Maximum number of concurrent dials waiting for a per-server OWF HTTP/1.1 flow slot.
+/// Dials beyond this bound fail immediately with [`OwfH1FlowCapReached`].
+pub const H1_WAITERS_LIMIT: usize = 64;
+
+/// Bounded wait for acquiring a per-server OWF HTTP/1.1 flow slot before failing
+/// with [`OwfH1FlowCapReached`]. Chosen to fit inside the default 10s TUN connect
+/// budget while leaving room for DNS/TLS/handshake.
+pub const OWF_H1_FLOW_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
 
 const H1_POST_TIMEOUT: Duration = Duration::from_secs(30);
 const H1_RESET_TIMEOUT: Duration = Duration::from_secs(2);
@@ -70,15 +75,47 @@ struct OwfH1ServerKey {
     dscp: Option<u8>,
 }
 
-static H1_FLOW_SEMAPHORES: OnceLock<StdMutex<HashMap<OwfH1ServerKey, Weak<Semaphore>>>> =
-    OnceLock::new();
+/// Per-server OWF H1 slots: `permits` caps live flows, `waiters` bounds the
+/// number of dials queued for a slot. Both are kept as `Weak` in the map so a
+/// permit/waiter holder keeps the entry alive without a global strong ref.
+static H1_FLOW_SEMAPHORES: OnceLock<
+    StdMutex<HashMap<OwfH1ServerKey, (Weak<Semaphore>, Weak<Semaphore>)>>,
+> = OnceLock::new();
+
+fn server_key(host: &str, port: u16, mark: crate::SocketMark) -> OwfH1ServerKey {
+    OwfH1ServerKey {
+        host: Arc::from(host.to_ascii_lowercase().as_str()),
+        port,
+        mark: mark.fwmark,
+        dscp: mark.dscp,
+    }
+}
 
 pub(crate) fn gc_semaphores() {
     let Some(map) = H1_FLOW_SEMAPHORES.get() else {
         return;
     };
     let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
-    guard.retain(|_, weak| weak.strong_count() > 0);
+    guard.retain(|_, (permits, waiters)| permits.strong_count() > 0 || waiters.strong_count() > 0);
+}
+
+fn slots_for_server(
+    host: &str,
+    port: u16,
+    mark: crate::SocketMark,
+) -> (Arc<Semaphore>, Arc<Semaphore>) {
+    let map = H1_FLOW_SEMAPHORES.get_or_init(|| StdMutex::new(HashMap::new()));
+    let key = server_key(host, port, mark);
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    guard.retain(|_, (permits, waiters)| permits.strong_count() > 0 || waiters.strong_count() > 0);
+    let (existing_permits, existing_waiters) = guard
+        .get(&key)
+        .map_or((None, None), |(permits, waiters)| (permits.upgrade(), waiters.upgrade()));
+    let permits =
+        existing_permits.unwrap_or_else(|| Arc::new(Semaphore::new(OWF_H1_MAX_CONCURRENT_FLOWS)));
+    let waiters = existing_waiters.unwrap_or_else(|| Arc::new(Semaphore::new(H1_WAITERS_LIMIT)));
+    guard.insert(key, (Arc::downgrade(&permits), Arc::downgrade(&waiters)));
+    (permits, waiters)
 }
 
 pub(super) fn semaphore_for_server(
@@ -86,21 +123,24 @@ pub(super) fn semaphore_for_server(
     port: u16,
     mark: crate::SocketMark,
 ) -> Arc<Semaphore> {
-    let map = H1_FLOW_SEMAPHORES.get_or_init(|| StdMutex::new(HashMap::new()));
-    let key = OwfH1ServerKey {
-        host: Arc::from(host.to_ascii_lowercase().as_str()),
-        port,
-        mark: mark.fwmark,
-        dscp: mark.dscp,
+    slots_for_server(host, port, mark).0
+}
+
+/// Number of free OWF H1 flow slots for the server named by `url` under `mark`.
+/// Returns 0 when the server has never been dialed in this process.
+pub fn available_slots_for(url: &Url, mark: crate::SocketMark) -> usize {
+    let Ok(parsed) = parse_owf_url(url) else {
+        return 0;
     };
-    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
-    guard.retain(|_, weak| weak.strong_count() > 0);
-    if let Some(existing) = guard.get(&key).and_then(Weak::upgrade) {
-        return existing;
-    }
-    let sem = Arc::new(Semaphore::new(OWF_H1_MAX_CONCURRENT_FLOWS));
-    guard.insert(key, Arc::downgrade(&sem));
-    sem
+    let Some(map) = H1_FLOW_SEMAPHORES.get() else {
+        return 0;
+    };
+    let key = server_key(&parsed.host, parsed.port, mark);
+    let guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    guard
+        .get(&key)
+        .and_then(|(permits, _)| permits.upgrade())
+        .map_or(0, |permits| permits.available_permits())
 }
 
 async fn acquire_h1_flow_permit(
@@ -108,9 +148,21 @@ async fn acquire_h1_flow_permit(
     port: u16,
     mark: crate::SocketMark,
 ) -> Result<OwnedSemaphorePermit> {
-    let sem = semaphore_for_server(host, port, mark);
-    match timeout(OWF_H1_FLOW_ACQUIRE_TIMEOUT, sem.acquire_owned()).await {
-        Ok(Ok(permit)) => Ok(permit),
+    let (permits, waiters) = slots_for_server(host, port, mark);
+    let Ok(waiter_permit) = waiters.clone().try_acquire_owned() else {
+        outline_metrics::record_owf_h1_flow_cap_rejected();
+        return Err(anyhow!(
+            "OWF H1 concurrent flow cap ({OWF_H1_MAX_CONCURRENT_FLOWS}) reached for {host}:{port}:              waiter limit ({H1_WAITERS_LIMIT}) exhausted"
+        )
+        .context(OwfH1FlowCapReached));
+    };
+    let started = std::time::Instant::now();
+    match timeout(OWF_H1_FLOW_ACQUIRE_TIMEOUT, permits.clone().acquire_owned()).await {
+        Ok(Ok(permit)) => {
+            outline_metrics::record_owf_h1_flow_wait(started.elapsed());
+            drop(waiter_permit);
+            Ok(permit)
+        },
         Ok(Err(_)) => {
             outline_metrics::record_owf_h1_flow_cap_rejected();
             Err(anyhow!("OWF H1 flow semaphore closed").context(OwfH1FlowCapReached))
