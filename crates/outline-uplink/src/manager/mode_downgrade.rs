@@ -989,16 +989,27 @@ impl UplinkManager {
         // clear the cap from this path entirely — the cap can still
         // expire naturally via its window deadline (default 60 s,
         // controlled by `mode_downgrade_secs`).
-        let shuffle_wires = self.inner.uplinks[index].shuffle_wires;
+        let uplink = &self.inner.uplinks[index];
+        let shuffle_wires = uplink.shuffle_wires;
+        let hold_owf_h2 = uplink.transport == UplinkTransport::Owf
+            && matches!(transport, TransportKind::Tcp)
+            && uplink.tcp_dial_mode() == TransportMode::XhttpH3;
         let new_streak = self.inner.with_status_mut(index, |status| {
             let per = match transport {
                 TransportKind::Tcp => &mut status.tcp,
                 TransportKind::Udp => &mut status.udp,
             };
-            per.descent.note_recovery_success_streak()
+            if hold_owf_h2 && per.descent.active_cap(Instant::now()) == Some(TransportMode::XhttpH2)
+            {
+                return None;
+            }
+            Some(per.descent.note_recovery_success_streak())
         });
+        let Some(new_streak) = new_streak else {
+            debug!(uplink = %uplink.name, "OWF TCP H3 recovery probe succeeded; keeping H2 until window expiry");
+            return;
+        };
         let should_clear = new_streak >= Self::RECOVERY_SUCCESS_STREAK_THRESHOLD && !shuffle_wires;
-        let uplink = &self.inner.uplinks[index];
         let kind_label = match transport {
             TransportKind::Tcp => "TCP",
             TransportKind::Udp => "UDP",

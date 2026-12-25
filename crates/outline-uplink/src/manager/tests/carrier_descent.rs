@@ -184,3 +184,44 @@ fn every_descent_is_reversible_within_the_ws_and_xhttp_chains() {
         }
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn owf_tcp_h2_holds_for_full_window_despite_successful_h3_probes() {
+    use std::time::Duration;
+
+    use crate::config::OwfSecret;
+    use crate::types::{TransportKind, UplinkManager};
+
+    let mut uplink = crate::tests::make_uplink("owf", "wss://example.com/tcp");
+    uplink.transport = UplinkTransport::Owf;
+    uplink.owf_url = Some("https://example.com/owf".parse().unwrap());
+    uplink.owf_mode = TransportMode::XhttpH3;
+    uplink.owf_secret = Some(OwfSecret::from_bytes([0x55; 32]));
+    uplink.carrier_downgrade = true;
+    uplink.shuffle_wires = false;
+
+    let mut lb = crate::tests::fallback::make_lb(Duration::from_secs(180));
+    lb.mode_downgrade_duration = Duration::from_secs(180);
+    let manager = UplinkManager::new_for_test(
+        "owf-h2-hold",
+        vec![uplink],
+        crate::tests::fallback::make_probe(2),
+        lb,
+    )
+    .unwrap();
+    let tcp = TransportKind::Tcp;
+    manager
+        .report_runtime_failure(0, tcp, &anyhow::anyhow!("H3 carrier broke"))
+        .await;
+    assert_eq!(manager.effective_tcp_mode_for_wire(0, 0).await, TransportMode::XhttpH2);
+
+    for _ in 0..2 {
+        tokio::time::advance(Duration::from_secs(10)).await;
+        manager.note_recovery_probe_success(0, tcp);
+    }
+    assert_eq!(manager.effective_tcp_mode_for_wire(0, 0).await, TransportMode::XhttpH2);
+    tokio::time::advance(Duration::from_secs(159)).await;
+    assert_eq!(manager.effective_tcp_mode_for_wire(0, 0).await, TransportMode::XhttpH2);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert_eq!(manager.effective_tcp_mode_for_wire(0, 0).await, TransportMode::XhttpH3);
+}

@@ -269,15 +269,7 @@ impl UplinkManager {
     ) -> Result<(outline_transport::owf::OwfTcpWriter, outline_transport::owf::OwfTcpReader)> {
         let (home_affinity, epoch) = self.current_home_affinity_with_epoch();
         let connected = self
-            .connect_owf_tcp_on_wire_inner(
-                candidate,
-                wire,
-                target,
-                false,
-                home_affinity,
-                epoch,
-                None,
-            )
+            .connect_owf_tcp_on_wire_inner(candidate, wire, target, home_affinity, epoch, None)
             .await?;
         Ok((connected.writer, connected.reader))
     }
@@ -285,6 +277,7 @@ impl UplinkManager {
     /// Dial `wire` on `candidate` using OWF for a mid-session / soft-switch
     /// migration (`OwfOpenMode::Resume` with `HAS_RESUME == 1`), flushing
     /// `[PAD] + OPEN + [PAD]` without `DATA` before returning.
+    /// Resumption follows the effective carrier, including an active H2 cap.
     pub async fn connect_owf_tcp_migrate_on_wire(
         &self,
         candidate: &UplinkCandidate,
@@ -299,7 +292,6 @@ impl UplinkManager {
                 candidate,
                 wire,
                 &placeholder_target,
-                true,
                 None,
                 epoch,
                 Some((session_id, client_acked_offset)),
@@ -326,7 +318,6 @@ impl UplinkManager {
                 candidate,
                 0,
                 &placeholder,
-                false,
                 None,
                 epoch,
                 Some((session_id, 0)),
@@ -341,7 +332,6 @@ impl UplinkManager {
         candidate: &UplinkCandidate,
         wire: u8,
         target: &socks5_proto::TargetAddr,
-        bypass_mode_downgrade: bool,
         home_affinity: Option<outline_transport::SessionId>,
         epoch: u64,
         resume: Option<(outline_transport::SessionId, u64)>,
@@ -359,7 +349,7 @@ impl UplinkManager {
             .owf_secret
             .ok_or_else(|| anyhow!("uplink {} wire {wire} missing owf_secret", spec.name))?;
         let auth_key = outline_wire::owf::OwfAuthKey::derive(secret);
-        let mode = self.tcp_dial_mode_for(candidate, &spec, bypass_mode_downgrade).await;
+        let mode = self.tcp_dial_mode_for(candidate, &spec, false).await;
         let mgr = self.clone();
         let candidate_idx = candidate.index;
         let on_session_id = Arc::new(move |id: outline_transport::SessionId| {
