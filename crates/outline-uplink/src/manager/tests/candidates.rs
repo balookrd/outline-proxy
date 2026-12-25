@@ -1925,8 +1925,8 @@ fn candidate_h1_class_ranks_saturation_and_backoff() {
     let h1_clean = candidate_with_class(1, true, false, false);
     let h1_backoff = candidate_with_class(2, true, false, true);
     let h1_saturated = candidate_with_class(3, true, true, false);
-    let mut states = vec![h1_saturated.clone(), h1_backoff.clone(), h1_clean.clone(), h3.clone()];
-    states.sort_by(|left, right| left.h1_class().cmp(&right.h1_class()));
+    let mut states = [h1_saturated.clone(), h1_backoff.clone(), h1_clean.clone(), h3.clone()];
+    states.sort_by_key(|left| left.h1_class());
     let order: Vec<usize> = states.iter().map(|state| state.index).collect();
     assert_eq!(order, vec![0, 1, 2, 3]);
 }

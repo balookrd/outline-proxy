@@ -1164,6 +1164,7 @@ impl TunUdpEngine {
         true
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn spawn_flow_reader(
         &self,
         key: UdpFlowKey,

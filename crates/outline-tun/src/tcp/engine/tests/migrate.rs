@@ -1901,7 +1901,7 @@ async fn h1_offload_wire_override_redials_pinned_wire() {
     let manager = build_test_manager_with_wire(primary.url(), fallback.url(), true).await;
     let candidate = outline_uplink::UplinkCandidate {
         index: 0,
-        uplink: manager.uplinks()[0].clone().into(),
+        uplink: manager.uplinks()[0].clone(),
     };
     let sid = outline_transport::SessionId::from_bytes([0x33u8; 16]);
     let target = TargetAddr::IpV4(REMOTE_IP, 443);
