@@ -691,3 +691,53 @@ async fn owf_successful_fallback_dial_holds_primary_and_fallback_advance_cannot_
     assert!(!manager.wire_dial_order(0, udp, 3).contains(&0));
     assert_eq!(manager.active_wire(0, TransportKind::Tcp), 0);
 }
+
+#[tokio::test]
+async fn owf_runtime_failure_uses_session_carrier_without_downgrading_stale_h3() {
+    for seconds in [1, 60, 300] {
+        let mut cfg = three_wire_uplink();
+        cfg.transport = UplinkTransport::Owf;
+        cfg.owf_url = Some(Url::parse("https://host.example.com/owf").unwrap());
+        cfg.owf_secret = Some(outline_wire::owf::OwfSecret::from_bytes([7; 32]));
+        cfg.owf_mode = TransportMode::XhttpH3;
+        cfg.carrier_downgrade = true;
+        cfg.fallbacks.clear();
+        let lb = LoadBalancingConfig {
+            mode_downgrade_duration: Duration::from_secs(seconds),
+            ..lb(true)
+        };
+        let mgr = UplinkManager::new_for_test("main", vec![cfg], probe(), lb).unwrap();
+        let error = |mode| {
+            anyhow::Error::new(outline_transport::OwfCarrierBroken)
+                .context(outline_transport::OwfCarrierFailure { mode })
+        };
+        mgr.report_runtime_failure_for_wire(
+            0,
+            TransportKind::Tcp,
+            0,
+            &error(TransportMode::XhttpH3),
+        )
+        .await;
+        assert_eq!(mgr.effective_tcp_mode(0).await, TransportMode::XhttpH2);
+        mgr.report_runtime_failure_for_wire(
+            0,
+            TransportKind::Tcp,
+            0,
+            &error(TransportMode::XhttpH3),
+        )
+        .await;
+        assert_eq!(mgr.effective_tcp_mode(0).await, TransportMode::XhttpH2, "stale H3, {seconds}s");
+        mgr.report_runtime_failure_for_wire(
+            0,
+            TransportKind::Tcp,
+            0,
+            &error(TransportMode::XhttpH2),
+        )
+        .await;
+        assert_eq!(
+            mgr.effective_tcp_mode(0).await,
+            TransportMode::XhttpH1,
+            "failed H2, {seconds}s"
+        );
+    }
+}

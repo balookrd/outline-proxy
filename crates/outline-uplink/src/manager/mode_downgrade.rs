@@ -146,6 +146,10 @@ impl UplinkManager {
             ModeDowngradeTrigger::SilentTransportFallback(requested) => *requested,
             ModeDowngradeTrigger::ProbeTransportFailure(attempted)
             | ModeDowngradeTrigger::ProbeConnectFailure(_, attempted) => *attempted,
+            ModeDowngradeTrigger::RuntimeFailure(error) => {
+                outline_transport::find_typed::<outline_transport::OwfCarrierFailure>(error)
+                    .map_or(configured_mode, |failure| failure.mode)
+            },
             _ => configured_mode,
         };
         if family(failed_mode) != family(configured_mode)
@@ -580,6 +584,10 @@ impl UplinkManager {
             ModeDowngradeTrigger::SilentTransportFallback(requested) => Some(*requested),
             ModeDowngradeTrigger::ProbeTransportFailure(attempted)
             | ModeDowngradeTrigger::ProbeConnectFailure(_, attempted) => Some(*attempted),
+            ModeDowngradeTrigger::RuntimeFailure(error) => {
+                outline_transport::find_typed::<outline_transport::OwfCarrierFailure>(error)
+                    .map(|failure| failure.mode)
+            },
             _ => None,
         };
         let now = Instant::now();

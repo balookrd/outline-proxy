@@ -372,3 +372,13 @@ and `x-outline-*` dial code from `outline-client`) **only after**:
   failover/migration rate (`outline_ss_orphan_udp_dropped_total`), CPU usage,
   and `jemalloc` RSS.
 - The `< 30 s` `VLESS` rollback procedure has been verified on a live node.
+
+
+## Runtime carrier failures
+
+An interrupted OWF stream carries the actual HTTP carrier in its error context.
+The uplink manager uses that carrier for the next downgrade. A late H3 failure
+cannot advance an H2 cap to H1; an H2 failure can. Clean FIN, target resets
+and configuration rejection do not trigger this carrier signal. The cap
+applies to new connections and remains subject to the configured downgrade
+window and recovery policy.

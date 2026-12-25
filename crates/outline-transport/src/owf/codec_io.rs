@@ -27,7 +27,17 @@ use super::tcp::{MAX_H1_POST_PAYLOAD, OPEN_OK_TIMEOUT, OWF_PAD_MAX};
 use crate::carrier_padding::draw_in;
 use crate::downlink_replay::DownlinkReplayOutcome;
 use crate::resumption::SessionId;
-use crate::{OwfCarrierBroken, TargetConnectRejected};
+use crate::{OwfCarrierBroken, OwfCarrierFailure, TargetConnectRejected, TransportMode};
+
+fn annotate_carrier_failure(error: anyhow::Error, mode: TransportMode) -> anyhow::Error {
+    if crate::find_typed::<OwfCarrierBroken>(&error).is_some()
+        && crate::find_typed::<OwfCarrierFailure>(&error).is_none()
+    {
+        error.context(OwfCarrierFailure { mode })
+    } else {
+        error
+    }
+}
 
 pub(in crate::owf) type H2BodyFrameTx =
     crate::carrier_queue::BudgetedSender<Result<Frame<Bytes>, std::io::Error>>;
@@ -71,6 +81,15 @@ enum WriterKind {
 }
 
 impl WriterKind {
+    const fn transport_mode(self) -> TransportMode {
+        match self {
+            Self::H1 => TransportMode::XhttpH1,
+            Self::H2 => TransportMode::XhttpH2,
+            #[cfg(feature = "h3")]
+            Self::H3 => TransportMode::XhttpH3,
+        }
+    }
+
     #[allow(dead_code)]
     const fn carrier_label(self) -> &'static str {
         match self {
@@ -132,6 +151,15 @@ enum ReaderSource {
 }
 
 impl ReaderSource {
+    const fn transport_mode(&self) -> TransportMode {
+        match self {
+            Self::H1 { .. } => TransportMode::XhttpH1,
+            Self::H2 { .. } => TransportMode::XhttpH2,
+            #[cfg(feature = "h3")]
+            Self::H3 { .. } => TransportMode::XhttpH3,
+        }
+    }
+
     const fn carrier_label(&self) -> &'static str {
         match self {
             Self::H1 { .. } => "h1",
@@ -481,7 +509,7 @@ impl OwfTcpWriter {
         if res.is_err() {
             self.finished = true;
         }
-        res
+        res.map_err(|err| annotate_carrier_failure(err, self.kind.transport_mode()))
     }
 
     /// Coalesces small consecutive chunks into carrier-appropriate batches before
@@ -1151,6 +1179,13 @@ impl OwfTcpReader {
     }
 
     async fn recv_raw_chunk(&mut self) -> Result<Option<Bytes>> {
+        let mode = self.source.transport_mode();
+        self.recv_raw_chunk_inner()
+            .await
+            .map_err(|err| annotate_carrier_failure(err, mode))
+    }
+
+    async fn recv_raw_chunk_inner(&mut self) -> Result<Option<Bytes>> {
         let label = match &self.source {
             ReaderSource::H1 { .. } => "OWF H1 response body failed",
             ReaderSource::H2 { .. } => "OWF H2 response body failed",
@@ -1651,7 +1686,7 @@ impl OwfTcpReader {
     }
 
     pub(super) async fn finish_udp_read_error(&mut self, err: OwfUdpReadError) -> anyhow::Error {
-        match err {
+        let error = match err {
             OwfUdpReadError::Plain(e) => e,
             OwfUdpReadError::AbortNoReset(e) => {
                 self.abort_stream_no_reset().await;
@@ -1661,7 +1696,8 @@ impl OwfTcpReader {
                 self.abort_stream_with_reset(OwfResetCode::ProtocolError).await;
                 e
             },
-        }
+        };
+        annotate_carrier_failure(error, self.source.transport_mode())
     }
 
     /// Reads the next `0x06 UDP` frame from the OWF response stream (`Ok(None)` on clean `FIN`).
@@ -1682,6 +1718,13 @@ impl OwfTcpReader {
     /// On timeout or transport break before `OPEN_OK`, aborts/resets the stream
     /// without resending client data.
     pub async fn read_chunk(&mut self) -> Result<Option<Bytes>> {
+        let mode = self.source.transport_mode();
+        self.read_chunk_inner()
+            .await
+            .map_err(|err| annotate_carrier_failure(err, mode))
+    }
+
+    async fn read_chunk_inner(&mut self) -> Result<Option<Bytes>> {
         if let Some(err) = self.pending_terminal_err.take() {
             return Err(err);
         }

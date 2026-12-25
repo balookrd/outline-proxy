@@ -162,6 +162,20 @@ impl fmt::Display for OwfCarrierBroken {
 
 impl std::error::Error for OwfCarrierBroken {}
 
+/// Actual carrier of an interrupted OWF session, attached to its error chain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OwfCarrierFailure {
+    pub mode: TransportMode,
+}
+
+impl fmt::Display for OwfCarrierFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "OWF carrier failed: {}", self.mode)
+    }
+}
+
+impl std::error::Error for OwfCarrierFailure {}
+
 /// Typed marker placed in an `anyhow` error chain when an OWF server sends
 /// `OwfFrame::Reset(OwfResetCode::UpstreamReset)` — i.e. the *upstream target*
 /// behind the proxy reset or closed the connection mid-stream.

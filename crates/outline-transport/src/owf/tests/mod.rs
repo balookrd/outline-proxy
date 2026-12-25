@@ -4071,6 +4071,11 @@ async fn owf_udp_eof_before_fin_returns_owf_carrier_broken() {
         .await
         .expect("read_packet timeout")
         .expect_err("EOF before FIN must return an error");
+    assert_eq!(
+        find_typed::<crate::OwfCarrierFailure>(&err).map(|failure| failure.mode),
+        Some(TransportMode::XhttpH2),
+        "the failed session must retain its actual carrier: {err:#}"
+    );
     assert!(
         find_typed::<OwfCarrierBroken>(&err).is_some(),
         "EOF before FIN on OWF UDP stream must be tagged with OwfCarrierBroken, got: {err:#}"
