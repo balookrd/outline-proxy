@@ -394,7 +394,10 @@ impl UplinkManager {
                 // weaker — it lets skip hold up to that duration, then
                 // forces a single cycle to pulse metrics, then can skip
                 // again until the next interval. Default 5 min.
+                let owf_recovery_due =
+                    s.tcp.owf_recovery_probe_due(now) || s.udp.owf_recovery_probe_due(now);
                 if self.inner.probe.skip_when_active
+                    && !owf_recovery_due
                     && should_skip_probe_cycle_for_recent_activity(
                         s,
                         now,
@@ -416,6 +419,7 @@ impl UplinkManager {
                 }
                 let is_active = active_indices.contains(&Some(index));
                 if !is_active
+                    && !owf_recovery_due
                     && should_skip_probe_cycle_for_standby(
                         s,
                         now,
@@ -590,6 +594,11 @@ impl UplinkManager {
                 match &unreachable_endpoints {
                     Some(endpoints) if probe_confirms_failure(&outcome) => {
                         if self.note_endpoint_unreachable(index, &uplink, endpoints) {
+                            self.inner.with_status_mut(index, |status| {
+                                let now = Instant::now();
+                                status.tcp.observe_owf_primary_probe(false, now);
+                                status.udp.observe_owf_primary_probe(false, now);
+                            });
                             // Condemned. The fallback-wire walk and the
                             // carrier-recovery re-probes below are pointless —
                             // every wire shares the endpoints just found dead.

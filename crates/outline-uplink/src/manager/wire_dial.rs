@@ -126,6 +126,11 @@ impl UplinkManager {
         let mut last_err: Option<anyhow::Error> = None;
         let mut dead_endpoints: HashSet<WireEndpointKey> = HashSet::new();
         for &wire in &order {
+            // An earlier attempt or a concurrent dial may have put OWF on hold
+            // since this order was computed.
+            if wire == 0 && allow_fallbacks && self.owf_primary_held(candidate.index, transport) {
+                continue;
+            }
             let ep_key = wire_endpoint_key(candidate, wire, transport);
             if let Some(ref key) = ep_key
                 && dead_endpoints.contains(key)

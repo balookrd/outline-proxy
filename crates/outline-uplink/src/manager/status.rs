@@ -15,6 +15,12 @@ use super::carrier_descent_state::CarrierDescentState;
 #[path = "tests/status.rs"]
 mod tests;
 
+#[derive(Clone, Debug)]
+pub(crate) struct OwfFailbackHold {
+    pub(crate) until: Instant,
+    successful_probes: u8,
+}
+
 /// All per-transport runtime state for a single uplink.
 ///
 /// [`UplinkStatus`] holds one instance for TCP and one for UDP, eliminating
@@ -222,12 +228,13 @@ pub(crate) struct PerTransportStatus {
     /// declared, the dial loop reads this to start the per-session attempt
     /// chain at the active wire instead of always retrying primary first.
     pub(crate) active_wire: u8,
+    pub(crate) owf_failback_hold: Option<OwfFailbackHold>,
     /// Auto-failback deadline. When set and in the future, the active wire
     /// stays pinned (a session whose dial fails on the active wire still
     /// advances inside the wire chain, but new sessions keep starting at
-    /// `active_wire`). When the deadline passes, [`Self::active_wire`] is
-    /// reset to 0 and this field is cleared so the next session retries the
-    /// primary wire. Sized to share the existing
+    /// `active_wire`). When the deadline passes, the pin and its dial-failure
+    /// streak are cleared. Returning to the primary requires probe recovery.
+    /// Sized to share the existing
     /// `LoadBalancingConfig::mode_downgrade_duration` knob — one timer for
     /// both per-wire mode downgrades and per-uplink active-wire pinning.
     pub(crate) active_wire_pinned_until: Option<Instant>,
@@ -555,6 +562,33 @@ impl StatusView for UplinkStatus {
 }
 
 impl PerTransportStatus {
+    pub(super) fn hold_owf_failback(&mut self, now: Instant) {
+        self.owf_failback_hold.get_or_insert_with(|| OwfFailbackHold {
+            until: now + Duration::from_secs(rand::random_range(180..=300)),
+            successful_probes: 0,
+        });
+    }
+
+    pub(super) fn observe_owf_primary_probe(&mut self, success: bool, now: Instant) {
+        let Some(hold) = &mut self.owf_failback_hold else { return };
+        if !success || now < hold.until {
+            hold.successful_probes = 0;
+            return;
+        }
+        hold.successful_probes += 1;
+        if hold.successful_probes == 2 {
+            self.owf_failback_hold = None;
+            self.active_wire = 0;
+            self.active_wire_pinned_until = None;
+            self.active_wire_streak = 0;
+            *self.wire_penalty_slot_mut(0) = PenaltyState::default();
+        }
+    }
+
+    pub(super) fn owf_recovery_probe_due(&self, now: Instant) -> bool {
+        self.owf_failback_hold.as_ref().is_some_and(|hold| now >= hold.until)
+    }
+
     /// `Copy` projection of this transport's selection-relevant fields.
     /// `config` resolves `base_latency` through [`Self::base_latency_with`]
     /// so the projection carries the loss-inflated value, not the raw one;

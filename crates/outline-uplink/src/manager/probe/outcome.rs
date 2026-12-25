@@ -203,6 +203,9 @@ fn advance_active_wire_on_probe_failure(
         return false;
     }
     status.active_wire = 1;
+    if uplink.transport == UplinkTransport::Owf {
+        status.hold_owf_failback(now);
+    }
     status.active_wire_pinned_until = Some(now + pin_duration);
     status.active_wire_streak = 0;
     // shuffle_wires accounting: the probe-driven 0 → 1 transition is a
@@ -234,7 +237,7 @@ fn record_transport_success(
     status: &mut PerTransportStatus,
     min_failures: u32,
     grace_window: Duration,
-    shuffle_timer_active: bool,
+    suppress_early_failback: bool,
     now: Instant,
     runtime_failure_window: Duration,
 ) {
@@ -319,7 +322,7 @@ fn record_transport_success(
     // within ~`min_failures × probe.interval` (often well under one
     // minute) — making the operator-visible rotation effectively
     // invisible. See `UplinkSection::shuffle_timer` docs.
-    if !shuffle_timer_active
+    if !suppress_early_failback
         && status.active_wire != 0
         && status.consecutive_successes >= min_failures.max(1)
     {
@@ -418,7 +421,8 @@ impl UplinkManager {
         // suppressed below in `record_transport_success` when this is
         // set, otherwise it would silently undo the periodic reroll
         // within a single probe cycle.
-        let shuffle_timer_active = uplink.shuffle_timer.is_some();
+        let suppress_early_failback =
+            uplink.shuffle_timer.is_some() || uplink.transport == UplinkTransport::Owf;
         // Capture transitions so we can fire the warm-standby drain after
         // the sync status critical section ends (drain is async).
         let mut tcp_transitioned_to_fallback = false;
@@ -477,7 +481,7 @@ impl UplinkManager {
                     &mut status.tcp,
                     min_failures,
                     grace_window,
-                    shuffle_timer_active,
+                    suppress_early_failback,
                     now,
                     runtime_failure_window,
                 );
@@ -510,11 +514,19 @@ impl UplinkManager {
                         &mut status.udp,
                         min_failures,
                         grace_window,
-                        shuffle_timer_active,
+                        suppress_early_failback,
                         now,
                         runtime_failure_window,
                     );
                 }
+            }
+            status
+                .tcp
+                .observe_owf_primary_probe(result.tcp_ok && result.tcp_carrier_ok, now);
+            if result.udp_applicable {
+                status
+                    .udp
+                    .observe_owf_primary_probe(result.udp_ok && result.udp_carrier_ok, now);
             }
             if result.tcp_ok && (!result.udp_applicable || result.udp_ok) {
                 status.last_error = None;
@@ -702,6 +714,10 @@ impl UplinkManager {
         let mut udp_transitioned_to_fallback = false;
         self.inner.with_status_mut(index, |status| {
             status.last_checked = Some(now);
+            status.tcp.observe_owf_primary_probe(false, now);
+            if uplink.supports_udp() {
+                status.udp.observe_owf_primary_probe(false, now);
+            }
             if !tcp_skip_escalation {
                 record_transport_failure(
                     &mut status.tcp,

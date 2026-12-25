@@ -625,3 +625,69 @@ fn shuffle_next_delay_jitters_plus_minus_twenty_percent() {
     assert_eq!(super::shuffle_next_delay(interval, -0.5), std::time::Duration::from_secs(480));
     assert_eq!(super::shuffle_next_delay(interval, 1.5), std::time::Duration::from_secs(720));
 }
+
+fn owf_fallback_manager() -> UplinkManager {
+    let mut uplink = three_wire_uplink();
+    uplink.transport = UplinkTransport::Owf;
+    uplink.owf_url = Some(Url::parse("https://host.example.com/owf").unwrap());
+    uplink.owf_secret = Some(outline_wire::owf::OwfSecret::from_bytes([7; 32]));
+    UplinkManager::new_for_test("main", vec![uplink], probe(), lb(true)).unwrap()
+}
+
+fn primary_owf_probe(manager: &UplinkManager, tcp: bool, udp: bool) {
+    manager.test_apply_probe_outcome_for_test(
+        0,
+        crate::manager::probe::outcome::ProbeOutcome {
+            tcp_ok: tcp,
+            tcp_carrier_ok: tcp,
+            udp_ok: udp,
+            udp_carrier_ok: udp,
+            udp_applicable: true,
+            tcp_latency: None,
+            udp_latency: None,
+            tcp_downgraded_from: None,
+            udp_downgraded_from: None,
+        },
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn owf_stays_on_fallback_until_hold_and_two_consecutive_recovery_probes() {
+    let manager = owf_fallback_manager();
+    let tcp = TransportKind::Tcp;
+    for _ in 0..2 {
+        manager.record_wire_outcome(0, tcp, 0, false, 3);
+    }
+    assert_eq!(manager.active_wire(0, tcp), 1);
+
+    tokio::time::advance(Duration::from_secs(179)).await;
+    primary_owf_probe(&manager, true, true);
+    primary_owf_probe(&manager, true, true);
+    assert_eq!(manager.active_wire(0, tcp), 1, "two early probes must not bypass the hold");
+    assert!(!manager.wire_dial_order(0, tcp, 3).contains(&0));
+    assert_eq!(manager.active_wire(0, TransportKind::Udp), 0);
+
+    tokio::time::advance(Duration::from_secs(121)).await;
+    primary_owf_probe(&manager, true, true);
+    assert_eq!(manager.active_wire(0, tcp), 1, "one probe after the hold is insufficient");
+    primary_owf_probe(&manager, false, true);
+    primary_owf_probe(&manager, true, true);
+    assert_eq!(manager.active_wire(0, tcp), 1, "failure breaks the recovery streak");
+    primary_owf_probe(&manager, true, true);
+    assert_eq!(manager.active_wire(0, tcp), 0);
+    assert_eq!(manager.wire_dial_order(0, tcp, 3)[0], 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn owf_successful_fallback_dial_holds_primary_and_fallback_advance_cannot_wrap_to_owf() {
+    let manager = owf_fallback_manager();
+    let udp = TransportKind::Udp;
+    manager.record_wire_outcome(0, udp, 2, true, 3);
+    assert_eq!(manager.active_wire(0, udp), 2, "a working fallback must become active");
+    for _ in 0..2 {
+        manager.record_wire_outcome(0, udp, 2, false, 3);
+    }
+    assert_eq!(manager.active_wire(0, udp), 1);
+    assert!(!manager.wire_dial_order(0, udp, 3).contains(&0));
+    assert_eq!(manager.active_wire(0, TransportKind::Tcp), 0);
+}

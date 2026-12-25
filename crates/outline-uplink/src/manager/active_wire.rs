@@ -6,14 +6,9 @@
 //! still tries every wire in a single session (so a freshly-broken active
 //! wire still recovers via fallback inside that session), but the per-session
 //! starting point is sticky across sessions until either the active wire
-//! has accumulated `probe.min_failures` consecutive dial failures or the
-//! auto-failback timer fires.
-//!
-//! Auto-failback uses the existing `LoadBalancingConfig::mode_downgrade_duration`
-//! knob — one timer for both per-wire mode downgrades and per-uplink
-//! active-wire pinning. When the pin expires, the active wire snaps back to
-//! the primary (index 0) so the next session retries the operator's
-//! configured first-choice wire.
+//! has accumulated `probe.min_failures` consecutive dial failures or primary
+//! recovery is confirmed by probes. An OWF primary is also excluded from
+//! traffic dials during its separate failback hold.
 //!
 //! State is per-transport (TCP and UDP advance independently) — TCP failures
 //! must not flip a UDP wire that may still be working, and vice versa.
@@ -152,12 +147,16 @@ impl UplinkManager {
         })
     }
 
+    pub(super) fn owf_primary_held(&self, uplink_index: usize, transport: TransportKind) -> bool {
+        self.inner
+            .with_status(uplink_index, |status| status.of(transport).owf_failback_hold.is_some())
+    }
+
     /// Build the per-session dial order over the wire chain
     /// `[primary, fallbacks[0], ..., fallbacks[total_wires-1]]`. Returns
     /// indices in the order they should be tried this session: starting at
     /// the currently-active wire, then continuing through the chain wrapping
-    /// at the end so primary still gets tried as a last resort even when
-    /// active is pinned to a fallback.
+    /// at the end. An OWF primary on a failback hold is excluded.
     ///
     /// `total_wires` is `1 + uplink.fallbacks.len()`. Caller passes it
     /// explicitly to keep this module independent of the uplink config slice.
@@ -222,6 +221,9 @@ impl UplinkManager {
             // weighted order untouched rather than panic or drop a wire.
             debug_assert_eq!(order.len(), total_wires);
             debug_assert!(order.iter().all(|&i| (i as usize) < total_wires));
+            if self.owf_primary_held(uplink_index, transport) {
+                order.retain(|&wire| wire != 0);
+            }
             return order;
         }
         let active = self.active_wire(uplink_index, transport) as usize;
@@ -234,15 +236,17 @@ impl UplinkManager {
         }
         debug_assert_eq!(order.len(), total_wires);
         debug_assert!(order.iter().all(|&i| i < total));
+        if self.owf_primary_held(uplink_index, transport) {
+            order.retain(|&wire| wire != 0);
+        }
         order
     }
 
     /// Record the outcome of a single wire dial attempt. Drives the active-
     /// wire transitions:
     ///
-    /// - **Success** on `attempted_wire`: clears `active_wire_streak`. The
-    ///   active wire is *not* changed by a success — sticky behaviour is
-    ///   driven entirely by failures and the auto-failback timer.
+    /// - **Success** on the active wire clears its failure streak. A successful
+    ///   fallback dial while OWF is primary also starts the OWF failback hold.
     /// - **Failure** on `attempted_wire`: increments `active_wire_streak`
     ///   when the failed wire matches the current active wire (failures on
     ///   non-active wires inside the same session are session-local fallback
@@ -284,7 +288,9 @@ impl UplinkManager {
         // to uplink-failover. Legacy chains keep wrapping forever; the
         // operator-ordered primary is special-cased on wrap-back-to-zero
         // by the existing pin reset above and unrelated to this counter.
-        let shuffle_wires = self.inner.uplinks[uplink_index].shuffle_wires;
+        let uplink = &self.inner.uplinks[uplink_index];
+        let shuffle_wires = uplink.shuffle_wires;
+        let owf_primary = uplink.transport == crate::config::UplinkTransport::Owf;
 
         // We collect the transition signal inside the sync `with_status_mut`
         // closure and act on it (spawn the async pool drain) after the
@@ -316,6 +322,11 @@ impl UplinkManager {
                 // reserved for *proven* delivery — a fallback-wire probe that
                 // reached its target, or real traffic — via
                 // [`Self::mark_wire_data_proven`] / `report_active_traffic`.
+                if owf_primary && attempted_wire != 0 && st.active_wire == 0 {
+                    st.active_wire = attempted_wire;
+                    st.hold_owf_failback(now);
+                    transition_away_from_primary = true;
+                }
                 if attempted_wire == st.active_wire {
                     st.active_wire_streak = 0;
                 }
@@ -370,7 +381,15 @@ impl UplinkManager {
             }
             // Streak threshold reached — advance the active wire.
             let previous = st.active_wire;
-            let next = (previous + 1) % total;
+            let mut next = (previous + 1) % total;
+            if owf_primary {
+                if next == 0 && st.owf_failback_hold.is_some() {
+                    next = 1;
+                }
+                if next != 0 {
+                    st.hold_owf_failback(now);
+                }
+            }
             st.active_wire = next;
             st.active_wire_streak = 0;
             // Pin the new active wire only when we moved away from primary;
@@ -639,6 +658,9 @@ impl UplinkManager {
                         .last_any_wire_success
                         .is_some_and(|t| now.saturating_duration_since(t) < runtime_failure_window);
                 st.active_wire = new_wire;
+                if new_wire != 0 && uplink.transport == crate::config::UplinkTransport::Owf {
+                    st.hold_owf_failback(now);
+                }
                 if recently_proven {
                     st.active_wire_streak = 0;
                     st.wires_failed_in_round = 0;
@@ -679,7 +701,14 @@ impl UplinkManager {
                         .map(|w| st.wire_weight(w, now, &self.inner.load_balancing, floor))
                         .collect();
                     let active = st.active_wire;
-                    let pick = draw_reroll_wire(&weights, active, floor, weighted, &mut rng);
+                    let pick = draw_reroll_wire(
+                        &weights,
+                        active,
+                        floor,
+                        weighted,
+                        st.owf_failback_hold.is_some(),
+                        &mut rng,
+                    );
                     let was_stuck = st.reroll_no_live_alt;
                     let stuck_now = pick.is_none();
                     st.reroll_no_live_alt = stuck_now;
@@ -903,13 +932,18 @@ fn draw_reroll_wire<R: RngExt + ?Sized>(
     active: u8,
     floor: f64,
     weighted: bool,
+    exclude_primary: bool,
     rng: &mut R,
 ) -> Option<u8> {
     let floor_discriminates = floor < 1.0;
     let candidates: Vec<u8> = weights
         .iter()
         .enumerate()
-        .filter(|&(idx, &w)| idx as u8 != active && (!floor_discriminates || w > floor))
+        .filter(|&(idx, &w)| {
+            idx as u8 != active
+                && (!exclude_primary || idx != 0)
+                && (!floor_discriminates || w > floor)
+        })
         .map(|(idx, _)| idx as u8)
         .collect();
     if candidates.is_empty() {

@@ -270,6 +270,8 @@ Verify the telemetry checklist before moving to the next client node:
 
 ### 4.4. OWF DPI diagnostics & telemetry
 
+For an uplink with a primary OWF wire, entering a fallback starts an independent random hold of 180–300 seconds per uplink and per TCP/UDP plane. New traffic can move among fallbacks during the hold. The primary OWF wire returns to the dial order after the hold and two consecutive successful primary OWF probes on that plane. An unsuccessful probe resets the streak. Existing flows keep their carriers. The hold is separate from the H3/H2/H1 downgrade timer.
+
 Deploy CancelResume support on both mesh nodes before shipping clients with the new cancellation request. Older peers keep the regular park TTL. See [session resumption](../bins/outline-server/docs/SESSION-RESUMPTION.md#cancelresume-for-owf-tcp).
 
 When an OWF session closes with `protocol_error`, the server warning includes the carrier, account label, `stage`, and `reason`. For VLESS UDP send failures, the warning includes the transport, error chain, and numeric `errno` when the operating system supplies one. These warnings omit addresses, request paths, and frame payloads.
