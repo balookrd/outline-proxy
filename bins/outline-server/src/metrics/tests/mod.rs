@@ -678,6 +678,7 @@ fn owf_session_close_attributes_only_reportable_failures_to_users() {
     metrics.record_owf_session_close("h2", "silent_eof", &bob);
     metrics.record_owf_session_close("h3", "carrier_broken", &alice);
     metrics.record_owf_session_close("h2", "clean", &bob);
+    metrics.record_owf_session_close("h2", "client_reset", &alice);
 
     let rendered = metrics.render_prometheus();
     for line in [
@@ -685,6 +686,7 @@ fn owf_session_close_attributes_only_reportable_failures_to_users() {
         "outline_ss_owf_user_session_close_total{carrier=\"h2\",cause=\"protocol_error\",user=\"alice\"} 2",
         "outline_ss_owf_user_session_close_total{carrier=\"h2\",cause=\"silent_eof\",user=\"bob\"} 1",
         r#"outline_ss_owf_user_session_close_total{carrier="h3",cause="carrier_broken",user="alice"} 1"#,
+        "outline_ss_owf_session_close_total{carrier=\"h2\",cause=\"client_reset\"} 1",
     ] {
         assert!(rendered.contains(line), "missing `{line}`");
     }
@@ -692,7 +694,17 @@ fn owf_session_close_attributes_only_reportable_failures_to_users() {
         !rendered
             .contains("outline_ss_owf_user_session_close_total{carrier=\"h2\",cause=\"clean\"")
     );
+    assert!(
+        !rendered.contains(
+            "outline_ss_owf_user_session_close_total{carrier=\"h2\",cause=\"client_reset\""
+        )
+    );
     help_line(&rendered, "outline_ss_owf_user_session_close_total");
+    let close_help = help_line(&rendered, "outline_ss_owf_session_close_total");
+    assert!(
+        close_help.contains("client_reset"),
+        "session close HELP must document client_reset:\n{close_help}"
+    );
 }
 
 #[test]

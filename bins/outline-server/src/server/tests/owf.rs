@@ -6909,3 +6909,127 @@ async fn owf_active_sessions_gauge_tracks_live_tcp_and_udp_sessions() -> Result<
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn owf_tcp_client_reset_is_recorded_as_client_reset_without_broken_session() -> Result<()> {
+    use super::super::transport::{OwfDownlinkSink, OwfUplinkSource, OwfUser, run_owf_session};
+
+    let target_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let target_addr = target_listener.local_addr()?;
+    let target_task = tokio::spawn(async move {
+        let (mut sock, _) = target_listener.accept().await.unwrap();
+        let mut buf = [0u8; 64];
+        loop {
+            match sock.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if sock.write_all(&buf[..n]).await.is_err() {
+                        break;
+                    }
+                },
+            }
+        }
+    });
+
+    let secret = test_owf_secret();
+    let mut cfg = sample_config("127.0.0.1:0".parse().unwrap());
+    cfg.endpoints.push(owf_endpoint(OWF_PATH));
+    cfg.users = vec![owf_user("alice", &secret)];
+    let metrics = Metrics::new(&cfg);
+    let (_routes, services, _auth) = build_test_state(
+        &cfg,
+        Arc::clone(&metrics),
+        NatTable::new(Duration::from_secs(300)),
+        DnsCache::new(Duration::from_secs(30)),
+        false,
+        cfg.http_root_realm.clone(),
+    );
+    let user = OwfUser::from_entry(&cfg.users[0])?.expect("owf user");
+
+    let (up_tx, mut up_rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(8);
+    let uplink = OwfUplinkSource::H2(
+        axum::body::Body::from_stream(futures_util::stream::poll_fn(move |cx| up_rx.poll_recv(cx)))
+            .into_data_stream(),
+    );
+    let (dn_tx, mut dn_rx) = mpsc::channel::<Bytes>(16);
+
+    let mut open = BytesMut::new();
+    encode_frame_into(
+        &OwfFrame::Open(OwfOpenMode::Fresh {
+            is_udp: false,
+            resume_capable: false,
+            dgram_capable: false,
+            target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, target_addr.port()),
+            home_affinity: None,
+            device_id: None,
+        }),
+        &mut open,
+    );
+    encode_frame_into(&OwfFrame::Data(Bytes::from_static(b"ping")), &mut open);
+    up_tx.send(Ok(open.freeze())).await.unwrap();
+
+    let session_task = tokio::spawn(run_owf_session(
+        uplink,
+        OwfDownlinkSink::H2(dn_tx),
+        Arc::clone(&services),
+        user,
+        "127.0.0.1:41040".parse().unwrap(),
+        crate::metrics::Protocol::XhttpH2,
+        None,
+    ));
+
+    let mut dec = OwfStreamDecoder::new_for_response(false);
+    let mut dn_buf = BytesMut::new();
+    let mut saw_open_ok = false;
+    while !saw_open_ok {
+        let chunk = tokio::time::timeout(Duration::from_secs(2), dn_rx.recv())
+            .await?
+            .expect("downlink chunk");
+        dn_buf.extend_from_slice(&chunk);
+        while let Some(frame) = dec.decode(&mut dn_buf)? {
+            if matches!(frame, OwfFrame::OpenOk(_)) {
+                saw_open_ok = true;
+            }
+        }
+    }
+
+    // Client closes the flow with OwfFrame::Reset(Abort), then ends its uplink.
+    let mut reset = BytesMut::new();
+    encode_frame_into(&OwfFrame::Reset(OwfResetCode::Abort), &mut reset);
+    up_tx.send(Ok(reset.freeze())).await.unwrap();
+    drop(up_tx);
+
+    tokio::time::timeout(Duration::from_secs(2), session_task).await??;
+    target_task.abort();
+
+    let rendered = metrics.render_prometheus();
+    assert!(
+        rendered.contains(
+            "outline_ss_owf_session_close_total{carrier=\"h2\",cause=\"client_reset\"} 1"
+        ),
+        "expected client_reset close cause in:\n{rendered}"
+    );
+    assert!(
+        !rendered.contains("cause=\"upstream_error\""),
+        "client RESET must not be classified as upstream_error in:\n{rendered}"
+    );
+    assert!(
+        !rendered.contains("cause=\"carrier_broken\""),
+        "client RESET must not be classified as carrier_broken in:\n{rendered}"
+    );
+    assert!(
+        !rendered.contains("outline_ss_owf_broken_session_bytes_"),
+        "client RESET must not record a broken-session histogram in:\n{rendered}"
+    );
+    assert!(
+        !rendered.contains("outline_ss_owf_broken_session_duration_seconds_"),
+        "client RESET must not record a broken-session duration in:\n{rendered}"
+    );
+    assert!(
+        rendered.contains(
+            "outline_ss_websocket_disconnects_total{transport=\"tcp\",protocol=\"xhttp_h2\",app_protocol=\"owf\",reason=\"normal\"} 1"
+        ),
+        "client RESET must disconnect with reason=normal in:\n{rendered}"
+    );
+    Ok(())
+}

@@ -500,7 +500,7 @@ pub(super) fn register_descriptions() {
         "outline_ss_owf_session_close_total",
         "Authenticated OWF sessions closed, by carrier (h3 / h2 / h1) and cause \
          (clean / silent_eof / reset_after_open / unsupported_version / protocol_error / \
-         resource_limit / carrier_broken / upstream_error)."
+         resource_limit / carrier_broken / upstream_error / client_reset)."
     );
     describe_counter!(
         "outline_ss_owf_user_session_close_total",
