@@ -103,9 +103,6 @@
     }
   }
 
-  let search = $state('');
-  let clusterFilter = $state('');
-  let protocolFilter = $state('');
   const groups = $derived.by(() => {
     const standalone = new Set(ssTargetState.instances.map(({ name }) => name));
     const groups = ssTargetState.clusters.map(({ name, members }) => ({
@@ -118,25 +115,15 @@
     }
     return groups;
   });
-  const visibleGroups = $derived.by(() => {
-    const query = search.trim().toLowerCase();
-    return groups.filter(({ id }) => !clusterFilter || id === clusterFilter).map((group) => ({
-      ...group,
-      servers: group.members.flatMap((name) => {
-        const node = nodes.get(name)?.poll;
-        const result = node?.data;
-        const snapshot = result?.state === 'reporting' ? result.snapshot : null;
-        const serverMatches = name.toLowerCase().includes(query);
-        const rows = (snapshot?.sessions ?? []).filter((row) =>
-          (serverMatches || row.user.toLowerCase().includes(query))
-          && (!protocolFilter || row.protocol === protocolFilter));
-        if (!rows.length && !(serverMatches && (!protocolFilter || !snapshot || snapshot.truncated))) {
-          return [];
-        }
-        return [{ name, result, snapshot, rows, loading: node?.loading }];
-      }),
-    })).filter(({ servers }) => servers.length > 0);
-  });
+  const serverGroups = $derived(groups.map((group) => ({
+    ...group,
+    servers: group.members.map((name) => {
+      const node = nodes.get(name)?.poll;
+      const result = node?.data;
+      const snapshot = result?.state === 'reporting' ? result.snapshot : null;
+      return { name, result, snapshot, rows: snapshot?.sessions ?? [], loading: node?.loading };
+    }),
+  })));
   const reported = $derived([...nodes.values()].flatMap(({ poll }) =>
     poll.data?.state === 'reporting' ? [poll.data.snapshot] : []));
   const reportedRows = $derived(reported.flatMap((snapshot) => snapshot.sessions));
@@ -166,7 +153,7 @@
 <section class="view active">
   <div class="page-head">
     <div>
-      <h1>Server topology</h1>
+      <h1>Topology</h1>
       <p>Active sessions and inbound connection quality by cluster and server.</p>
     </div>
     <button class="btn" type="button" disabled={!canRefresh} onclick={refresh}>Refresh</button>
@@ -185,31 +172,7 @@
       <span class="muted">RTT and quality describe the inbound connection. A dash means no reading.</span>
     </div>
 
-    <div class="toolbar topology-filters" role="search" aria-label="Filter server topology">
-      <label>Find a server or user
-        <input type="search" bind:value={search} />
-      </label>
-      <label>Cluster
-        <select bind:value={clusterFilter}>
-          <option value="">All clusters</option>
-          {#each groups as group (group.id)}
-            <option value={group.id}>{group.id === 'standalone' ? 'Standalone only' : group.name}</option>
-          {/each}
-        </select>
-      </label>
-      <label>Protocol
-        <select bind:value={protocolFilter}>
-          <option value="">All protocols</option>
-          {#each Object.entries(protocols) as [value, label] (value)}
-            <option {value}>{label}</option>
-          {/each}
-        </select>
-      </label>
-      <button class="btn ghost" type="button" disabled={!search && !clusterFilter && !protocolFilter}
-        onclick={() => { search = ''; clusterFilter = ''; protocolFilter = ''; }}>Clear filters</button>
-    </div>
-
-    {#each visibleGroups as group (group.id)}
+    {#each serverGroups as group (group.id)}
       <details class="inst" open>
         <summary class="inst-head">
           <svg class="chevron" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor"><path d="m6 3 5 5-5 5"/></svg>
@@ -277,7 +240,7 @@
         {/each}
       </details>
     {:else}
-      <p class="empty" role="status">No servers or users match these filters.</p>
+      <p class="empty" role="status">No servers to show.</p>
     {/each}
   {:else if !ssTargetState.error}
     <p class="empty">No SS instances configured.</p>
@@ -285,9 +248,7 @@
 </section>
 
 <style>
-  .topology-filters { align-items: end; margin: 0 0 var(--sp-4); }
-  .topology-filters label { display: grid; gap: 4px; min-width: 0; color: var(--fg-muted); }
-  .topology-filters select, .topology-filters input, .btn { min-height: 36px; }
+  .btn { min-height: 36px; }
   summary { list-style: none; flex-wrap: wrap; min-height: 44px; cursor: pointer; touch-action: manipulation; }
   summary::-webkit-details-marker { display: none; }
   summary:focus-visible { outline: 2px solid var(--info); outline-offset: -2px; }
@@ -325,6 +286,6 @@
     .session-table :is(thead th, tbody th, tbody td) { padding: 7px 4px; white-space: normal; }
     .session-table thead th:nth-child(3) { white-space: nowrap; }
     .session-table .leg { margin: 2px 0 0; }
-    .topology-filters :is(select, input), .btn { min-height: 44px; }
+    .btn { min-height: 44px; }
   }
 </style>

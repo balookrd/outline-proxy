@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/svelte';
+import { render, screen, within } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { describe, expect, it, vi } from 'vitest';
 import App from '../../App.svelte';
@@ -57,7 +57,7 @@ describe('/ss/topology', () => {
   it('shows every protocol for a user alongside distinct offline, old and idle nodes', async () => {
     const mocks = openTopology();
 
-    expect(await screen.findByRole('heading', { name: 'Server topology' })).toBeVisible();
+    expect(await screen.findByRole('heading', { name: 'Topology' })).toBeVisible();
     const table = await screen.findByRole('table', { name: 'Active sessions on live' });
     const aliceRows = within(table).getAllByRole('row', { name: /alice/i });
     expect(aliceRows).toHaveLength(2);
@@ -79,19 +79,16 @@ describe('/ss/topology', () => {
       call.searchParams.get('instance')).sort()).toEqual(['idle', 'live', 'offline', 'old']);
   });
 
-  it('filters by protocol, user and cluster while retaining the status of an unknown node', async () => {
+  it('renders all servers without filter controls', async () => {
     openTopology();
     const table = await screen.findByRole('table', { name: 'Active sessions on live' });
-    await fireEvent.change(screen.getByLabelText('Cluster'), { target: { value: 'cluster:mesh' } });
-    await fireEvent.change(screen.getByLabelText('Protocol'), { target: { value: 'vless' } });
-    expect(within(table).queryByText(/owf/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('searchbox')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Cluster')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Protocol')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Clear filters' })).not.toBeInTheDocument();
+    expect(within(table).getByText(/owf/i)).toBeVisible();
     expect(within(table).getByText(/vless/i)).toBeVisible();
     expect(screen.getByText('No response', { exact: true })).toBeVisible();
-    expect(screen.queryByText('Standalone servers', { exact: true })).not.toBeInTheDocument();
-    await fireEvent.input(screen.getByRole('searchbox'), { target: { value: ' nobody ' } });
-    expect(screen.getByText('No servers or users match these filters.')).toBeVisible();
-    await fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
-    expect(screen.getByRole('table', { name: 'Active sessions on live' })).toBeVisible();
   });
 
   it('automatically refreshes snapshots at the configured interval and stops on navigation', async () => {

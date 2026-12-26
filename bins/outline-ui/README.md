@@ -36,10 +36,9 @@ between configured/discovered clusters (`cluster:<name>`) and individual servers
   SVG QR codes (Outline `ssconf://`, Happ/Xray `.json`, App Config `.toml`,
   and Share Links including `owf://`) plus one-click subscription regeneration
   (`--prune`).
-- Server topology (`/ss/topology`): all configured servers, grouped by configured
-  or discovered cluster, with standalone servers listed separately. Search by
-  server or user and filter by cluster or protocol. The page shows live
-  authenticated OWF, VLESS and Shadowsocks session counts by user, protocol,
+- Topology (`/ss/topology`): all configured servers, grouped by configured
+  or discovered cluster, with standalone servers listed separately. The page
+  shows live authenticated OWF, VLESS and Shadowsocks session counts by user, protocol,
   inbound carrier and traffic type (`TCP`, `UDP`, or `MUX`). A VLESS MUX session
   counts once and can carry both TCP and UDP. RTT is in milliseconds; the
   quality column shows QUIC packet loss or TCP retransmissions as percentages

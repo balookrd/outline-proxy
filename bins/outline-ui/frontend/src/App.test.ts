@@ -54,13 +54,19 @@ describe('App shell', () => {
     const nav = screen.getByRole('navigation');
     const settingsButtons = within(nav).getAllByRole('button', { name: 'Settings' });
     expect(settingsButtons).toHaveLength(2);
+    const topologyButtons = within(nav).getAllByRole('button', { name: /^Topology$/ });
+    expect(topologyButtons).toHaveLength(2);
+    expect(within(nav).getAllByRole('button').map((button) => button.textContent?.trim())).toEqual([
+      'Overview', 'Topology', 'Users', 'Mesh cluster', 'Settings',
+      'Topology', 'Uplinks', 'Routing', 'Uplink groups', 'Settings',
+    ]);
 
     const targets: Array<{ el: HTMLElement; path: string; heading: RegExp }> = [
+      { el: topologyButtons[0], path: '/ss/topology', heading: /^Topology$/ },
       { el: within(nav).getByRole('button', { name: 'Users' }), path: '/ss', heading: /^Users$/ },
-      { el: within(nav).getByRole('button', { name: 'Server topology' }), path: '/ss/topology', heading: /^Server topology$/ },
       { el: within(nav).getByRole('button', { name: 'Mesh cluster' }), path: '/ss/cluster', heading: /Mesh Cluster/ },
       { el: settingsButtons[0], path: '/ss/settings', heading: /Server Settings/ },
-      { el: within(nav).getByRole('button', { name: /^Topology$/ }), path: '/ws', heading: /^Topology$/ },
+      { el: topologyButtons[1], path: '/ws', heading: /^Topology$/ },
       { el: within(nav).getByRole('button', { name: 'Uplinks' }), path: '/ws/uplinks', heading: /Uplinks/ },
       { el: within(nav).getByRole('button', { name: 'Routing' }), path: '/ws/routing', heading: /Routing/ },
       { el: within(nav).getByRole('button', { name: 'Uplink groups' }), path: '/ws/groups', heading: /Uplink groups/ },
@@ -82,7 +88,7 @@ describe('App shell', () => {
     expect(route.path).toBe('/ss');
     expect(usersBtn).toHaveClass('active');
 
-    const topologyBtn = within(nav).getByRole('button', { name: /^Topology$/ });
+    const topologyBtn = topologyButtons[1];
     topologyBtn.focus();
     await user.keyboard(' ');
     expect(route.path).toBe('/ws');

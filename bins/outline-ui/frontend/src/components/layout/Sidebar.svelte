@@ -32,18 +32,7 @@
     Overview
   </div>
 
-  <div class="nav-group">Server · SS</div>
-  <div
-    class="navlink"
-    class:active={usersActive}
-    role="button"
-    tabindex="0"
-    onclick={() => go('/ss')}
-    onkeydown={(e) => onKey(e, '/ss')}
-  >
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/></svg>
-    Users
-  </div>
+  <div class="nav-group">Server</div>
   <div
     class="navlink"
     class:active={serverTopologyActive}
@@ -54,7 +43,18 @@
     onkeydown={(e) => onKey(e, '/ss/topology')}
   >
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="5" r="2"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="19" r="2"/><path d="M12 7v4M12 11l-6 6M12 11l6 6"/></svg>
-    Server topology
+    Topology
+  </div>
+  <div
+    class="navlink"
+    class:active={usersActive}
+    role="button"
+    tabindex="0"
+    onclick={() => go('/ss')}
+    onkeydown={(e) => onKey(e, '/ss')}
+  >
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/></svg>
+    Users
   </div>
   <div
     class="navlink"
@@ -79,7 +79,7 @@
     Settings
   </div>
 
-  <div class="nav-group">Client · WS</div>
+  <div class="nav-group">Client</div>
   <div
     class="navlink"
     class:active={topologyActive}
