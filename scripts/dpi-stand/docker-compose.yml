@@ -1,0 +1,120 @@
+name: dpi-stand
+
+x-runtime-image: &runtime-image
+  image: ${DPI_STAND_RUNTIME_IMAGE:-outline-dpi-stand-runtime:local}
+
+services:
+  echo:
+    <<: *runtime-image
+    build:
+      context: .
+    networks:
+      dpi:
+        aliases: [echo]
+    volumes:
+      - ../docker-stand/echo.py:/echo.py:ro
+    command: ["python3", "/echo.py"]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import socket; s=socket.create_connection(('127.0.0.1', 19001), 1); s.close()"]
+      interval: 1s
+      timeout: 2s
+      retries: 20
+
+  srv:
+    <<: *runtime-image
+    networks:
+      dpi:
+        aliases: [srv]
+    volumes:
+      - ${SRV_BIN:-../../target/aarch64-unknown-linux-musl/release/outline-server}:/outline-server:ro
+      - ./configs/server.toml:/etc/dpi/server.toml:ro
+      - ./certs:/etc/dpi/certs:ro
+    command: ["/outline-server", "--config", "/etc/dpi/server.toml"]
+    depends_on:
+      echo:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import socket; s=socket.create_connection(('127.0.0.1', 8443), 1); s.close(); s=socket.create_connection(('127.0.0.1', 9091), 1); s.close()"]
+      interval: 1s
+      timeout: 2s
+      retries: 30
+
+  injector:
+    <<: *runtime-image
+    networks:
+      dpi:
+        aliases: [injector]
+    environment:
+      LISTEN_HOST: 0.0.0.0
+      LISTEN_PORT: "8443"
+      BACKEND_HOST: srv
+      BACKEND_PORT: "8443"
+      CUT_TCP_BYTES: "${CUT_TCP_BYTES:-0}"
+      CUT_TCP_SECONDS: "${CUT_TCP_SECONDS:-0}"
+      CUT_UDP_BYTES: "${CUT_UDP_BYTES:-0}"
+      CUT_UDP_SECONDS: "${CUT_UDP_SECONDS:-0}"
+      CONTROL_PORT: "8444"
+    volumes:
+      - ./injector.py:/injector.py:ro
+    command: ["python3", "/injector.py"]
+    depends_on:
+      srv:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import socket; s=socket.create_connection(('127.0.0.1', 8444), 1); s.close()"]
+      interval: 1s
+      timeout: 2s
+      retries: 20
+
+  vm:
+    image: ${DPI_STAND_VM_IMAGE:-victoriametrics/victoria-metrics@sha256:f60dc268b54ecf87f6e09d740c2b732838aa9193090cc741417c9f6386a130df}
+    networks:
+      dpi:
+        aliases: [vm]
+    ports:
+      - "127.0.0.1:${VM_PORT:-18428}:8428"
+    volumes:
+      - ./configs/scrape.yaml:/etc/vm/scrape.yaml:ro
+    command:
+      - -storageDataPath=/victoria-metrics-data
+      - -promscrape.config=/etc/vm/scrape.yaml
+      - -search.latencyOffset=0s
+      - -httpListenAddr=:8428
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8428/health"]
+      interval: 1s
+      timeout: 2s
+      retries: 30
+
+  cli:
+    <<: *runtime-image
+    networks:
+      dpi:
+        aliases: [cli]
+    environment:
+      OUTLINE_WS_TEST_TLS_CA_DER: /etc/dpi/certs/ca.der
+      RUST_LOG: info
+    volumes:
+      - ${CLI_BIN:-../../target/aarch64-unknown-linux-musl/release/outline-client}:/outline-client:ro
+      - ./configs/${CLIENT_CONFIG:-client-h2.toml}:/etc/dpi/client.toml:ro
+      - ./certs:/etc/dpi/certs:ro
+      - ./tun_udp.py:/tun_udp.py:ro
+      - ./scenarios.py:/scenarios.py:ro
+      - ${GUARDIAN_DIR:-../k3s-local/ops/fleet-guardian}:/guardian:ro
+    command: ["/outline-client", "--config", "/etc/dpi/client.toml"]
+    depends_on:
+      srv:
+        condition: service_healthy
+      injector:
+        condition: service_healthy
+      vm:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import socket; s=socket.create_connection(('127.0.0.1', 9092), 1); s.close(); s=socket.create_connection(('127.0.0.1', 1080), 1); s.close()"]
+      interval: 1s
+      timeout: 2s
+      retries: 30
+
+networks:
+  dpi:
+    name: dpi-stand-net

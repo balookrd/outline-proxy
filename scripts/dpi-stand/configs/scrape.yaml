@@ -1,0 +1,21 @@
+global:
+  scrape_interval: 1s
+  scrape_timeout: 1s
+
+scrape_configs:
+- job_name: dpi-cli
+  static_configs:
+  - targets: ["cli:9092"]
+    labels:
+      hostname: "cli"
+  relabel_configs:
+    - source_labels: [hostname]
+      target_label: instance
+- job_name: dpi-srv
+  static_configs:
+  - targets: ["srv:9091"]
+    labels:
+      hostname: "srv"
+  relabel_configs:
+    - source_labels: [hostname]
+      target_label: instance

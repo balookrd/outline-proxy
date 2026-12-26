@@ -1,0 +1,23 @@
+[server]
+listen = "0.0.0.0:8443"
+cert_path = "/etc/dpi/certs/leaf.pem"
+key_path = "/etc/dpi/certs/leaf.key"
+
+[server.h3]
+listen = "0.0.0.0:8443"
+alpn = ["h3"]
+udp_datagrams = true
+
+[outbound]
+block_private_ips = false
+
+[[endpoint]]
+path = "/owf"
+kind = "owf"
+
+[metrics]
+listen = "0.0.0.0:9091"
+
+[[users]]
+id = "dpi-stand-user"
+owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"

@@ -1,0 +1,40 @@
+state_path = "/tmp/client.state.toml"
+
+[metrics]
+listen = "0.0.0.0:9092"
+
+[socks5]
+listen = "0.0.0.0:1080"
+
+[tun]
+path = "/dev/net/tun"
+name = "tun0"
+mtu = 1280
+idle_timeout_secs = 300
+
+[quic]
+idle_timeout_secs = 5
+
+[dial]
+timeout_secs = 3
+
+[outline.probe]
+interval_secs = 3600
+timeout_secs = 2
+
+[outline.probe.ws]
+enabled = false
+
+[[uplink_group]]
+name = "main"
+mode = "active_active"
+routing_scope = "per_flow"
+mode_downgrade_secs = 0
+
+[[outline.uplinks]]
+name = "srv-bad"
+group = "main"
+transport = "owf"
+owf_url = "https://injector:8443/owf"
+owf_mode = "xhttp_h3"
+owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
