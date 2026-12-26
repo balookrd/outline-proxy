@@ -55,6 +55,52 @@ impl TrafficMonitor {
     }
 }
 
+/// Snapshot of a single interface row from `GetIfTable2`.
+#[derive(Debug, Clone)]
+pub struct IfRow {
+    pub alias: String,
+    pub description: String,
+    pub oper_status: i32,
+    pub if_type: u32,
+    pub tx: u64,
+    pub rx: u64,
+}
+
+/// Sums interface counters according to the active proxy mode.
+///
+/// In TUN mode only the dedicated Outline/Wintun adapter is counted. If it has
+/// not appeared yet, the result is `(0, 0)` instead of falling back to physical
+/// interfaces: otherwise the baseline captured before the adapter exists would
+/// belong to a different interface set, and the delta would underflow to zero.
+/// In SOCKS5 mode all active non-loopback interfaces are summed.
+pub fn sum_traffic(rows: &[IfRow], target_is_tun: bool) -> (u64, u64) {
+    let mut total_tx: u64 = 0;
+    let mut total_rx: u64 = 0;
+
+    if target_is_tun {
+        for row in rows {
+            let is_tun = row.alias.contains("Outline")
+                || row.alias.contains("Wintun")
+                || row.description.contains("Outline")
+                || row.description.contains("Wintun");
+            if is_tun {
+                total_tx += row.tx;
+                total_rx += row.rx;
+            }
+        }
+    } else {
+        for row in rows {
+            // OperStatus Up == 1, Loopback == 24
+            if row.oper_status == 1 && row.if_type != 24 {
+                total_tx += row.tx;
+                total_rx += row.rx;
+            }
+        }
+    }
+
+    (total_tx, total_rx)
+}
+
 /// Reads total interface bytes via GetIfTable2 on Windows.
 pub fn read_system_traffic_bytes(target_is_tun: bool) -> (u64, u64) {
     #[cfg(target_os = "windows")]
@@ -66,41 +112,21 @@ pub fn read_system_traffic_bytes(target_is_tun: bool) -> (u64, u64) {
         }
 
         let num_entries = (*table_ptr).NumEntries as usize;
-        let rows = std::slice::from_raw_parts((*table_ptr).Table.as_ptr(), num_entries);
-
-        let mut total_tx: u64 = 0;
-        let mut total_rx: u64 = 0;
-        let mut found_tun = false;
-
-        if target_is_tun {
-            // First attempt: try to find dedicated Wintun / Outline virtual adapter
-            for row in rows {
-                let alias = String::from_utf16_lossy(&row.Alias);
-                let desc = String::from_utf16_lossy(&row.Description);
-                let is_tun = alias.contains("Outline")
-                    || alias.contains("Wintun")
-                    || desc.contains("Outline")
-                    || desc.contains("Wintun");
-                if is_tun {
-                    total_tx += row.OutOctets;
-                    total_rx += row.InOctets;
-                    found_tun = true;
-                }
-            }
-        }
-
-        if !found_tun {
-            // SOCKS5 mode or fallback: sum active non-loopback network interfaces (OperStatus Up == 1, Loopback == 24)
-            for row in rows {
-                if row.OperStatus == 1 && row.Type != 24 {
-                    total_tx += row.OutOctets;
-                    total_rx += row.InOctets;
-                }
-            }
-        }
+        let raw_rows = std::slice::from_raw_parts((*table_ptr).Table.as_ptr(), num_entries);
+        let rows: Vec<IfRow> = raw_rows
+            .iter()
+            .map(|row| IfRow {
+                alias: String::from_utf16_lossy(&row.Alias),
+                description: String::from_utf16_lossy(&row.Description),
+                oper_status: row.OperStatus,
+                if_type: row.Type,
+                tx: row.OutOctets,
+                rx: row.InOctets,
+            })
+            .collect();
 
         FreeMibTable(table_ptr as *const std::ffi::c_void);
-        (total_tx, total_rx)
+        sum_traffic(&rows, target_is_tun)
     }
 
     #[cfg(not(target_os = "windows"))]

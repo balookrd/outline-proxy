@@ -4,5 +4,6 @@ mod device_id;
 mod process_controller;
 mod profile_store;
 mod proxy_manager;
+mod traffic_monitor;
 mod updater;
 mod version;
