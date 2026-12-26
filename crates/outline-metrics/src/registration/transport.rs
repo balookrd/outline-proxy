@@ -1,5 +1,5 @@
-use super::macros::register_labeled;
-use prometheus::{IntCounterVec, IntGaugeVec, Registry};
+use super::macros::{register_histogram, register_labeled};
+use prometheus::{HistogramVec, IntCounterVec, IntGaugeVec, Registry};
 
 pub(super) struct TransportFields {
     pub(super) transport_connects_total: IntCounterVec,
@@ -12,6 +12,8 @@ pub(super) struct TransportFields {
     pub(super) h3_pool_carriers: IntGaugeVec,
     pub(super) h3_carriers_reaped_total: IntCounterVec,
     pub(super) h3_carriers_dialed_total: IntCounterVec,
+    pub(super) h3_carrier_streams: HistogramVec,
+    pub(super) h3_pool_active_streams: IntGaugeVec,
     pub(super) quic_dial_hedges_total: IntCounterVec,
 }
 
@@ -111,6 +113,26 @@ pub(super) fn build(registry: &Registry) -> TransportFields {
         ["kind"]
     );
 
+    // Per-carrier stream fan-out and live active-stream gauge. `h3_session_pool`
+    // multiplexes OWF and XHTTP sessions onto shared carriers; without these the
+    // load-per-carrier and slot-packing health of the pool is invisible (only the
+    // endpoint/buffer cost is exported). Histogram is observed when a carrier is
+    // dropped: `opened` = total streams served, `peak` = max simultaneous.
+    let h3_carrier_streams = register_histogram!(
+        registry,
+        "outline_ws_h3_carrier_streams",
+        "Streams served by a pooled H3 carrier over its lifetime (stat=\"opened\") and its peak simultaneously active streams (stat=\"peak\"), by pool.",
+        [0.0, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0, 256.0],
+        ["kind", "stat"]
+    );
+    let h3_pool_active_streams = register_labeled!(
+        registry,
+        IntGaugeVec,
+        "outline_ws_h3_pool_active_streams",
+        "Streams currently active on pooled H3 carriers, by pool.",
+        ["kind"]
+    );
+
     // A QUIC handshake silent past the first hedge point races further dials
     // from fresh source ports (`outline-transport` `quic::dial_race`). `won`
     // means a later attempt finished first: the path discarded the first
@@ -136,6 +158,8 @@ pub(super) fn build(registry: &Registry) -> TransportFields {
         h3_pool_carriers,
         h3_carriers_reaped_total,
         h3_carriers_dialed_total,
+        h3_carrier_streams,
+        h3_pool_active_streams,
         quic_dial_hedges_total,
     }
 }

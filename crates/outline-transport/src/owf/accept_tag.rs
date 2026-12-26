@@ -35,17 +35,34 @@ impl AcceptTagSource for hyper::body::Incoming {
     }
 }
 
+/// Metadata of one OWF dial response whose accept-marker is being verified.
+#[derive(Clone, Copy)]
+pub(in crate::owf) struct AcceptTagCheck<'a> {
+    pub(in crate::owf) url: &'a Url,
+    pub(in crate::owf) status: StatusCode,
+    pub(in crate::owf) resp_headers: &'a HeaderMap,
+    pub(in crate::owf) carrier: &'static str,
+    pub(in crate::owf) expected_tag: &'a [u8; 16],
+    pub(in crate::owf) dial_uplink: &'a str,
+    pub(in crate::owf) dial_source: &'static str,
+}
+
 /// Reads response chunks via `source` until the leading `PAD` accept-marker is
 /// verified against `expected_tag`, advancing `read_buf` past the consumed marker.
 pub(in crate::owf) async fn read_and_verify_accept_marker<S: AcceptTagSource>(
-    url: &Url,
-    status: StatusCode,
-    resp_headers: &HeaderMap,
-    carrier: &'static str,
-    expected_tag: &[u8; 16],
+    check: &AcceptTagCheck<'_>,
     read_buf: &mut BytesMut,
     source: &mut S,
 ) -> Result<()> {
+    let AcceptTagCheck {
+        url,
+        status,
+        resp_headers,
+        carrier,
+        expected_tag,
+        dial_uplink,
+        dial_source,
+    } = *check;
     loop {
         match verify_accept_marker_prefix(read_buf, expected_tag) {
             AcceptMarkerCheck::Verified { consumed } => {
@@ -58,6 +75,8 @@ pub(in crate::owf) async fn read_and_verify_accept_marker<S: AcceptTagSource>(
                     carrier,
                     "accept_tag_mismatch",
                     http_status_class(status),
+                    dial_uplink,
+                    dial_source,
                 );
                 warn_config_rejected(
                     url,
@@ -75,6 +94,8 @@ pub(in crate::owf) async fn read_and_verify_accept_marker<S: AcceptTagSource>(
                         carrier,
                         "accept_tag_eof",
                         http_status_class(status),
+                        dial_uplink,
+                        dial_source,
                     );
                     warn_config_rejected(
                         url,

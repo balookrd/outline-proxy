@@ -65,8 +65,10 @@ pub fn record_h3_endpoint_opened(_kind: &'static str) {}
 pub fn record_h3_endpoint_closed(_kind: &'static str) {}
 pub fn record_h3_carrier_reaped(_kind: &'static str) {}
 pub fn record_h3_carrier_dialed(_kind: &'static str) {}
+pub fn record_h3_carrier_streams(_kind: &'static str, _opened: u64, _peak: u64) {}
 pub fn record_quic_dial_hedge(_kind: &'static str, _extra_won: bool) {}
 pub fn set_h3_pool_carriers(_kind: &'static str, _idle: usize, _busy: usize) {}
+pub fn set_h3_pool_active_streams(_kind: &'static str, _active: u64) {}
 pub fn record_upstream_transport(
     _source: &'static str,
     _protocol: &'static str,
@@ -269,18 +271,28 @@ pub fn record_metrics_http_request(_path: &'static str, _status: u16) {}
 
 // ── OWF ───────────────────────────────────────────────────────────────────────
 
-pub fn record_owf_dial(_carrier: &'static str, _fp: &'static str, _stage: &'static str) {}
+pub fn record_owf_dial(
+    _carrier: &'static str,
+    _fp: &'static str,
+    _stage: &'static str,
+    _uplink: &str,
+    _source: &'static str,
+) {
+}
 pub fn record_owf_fallback(
     _from: &'static str,
     _to: &'static str,
     _reason: &'static str,
     _uplink: &str,
+    _source: &'static str,
 ) {
 }
 pub fn record_owf_config_rejected(
     _carrier: &'static str,
     _reason: &'static str,
     _status_class: &'static str,
+    _uplink: &str,
+    _source: &'static str,
 ) {
 }
 pub fn record_owf_stream_close(
@@ -300,11 +312,11 @@ pub fn record_owf_broken_stream(
 }
 pub fn set_owf_h2_pool_carriers(_active: usize, _idle: usize) {}
 pub fn record_owf_h2_carrier_dialed(_result: &'static str) {}
-pub fn record_owf_h2_redial(_reason: &'static str) {}
-pub fn record_owf_h1_flow_cap_rejected() {}
+pub fn record_owf_h2_redial(_reason: &'static str, _uplink: &str, _source: &'static str) {}
+pub fn record_owf_h1_flow_cap_rejected(_uplink: &str, _source: &'static str) {}
 
 pub fn record_owf_h1_flow_wait(_wait: std::time::Duration) {}
-pub fn record_owf_h1_post_error(_reason: &'static str) {}
+pub fn record_owf_h1_post_error(_reason: &'static str, _uplink: &str, _source: &'static str) {}
 pub fn add_owf_frame_bytes(
     _carrier: &'static str,
     _direction: &'static str,

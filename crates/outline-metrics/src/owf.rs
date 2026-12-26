@@ -4,33 +4,48 @@ use std::time::Duration;
 
 use super::METRICS;
 
-/// Records an OWF dial outcome by carrier, browser fingerprint family, and stage.
-pub fn record_owf_dial(carrier: &'static str, fp: &'static str, stage: &'static str) {
-    METRICS.owf_dial_total.with_label_values(&[carrier, fp, stage]).inc();
+/// Records an OWF dial outcome by carrier, browser fingerprint family, stage,
+/// owning uplink, and dial source (`traffic` / `probe`).
+pub fn record_owf_dial(
+    carrier: &'static str,
+    fp: &'static str,
+    stage: &'static str,
+    uplink: &str,
+    source: &'static str,
+) {
+    METRICS
+        .owf_dial_total
+        .with_label_values(&[carrier, fp, stage, uplink, source])
+        .inc();
 }
 
-/// Records an OWF carrier-ladder fallback (`h3` -> `h2`, `h2` -> `h1`) by reason and uplink.
+/// Records an OWF carrier-ladder fallback (`h3` -> `h2`, `h2` -> `h1`) by reason,
+/// owning uplink, and dial source (`traffic` / `probe`).
 pub fn record_owf_fallback(
     from: &'static str,
     to: &'static str,
     reason: &'static str,
     uplink: &str,
+    source: &'static str,
 ) {
     METRICS
         .owf_fallback_total
-        .with_label_values(&[from, to, reason, uplink])
+        .with_label_values(&[from, to, reason, uplink, source])
         .inc();
 }
 
-/// Records an `OwfConfigRejected` failure broken down by carrier, reason, and HTTP status class.
+/// Records an `OwfConfigRejected` failure broken down by carrier, reason,
+/// HTTP status class, owning uplink, and dial source (`traffic` / `probe`).
 pub fn record_owf_config_rejected(
     carrier: &'static str,
     reason: &'static str,
     status_class: &'static str,
+    uplink: &str,
+    source: &'static str,
 ) {
     METRICS
         .owf_config_rejected_total
-        .with_label_values(&[carrier, reason, status_class])
+        .with_label_values(&[carrier, reason, status_class, uplink, source])
         .inc();
 }
 
@@ -90,14 +105,22 @@ pub fn record_owf_h2_carrier_dialed(result: &'static str) {
         .inc();
 }
 
-/// Records a pooled OWF HTTP/2 carrier redial by reason (`accept_tag_timeout` / `goaway` / `dead` / `other`).
-pub fn record_owf_h2_redial(reason: &'static str) {
-    METRICS.owf_h2_redials_total.with_label_values(&[reason]).inc();
+/// Records a pooled OWF HTTP/2 carrier redial by reason (`accept_tag_timeout` / `goaway` / `dead` / `other`),
+/// owning uplink, and dial source (`traffic` / `probe`).
+pub fn record_owf_h2_redial(reason: &'static str, uplink: &str, source: &'static str) {
+    METRICS
+        .owf_h2_redials_total
+        .with_label_values(&[reason, uplink, source])
+        .inc();
 }
 
-/// Records an OWF HTTP/1.1 `packet-up` dial rejected by the per-server concurrent flow cap.
-pub fn record_owf_h1_flow_cap_rejected() {
-    METRICS.owf_h1_flow_cap_rejected_total.inc();
+/// Records an OWF HTTP/1.1 `packet-up` dial rejected by the per-server concurrent flow cap,
+/// by owning uplink and dial source (`traffic` / `probe`).
+pub fn record_owf_h1_flow_cap_rejected(uplink: &str, source: &'static str) {
+    METRICS
+        .owf_h1_flow_cap_rejected_total
+        .with_label_values(&[uplink, source])
+        .inc();
 }
 
 /// Records the wait time an OWF HTTP/1.1 `packet-up` dial spent acquiring a per-server flow slot.
@@ -105,9 +128,13 @@ pub fn record_owf_h1_flow_wait(wait: std::time::Duration) {
     METRICS.owf_h1_flow_wait_seconds.observe(wait.as_secs_f64());
 }
 
-/// Records an OWF HTTP/1.1 `packet-up` `POST` failure by reason (`timeout` / `http_status` / `io` / `body`).
-pub fn record_owf_h1_post_error(reason: &'static str) {
-    METRICS.owf_h1_post_errors_total.with_label_values(&[reason]).inc();
+/// Records an OWF HTTP/1.1 `packet-up` `POST` failure by reason (`timeout` / `http_status` / `io` / `body`),
+/// owning uplink, and dial source (`traffic` / `probe`).
+pub fn record_owf_h1_post_error(reason: &'static str, uplink: &str, source: &'static str) {
+    METRICS
+        .owf_h1_post_errors_total
+        .with_label_values(&[reason, uplink, source])
+        .inc();
 }
 
 /// Adds OWF frame bytes by carrier, direction (`up` / `down`), and kind (`payload` / `pad` / `cover`).

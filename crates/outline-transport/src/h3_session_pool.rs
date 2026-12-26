@@ -90,8 +90,10 @@ struct SharedH3SessionConnection {
     connection: quinn::Connection,
     datagrams: Option<Arc<DatagramDemux>>,
     send_request: SendRequest<h3_quinn::OpenStreams, Bytes>,
+    kind: &'static str,
     active_sessions: Arc<AtomicU64>,
     sessions_opened: Arc<AtomicU64>,
+    peak_sessions: AtomicU64,
     idle_sweeps: AtomicU32,
     closed: Arc<AtomicBool>,
     /// Soft-retirement deadline for source-port rotation: once reached,
@@ -120,6 +122,16 @@ impl SharedH3SessionConnection {
     }
 }
 
+impl Drop for SharedH3SessionConnection {
+    fn drop(&mut self) {
+        metrics::record_h3_carrier_streams(
+            self.kind,
+            self.sessions_opened.load(Ordering::Relaxed),
+            self.peak_sessions.load(Ordering::Relaxed),
+        );
+    }
+}
+
 impl CachedEntry for SharedH3SessionConnection {
     fn conn_id(&self) -> u64 {
         self.id
@@ -137,7 +149,8 @@ struct PooledSession {
 impl PooledSession {
     fn new(carrier: Arc<SharedH3SessionConnection>) -> Self {
         carrier.sessions_opened.fetch_add(1, Ordering::Relaxed);
-        carrier.active_sessions.fetch_add(1, Ordering::Relaxed);
+        let active = carrier.active_sessions.fetch_add(1, Ordering::Relaxed) + 1;
+        carrier.peak_sessions.fetch_max(active, Ordering::Relaxed);
         Self { carrier }
     }
 }
@@ -462,8 +475,10 @@ impl H3SessionPool {
             connection: connection.clone(),
             datagrams,
             send_request,
+            kind: self.policy.endpoint_kind,
             active_sessions: Arc::new(AtomicU64::new(0)),
             sessions_opened,
+            peak_sessions: AtomicU64::new(0),
             idle_sweeps: AtomicU32::new(0),
             closed,
             retire_at: tokio::time::Instant::now()
@@ -480,6 +495,7 @@ impl H3SessionPool {
             reg.clear().await;
         }
         metrics::set_h3_pool_carriers(self.policy.endpoint_kind, 0, 0);
+        metrics::set_h3_pool_active_streams(self.policy.endpoint_kind, 0);
     }
 
     pub(crate) async fn gc(&self) {
@@ -489,9 +505,11 @@ impl H3SessionPool {
             (ConnectionKey, TlsFingerprint),
             Vec<(H3SessionKey, Arc<SharedH3SessionConnection>)>,
         > = HashMap::new();
-        let (mut idle, mut busy) = (0usize, 0usize);
+        let (mut idle, mut busy, mut active_streams) = (0usize, 0usize, 0u64);
         for (key, carrier) in self.registry().entries().await {
-            if carrier.active() == 0 {
+            let active = carrier.active();
+            active_streams = active_streams.saturating_add(active);
+            if active == 0 {
                 carrier.idle_sweeps.fetch_add(1, Ordering::Relaxed);
                 idle += 1;
             } else {
@@ -501,6 +519,7 @@ impl H3SessionPool {
             by_server.entry(key.pool()).or_default().push((key, carrier));
         }
         metrics::set_h3_pool_carriers(self.policy.endpoint_kind, idle, busy);
+        metrics::set_h3_pool_active_streams(self.policy.endpoint_kind, active_streams);
 
         for (_, carriers) in by_server {
             let census: Vec<CarrierIdleState> = carriers

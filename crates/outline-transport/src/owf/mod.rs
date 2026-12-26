@@ -59,17 +59,22 @@ pub(crate) fn dual_stack_outer_budget(
 #[path = "tests/mod.rs"]
 mod tests;
 
+/// Owning uplink of the current dial scope, or `"unknown"` outside one.
+pub(super) fn current_uplink_label() -> std::sync::Arc<str> {
+    crate::current_dial_uplink().unwrap_or_else(|| std::sync::Arc::from("unknown"))
+}
+
 fn record_dial(source: DialSource, carrier: &'static str, fp: &'static str, stage: &'static str) {
-    outline_metrics::record_owf_dial(carrier, fp, stage);
+    let uplink = current_uplink_label();
+    outline_metrics::record_owf_dial(carrier, fp, stage, &uplink, source.as_metric_source());
     if source == DialSource::Traffic {
         outline_metrics::record_diagnostic_event(carrier, stage);
     }
 }
 
 fn record_fallback(source: DialSource, from: &'static str, to: &'static str, reason: &'static str) {
-    let uplink = crate::current_dial_uplink();
-    let uplink_label = uplink.as_deref().unwrap_or("unknown");
-    outline_metrics::record_owf_fallback(from, to, reason, uplink_label);
+    let uplink = current_uplink_label();
+    outline_metrics::record_owf_fallback(from, to, reason, &uplink, source.as_metric_source());
     if source == DialSource::Traffic {
         outline_metrics::record_diagnostic_event(from, "fallback");
     }

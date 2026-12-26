@@ -30,7 +30,7 @@ use tracing::debug;
 use tracing::warn;
 
 #[cfg(feature = "h3")]
-use super::accept_tag::{AcceptTagSource, read_and_verify_accept_marker};
+use super::accept_tag::{AcceptTagCheck, AcceptTagSource, read_and_verify_accept_marker};
 #[cfg(feature = "h3")]
 use super::codec_io::{
     H3StreamLifetime, OwfOpenInit, OwfReaderResumeInit, OwfTcpReader, OwfTcpWriter,
@@ -182,8 +182,16 @@ pub(in crate::owf) async fn connect_owf_h3(
     is_udp: bool,
 ) -> Result<ConnectedOwfTcp> {
     let parsed = parse_owf_url(options.url)?;
+    let dial_uplink = super::current_uplink_label();
+    let dial_source = options.source.as_metric_source();
     if !parsed.use_tls {
-        outline_metrics::record_owf_config_rejected("h3", "config", "none");
+        outline_metrics::record_owf_config_rejected(
+            "h3",
+            "config",
+            "none",
+            &dial_uplink,
+            dial_source,
+        );
         return Err(anyhow!(OwfConfigRejected)
             .context(OwfConfigRejectKind::InvalidConfig)
             .context("owf/h3 requires an https URL"));
@@ -209,6 +217,7 @@ pub(in crate::owf) async fn connect_owf_h3(
         let auth_key = options.auth_key.clone();
         let cookie_name = cookie_name.to_owned();
         let cookie_cache = cookie_cache.clone();
+        let dial_uplink = std::sync::Arc::clone(&dial_uplink);
         async move {
             let (cookie_header, cookie_nonce) = cookie_cache.get_or_insert_for_carrier_kind(
                 &auth_key,
@@ -259,6 +268,8 @@ pub(in crate::owf) async fn connect_owf_h3(
                     "h3",
                     "http_status",
                     http_status_class(status),
+                    &dial_uplink,
+                    dial_source,
                 );
                 warn_config_rejected(
                     &url,
@@ -275,11 +286,15 @@ pub(in crate::owf) async fn connect_owf_h3(
             let resp_headers = resp.headers().clone();
             let mut h3_accept = H3AcceptStream(&mut stream);
             read_and_verify_accept_marker(
-                &url,
-                status,
-                &resp_headers,
-                "h3",
-                &expected_tag,
+                &AcceptTagCheck {
+                    url: &url,
+                    status,
+                    resp_headers: &resp_headers,
+                    carrier: "h3",
+                    expected_tag: &expected_tag,
+                    dial_uplink: &dial_uplink,
+                    dial_source,
+                },
                 &mut read_buf,
                 &mut h3_accept,
             )

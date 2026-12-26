@@ -49,6 +49,26 @@ fn dial_stage_and_fallback_reason_classifiers_distinguish_dpi_phases() {
     assert_eq!(classify_owf_fallback_reason(&timeout_err), "timeout");
 }
 
+#[cfg(feature = "metrics")]
+#[tokio::test]
+async fn dial_metrics_attribution_carries_uplink_and_source() {
+    crate::with_dial_uplink_scope("nuxt-msk", async {
+        crate::owf::record_dial(crate::owf::DialSource::Traffic, "h3", "chrome", "l4");
+        crate::owf::record_fallback(crate::owf::DialSource::Probe, "h3", "h2", "tls");
+    })
+    .await;
+    crate::owf::record_dial(crate::owf::DialSource::Probe, "h2", "firefox", "timeout");
+
+    let rendered = outline_metrics::render_prometheus(&[]).unwrap_or_default();
+    for needle in [
+        "outline_ws_owf_dial_total{carrier=\"h3\",fp=\"chrome\",source=\"traffic\",stage=\"l4\",uplink=\"nuxt-msk\"}",
+        "outline_ws_owf_fallback_total{from=\"h3\",reason=\"tls\",source=\"probe\",to=\"h2\",uplink=\"nuxt-msk\"}",
+        "outline_ws_owf_dial_total{carrier=\"h2\",fp=\"firefox\",source=\"probe\",stage=\"timeout\",uplink=\"unknown\"}",
+    ] {
+        assert!(rendered.contains(needle), "missing `{needle}` in rendered metrics");
+    }
+}
+
 #[tokio::test]
 async fn terminal_state_captures_dial_uplink_scope() {
     let outside = OwfTerminalState::default();

@@ -1,7 +1,5 @@
-use super::macros::{
-    register_histogram, register_histogram_scalar, register_labeled, register_scalar,
-};
-use prometheus::{Histogram, HistogramVec, IntCounter, IntCounterVec, IntGaugeVec, Registry};
+use super::macros::{register_histogram, register_histogram_scalar, register_labeled};
+use prometheus::{Histogram, HistogramVec, IntCounterVec, IntGaugeVec, Registry};
 
 pub(super) struct OwfFields {
     pub(super) owf_dial_total: IntCounterVec,
@@ -13,7 +11,7 @@ pub(super) struct OwfFields {
     pub(super) owf_h2_pool_carriers: IntGaugeVec,
     pub(super) owf_h2_carriers_dialed_total: IntCounterVec,
     pub(super) owf_h2_redials_total: IntCounterVec,
-    pub(super) owf_h1_flow_cap_rejected_total: IntCounter,
+    pub(super) owf_h1_flow_cap_rejected_total: IntCounterVec,
     pub(super) owf_h1_flow_wait_seconds: Histogram,
     pub(super) owf_h1_post_errors_total: IntCounterVec,
     pub(super) owf_frame_bytes_total: IntCounterVec,
@@ -26,26 +24,29 @@ pub(super) fn build(registry: &Registry) -> OwfFields {
         IntCounterVec,
         "outline_ws_owf_dial_total",
         "OWF dial outcomes by carrier (h3 / h2 / h1), browser fingerprint family \
-         (chrome / firefox / safari / default) and failure/completion stage \
-         (ok / l4 / tls / http_status / accept_tag / open_ok / h1_cap / timeout / other).",
-        ["carrier", "fp", "stage"]
+         (chrome / firefox / safari / default), failure/completion stage \
+         (ok / l4 / tls / http_status / accept_tag / open_ok / h1_cap / timeout / other), \
+         owning uplink and dial source (traffic / probe).",
+        ["carrier", "fp", "stage", "uplink", "source"]
     );
     let owf_fallback_total = register_labeled!(
         registry,
         IntCounterVec,
         "outline_ws_owf_fallback_total",
         "OWF carrier ladder fallbacks (h3 -> h2, h2 -> h1) by classified reason \
-         (timeout / l4 / l4 / tls / goaway / accept_tag / other) and owning uplink.",
-        ["from", "to", "reason", "uplink"]
+         (timeout / l4 / l4 / tls / goaway / accept_tag / other), owning uplink and \
+         dial source (traffic / probe).",
+        ["from", "to", "reason", "uplink", "source"]
     );
     let owf_config_rejected_total = register_labeled!(
         registry,
         IntCounterVec,
         "outline_ws_owf_config_rejected_total",
         "OWF dial rejections classified as OwfConfigRejected, broken down by carrier, \
-         reason (http_status / accept_tag_mismatch / accept_tag_eof / config) and \
-         HTTP status class (2xx / 3xx / 4xx / 5xx / none).",
-        ["carrier", "reason", "status_class"]
+         reason (http_status / accept_tag_mismatch / accept_tag_eof / config), \
+         HTTP status class (2xx / 3xx / 4xx / 5xx / none), owning uplink and dial source \
+         (traffic / probe).",
+        ["carrier", "reason", "status_class", "uplink", "source"]
     );
     let owf_stream_close_total = register_labeled!(
         registry,
@@ -104,15 +105,18 @@ pub(super) fn build(registry: &Registry) -> OwfFields {
         IntCounterVec,
         "outline_ws_owf_h2_redials_total",
         "Pooled OWF HTTP/2 carrier redials triggered during stream open, by reason \
-         (accept_tag_timeout / goaway / dead / other).",
-        ["reason"]
+         (accept_tag_timeout / goaway / dead / other), owning uplink and dial source \
+         (traffic / probe).",
+        ["reason", "uplink", "source"]
     );
-    let owf_h1_flow_cap_rejected_total = register_scalar!(
+    let owf_h1_flow_cap_rejected_total = register_labeled!(
         registry,
-        IntCounter,
+        IntCounterVec,
         "outline_ws_owf_h1_flow_cap_rejected_total",
         "OWF HTTP/1.1 packet-up dials rejected by the per-server concurrent flow cap \
-         (after the 5s slot wait or when the 64-waiter limit is exhausted)."
+         (after the 5s slot wait or when the 64-waiter limit is exhausted), by owning \
+         uplink and dial source (traffic / probe).",
+        ["uplink", "source"]
     );
     let owf_h1_flow_wait_seconds = register_histogram_scalar!(
         registry,
@@ -126,8 +130,9 @@ pub(super) fn build(registry: &Registry) -> OwfFields {
         IntCounterVec,
         "outline_ws_owf_h1_post_errors_total",
         "OWF HTTP/1.1 packet-up POST request failures by reason \
-         (timeout / http_status / io / body).",
-        ["reason"]
+         (timeout / http_status / io / body), owning uplink and dial source \
+         (traffic / probe).",
+        ["reason", "uplink", "source"]
     );
     let owf_frame_bytes_total = register_labeled!(
         registry,

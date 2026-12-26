@@ -57,6 +57,25 @@ fn udp_flow_counters_bump_both_datagram_and_byte_series() {
 }
 
 #[test]
+fn h3_carrier_streams_histogram_and_active_gauge_render() {
+    let _guard = test_guard();
+    crate::init();
+    crate::record_h3_carrier_streams("owf_h3", 12, 5);
+    crate::set_h3_pool_active_streams("owf_h3", 3);
+
+    let rendered = crate::render_prometheus(&[]).expect("render metrics");
+    for needle in [
+        "outline_ws_h3_carrier_streams_count{kind=\"owf_h3\",stat=\"opened\"} 1",
+        "outline_ws_h3_carrier_streams_sum{kind=\"owf_h3\",stat=\"opened\"} 12",
+        "outline_ws_h3_carrier_streams_count{kind=\"owf_h3\",stat=\"peak\"} 1",
+        "outline_ws_h3_carrier_streams_sum{kind=\"owf_h3\",stat=\"peak\"} 5",
+        "outline_ws_h3_pool_active_streams{kind=\"owf_h3\"} 3",
+    ] {
+        assert!(rendered.contains(needle), "missing `{needle}` in rendered metrics");
+    }
+}
+
+#[test]
 fn direct_helpers_target_the_direct_labels() {
     // Direct series are shared, so assert on deltas rather than absolutes. The
     // guard still matters: a concurrent `init()` reset between the `_before`

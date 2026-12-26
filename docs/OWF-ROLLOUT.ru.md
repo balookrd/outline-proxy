@@ -276,16 +276,17 @@ curl -fsS -X POST http://127.0.0.1:9191/control/apply \
 экспортирует low-cardinality метрики на обеих сторонах:
 
 - **Клиент (`outline-client`):**
-  - `outline_ws_owf_dial_total{carrier,fp,stage}` — исход дозвона по носителю
-    (`h3`/`h2`/`h1`), профилю отпечатка (`chrome`/`firefox`/`safari`/`default`)
-    и фазе отказа (`ok`, `l4`, `tls`, `http_status`, `accept_tag`, `open_ok`,
-    `h1_cap`, `timeout`, `other`).
-  - `outline_ws_owf_fallback_total{from,to,reason,uplink}` — переходы по лестнице
+  - `outline_ws_owf_dial_total{carrier,fp,stage,uplink,source}` — исход дозвона по носителю
+    (`h3`/`h2`/`h1`), профилю отпечатка (`chrome`/`firefox`/`safari`/`default`),
+    фазе отказа (`ok`, `l4`, `tls`, `http_status`, `accept_tag`, `open_ok`,
+    `h1_cap`, `timeout`, `other`), аплинку-владельцу (`<name>` или `unknown`) и
+    источнику дозвона (`traffic` или `probe`).
+  - `outline_ws_owf_fallback_total{from,to,reason,uplink,source}` — переходы по лестнице
     носителей (`h3→h2`, `h2→h1`) с причиной (`timeout`, `l4`, `tls`, `goaway`,
-    `accept_tag`, `other`).
-  - `outline_ws_owf_config_rejected_total{carrier,reason,status_class}` —
+    `accept_tag`, `other`), аплинком-владельцем и источником дозвона.
+  - `outline_ws_owf_config_rejected_total{carrier,reason,status_class,uplink,source}` —
     разделение отказов `http_status` (с классом кода `2xx`/`3xx`/`4xx`/`5xx`) и
-    `accept_tag_mismatch`/`accept_tag_eof`/`config`; в
+    `accept_tag_mismatch`/`accept_tag_eof`/`config` по аплинку и источнику дозвона; в
     `outline_ws_uplink_runtime_failure_signatures_total` им соответствуют
     отдельные сигнатуры `owf_http_rejected`, `owf_accept_tag_mismatch`,
     `owf_accept_tag_eof` и `owf_config_rejected`.
@@ -297,10 +298,20 @@ curl -fsS -X POST http://127.0.0.1:9191/control/apply \
     (`carrier_broken`/`protocol_reset`) для выявления пороговых сбросов DPI.
   - `outline_ws_owf_h2_pool_carriers{state}`,
     `outline_ws_owf_h2_carriers_dialed_total{result}`,
-    `outline_ws_owf_h2_redials_total{reason}` — состояние пула `owf_h2`.
-  - `outline_ws_owf_h1_flow_cap_rejected_total` и
-    `outline_ws_owf_h1_post_errors_total{reason}` — диагностика `owf_h1`
+    `outline_ws_owf_h2_redials_total{reason,uplink,source}` — состояние пула `owf_h2`.
+  - `outline_ws_owf_h1_flow_cap_rejected_total{uplink,source}` и
+    `outline_ws_owf_h1_post_errors_total{reason,uplink,source}` — диагностика `owf_h1`
     (`packet-up`).
+  - `outline_ws_h3_pool_carriers{kind,state}`,
+    `outline_ws_h3_carriers_dialed_total{kind}`,
+    `outline_ws_h3_carriers_reaped_total{kind}`,
+    `outline_ws_h3_pool_active_streams{kind}` и
+    `outline_ws_h3_carrier_streams{kind,stat}` (`stat="opened"` — сколько всего
+    потоков обслужил carrier за жизнь, `stat="peak"` — пик одновременных) —
+    оборот и fan-out носителей пула HTTP/3 для `owf_h3` и `xhttp_h3`.
+  - Дозвоны-пробы (`source="probe"`) отделены от пользовательского трафика во
+    всех метриках dial/fallback/config/redial/H1; DPI-правила Guardian и vmalert
+    фильтруют `source="traffic"`.
   - `outline_ws_owf_frame_bytes_total{carrier,direction,kind}` и
     `outline_ws_owf_record_size_bytes{carrier,direction}` — соотношение байт
     `payload`/`pad`/`cover` (включая `EarlyShaper` и UDP-фреймы) и распределение

@@ -117,6 +117,8 @@ impl Metrics {
             h3_pool_carriers: t.h3_pool_carriers,
             h3_carriers_reaped_total: t.h3_carriers_reaped_total,
             h3_carriers_dialed_total: t.h3_carriers_dialed_total,
+            h3_carrier_streams: t.h3_carrier_streams,
+            h3_pool_active_streams: t.h3_pool_active_streams,
             quic_dial_hedges_total: t.quic_dial_hedges_total,
             owf_dial_total: o.owf_dial_total,
             owf_fallback_total: o.owf_fallback_total,

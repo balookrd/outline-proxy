@@ -15,7 +15,7 @@ use tokio::sync::watch;
 use tokio::time::timeout;
 use tracing::warn;
 
-use super::accept_tag::read_and_verify_accept_marker;
+use super::accept_tag::{AcceptTagCheck, read_and_verify_accept_marker};
 use super::codec_io::{
     EitherAbortOrRecv, H2StreamControl, OwfOpenInit, OwfReaderResumeInit, OwfTcpReader,
     OwfTcpWriter,
@@ -208,6 +208,8 @@ pub(in crate::owf) async fn connect_owf_h2(
         Some(c) => c,
         None => global_cookie_cache(),
     };
+    let dial_uplink = super::current_uplink_label();
+    let dial_source = options.source.as_metric_source();
 
     let open_h2_on = |carrier: PooledOwfH2Carrier,
                       target: TargetAddr,
@@ -225,6 +227,7 @@ pub(in crate::owf) async fn connect_owf_h2(
         let cookie_name = cookie_name.to_owned();
         let use_tls = parsed.use_tls;
         let cookie_cache = cookie_cache.clone();
+        let dial_uplink = std::sync::Arc::clone(&dial_uplink);
         async move {
             let (cookie_header, cookie_nonce) = if use_tls {
                 cookie_cache.get_or_insert_for_carrier_kind(
@@ -266,6 +269,8 @@ pub(in crate::owf) async fn connect_owf_h2(
                     "h2",
                     "http_status",
                     http_status_class(status),
+                    &dial_uplink,
+                    dial_source,
                 );
                 warn_config_rejected(
                     &url,
@@ -282,11 +287,15 @@ pub(in crate::owf) async fn connect_owf_h2(
             let mut body = resp.into_body();
             let mut read_buf = BytesMut::new();
             read_and_verify_accept_marker(
-                &url,
-                status,
-                &resp_headers,
-                "h2",
-                &expected_tag,
+                &AcceptTagCheck {
+                    url: &url,
+                    status,
+                    resp_headers: &resp_headers,
+                    carrier: "h2",
+                    expected_tag: &expected_tag,
+                    dial_uplink: &dial_uplink,
+                    dial_source,
+                },
                 &mut read_buf,
                 &mut body,
             )
@@ -391,7 +400,7 @@ pub(in crate::owf) async fn connect_owf_h2(
             };
 
             if !reused.is_alive() {
-                outline_metrics::record_owf_h2_redial("dead");
+                outline_metrics::record_owf_h2_redial("dead", &dial_uplink, dial_source);
                 return Ok(Step::Redial(reused, addrs, idx));
             }
 
@@ -422,7 +431,7 @@ pub(in crate::owf) async fn connect_owf_h2(
                 },
                 Err(_) => (format!("no OWF accept_tag within {budget:?}"), "accept_tag_timeout"),
             };
-            outline_metrics::record_owf_h2_redial(redial_metric);
+            outline_metrics::record_owf_h2_redial(redial_metric, &dial_uplink, dial_source);
             warn!(
                 url = %options.url,
                 carrier = reused.id(),

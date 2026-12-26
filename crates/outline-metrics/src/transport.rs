@@ -93,6 +93,31 @@ pub fn record_h3_carrier_reaped(kind: &'static str) {
     METRICS.h3_carriers_reaped_total.with_label_values(&[kind]).inc();
 }
 
+/// Observes how many streams a pooled H3 carrier served over its lifetime
+/// (`stat="opened"`) and its peak number of simultaneously active streams
+/// (`stat="peak"`). Recorded when the carrier is dropped, so the histogram
+/// exposes connection fan-out and slot packing without a per-session gauge.
+pub fn record_h3_carrier_streams(kind: &'static str, opened: u64, peak: u64) {
+    METRICS
+        .h3_carrier_streams
+        .with_label_values(&[kind, "opened"])
+        .observe(opened as f64);
+    METRICS
+        .h3_carrier_streams
+        .with_label_values(&[kind, "peak"])
+        .observe(peak as f64);
+}
+
+/// Publishes the number of streams currently active on pooled H3 carriers for
+/// one pool. Updated by the pool maintenance sweep alongside the carrier
+/// census (`set_h3_pool_carriers`); scaled to zero on pool clear.
+pub fn set_h3_pool_active_streams(kind: &'static str, active: u64) {
+    METRICS
+        .h3_pool_active_streams
+        .with_label_values(&[kind])
+        .set(i64::try_from(active).unwrap_or(i64::MAX));
+}
+
 pub fn record_upstream_transport(
     source: &'static str,
     protocol: &'static str,

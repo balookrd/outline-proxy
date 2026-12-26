@@ -26,14 +26,14 @@ use tokio_rustls::TlsConnector;
 use tracing::debug;
 use url::Url;
 
-use super::accept_tag::read_and_verify_accept_marker;
+use super::accept_tag::{AcceptTagCheck, read_and_verify_accept_marker};
 use super::codec_io::{OwfOpenInit, OwfReaderResumeInit, OwfTcpReader, OwfTcpWriter};
 use super::cookie_cache::fresh_cookie_header;
 use super::error::{
     OwfTerminalState, classify_owf_dial_stage, fp_family_label, http_status_class,
     tag_endpoint_unreachable_if_l4, warn_config_rejected,
 };
-use super::tcp::{ConnectedOwfTcp, OwfDialOptions, parse_owf_url};
+use super::tcp::{ConnectedOwfTcp, DialSource, OwfDialOptions, parse_owf_url};
 use crate::dial_timeouts::fresh_connect_timeout;
 use crate::dns::resolve_host_with_preference;
 use crate::fingerprint_profile::Profile;
@@ -151,6 +151,8 @@ async fn acquire_h1_flow_permit(
     port: u16,
     mark: crate::SocketMark,
     wait_timeout: Duration,
+    source: DialSource,
+    uplink: &str,
 ) -> Result<OwnedSemaphorePermit> {
     let (permits, waiters) = slots_for_server(host, port, mark);
     let started = std::time::Instant::now();
@@ -159,14 +161,14 @@ async fn acquire_h1_flow_permit(
         return Ok(permit);
     }
     if wait_timeout.is_zero() {
-        outline_metrics::record_owf_h1_flow_cap_rejected();
+        outline_metrics::record_owf_h1_flow_cap_rejected(uplink, source.as_metric_source());
         return Err(anyhow!(
             "OWF H1 concurrent flow cap ({OWF_H1_MAX_CONCURRENT_FLOWS}) reached for {host}:{port}"
         )
         .context(OwfH1FlowCapReached));
     }
     let Ok(waiter_permit) = waiters.clone().try_acquire_owned() else {
-        outline_metrics::record_owf_h1_flow_cap_rejected();
+        outline_metrics::record_owf_h1_flow_cap_rejected(uplink, source.as_metric_source());
         return Err(anyhow!(
             "OWF H1 concurrent flow cap ({OWF_H1_MAX_CONCURRENT_FLOWS}) reached for {host}:{port}: waiter limit ({H1_WAITERS_LIMIT}) exhausted"
         )
@@ -186,11 +188,11 @@ async fn acquire_h1_flow_permit(
             Ok(permit)
         },
         Ok(Err(_)) => {
-            outline_metrics::record_owf_h1_flow_cap_rejected();
+            outline_metrics::record_owf_h1_flow_cap_rejected(uplink, source.as_metric_source());
             Err(anyhow!("OWF H1 flow semaphore closed").context(OwfH1FlowCapReached))
         },
         Err(_) => {
-            outline_metrics::record_owf_h1_flow_cap_rejected();
+            outline_metrics::record_owf_h1_flow_cap_rejected(uplink, source.as_metric_source());
             Err(anyhow!(
                 "OWF H1 concurrent flow cap ({OWF_H1_MAX_CONCURRENT_FLOWS}) reached for {host}:{port}"
             )
@@ -210,6 +212,8 @@ pub(super) struct OwfH1UplinkSender {
     base_path: String,
     cookie_name: String,
     closed: bool,
+    uplink: Arc<str>,
+    source: &'static str,
 }
 
 impl OwfH1UplinkSender {
@@ -256,19 +260,19 @@ impl OwfH1UplinkSender {
 
         match timeout(H1_POST_TIMEOUT, async {
             let resp = self.send.send_request(req).await.map_err(|e| {
-                outline_metrics::record_owf_h1_post_error("io");
+                outline_metrics::record_owf_h1_post_error("io", &self.uplink, self.source);
                 anyhow!(e).context("OWF H1 POST send_request failed")
             })?;
             let status = resp.status();
             if !status.is_success() {
-                outline_metrics::record_owf_h1_post_error("http_status");
+                outline_metrics::record_owf_h1_post_error("http_status", &self.uplink, self.source);
                 anyhow::bail!("OWF H1 POST seq={seq} returned {status}");
             }
             http_body_util::Limited::new(resp.into_body(), H1_MAX_POST_RESPONSE_BYTES)
                 .collect()
                 .await
                 .map_err(|e| {
-                    outline_metrics::record_owf_h1_post_error("body");
+                    outline_metrics::record_owf_h1_post_error("body", &self.uplink, self.source);
                     anyhow!("OWF H1 POST seq={seq} response body failed: {e}")
                 })?;
             Ok::<_, anyhow::Error>(())
@@ -277,7 +281,7 @@ impl OwfH1UplinkSender {
         {
             Ok(res) => res?,
             Err(_) => {
-                outline_metrics::record_owf_h1_post_error("timeout");
+                outline_metrics::record_owf_h1_post_error("timeout", &self.uplink, self.source);
                 anyhow::bail!(
                     "OWF H1 POST seq={seq} timed out after {}s",
                     H1_POST_TIMEOUT.as_secs()
@@ -303,6 +307,8 @@ impl OwfH1UplinkSender {
             base_path: "/owf".to_owned(),
             cookie_name: "sid".to_owned(),
             closed: false,
+            uplink: Arc::from("unknown"),
+            source: DialSource::Traffic.as_metric_source(),
         }
     }
 
@@ -409,6 +415,8 @@ async fn connect_owf_h1_inner(
     is_udp: bool,
 ) -> Result<ConnectedOwfTcp> {
     let parsed = parse_owf_url(options.url)?;
+    let dial_uplink = super::current_uplink_label();
+    let dial_source = options.source.as_metric_source();
     let wait_timeout = match options.source {
         super::DialSource::Traffic => OWF_H1_FLOW_ACQUIRE_TIMEOUT,
         super::DialSource::Probe => Duration::ZERO,
@@ -418,6 +426,8 @@ async fn connect_owf_h1_inner(
         parsed.port,
         options.network.socket_mark(),
         wait_timeout,
+        options.source,
+        &dial_uplink,
     )
     .await?;
 
@@ -527,6 +537,8 @@ async fn connect_owf_h1_inner(
                 "h1",
                 "http_status",
                 http_status_class(status),
+                &dial_uplink,
+                dial_source,
             );
             warn_config_rejected(
                 options.url,
@@ -543,11 +555,15 @@ async fn connect_owf_h1_inner(
         let mut body = resp.into_body();
         let mut read_buf = BytesMut::new();
         read_and_verify_accept_marker(
-            options.url,
-            status,
-            &resp_headers,
-            "h1",
-            &expected_tag,
+            &AcceptTagCheck {
+                url: options.url,
+                status,
+                resp_headers: &resp_headers,
+                carrier: "h1",
+                expected_tag: &expected_tag,
+                dial_uplink: &dial_uplink,
+                dial_source,
+            },
             &mut read_buf,
             &mut body,
         )
@@ -585,6 +601,8 @@ async fn connect_owf_h1_inner(
                 base_path: parsed.base_path,
                 cookie_name: cookie_name.to_owned(),
                 closed: false,
+                uplink: Arc::clone(&dial_uplink),
+                source: dial_source,
             }),
         });
 
