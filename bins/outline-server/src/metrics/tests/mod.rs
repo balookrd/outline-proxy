@@ -673,22 +673,22 @@ fn owf_session_close_attributes_only_reportable_failures_to_users() {
     let metrics = Metrics::new(&test_config());
     let alice = Arc::<str>::from("alice");
     let bob = Arc::<str>::from("bob");
-    metrics.record_owf_session_close("h2", "protocol_error", &alice);
-    metrics.record_owf_session_close("h2", "protocol_error", &alice);
-    metrics.record_owf_session_close("h2", "silent_eof", &bob);
-    metrics.record_owf_session_close("h3", "carrier_broken", &alice);
-    metrics.record_owf_session_close("h2", "clean", &bob);
-    metrics.record_owf_session_close("h2", "client_reset", &alice);
+    metrics.record_owf_session_close("h2", "protocol_error", &alice, "tcp");
+    metrics.record_owf_session_close("h2", "protocol_error", &alice, "tcp");
+    metrics.record_owf_session_close("h2", "silent_eof", &bob, "tcp");
+    metrics.record_owf_session_close("h3", "carrier_broken", &alice, "tcp");
+    metrics.record_owf_session_close("h2", "clean", &bob, "tcp");
+    metrics.record_owf_session_close("h2", "client_reset", &alice, "tcp");
 
     let rendered = metrics.render_prometheus();
     for line in [
-        "outline_ss_owf_session_close_total{carrier=\"h2\",cause=\"protocol_error\"} 2",
-        "outline_ss_owf_user_session_close_total{carrier=\"h2\",cause=\"protocol_error\",user=\"alice\"} 2",
-        "outline_ss_owf_user_session_close_total{carrier=\"h2\",cause=\"silent_eof\",user=\"bob\"} 1",
-        r#"outline_ss_owf_user_session_close_total{carrier="h3",cause="carrier_broken",user="alice"} 1"#,
-        "outline_ss_owf_session_close_total{carrier=\"h2\",cause=\"client_reset\"} 1",
+        "outline_ss_owf_session_close_total{carrier=\"h2\",cause=\"protocol_error\",transport=\"tcp\"} 2",
+        "outline_ss_owf_user_session_close_total{carrier=\"h2\",cause=\"protocol_error\",transport=\"tcp\",user=\"alice\"} 2",
+        "outline_ss_owf_user_session_close_total{carrier=\"h2\",cause=\"silent_eof\",transport=\"tcp\",user=\"bob\"} 1",
+        r#"outline_ss_owf_user_session_close_total{carrier="h3",cause="carrier_broken",transport="tcp",user="alice"} 1"#,
+        "outline_ss_owf_session_close_total{carrier=\"h2\",cause=\"client_reset\",transport=\"tcp\"} 1",
     ] {
-        assert!(rendered.contains(line), "missing `{line}`");
+        assert!(rendered.contains(line), "missing `{line}` in:\n{rendered}");
     }
     assert!(
         !rendered
@@ -712,8 +712,14 @@ fn owf_dpi_diagnostic_metrics_render_in_prometheus() {
     let metrics = Metrics::new(&test_config());
     metrics.record_owf_auth_reject("h3", "cookie");
     metrics.record_owf_auth_reject("h1", "method");
-    metrics.record_owf_session_close("h2", "carrier_broken", &Arc::from("alice"));
-    metrics.record_owf_broken_session("h2", 16384, 32768, std::time::Duration::from_secs(60));
+    metrics.record_owf_session_close("h2", "carrier_broken", &Arc::from("alice"), "tcp");
+    metrics.record_owf_broken_session(
+        "h2",
+        16384,
+        32768,
+        std::time::Duration::from_secs(60),
+        "tcp",
+    );
     metrics.add_owf_frame_bytes("h2", "down", "pad", 256);
     metrics.add_owf_frame_bytes("h2", "down", "payload", 4096);
     metrics.record_owf_record_size("h2", "down", 4352);
@@ -723,9 +729,9 @@ fn owf_dpi_diagnostic_metrics_render_in_prometheus() {
     for line in [
         "outline_ss_owf_auth_reject_total{carrier=\"h3\",reason=\"cookie\"} 1",
         "outline_ss_owf_auth_reject_total{carrier=\"h1\",reason=\"method\"} 1",
-        "outline_ss_owf_session_close_total{carrier=\"h2\",cause=\"carrier_broken\"} 1",
-        "outline_ss_owf_broken_session_bytes_bucket{carrier=\"h2\",direction=\"up\",le=\"16384\"} 1",
-        "outline_ss_owf_broken_session_duration_seconds_bucket{carrier=\"h2\",le=\"60\"} 1",
+        "outline_ss_owf_session_close_total{carrier=\"h2\",cause=\"carrier_broken\",transport=\"tcp\"} 1",
+        "outline_ss_owf_broken_session_bytes_bucket{carrier=\"h2\",direction=\"up\",transport=\"tcp\",le=\"16384\"} 1",
+        "outline_ss_owf_broken_session_duration_seconds_bucket{carrier=\"h2\",transport=\"tcp\",le=\"60\"} 1",
         "outline_ss_owf_frame_bytes_total{carrier=\"h2\",direction=\"down\",kind=\"pad\"} 256",
         "outline_ss_owf_frame_bytes_total{carrier=\"h2\",direction=\"down\",kind=\"payload\"} 4096",
         "outline_ss_owf_record_size_bytes_bucket{carrier=\"h2\",direction=\"down\",le=\"8192\"} 1",

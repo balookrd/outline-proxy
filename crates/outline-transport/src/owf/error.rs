@@ -116,13 +116,17 @@ impl OwfTerminalState {
         }
     }
 
-    pub(in crate::owf) fn record_stream_closed(&self, carrier: &'static str) {
+    pub(in crate::owf) fn record_stream_closed(
+        &self,
+        carrier: &'static str,
+        transport: &'static str,
+    ) {
         if self.close_recorded.swap(true, Ordering::AcqRel) {
             return;
         }
         let cause = self.get();
         let cause_label = cause.map_or("dropped", OwfTerminalCause::metric_label);
-        outline_metrics::record_owf_stream_close(carrier, cause_label);
+        outline_metrics::record_owf_stream_close(carrier, cause_label, transport);
         if cause.is_some_and(OwfTerminalCause::is_broken) {
             let bytes_up = self.bytes_up.load(Ordering::Relaxed);
             let bytes_down = self.bytes_down.load(Ordering::Relaxed);

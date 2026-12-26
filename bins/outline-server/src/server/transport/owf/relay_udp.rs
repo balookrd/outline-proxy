@@ -488,7 +488,7 @@ pub(in crate::server) async fn park_owf_udp(
 
 enum UdpRelayExit {
     CleanFinOrIdle,
-    AbortedOrReset,
+    ClientReset,
     ProtocolError {
         stage: &'static str,
         reason: &'static str,
@@ -1171,7 +1171,7 @@ pub(super) async fn run_owf_udp_session(
                                                 break;
                                             },
                                             Ok(Some(OwfFrame::Reset(_))) => {
-                                                loop_exit = Some(UdpRelayExit::AbortedOrReset);
+                                                loop_exit = Some(UdpRelayExit::ClientReset);
                                                 break;
                                             },
                                             unexpected => {
@@ -1192,7 +1192,7 @@ pub(super) async fn run_owf_udp_session(
                                     break;
                                 },
                                 Ok(Some(OwfFrame::Reset(_))) => {
-                                    loop_exit = Some(UdpRelayExit::AbortedOrReset);
+                                    loop_exit = Some(UdpRelayExit::ClientReset);
                                     break;
                                 },
                                 Ok(None) => break,
@@ -1236,16 +1236,24 @@ pub(super) async fn run_owf_udp_session(
     let carrier = super::relay_tcp::owf_carrier_label(protocol);
     let owf_close_cause = match exit {
         UdpRelayExit::CleanFinOrIdle | UdpRelayExit::ServerShutdown => "clean",
+        UdpRelayExit::ClientReset => "client_reset",
         UdpRelayExit::CarrierBroken => "carrier_broken",
         UdpRelayExit::ProtocolError { .. } => "protocol_error",
-        UdpRelayExit::AbortedOrReset => "upstream_error",
     };
     udp_ctx
         .metrics
-        .record_owf_session_close(carrier, owf_close_cause, &user.id);
+        .record_owf_session_close(carrier, owf_close_cause, &user.id, "udp");
+    if matches!(exit, UdpRelayExit::ClientReset) {
+        debug!(
+            user = %user.id,
+            carrier,
+            duration_ms = started_at.elapsed().as_millis() as u64,
+            "OWF server UDP session reset by client"
+        );
+    }
     if matches!(exit, UdpRelayExit::CarrierBroken | UdpRelayExit::ProtocolError { .. }) {
         let dur = started_at.elapsed();
-        udp_ctx.metrics.record_owf_broken_session(carrier, 0, 0, dur);
+        udp_ctx.metrics.record_owf_broken_session(carrier, 0, 0, dur, "udp");
         if let UdpRelayExit::ProtocolError { stage, reason } = exit {
             warn!(
                 user = %user.id,
@@ -1268,8 +1276,9 @@ pub(super) async fn run_owf_udp_session(
     }
 
     let result = match exit {
-        UdpRelayExit::AbortedOrReset | UdpRelayExit::ProtocolError { .. } => "error",
+        UdpRelayExit::ProtocolError { .. } => "error",
         UdpRelayExit::CleanFinOrIdle
+        | UdpRelayExit::ClientReset
         | UdpRelayExit::CarrierBroken
         | UdpRelayExit::ServerShutdown => "ok",
     };
@@ -1314,11 +1323,17 @@ pub(super) async fn run_owf_udp_session(
             send_fin_and_finish(sink).await;
             DisconnectReason::Normal
         },
-        UdpRelayExit::AbortedOrReset | UdpRelayExit::ProtocolError { .. } => {
+        UdpRelayExit::ClientReset => {
             drop(live_guard);
-            if matches!(exit, UdpRelayExit::ProtocolError { .. }) {
-                let _ = send_reset_bytes(&mut sink, OwfResetCode::ProtocolError).await;
+            if let Some(id) = active_session_id {
+                services.orphan_registry.remove_if_owned(id, &user.id);
             }
+            sink.finish().await;
+            DisconnectReason::Normal
+        },
+        UdpRelayExit::ProtocolError { .. } => {
+            drop(live_guard);
+            let _ = send_reset_bytes(&mut sink, OwfResetCode::ProtocolError).await;
             if let Some(id) = active_session_id {
                 services.orphan_registry.remove_if_owned(id, &user.id);
             }

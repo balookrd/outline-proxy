@@ -294,6 +294,7 @@ impl TunUdpEngine {
                     created_at: now,
                     last_seen: now,
                     carrier_mode: None,
+                    transport: None,
                     last_h1_offload_at: None,
                     eviction_indexed_at: now,
                     last_ptb_sent: None,
@@ -482,13 +483,7 @@ impl TunUdpEngine {
             // dial), stop — the transport drops here and its carrier closes.
             let downlink_bytes = Arc::new(AtomicU64::new(0));
             if !engine
-                .bind_flow_uplink(
-                    &key,
-                    flow_id,
-                    uplink_index,
-                    &uplink_name,
-                    transport.owf_carrier_mode(),
-                )
+                .bind_flow_uplink(&key, flow_id, uplink_index, &uplink_name, &transport)
                 .await
             {
                 return;
@@ -701,7 +696,7 @@ impl TunUdpEngine {
                                         flow_id,
                                         uplink_index,
                                         &uplink_name,
-                                        transport.owf_carrier_mode(),
+                                        &transport,
                                     )
                                     .await
                                 {
@@ -901,13 +896,7 @@ impl TunUdpEngine {
         // Re-label the flow onto the new uplink, or the verdict above would see
         // it as stranded on the very next datagram and undo the migration.
         if !self
-            .bind_flow_uplink(
-                key,
-                flow_id,
-                *uplink_index,
-                uplink_name,
-                transport.owf_carrier_mode(),
-            )
+            .bind_flow_uplink(key, flow_id, *uplink_index, uplink_name, transport)
             .await
         {
             // The flow was replaced or evicted while the redial was in flight;
@@ -1143,13 +1132,7 @@ impl TunUdpEngine {
         *uplink_index = target_index;
         *uplink_name = target_name;
         if !self
-            .bind_flow_uplink(
-                key,
-                flow_id,
-                *uplink_index,
-                uplink_name,
-                transport.owf_carrier_mode(),
-            )
+            .bind_flow_uplink(key, flow_id, *uplink_index, uplink_name, transport)
             .await
         {
             return false;
@@ -1173,7 +1156,7 @@ impl TunUdpEngine {
         flow_id: u64,
         uplink_index: usize,
         uplink_name: &Arc<str>,
-        carrier_mode: Option<TransportMode>,
+        transport: &Arc<UdpSessionTransport>,
     ) -> bool {
         let handle = self.inner.flows.read().await.get(key).map(Arc::clone);
         let Some(handle) = handle else {
@@ -1183,7 +1166,8 @@ impl TunUdpEngine {
         if flow.id != flow_id {
             return false;
         }
-        flow.carrier_mode = carrier_mode;
+        flow.carrier_mode = transport.owf_carrier_mode();
+        flow.transport = Some(Arc::clone(transport));
         // Carry the flow's `tun_flows_active` entry over with it. The gauge is
         // keyed by `(group, uplink)`: the `+1` was booked when the flow was
         // created and the `-1` is booked, on close, against whatever uplink it
@@ -1646,16 +1630,45 @@ pub(super) async fn select_candidate_and_connect(
 }
 
 pub(crate) async fn close_udp_flow(flow: Arc<Mutex<UdpFlowState>>, reason: &'static str) {
-    // Record the close, then drop the flow state. The carrier is owned by the
-    // flow's uplink task (`_uplink_task`, an `AbortOnDrop`); dropping the state
-    // aborts that task, which releases the transport `Arc` it (and the downlink
-    // reader) captured, so the upstream UDP socket / TCP / QUIC connection
-    // closes promptly on drop — no explicit `transport.close()` is needed
-    // (mirrors the TCP path, where teardown is likewise drop-driven).
-    let (group, uplink, created_at) = {
-        let guard = flow.lock().await;
-        (guard.group_name.clone(), guard.uplink_name.clone(), guard.created_at)
+    // Take the bound transport before dropping the flow state: for OWF UDP a
+    // local teardown (idle/eviction/error) must send `Reset(Abort)` and record
+    // `client_cancel` so the server reports `client_reset` instead of
+    // `carrier_broken`/`dropped`. The cancel happens before the drop aborts
+    // the uplink task and its reader. Non-OWF transports ignore the call and
+    // keep their drop-driven teardown.
+    let (group, uplink, created_at, transport) = {
+        let mut guard = flow.lock().await;
+        (
+            guard.group_name.clone(),
+            guard.uplink_name.clone(),
+            guard.created_at,
+            guard.transport.take(),
+        )
     };
+    if let Some(transport) = transport {
+        // A flow being evicted while its previous send is still parked on a
+        // dead carrier can hold the transport writer lock; never let the
+        // cleanup task hang — after the budget, drop(flow) aborts the uplink
+        // task and releases the transport anyway.
+        match tokio::time::timeout(Duration::from_secs(1), transport.cancel_local_close()).await {
+            Ok(Ok(())) => {},
+            Ok(Err(error)) => {
+                debug!(
+                    error = %format!("{error:#}"),
+                    reason,
+                    uplink = %uplink,
+                    "TUN UDP local cancel failed"
+                );
+            },
+            Err(_) => {
+                debug!(
+                    reason,
+                    uplink = %uplink,
+                    "TUN UDP local cancel timed out"
+                );
+            },
+        }
+    }
     metrics::record_tun_flow_closed(
         &group,
         &uplink,

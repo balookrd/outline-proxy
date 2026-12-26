@@ -1,15 +1,71 @@
 //! Tests for the UDP flow-reader's stop classification.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::sync::Arc;
+use std::time::Instant;
 
 use anyhow::anyhow;
-use outline_transport::WsClosed;
+use outline_transport::owf::{DialSource, OwfUdpTransport};
+use outline_transport::{
+    DialNetworkOptions, DnsCache, TransportMode, UdpSessionTransport, WsClosed,
+};
 use shadowsocks_crypto::CryptoError;
 use socks5_proto::TargetAddr;
+use tokio::sync::{Mutex, mpsc};
 
-use super::{ReaderStop, is_clean_ws_close};
+use super::{ReaderStop, UdpFlowState, close_udp_flow, is_clean_ws_close};
 use crate::udp::UdpFlowKey;
 use crate::wire::IpVersion;
+
+#[tokio::test]
+async fn close_udp_flow_cancels_bound_owf_transport() {
+    let owf = OwfUdpTransport::new(
+        Arc::new(DnsCache::default()),
+        "http://127.0.0.1:1/owf".parse().unwrap(),
+        TransportMode::XhttpH2,
+        DialNetworkOptions::default(),
+        outline_wire::owf::OwfAuthKey::derive(&outline_wire::owf::OwfSecret::from_bytes(
+            [0x11; 32],
+        )),
+        "sid".to_owned(),
+        None,
+        DialSource::Traffic,
+    );
+    let transport = Arc::new(UdpSessionTransport::Owf(owf));
+    let (outbound_tx, _outbound_rx) = mpsc::channel::<bytes::Bytes>(4);
+    let now = Instant::now();
+    let flow = Arc::new(Mutex::new(UdpFlowState {
+        id: 1,
+        uplink_index: 0,
+        uplink_name: Arc::from("test-uplink"),
+        group_name: Arc::from("test"),
+        created_at: now,
+        last_seen: now,
+        carrier_mode: Some(TransportMode::XhttpH2),
+        last_h1_offload_at: None,
+        eviction_indexed_at: now,
+        last_ptb_sent: None,
+        outbound_tx,
+        transport: Some(Arc::clone(&transport)),
+        _uplink_task: None,
+        _carrier_slot: None,
+    }));
+
+    close_udp_flow(flow, "idle_timeout").await;
+
+    let mut payload = TargetAddr::IpV4(Ipv4Addr::new(1, 1, 1, 1), 53)
+        .to_wire_bytes()
+        .expect("target wire bytes");
+    payload.extend_from_slice(b"q");
+    let err = transport
+        .send_packet(&payload)
+        .await
+        .expect_err("transport must be locally closed by close_udp_flow");
+    assert!(
+        err.chain().any(|e| e.downcast_ref::<WsClosed>().is_some()),
+        "close_udp_flow must cancel_local_close the bound OWF transport, got: {err:#}"
+    );
+}
 
 #[test]
 fn bare_ws_closed_is_clean() {

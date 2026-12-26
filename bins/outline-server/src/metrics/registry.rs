@@ -498,24 +498,24 @@ pub(super) fn register_descriptions() {
     );
     describe_counter!(
         "outline_ss_owf_session_close_total",
-        "Authenticated OWF sessions closed, by carrier (h3 / h2 / h1) and cause \
-         (clean / silent_eof / reset_after_open / unsupported_version / protocol_error / \
-         resource_limit / carrier_broken / upstream_error / client_reset)."
+        "Authenticated OWF sessions closed, by carrier (h3 / h2 / h1), transport (tcp / udp) \
+         and cause (clean / silent_eof / reset_after_open / unsupported_version / \
+         protocol_error / resource_limit / carrier_broken / upstream_error / client_reset)."
     );
     describe_counter!(
         "outline_ss_owf_user_session_close_total",
         "Authenticated OWF sessions closed with silent_eof, protocol_error, or carrier_broken, \
-         by carrier, cause and user."
+         by carrier, cause, transport and user."
     );
     describe_histogram!(
         "outline_ss_owf_broken_session_bytes",
         "Payload bytes transferred on OWF sessions that ended abnormally (silent_eof / \
-         protocol_error / carrier_broken), by carrier and direction (up / down)."
+         protocol_error / carrier_broken), by carrier, direction (up / down) and transport."
     );
     describe_histogram!(
         "outline_ss_owf_broken_session_duration_seconds",
         "Lifetime of OWF sessions that ended abnormally (silent_eof / protocol_error / \
-         carrier_broken), by carrier."
+         carrier_broken), by carrier and transport."
     );
     describe_counter!(
         "outline_ss_owf_frame_bytes_total",

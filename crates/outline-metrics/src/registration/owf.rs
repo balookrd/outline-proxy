@@ -51,10 +51,10 @@ pub(super) fn build(registry: &Registry) -> OwfFields {
         registry,
         IntCounterVec,
         "outline_ws_owf_stream_close_total",
-        "Closed OWF client streams by carrier (h3 / h2 / h1) and terminal cause \
-         (clean_fin / upstream_reset / server_reset / protocol_reset / target_rejected / \
-         carrier_broken / dropped).",
-        ["carrier", "cause"]
+        "Closed OWF client streams by carrier (h3 / h2 / h1), transport (tcp / udp) and \
+         terminal cause (clean_fin / client_cancel / upstream_reset / server_reset / \
+         protocol_reset / target_rejected / carrier_broken / dropped).",
+        ["carrier", "cause", "transport"]
     );
     let owf_broken_stream_bytes = register_histogram!(
         registry,

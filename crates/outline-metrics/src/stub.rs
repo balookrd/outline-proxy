@@ -277,7 +277,12 @@ pub fn record_owf_config_rejected(
     _status_class: &'static str,
 ) {
 }
-pub fn record_owf_stream_close(_carrier: &'static str, _cause: &'static str) {}
+pub fn record_owf_stream_close(
+    _carrier: &'static str,
+    _cause: &'static str,
+    _transport: &'static str,
+) {
+}
 pub fn record_owf_broken_stream(
     _carrier: &'static str,
     _bytes_up: u64,

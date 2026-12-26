@@ -133,6 +133,7 @@ pub struct OwfUdpTransport {
     down_rx: Mutex<mpsc::Receiver<crate::carrier_queue::Queued<Result<Bytes>>>>,
     pending_err: SyncMutex<Option<anyhow::Error>>,
     closed: AtomicBool,
+    cancelled: AtomicBool,
     retired: AtomicBool,
 }
 
@@ -176,6 +177,7 @@ impl OwfUdpTransport {
             down_rx: Mutex::new(rx),
             pending_err: SyncMutex::new(None),
             closed: AtomicBool::new(false),
+            cancelled: AtomicBool::new(false),
             retired: AtomicBool::new(false),
         }
     }
@@ -313,6 +315,26 @@ impl OwfUdpTransport {
             }
         };
         if raced_close {
+            if self.cancelled.load(Ordering::Acquire) {
+                let _ = active.writer.lock().await.cancel_local_close().await;
+                if let (Some(key), Some(sid)) =
+                    (active.resume_key.as_deref(), active.issued_session.get().copied())
+                {
+                    active.resume_store.owf().forget_owf_udp_if_id(key, sid);
+                }
+                let task = active.reader_task.lock().take();
+                if let Some(task) = task {
+                    let mut reader_handle = task.into_inner();
+                    if tokio::time::timeout(Duration::from_millis(250), &mut reader_handle)
+                        .await
+                        .is_err()
+                    {
+                        reader_handle.abort();
+                        let _ = reader_handle.await;
+                    }
+                }
+                bail!(WsClosed);
+            }
             if self.retired.load(Ordering::Acquire) {
                 let _ = active.writer.lock().await.retire_for_migration().await;
                 let task = active.reader_task.lock().take();
@@ -622,6 +644,45 @@ impl OwfUdpTransport {
         Ok(())
     }
 
+    /// Cancels the OWF UDP session on a local (client/gateway) teardown.
+    ///
+    /// Sends `OwfFrame::Reset(Abort)` and records [`OwfTerminalCause::ClientCancelled`]
+    /// before aborting the reader task, so the server classifies the close as
+    /// `client_reset` instead of `carrier_broken` and the client counts
+    /// `client_cancel` instead of `dropped`. If a terminal cause is already
+    /// recorded, `OwfTcpWriter::cancel_local_close` falls back to its normal
+    /// `finish` path without overwriting it.
+    pub async fn cancel_local_close(&self) -> Result<()> {
+        self.closed.store(true, Ordering::Release);
+        self.cancelled.store(true, Ordering::Release);
+        drop(self.down_tx.lock().take());
+        let active = self.session.lock().take();
+        if let Some(active) = active {
+            let res = active.writer.lock().await.cancel_local_close().await;
+            if let (Some(key), Some(sid)) =
+                (active.resume_key.as_deref(), active.issued_session.get().copied())
+            {
+                active.resume_store.owf().forget_owf_udp_if_id(key, sid);
+            }
+            let task = active.reader_task.lock().take();
+            if let Some(task) = task {
+                let mut handle = task.into_inner();
+                // Give hyper/h3 a brief window to flush Reset and read the
+                // server's reply; aborting the reader first would RST_STREAM
+                // (H2) or STOP_SENDING (H3) and discard the just-queued Reset.
+                if tokio::time::timeout(Duration::from_millis(250), &mut handle)
+                    .await
+                    .is_err()
+                {
+                    handle.abort();
+                    let _ = handle.await;
+                }
+            }
+            res?;
+        }
+        Ok(())
+    }
+
     /// Closes the OWF UDP session for migration without sending `OwfFrame::Fin`,
     /// aborting and awaiting the background reader task so H2 `frame_tx` is
     /// dropped across both halves and the server observes `END_STREAM` immediately.
@@ -674,6 +735,7 @@ async fn connect_owf_udp_with_mode(
         down_rx: Mutex::new(rx),
         pending_err: SyncMutex::new(None),
         closed: AtomicBool::new(false),
+        cancelled: AtomicBool::new(false),
         retired: AtomicBool::new(false),
     };
     Ok(ConnectedOwfUdp {

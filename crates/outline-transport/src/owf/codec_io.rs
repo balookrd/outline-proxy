@@ -1918,6 +1918,8 @@ impl OwfTcpReader {
 
 impl Drop for OwfTcpReader {
     fn drop(&mut self) {
-        self.terminal.record_stream_closed(self.source.carrier_label());
+        let transport = if self.is_udp { "udp" } else { "tcp" };
+        self.terminal
+            .record_stream_closed(self.source.carrier_label(), transport);
     }
 }

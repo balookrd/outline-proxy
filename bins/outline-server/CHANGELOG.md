@@ -14,6 +14,7 @@ This changelog covers the git release tags `v1.0.0` through `1.9.0` (the monorep
 
 ### Fixed
 
+- **OWF UDP sessions record an authenticated client `Reset` as `client_reset`, not `upstream_error`.** `relay_udp.rs` now separates `UdpRelayExit::ClientReset` from protocol/abort exits: a client `OwfFrame::Reset` records `outline_ss_owf_session_close_total{cause="client_reset"}` (not `upstream_error`/`carrier_broken`), does not feed the broken-session histograms, removes any matching parked slot, and disconnects with `reason="normal"` / UDP request result `ok`. This makes the server side of the TUN OWF UDP local-close fix consistent with TCP: `client_reset` on both transports. OWF close counters, per-user close counters and broken-session histograms now carry `transport="tcp|udp"`; the Cloud Traffic Flow dashboard and transport diagnostics split OWF closes by transport.
 - **OWF TCP open failures track the `OPEN_OK` record.** A lead-in cover record no longer marks the session eligible for resumption when the downlink fails before it sends `OPEN_OK`.
 - **OWF TCP cover metrics include accepted downlink records before `OPEN_OK` and through mesh relays.** A subsequent write failure preserves the cover bytes already counted under `kind="cover"`.
 

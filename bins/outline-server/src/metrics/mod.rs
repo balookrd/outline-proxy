@@ -1033,12 +1033,14 @@ impl Metrics {
         carrier: &'static str,
         cause: &'static str,
         user: &Arc<str>,
+        transport: &'static str,
     ) {
         with_local_recorder(&self.recorder, || {
             counter!(
                 "outline_ss_owf_session_close_total",
                 "carrier" => carrier,
                 "cause" => cause,
+                "transport" => transport,
             )
             .increment(1);
             if matches!(cause, "silent_eof" | "protocol_error" | "carrier_broken") {
@@ -1046,6 +1048,7 @@ impl Metrics {
                     "outline_ss_owf_user_session_close_total",
                     "carrier" => carrier,
                     "cause" => cause,
+                    "transport" => transport,
                     "user" => Arc::clone(user),
                 )
                 .increment(1);
@@ -1060,23 +1063,27 @@ impl Metrics {
         bytes_up: u64,
         bytes_down: u64,
         duration: Duration,
+        transport: &'static str,
     ) {
         with_local_recorder(&self.recorder, || {
             histogram!(
                 "outline_ss_owf_broken_session_bytes",
                 "carrier" => carrier,
                 "direction" => "up",
+                "transport" => transport,
             )
             .record(bytes_up as f64);
             histogram!(
                 "outline_ss_owf_broken_session_bytes",
                 "carrier" => carrier,
                 "direction" => "down",
+                "transport" => transport,
             )
             .record(bytes_down as f64);
             histogram!(
                 "outline_ss_owf_broken_session_duration_seconds",
                 "carrier" => carrier,
+                "transport" => transport,
             )
             .record(duration.as_secs_f64());
         });

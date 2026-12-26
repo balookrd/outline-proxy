@@ -760,6 +760,18 @@ impl UdpSessionTransport {
         }
     }
 
+    /// Local teardown of an OWF UDP stream (TUN idle/eviction/error).
+    ///
+    /// Sends `OwfFrame::Reset(Abort)` and records `client_cancel` so the
+    /// server classifies the close as `client_reset` instead of
+    /// `carrier_broken`. Non-OWF UDP teardown stays drop-driven.
+    pub async fn cancel_local_close(&self) -> Result<()> {
+        match self {
+            Self::Owf(t) => t.cancel_local_close().await,
+            Self::Ss(_) | Self::Vless(_) => Ok(()),
+        }
+    }
+
     pub async fn retire_for_migration(&self) -> Result<()> {
         match self {
             Self::Owf(t) => t.retire_for_migration().await,

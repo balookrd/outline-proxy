@@ -293,7 +293,8 @@ exports low-cardinality Prometheus metrics on both sides:
     `outline_ws_uplink_runtime_failure_signatures_total` as distinct signatures
     `owf_http_rejected`, `owf_accept_tag_mismatch`, `owf_accept_tag_eof`, and
     `owf_config_rejected`.
-  - `outline_ws_owf_stream_close_total{carrier,cause}`,
+  - `outline_ws_owf_stream_close_total{carrier,cause,transport}` (transport is
+    `tcp` or `udp`),
     `outline_ws_owf_broken_stream_bytes{carrier,direction}`, and
     `outline_ws_owf_broken_stream_duration_seconds{carrier}` — stream close
     causes and byte/lifetime histograms for abnormally terminated streams
@@ -319,14 +320,14 @@ exports low-cardinality Prometheus metrics on both sides:
     routed to HTTP fallback (`method`, `version`, `authority`, `cookie`,
     `stream_id`, `capacity`, `h1_session`), exposing active probing or header
     tampering.
-  - `outline_ss_owf_session_close_total{carrier,cause}`,
-    `outline_ss_owf_broken_session_bytes{carrier,direction}`, and
-    `outline_ss_owf_broken_session_duration_seconds{carrier}` — session close
-    causes and byte/lifetime histograms for abnormal closes (`silent_eof`,
-    `protocol_error`, `carrier_broken`, etc.).
-  - `outline_ss_owf_user_session_close_total{carrier,cause,user}` counts
-    `silent_eof`, `protocol_error`, and `carrier_broken` for authenticated
-    sessions by account.
+  - `outline_ss_owf_session_close_total{carrier,cause,transport}` (transport is
+    `tcp` or `udp`), `outline_ss_owf_broken_session_bytes{carrier,direction,transport}`,
+    and `outline_ss_owf_broken_session_duration_seconds{carrier,transport}` —
+    session close causes and byte/lifetime histograms for abnormal closes
+    (`silent_eof`, `protocol_error`, `carrier_broken`, etc.).
+  - `outline_ss_owf_user_session_close_total{carrier,cause,user,transport}`
+    counts `silent_eof`, `protocol_error`, and `carrier_broken` for
+    authenticated sessions by account and transport.
   - `outline_ss_owf_frame_bytes_total{carrier,direction,kind}` and
     `outline_ss_owf_record_size_bytes{carrier,direction}` — `payload`, `pad`
     (including `accept_marker` and UDP), and `cover` byte counts and wire record

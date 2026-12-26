@@ -61,8 +61,8 @@ fn terminal_state_tracks_broken_cause_and_bytes_idempotently() {
     assert!(OwfTerminalCause::ProtocolReset.is_broken());
     assert!(!OwfTerminalCause::CleanFin.is_broken());
     // Recording twice must not panic and must be idempotent.
-    state.record_stream_closed("h3");
-    state.record_stream_closed("h3");
+    state.record_stream_closed("h3", "tcp");
+    state.record_stream_closed("h3", "tcp");
 }
 
 #[cfg(feature = "h3")]

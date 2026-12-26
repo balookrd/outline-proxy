@@ -1622,7 +1622,7 @@ fn owf_dpi_diagnostic_metrics_render_with_expected_labels() {
     record_owf_dial("h2", "firefox", "tls");
     record_owf_fallback("h3", "h2", "timeout");
     record_owf_config_rejected("h2", "http_status", "4xx");
-    record_owf_stream_close("h3", "carrier_broken");
+    record_owf_stream_close("h3", "carrier_broken", "tcp");
     record_owf_broken_stream("h3", 16384, 32768, std::time::Duration::from_secs(30));
     set_owf_h2_pool_carriers(2, 1);
     record_owf_h2_carrier_dialed("ok");
@@ -1642,7 +1642,7 @@ fn owf_dpi_diagnostic_metrics_render_with_expected_labels() {
         "outline_ws_owf_dial_total{carrier=\"h2\",fp=\"firefox\",stage=\"tls\"}",
         "outline_ws_owf_fallback_total{from=\"h3\",reason=\"timeout\",to=\"h2\"}",
         "outline_ws_owf_config_rejected_total{carrier=\"h2\",reason=\"http_status\",status_class=\"4xx\"}",
-        "outline_ws_owf_stream_close_total{carrier=\"h3\",cause=\"carrier_broken\"}",
+        "outline_ws_owf_stream_close_total{carrier=\"h3\",cause=\"carrier_broken\",transport=\"tcp\"}",
         "outline_ws_owf_broken_stream_bytes_bucket{carrier=\"h3\",direction=\"up\",le=\"16384\"}",
         "outline_ws_owf_broken_stream_duration_seconds_bucket{carrier=\"h3\",le=\"30\"}",
         "outline_ws_owf_h2_pool_carriers{state=\"active\"} 2",

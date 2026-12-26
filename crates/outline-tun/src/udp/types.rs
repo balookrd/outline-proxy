@@ -11,7 +11,7 @@ use super::eviction::{FlowEvictionIndex, record_flow_activity};
 use crate::carrier_slots::CarrierSlot;
 use crate::utils::maybe_shrink_hash_map;
 use crate::wire::IpVersion;
-use outline_transport::{AbortOnDrop, TransportMode};
+use outline_transport::{AbortOnDrop, TransportMode, UdpSessionTransport};
 
 /// Per-flow bound on client datagrams buffered toward the carrier before the
 /// uplink task has drained them. The shared TUN read-loop only ever
@@ -72,6 +72,11 @@ pub(super) struct UdpFlowState {
     pub(super) last_seen: Instant,
     /// Actual carrier mode of the bound transport (OWF only); used by H1 offload.
     pub(super) carrier_mode: Option<TransportMode>,
+    /// Current bound transport handle (updated on connect/migration/H1 offload).
+    /// Kept on the flow record so the async close pool can cancel an OWF UDP
+    /// stream locally (`Reset(Abort)` + `client_cancel`) before dropping the
+    /// flow's uplink task, instead of letting the reader die as `dropped`.
+    pub(super) transport: Option<Arc<UdpSessionTransport>>,
     /// Last H1 offload attempt timestamp (retry cooldown).
     pub(super) last_h1_offload_at: Option<Instant>,
     /// `last_seen` value currently published to the engine's eviction index.

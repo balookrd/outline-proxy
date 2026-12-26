@@ -29,11 +29,15 @@ pub fn record_owf_config_rejected(
         .inc();
 }
 
-/// Records an OWF client stream close by carrier and terminal cause.
-pub fn record_owf_stream_close(carrier: &'static str, cause: &'static str) {
+/// Records an OWF client stream close by carrier, terminal cause and transport (`tcp` / `udp`).
+pub fn record_owf_stream_close(
+    carrier: &'static str,
+    cause: &'static str,
+    transport: &'static str,
+) {
     METRICS
         .owf_stream_close_total
-        .with_label_values(&[carrier, cause])
+        .with_label_values(&[carrier, cause, transport])
         .inc();
 }
 

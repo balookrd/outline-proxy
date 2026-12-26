@@ -289,7 +289,8 @@ curl -fsS -X POST http://127.0.0.1:9191/control/apply \
     `outline_ws_uplink_runtime_failure_signatures_total` им соответствуют
     отдельные сигнатуры `owf_http_rejected`, `owf_accept_tag_mismatch`,
     `owf_accept_tag_eof` и `owf_config_rejected`.
-  - `outline_ws_owf_stream_close_total{carrier,cause}`,
+  - `outline_ws_owf_stream_close_total{carrier,cause,transport}` (transport —
+    `tcp` или `udp`),
     `outline_ws_owf_broken_stream_bytes{carrier,direction}` и
     `outline_ws_owf_broken_stream_duration_seconds{carrier}` — причины закрытия
     потоков и распределение объёма/времени жизни до аварийного обрыва
@@ -316,14 +317,14 @@ curl -fsS -X POST http://127.0.0.1:9191/control/apply \
     сессии запросы (`method`, `version`, `authority`, `cookie`, `stream_id`,
     `capacity`, `h1_session`), ушедшие в HTTP-fallback (сигнал активного
     зондирования или порчи заголовков).
-  - `outline_ss_owf_session_close_total{carrier,cause}`,
-    `outline_ss_owf_broken_session_bytes{carrier,direction}` и
-    `outline_ss_owf_broken_session_duration_seconds{carrier}` — причины и
-    характеристики аварийного завершения сессий (`silent_eof`, `protocol_error`,
-    `carrier_broken` и др.).
-  - `outline_ss_owf_user_session_close_total{carrier,cause,user}` учитывает
-    `silent_eof`, `protocol_error` и `carrier_broken` для аутентифицированных
-    сессий с разбивкой по учёткам.
+  - `outline_ss_owf_session_close_total{carrier,cause,transport}` (transport —
+    `tcp` или `udp`), `outline_ss_owf_broken_session_bytes{carrier,direction,transport}`
+    и `outline_ss_owf_broken_session_duration_seconds{carrier,transport}` —
+    причины и характеристики аварийного завершения сессий (`silent_eof`,
+    `protocol_error`, `carrier_broken` и др.).
+  - `outline_ss_owf_user_session_close_total{carrier,cause,user,transport}`
+    учитывает `silent_eof`, `protocol_error` и `carrier_broken` для
+    аутентифицированных сессий с разбивкой по учёткам и транспорту.
   - `outline_ss_owf_frame_bytes_total{carrier,direction,kind}` и
     `outline_ss_owf_record_size_bytes{carrier,direction}` — учёт байт
     `payload`, `pad` (включая `accept_marker` и UDP) и `cover`, а также
