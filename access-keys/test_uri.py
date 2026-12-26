@@ -262,20 +262,38 @@ class OwfUriTest(unittest.TestCase):
             f"owf://{self.SECRET}@[2001:db8::1]:443/api/v1/sync#2001:db8::1:alice-owf",
         )
 
-    def test_cleartext_ws_scheme(self):
+    def test_cleartext_ws_scheme_on_loopback(self):
         self.assertEqual(
             uri.owf_uri(
                 self.SECRET,
-                self.HOST,
+                "127.0.0.1",
                 "ws",
                 "/api/v1/sync",
                 "alice",
                 False,
                 cookie_name="__Host-s",
             ),
-            f"owf://{self.SECRET}@keys.example.com:80/api/v1/sync"
-            "?security=none&cookie=__Host-s#keys:alice-owf",
+            f"owf://{self.SECRET}@127.0.0.1:80/api/v1/sync"
+            "?security=none&cookie=__Host-s#127.0.0.1:alice-owf",
         )
+
+    def test_cleartext_ws_scheme_rejects_non_loopback_hosts(self):
+        for host in (
+            self.HOST,
+            "203.0.113.10",
+            "[2001:db8::1]",
+            "localhost.evil.com",
+        ):
+            with self.subTest(host=host):
+                with self.assertRaises(ValueError):
+                    uri.owf_uri(self.SECRET, host, "ws", "/api/v1/sync", "alice", False)
+
+        for host in ("localhost", "localhost:8080", "127.0.0.1", "[::1]", "[::1]:8080"):
+            with self.subTest(host=host):
+                self.assertIn(
+                    "security=none",
+                    uri.owf_uri(self.SECRET, host, "ws", "/api/v1/sync", "alice", False),
+                )
 
     def test_preserves_explicit_port_on_dns_and_ip_hosts(self):
         self.assertEqual(

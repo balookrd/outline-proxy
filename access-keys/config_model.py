@@ -13,8 +13,11 @@ import base64
 import binascii
 import re
 import tomllib
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+
+import uri
 
 DEFAULT_METHOD = "chacha20-ietf-poly1305"
 DEFAULT_SCHEME = "wss"
@@ -358,7 +361,7 @@ def load(path: str | Path) -> ServerConfig:
 
     resumption_section = raw.get("session_resumption", {})
 
-    return ServerConfig(
+    result = ServerConfig(
         access_keys=access_keys,
         users=tuple(users),
         alpn_has_h3=_h3_in_alpn(server),
@@ -372,3 +375,27 @@ def load(path: str | Path) -> ServerConfig:
         cluster_enabled=bool(raw.get("cluster", {}).get("enabled", False)),
         disabled_users=frozenset(disabled_users),
     )
+    if (
+        public_scheme != "wss"
+        and not uri.host_is_loopback(public_host)
+        and any(user_has_owf(user, result) for user in result.users)
+    ):
+        raise SystemExit(
+            f'{path}: [access_keys] public_scheme = "ws" with OWF enabled requires a loopback '
+            "public_host: OWF frames carry no transport encryption; use public_scheme = \"wss\" (TLS)"
+        )
+    return result
+
+
+def validate_owf_plaintext_hosts(server: ServerConfig, hosts: Sequence[str]) -> None:
+    """Reject plaintext OWF node hosts when `public_scheme = "ws"` is active for OWF."""
+    if server.access_keys.public_scheme == "wss":
+        return
+    if not any(user_has_owf(user, server) for user in server.users):
+        return
+    for host in hosts:
+        if not uri.host_is_loopback(host):
+            raise SystemExit(
+                f'access_keys nodes: plaintext OWF (public_scheme = "ws") is allowed only for '
+                f"loopback hosts, got {host!r}; use public_scheme = \"wss\" (TLS) or a loopback node"
+            )

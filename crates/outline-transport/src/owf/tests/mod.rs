@@ -1,5 +1,6 @@
 mod client_cancel;
 mod diagnostics;
+mod pq;
 mod udp;
 
 use std::net::Ipv4Addr;

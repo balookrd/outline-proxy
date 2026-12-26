@@ -234,7 +234,7 @@ fn test_override_roots() -> Option<Arc<RootCertStore>> {
 /// parallel tests (`quic::tests::tls_profile`, `owf::tests`) install the exact
 /// same root into [`install_test_tls_root`] and never race on the cached
 /// `ClientConfig`.
-#[cfg(all(test, feature = "h3"))]
+#[cfg(test)]
 pub(crate) fn shared_test_localhost_identity() -> &'static (CertificateDer<'static>, Vec<u8>) {
     static IDENTITY: std::sync::OnceLock<(CertificateDer<'static>, Vec<u8>)> =
         std::sync::OnceLock::new();

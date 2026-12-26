@@ -209,6 +209,17 @@ def ss_xhttp_uri(
     )
 
 
+def host_is_loopback(host: str) -> bool:
+    """True for loopback hosts (`127.0.0.0/8`, `::1`, `localhost`, optional port)."""
+    _, bare = _owf_authority_and_host(host, 80)
+    if bare.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(bare).is_loopback
+    except ValueError:
+        return False
+
+
 def _owf_authority_and_host(host: str, default_port: int) -> tuple[str, str]:
     """Resolve `(authority, bare_host)` for OWF URIs, keeping explicit `host:port`."""
     if host.startswith("["):
@@ -269,6 +280,11 @@ def owf_uri(
         if not has_h3:
             params.append("alpn=h2")
     else:
+        if not host_is_loopback(host):
+            raise ValueError(
+                "owf:// security=none is allowed only for loopback hosts; "
+                "OWF frames carry no transport encryption, use wss (TLS) for public hosts"
+            )
         params.append("security=none")
         if fp:
             params.append(f"fp={percent_encode_query_value(fp)}")

@@ -115,10 +115,13 @@ def resolve_nodes(
 ) -> tuple[str, ...]:
     """Select balancer / subscription nodes: CLI --node -> [access_keys].nodes -> default."""
     if cli_nodes:
-        return tuple(cli_nodes)
-    if server.access_keys.nodes:
-        return server.access_keys.nodes
-    return xray_json.DEFAULT_NODES
+        nodes = tuple(cli_nodes)
+    elif server.access_keys.nodes:
+        nodes = server.access_keys.nodes
+    else:
+        nodes = xray_json.DEFAULT_NODES
+    config_model.validate_owf_plaintext_hosts(server, nodes)
+    return nodes
 
 
 def prune_stale_files(

@@ -69,7 +69,7 @@ nodes = ["relay-a.fleet.example", "relay-b.fleet.example"]
 | `public_host` | нет, обязателен | хост в ссылках |
 | `file_extension` | `.yaml` | расширение Outline-артефакта (`.json`, `.toml`, `.txt` от него не зависят) |
 | `write_dir` | нет | куда пишутся артефакты; из него же выводится `url_base` |
-| `public_scheme` | `wss` | `wss` или `ws`; задаёт схему выведенного URL (`wss` → `https`, `ws` → `http`) и наличие TLS/ALPN в ссылках |
+| `public_scheme` | `wss` | `wss` или `ws`; задаёт схему выведенного URL (`wss` → `https`, `ws` → `http`) и наличие TLS/ALPN в ссылках; при активном OWF `ws` допустим только для loopback-хостов |
 | `url_base` | выводится | явный URL каталога раздачи; явное значение всегда побеждает |
 | `nodes` | нет (`DEFAULT_NODES` при отсутствии CLI `--node`) | список хостов для балансера `.json` и аплинков `.toml`, если не задан флаг `--node` |
 | `print` | — | генератор не читает |
@@ -220,7 +220,11 @@ OWF-эндпоинтах (`kind = "owf"`). Legacy `ws_ss` и `ws_vless` гене
 Для `owf://` при `public_scheme = wss` генератор пишет `sni=<host>` (без `fp=`,
 чтобы клиент выбирал профиль отпечатка по своей ОС-зависимой стратегии
 `process_stable` / `fingerprint_profile_pin`; `alpn=h2`, если H3 не поднят), при
-`public_scheme = ws` — `security=none`,
+`public_scheme = ws` — `security=none` только для loopback-хостов (`127.0.0.1`,
+`::1`, `localhost`): у кадров OWF нет собственного транспортного шифрования, и
+`outline-client` отвергает непетлевой открытый `owf_url`. Непетлевой
+`public_host` или `--node`/`nodes` при активном OWF и `public_scheme = ws`
+отвергаются генератором; используйте `wss` (TLS),
 а `cookie=<cookie_name>` добавляет только при имени куки, отличном от `"sid"`.
 При `public_scheme = ws` у WS/XHTTP параметра `alpn` нет вовсе — ALPN это расширение TLS.
 

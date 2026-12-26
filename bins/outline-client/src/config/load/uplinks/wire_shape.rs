@@ -5,9 +5,24 @@ use outline_transport::TransportMode;
 use outline_uplink::{OwfShareLink, SsShareLink, UplinkTransport, VlessShareLink};
 use shadowsocks_crypto::CipherKind;
 
+fn is_loopback_host(url: &Url) -> bool {
+    match url.host() {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(url::Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
+        None => false,
+    }
+}
+
 pub(super) fn validate_owf_dial_url(url: &Url, context: &str) -> Result<()> {
     if !matches!(url.scheme(), "http" | "https") {
         bail!("{context}: `owf_url` scheme must be http or https, got {:?}", url.scheme());
+    }
+    if url.scheme() == "http" && !is_loopback_host(url) {
+        bail!(
+            "{context}: plaintext `owf_url` (http:// / security=none) is allowed only for loopback hosts; \
+             OWF frames carry no transport encryption, use https:// (security=tls)"
+        );
     }
     if !url.username().is_empty() || url.password().is_some() {
         bail!("{context}: `owf_url` must not contain userinfo");

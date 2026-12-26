@@ -2932,6 +2932,70 @@ async fn load_config_validates_explicit_owf_url_scheme_path_and_fp() {
 }
 
 #[tokio::test]
+async fn load_config_rejects_non_loopback_owf_security_none_but_keeps_loopback() {
+    let tmp = TempDir::new().unwrap();
+    let args = super::Args::parse_from(["test"]);
+
+    let non_loopback_link = tmp.path().join("owf_plaintext_link.toml");
+    std::fs::write(
+        &non_loopback_link,
+        r#"
+        [socks5]
+        listen = "127.0.0.1:1080"
+
+        [outline]
+        link = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@example.com:8080/api/v1/sync?security=none"
+        "#,
+    )
+    .unwrap();
+    assert!(
+        load_config(&non_loopback_link, &args).await.is_err(),
+        "owf:// security=none outside loopback must be rejected"
+    );
+
+    let non_loopback_fallback = tmp.path().join("owf_plaintext_fallback.toml");
+    std::fs::write(
+        &non_loopback_fallback,
+        r#"
+        [socks5]
+        listen = "127.0.0.1:1080"
+
+        [[outline.uplinks]]
+        name = "owf-up"
+        transport = "owf"
+        owf_url = "https://example.com:443/api/v1/sync"
+        owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
+        [[outline.uplinks.fallbacks]]
+        transport = "owf"
+        owf_url = "http://example.com:8080/api/v1/sync"
+        owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        "#,
+    )
+    .unwrap();
+    assert!(
+        load_config(&non_loopback_fallback, &args).await.is_err(),
+        "plaintext http:// OWF fallback outside loopback must be rejected"
+    );
+
+    let loopback_link = tmp.path().join("owf_loopback_link.toml");
+    std::fs::write(
+        &loopback_link,
+        r#"
+        [socks5]
+        listen = "127.0.0.1:1080"
+
+        [outline]
+        link = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@127.0.0.1:8080/api/v1/sync?security=none"
+        "#,
+    )
+    .unwrap();
+    load_config(&loopback_link, &args)
+        .await
+        .expect("loopback plaintext OWF link must stay accepted");
+}
+
+#[tokio::test]
 async fn device_id_top_level_and_outline_section_without_deprecation_warning() {
     let tmp = TempDir::new().unwrap();
 

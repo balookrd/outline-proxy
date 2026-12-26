@@ -422,6 +422,60 @@ owf_secret = "{self.VALID_SECRET}"
         self.assertEqual(server.endpoints[0].cookie_name, "sid")
         self.assertEqual(server.endpoints[1].cookie_name, "__Host-s")
 
+    def test_plain_ws_scheme_rejects_non_loopback_public_host_with_owf(self):
+        for host in ("keys.example.com", "203.0.113.10", "[2001:db8::1]"):
+            with self.subTest(host=host):
+                with self.assertRaises(SystemExit):
+                    self.load_body(
+                        f"""
+[access_keys]
+public_host = "{host}"
+public_scheme = "ws"
+
+[[endpoint]]
+path = "/api/v1/sync"
+kind = "owf"
+
+[[users]]
+id = "owf-only"
+owf_secret = "{self.VALID_SECRET}"
+"""
+                    )
+
+    def test_plain_ws_scheme_allows_loopback_public_host_with_owf(self):
+        for host in ("127.0.0.1", "localhost", "[::1]", "localhost:8080"):
+            with self.subTest(host=host):
+                server = self.load_body(
+                    f"""
+[access_keys]
+public_host = "{host}"
+public_scheme = "ws"
+
+[[endpoint]]
+path = "/api/v1/sync"
+kind = "owf"
+
+[[users]]
+id = "owf-only"
+owf_secret = "{self.VALID_SECRET}"
+"""
+                )
+                self.assertEqual(server.access_keys.public_scheme, "ws")
+
+    def test_plain_ws_scheme_without_owf_stays_allowed_on_public_hosts(self):
+        server = self.load_body(
+            """
+[access_keys]
+public_host = "keys.example.com"
+public_scheme = "ws"
+
+[[users]]
+id = "ss-only"
+password = "pw"
+"""
+        )
+        self.assertEqual(server.access_keys.public_scheme, "ws")
+
     def test_rejects_invalid_owf_secret(self):
         for bad_secret in (
             "too-short",

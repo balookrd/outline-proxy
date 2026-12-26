@@ -568,6 +568,11 @@ owf_cookie_name = "sid"
   present) must match the authority host and optional `:port`.
 - **`security=none` vs `alpn=h3`:** `alpn=h3` requires TLS and is rejected when
   combined with `security=none` (plain HTTP defaults to `xhttp_h2`).
+- **`security=none` only on loopback:** OWF frames carry no transport encryption
+  of their own, so a plaintext `http://` `owf_url` (or `security=none` in an
+  `owf://` link) is accepted only for loopback hosts (`127.0.0.1`, `::1`,
+  `localhost`). A non-loopback plaintext OWF uplink or fallback is rejected when
+  the config is loaded; use `https://` / `security=tls` instead.
 - **`cookie=<name>`:** emitted only when the endpoint uses a cookie name other
   than `"sid"`, and must not match the reserved root auth cookie.
 - **Fallbacks (`[[outline.uplinks.fallbacks]]`):** `owf://` links work inside

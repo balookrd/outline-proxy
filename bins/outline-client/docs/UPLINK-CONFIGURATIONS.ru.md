@@ -568,6 +568,11 @@ owf_cookie_name = "sid"
   (если задан) должен совпадать с хостом и опциональным `:port` из authority.
 - **`security=none` и `alpn=h3`:** `alpn=h3` требует TLS и отвергается в
   сочетании с `security=none` (открытый HTTP по умолчанию использует `xhttp_h2`).
+- **`security=none` только на loopback:** у кадров OWF нет собственного
+  транспортного шифрования, поэтому открытый `http://` `owf_url` (или
+  `security=none` в ссылке `owf://`) допустим только для loopback-хостов
+  (`127.0.0.1`, `::1`, `localhost`). Непетлевой открытый OWF-аплинк или fallback
+  отвергается при загрузке конфига; используйте `https://` / `security=tls`.
 - **`cookie=<name>`:** добавляется только если на сервере имя куки отличается
   от `"sid"`, и не может совпадать с зарезервированной root auth cookie.
 - **Fallback'и (`[[outline.uplinks.fallbacks]]`):** ссылки `owf://`

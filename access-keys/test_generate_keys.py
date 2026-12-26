@@ -601,6 +601,34 @@ owf_secret = "{self.VALID_SECRET}"
             self.assertTrue((out / "owf-only.toml").exists())
             self.assertTrue((out / "owf-only.txt").exists())
 
+    def test_plain_ws_scheme_rejects_non_loopback_nodes_for_owf(self):
+        import config_model as cm
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "plain-owf.toml"
+            cfg.write_text(
+                f"""
+[access_keys]
+public_host = "127.0.0.1"
+public_scheme = "ws"
+
+[[endpoint]]
+path = "/api/v1/sync"
+kind = "owf"
+
+[[users]]
+id = "owf-only"
+owf_secret = "{self.VALID_SECRET}"
+""",
+                encoding="utf-8",
+            )
+            server = cm.load(cfg)
+            with self.assertRaises(SystemExit):
+                gk.resolve_nodes(None, server)
+            with self.assertRaises(SystemExit):
+                gk.resolve_nodes(("cloud1.example.com",), server)
+            self.assertEqual(gk.resolve_nodes(("127.0.0.1",), server), ("127.0.0.1",))
+
 
 if __name__ == "__main__":
     unittest.main()

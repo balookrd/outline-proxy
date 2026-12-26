@@ -1521,6 +1521,52 @@ fn validate_owf_dial_url_rejects_dot_segments_encoded_slashes_and_braces() {
 }
 
 #[test]
+fn validate_owf_dial_url_rejects_plaintext_http_for_non_loopback_hosts() {
+    for bad_url in [
+        "http://example.com:8080/api/v1/sync",
+        "http://192.168.1.10:8080/api/v1/sync",
+        "http://[2001:db8::1]:8080/api/v1/sync",
+    ] {
+        let mut section =
+            ws_uplink_section("owf-plaintext", "wss://primary.example.com:443/ws", Vec::new());
+        section.tcp_ws_url = None;
+        section.tcp_mode = None;
+        section.udp_ws_url = None;
+        section.udp_mode = None;
+        section.method = None;
+        section.password = None;
+        section.transport = Some(UplinkTransport::Owf);
+        section.owf_url = Some(Url::parse(bad_url).unwrap());
+        section.owf_secret = Some(OWF_SECRET_B64.to_string());
+        let err = resolve(section).expect_err(&format!(
+            "plaintext owf_url {bad_url:?} must be rejected outside loopback"
+        ));
+        assert!(format!("{err:#}").contains("https://"), "rejection must point at TLS: {err:#}");
+    }
+
+    for good_url in [
+        "http://127.0.0.1:8080/api/v1/sync",
+        "http://[::1]:8080/api/v1/sync",
+        "http://localhost:8080/api/v1/sync",
+    ] {
+        let mut section =
+            ws_uplink_section("owf-loopback", "wss://primary.example.com:443/ws", Vec::new());
+        section.tcp_ws_url = None;
+        section.tcp_mode = None;
+        section.udp_ws_url = None;
+        section.udp_mode = None;
+        section.method = None;
+        section.password = None;
+        section.transport = Some(UplinkTransport::Owf);
+        section.owf_url = Some(Url::parse(good_url).unwrap());
+        section.owf_secret = Some(OWF_SECRET_B64.to_string());
+        resolve(section).unwrap_or_else(|e| {
+            panic!("loopback plaintext owf_url {good_url:?} must stay accepted: {e:#}")
+        });
+    }
+}
+
+#[test]
 fn toml_deserialization_rejects_raw_owf_url_dot_segments() {
     for bad_url in [
         "https://example.com:443/api/../sync",
