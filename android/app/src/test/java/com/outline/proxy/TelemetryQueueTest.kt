@@ -4,6 +4,23 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class TelemetryQueueTest {
+    @Test fun waitsThirtySecondsBeforeSendingAnIncompleteBatch() {
+        val queue = TelemetryQueue()
+        queue.setCollecting(true)
+        queue.record("h3", "timeout", 100)
+
+        assertTrue(queue.batch(30_099).isEmpty())
+        assertEquals(listOf("h3"), queue.batch(30_100).map { it.carrier })
+    }
+
+    @Test fun sendsFullBatchWithoutWaitingThirtySeconds() {
+        val queue = TelemetryQueue()
+        queue.setCollecting(true)
+        repeat(50) { queue.record("h3", "timeout", 100L + it) }
+
+        assertEquals(50, queue.batch(200).size)
+    }
+
     @Test fun pausedOrDisconnectedDropsPendingAndRejectsLateEvents() {
         val queue = TelemetryQueue()
         queue.setCollecting(true)
@@ -16,7 +33,7 @@ class TelemetryQueueTest {
     }
 
     @Test fun overflowDropsOldestAndExpiresEvents() {
-        val queue = TelemetryQueue(maxEvents = 2, ttlMs = 100)
+        val queue = TelemetryQueue(maxEvents = 2, ttlMs = 100, batchDelayMs = 0)
         queue.setCollecting(true)
         queue.record("h3", "timeout", 10)
         queue.record("h2", "timeout", 20)
@@ -40,7 +57,7 @@ class TelemetryQueueTest {
     }
 
     @Test fun recordsCarrierFallbackAndNetworkChangesWithoutIdentifiers() {
-        val queue = TelemetryQueue()
+        val queue = TelemetryQueue(batchDelayMs = 0)
         queue.setCollecting(true)
         queue.record("h3", "fallback", 100)
         queue.record("network", "wifi", 101)
@@ -53,7 +70,7 @@ class TelemetryQueueTest {
     }
 
     @Test fun recordsOnlyKnownProtocolSelections() {
-        val queue = TelemetryQueue()
+        val queue = TelemetryQueue(batchDelayMs = 0)
         queue.setCollecting(true)
         queue.record("ss", "xhttp_h3", 100)
         queue.record("vless", "xhttp_h2", 101)
@@ -65,7 +82,7 @@ class TelemetryQueueTest {
     }
 
     @Test fun recordsOnlyKnownFailureLabelsWithOriginalTimes() {
-        val queue = TelemetryQueue()
+        val queue = TelemetryQueue(batchDelayMs = 0)
         queue.setCollecting(true)
         queue.record("ss_udp_ws_h3", "runtime", 100)
         queue.record("vless_xhttp_h2", "connect", 101)
@@ -80,11 +97,11 @@ class TelemetryQueueTest {
         val directory = java.nio.file.Files.createTempDirectory("telemetry-retry").toFile()
         try {
             val file = java.io.File(directory, "queue")
-            val first = TelemetryQueue(file = file)
+            val first = TelemetryQueue(batchDelayMs = 0, file = file)
             first.setCollecting(true)
             first.record("h3", "timeout", 100)
             val sent = first.batch(101)
-            val restored = TelemetryQueue(file = file)
+            val restored = TelemetryQueue(batchDelayMs = 0, file = file)
             restored.setCollecting(true)
             restored.record("h2", "tls", 102)
             assertEquals(sent, restored.batch(103))
@@ -96,7 +113,7 @@ class TelemetryQueueTest {
     }
 
     @Test fun unacknowledgedEventsRemainForRetry() {
-        val queue = TelemetryQueue()
+        val queue = TelemetryQueue(batchDelayMs = 0)
         queue.setCollecting(true)
         queue.record("h3", "timeout", 100)
         val batch = queue.batch(101)

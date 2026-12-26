@@ -7,6 +7,7 @@ import java.util.UUID
 class TelemetryQueue(
     private val maxEvents: Int = 500,
     private val ttlMs: Long = 24 * 60 * 60 * 1000L,
+    private val batchDelayMs: Long = 30_000L,
     private val file: File? = null,
 ) {
     data class Event(val id: String, val carrier: String, val reason: String, val time: Long)
@@ -40,7 +41,11 @@ class TelemetryQueue(
     @Synchronized fun batch(now: Long): List<Event> {
         if (!collecting) return emptyList()
         expire(now)
-        if (pendingCount == 0) pendingCount = events.size.coerceAtMost(50)
+        if (pendingCount == 0) {
+            val fullBatch = events.size >= 50
+            val readyByAge = events.firstOrNull()?.let { now - it.time >= batchDelayMs } == true
+            if (fullBatch || readyByAge) pendingCount = events.size.coerceAtMost(50)
+        }
         persist()
         return events.take(pendingCount)
     }
