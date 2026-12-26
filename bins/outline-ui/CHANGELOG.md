@@ -13,12 +13,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Added
 
+- **Server topology page (`/ss/topology`).** Added a view grouped by configured or discovered cluster and server, showing live authenticated OWF, VLESS and Shadowsocks sessions by user, protocol, inbound carrier and traffic type (`TCP`, `UDP`, `MUX`), with RTT, QUIC loss / TCP retransmit quality, partial snapshots, and distinct old-API, no-response and idle states. The page refreshes automatically, uses the shared wire-chain legend, and keeps cluster and server headers collapsible.
+
 - **SS cluster management, full server configuration, and subscription access links:**
   - Added config-driven `[[ss.clusters]]` (`members`, `subscription_nodes`) plus optional `public_host` and `mesh_addr` on `[[ss.instances]]`, alongside automatic cluster discovery by matching `cluster.enabled = true` and `psk_fingerprint`.
   - Added cluster-wide BFF endpoints under `/ss/dashboard/api/clusters` and `/clusters/{cluster}/{defaults,config,users,users/{id},users/{id}/block,users/{id}/unblock,users/{id}/access-keys,access-keys/regenerate}` with config `drift` detection, `mesh_health` checks, pre-flight `409` duplicate checks, rollback on partial `POST` failure, and idempotent `DELETE` on `404`.
   - Added `GET /api/meta` (`Cache-Control: no-store`) and displayed `outline-ui` version (`v<version>`) in the sidebar footer and mobile topbar (`<= 900px`).
   - Overhauled `/ss/settings` into 5 horizontal tabs (`Carriers & Endpoints`, `Network & TLS`, `Resumption & Camouflage`, `Subscriptions`, `Tuning & System`) with `[[endpoint]]` CRUD, `DriftBadge` inspection/alignment, post-interaction inline validation, `<details>` accordion for all 23 `[tuning]` overrides, sticky save-bar, and post-save `RegenerateBanner`.
   - Added **Access links & subscriptions** modal dialog (`<dialog>`) with locally generated SVG QR codes (via `uqr`) across Outline, Happ/Xray, App Config, and Share Links tabs, plus one-click subscription regeneration (`--prune`).
+
+### Changed
+
+- **Topology navigation, legend and disclosures aligned across dashboards.** Renamed the server topology menu item to `Topology`, moved it first in the Server section, removed the `SS` / `WS` suffixes from section headings, removed the server filter bar and manual Refresh button, and matched the server page header to client topology. Client instance headers are now collapsible with the same chevrons as server topology, and both pages share the wire-chain legend.
 
 ## [1.10.3] - 2026-10-04
 

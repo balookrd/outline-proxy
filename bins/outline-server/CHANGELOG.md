@@ -10,6 +10,8 @@ This changelog covers the git release tags `v1.0.0` through `1.9.0` (the monorep
 
 ### Added
 
+- **Live server topology (`GET /control/topology`).** Added a bounded, bearer-protected snapshot of active OWF, VLESS and Shadowsocks sessions grouped by user, protocol, inbound carrier and traffic type (`tcp`, `udp`, `mux`). The registry follows live authenticated relays, excludes parked NAT entries and reports VLESS MUX separately. Inbound carrier sampling adds RTT and quality (QUIC outbound packet loss, Linux TCP retransmits via `TCP_INFO`), invalidates the socket descriptor when its owner drops, and follows the current XHTTP downlink anchor. Snapshots expose no client addresses, keys, UUIDs or session identifiers and are capped at 8192 sessions with `truncated` marking partial data.
+
 - **Per-device OWF telemetry (`device_id`, `GET /control/devices`, `outline_ss_device_*`).** Added `GET /control/devices` in the Control API, `DeviceTracker` cleanup on `DELETE /control/users/{id}`, and Prometheus metrics `outline_ss_device_payload_bytes_total` and `outline_ss_user_active_devices` (alongside `owf_secret` / `owf_secret_fp` / `has_owf_secret` in `/control/users` and `cookie_name` / `kind = "owf"` validation in `/control/config`).
 
 ### Fixed

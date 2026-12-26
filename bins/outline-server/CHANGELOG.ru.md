@@ -10,6 +10,8 @@
 
 ### Добавлено
 
+- **Живая серверная топология (`GET /control/topology`).** Добавлен ограниченный снимок активных сессий OWF, VLESS и Shadowsocks, доступный только с bearer-токеном и сгруппированный по пользователю, протоколу, входящему носителю и виду трафика (`tcp`, `udp`, `mux`). Реестр следует за живыми аутентифицированными релеями, не учитывает припаркованные NAT-записи и отдельно показывает VLESS MUX. Наблюдение входящего носителя добавляет RTT и качество (потери исходящих пакетов QUIC, ретрансляции Linux TCP через `TCP_INFO`), сбрасывает дескриптор сокета при закрытии владельца и переключается на текущий XHTTP downlink. Снимок не раскрывает адреса клиентов, ключи, UUID или идентификаторы сессий и ограничен 8192 сессиями с флагом `truncated` для неполных данных.
+
 - **По-устройственная телеметрия OWF (`device_id`, `GET /control/devices`, `outline_ss_device_*`).** Добавлен эндпоинт `GET /control/devices` в Control API, очистка `DeviceTracker` при `DELETE /control/users/{id}`, а также Prometheus-метрики `outline_ss_device_payload_bytes_total` и `outline_ss_user_active_devices` (наряду с полями `owf_secret` / `owf_secret_fp` / `has_owf_secret` в `/control/users` и валидацией `cookie_name` / `kind = "owf"` в `/control/config`).
 
 ### Исправлено
