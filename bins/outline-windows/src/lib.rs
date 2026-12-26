@@ -100,10 +100,19 @@ pub fn run() {
                     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
                     if let Some(profile) = state_clone.profile_store.active_profile() {
                         let current_settings = state_clone.profile_store.settings();
-                        let _ = state_clone
-                            .process_controller
-                            .start(&profile, &current_settings, Some(&app_handle_clone))
-                            .await;
+                        match state_clone.profile_store.ensure_subscription_cached(&profile).await {
+                            Ok(profile) => {
+                                let _ = state_clone
+                                    .process_controller
+                                    .start(&profile, &current_settings, Some(&app_handle_clone))
+                                    .await;
+                            },
+                            Err(e) => {
+                                tracing::warn!(
+                                    "Failed to refresh subscription before reconnect: {e:#}"
+                                );
+                            },
+                        }
                         let _ = tray::update_tray_menu(&app_handle_clone, &state_clone);
                         let _ = app_handle_clone.emit("profiles-updated", ());
                     }

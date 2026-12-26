@@ -9,6 +9,17 @@ server profiles, and subscriptions.
 
 Format follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased]
+
+### Fixed
+
+- **Subscriptions with an empty cache no longer fail silently on connect**: a
+  subscription profile without cached TOML used to emit an invalid
+  `transport = "subscription"` config, so `outline-client` exited immediately
+  while the UI just returned to "Отключено". Connecting now refreshes an empty
+  subscription cache first, reports a download error to the user, and rejects
+  empty subscription configs during config generation.
+
 ## [1.9.2] - 2026-11-21
 
 ### Added

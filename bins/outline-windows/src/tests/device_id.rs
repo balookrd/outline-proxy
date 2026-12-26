@@ -68,7 +68,8 @@ fn config_generator_injects_device_id_across_all_three_branches() {
             .to_string(),
         ..Default::default()
     };
-    let generated = ConfigGenerator::generate_with_device_id(&profile, false, 1080, false, id);
+    let generated = ConfigGenerator::generate_with_device_id(&profile, false, 1080, false, id)
+        .expect("generate config");
     assert!(generated.starts_with("device_id = \"0123456789abcdef\"\n"));
 
     // 2. raw_toml_override
@@ -76,7 +77,8 @@ fn config_generator_injects_device_id_across_all_three_branches() {
         raw_toml_override: "[socks5]\nlisten = \"127.0.0.1:1080\"\n".to_string(),
         ..Default::default()
     };
-    let raw_out = ConfigGenerator::generate_with_device_id(&raw_profile, false, 1080, false, id);
+    let raw_out = ConfigGenerator::generate_with_device_id(&raw_profile, false, 1080, false, id)
+        .expect("generate config");
     assert!(raw_out.starts_with("device_id = \"0123456789abcdef\"\n"));
 
     // 3. cached_toml (subscription)
@@ -85,6 +87,7 @@ fn config_generator_injects_device_id_across_all_three_branches() {
         cached_toml: "[socks5]\nlisten = \"127.0.0.1:1080\"\n".to_string(),
         ..Default::default()
     };
-    let sub_out = ConfigGenerator::generate_with_device_id(&sub_profile, false, 1080, false, id);
+    let sub_out = ConfigGenerator::generate_with_device_id(&sub_profile, false, 1080, false, id)
+        .expect("generate config");
     assert!(sub_out.starts_with("device_id = \"0123456789abcdef\"\n"));
 }

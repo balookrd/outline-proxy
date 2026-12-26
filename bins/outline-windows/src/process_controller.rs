@@ -230,8 +230,19 @@ impl ProcessController {
         self.emit_status_change(app_handle);
 
         let tun_enabled = settings.proxy_mode.eq_ignore_ascii_case("tun");
-        let toml_content =
-            ConfigGenerator::generate(profile, settings.tcp_only, settings.socks_port, tun_enabled);
+        let toml_content = match ConfigGenerator::generate(
+            profile,
+            settings.tcp_only,
+            settings.socks_port,
+            tun_enabled,
+        ) {
+            Ok(toml) => toml,
+            Err(e) => {
+                let err_msg = format!("Failed to generate client config: {e:#}");
+                self.set_error(&err_msg, app_handle);
+                bail!(err_msg);
+            },
+        };
 
         let binary_path = match find_outline_client_binary() {
             Ok(p) => p,

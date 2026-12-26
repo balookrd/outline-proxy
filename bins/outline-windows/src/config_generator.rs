@@ -1,3 +1,5 @@
+use anyhow::{Result, bail};
+
 use crate::profile_store::ServerProfile;
 
 /// Generates TOML configuration files for running `outline-client.exe`.
@@ -15,7 +17,7 @@ impl ConfigGenerator {
         tcp_only: bool,
         socks_port: u16,
         tun_enabled: bool,
-    ) -> String {
+    ) -> Result<String> {
         let device_id = crate::device_id::get_or_create();
         Self::generate_with_device_id(profile, tcp_only, socks_port, tun_enabled, &device_id)
     }
@@ -26,7 +28,7 @@ impl ConfigGenerator {
         socks_port: u16,
         tun_enabled: bool,
         device_id: &str,
-    ) -> String {
+    ) -> Result<String> {
         let effective_tcp_only = tcp_only || profile.tcp_only;
 
         // Subscriptions return their cached TOML directly if available
@@ -37,7 +39,7 @@ impl ConfigGenerator {
             } else {
                 config
             };
-            return crate::device_id::inject_into_toml(&result, device_id);
+            return Ok(crate::device_id::inject_into_toml(&result, device_id));
         }
 
         // Raw override escape hatch
@@ -49,7 +51,14 @@ impl ConfigGenerator {
             } else {
                 config
             };
-            return crate::device_id::inject_into_toml(&result, device_id);
+            return Ok(crate::device_id::inject_into_toml(&result, device_id));
+        }
+
+        // A subscription without cached TOML has no dialable link: emitting
+        // `transport = "subscription"` produces a config `outline-client`
+        // rejects on startup.
+        if profile.is_subscription() {
+            bail!("subscription cache is empty; refresh the subscription before connecting");
         }
 
         let link_str = if effective_tcp_only {
@@ -115,7 +124,7 @@ impl ConfigGenerator {
         } else {
             toml
         };
-        crate::device_id::inject_into_toml(&result, device_id)
+        Ok(crate::device_id::inject_into_toml(&result, device_id))
     }
 }
 

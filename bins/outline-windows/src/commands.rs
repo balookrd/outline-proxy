@@ -25,6 +25,11 @@ pub async fn connect(
         .profile_store
         .active_profile()
         .ok_or_else(|| "No profile available to connect".to_string())?;
+    let profile = state
+        .profile_store
+        .ensure_subscription_cached(&profile)
+        .await
+        .map_err(|e| format!("Не удалось загрузить подписку: {e:#}"))?;
     let settings = state.profile_store.settings();
 
     state

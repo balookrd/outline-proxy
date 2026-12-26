@@ -18,7 +18,7 @@ fn test_generate_socks5_config_vless() {
         updated_at: 0.0,
     };
 
-    let toml = ConfigGenerator::generate(&profile, false, 1080, false);
+    let toml = ConfigGenerator::generate(&profile, false, 1080, false).expect("generate config");
 
     assert!(toml.contains("[socks5]"));
     assert!(toml.contains("listen = \"127.0.0.1:1080\""));
@@ -45,7 +45,7 @@ fn test_generate_tun_config_vless() {
         updated_at: 0.0,
     };
 
-    let toml = ConfigGenerator::generate(&profile, false, 2080, true);
+    let toml = ConfigGenerator::generate(&profile, false, 2080, true).expect("generate config");
 
     assert!(toml.contains("[socks5]"));
     assert!(toml.contains("listen = \"127.0.0.1:2080\""));
@@ -72,7 +72,7 @@ fn test_generate_tcp_only_replaces_h3_and_alpn() {
         updated_at: 0.0,
     };
 
-    let toml = ConfigGenerator::generate(&profile, true, 1080, false);
+    let toml = ConfigGenerator::generate(&profile, true, 1080, false).expect("generate config");
 
     assert!(toml.contains("transport = \"xhttp_h2\""));
     assert!(!toml.contains("xhttp_h3"));
@@ -106,12 +106,37 @@ link = "vless://uuid@host:443?type=ws&alpn=h3"
         updated_at: 0.0,
     };
 
-    let toml = ConfigGenerator::generate(&profile, false, 1080, false);
+    let toml = ConfigGenerator::generate(&profile, false, 1080, false).expect("generate config");
 
     assert!(!toml.contains("[tun]"));
     assert!(toml.contains("[socks5]"));
     assert!(toml.contains("transport = \"ws_h2\""));
     assert!(toml.contains("alpn=h2"));
+}
+
+#[test]
+fn test_generate_rejects_subscription_without_cached_toml() {
+    let profile = ServerProfile {
+        id: "sub-empty".into(),
+        name: "Subscription".into(),
+        transport: "subscription".into(),
+        link: "".into(),
+        padding_enabled: false,
+        tcp_only: false,
+        raw_toml_override: "".into(),
+        config_url: "https://sub.example.com/api".into(),
+        cached_toml: "".into(),
+        updated_at: 0.0,
+    };
+
+    let err = ConfigGenerator::generate(&profile, false, 1080, true)
+        .expect_err("empty subscription cache must be rejected");
+
+    let message = format!("{err:#}");
+    assert!(
+        message.contains("subscription cache is empty"),
+        "error must explain the empty cache: {message}"
+    );
 }
 
 #[test]
@@ -138,7 +163,7 @@ mtu = 1500
         updated_at: 0.0,
     };
 
-    let toml = ConfigGenerator::generate(&profile, false, 1080, true);
+    let toml = ConfigGenerator::generate(&profile, false, 1080, true).expect("generate config");
 
     assert!(toml.contains("[tun]"));
     assert!(toml.contains("name = \"OutlineProxy\""));
@@ -163,12 +188,14 @@ fn test_generate_owf_config_forces_padding_and_tcp_only_alpn() {
         updated_at: 0.0,
     };
 
-    let normal_toml = ConfigGenerator::generate(&profile, false, 1080, false);
+    let normal_toml =
+        ConfigGenerator::generate(&profile, false, 1080, false).expect("generate config");
     assert!(normal_toml.contains("transport = \"owf\""));
     assert!(normal_toml.contains(&format!("link = \"{link}\"")));
     assert!(normal_toml.contains("[padding]\nenabled = true"));
 
-    let tcp_only_toml = ConfigGenerator::generate(&profile, true, 1080, false);
+    let tcp_only_toml =
+        ConfigGenerator::generate(&profile, true, 1080, false).expect("generate config");
     assert!(tcp_only_toml.contains("transport = \"owf\""));
     assert!(tcp_only_toml.contains("[padding]\nenabled = true"));
     assert!(tcp_only_toml.contains(
@@ -256,12 +283,13 @@ fn test_normalized_txt_subscription_respects_custom_socks_port() {
         updated_at: 0.0,
     };
 
-    let socks_toml = ConfigGenerator::generate(&profile, false, 1081, false);
+    let socks_toml =
+        ConfigGenerator::generate(&profile, false, 1081, false).expect("generate config");
     assert!(socks_toml.contains("listen = \"127.0.0.1:1081\""));
     assert!(!socks_toml.contains("127.0.0.1:1080"));
     assert!(socks_toml.contains("alpn=h2"));
 
-    let tun_toml = ConfigGenerator::generate(&profile, false, 1081, true);
+    let tun_toml = ConfigGenerator::generate(&profile, false, 1081, true).expect("generate config");
     assert!(tun_toml.contains("listen = \"127.0.0.1:1081\""));
     assert!(!tun_toml.contains("127.0.0.1:1080"));
     assert!(tun_toml.contains("[tun]"));
@@ -325,7 +353,8 @@ fn test_generate_strips_utf8_bom_before_apply_mode_configuration() {
         cached_toml: "".into(),
         updated_at: 0.0,
     };
-    let rendered = ConfigGenerator::generate(&profile, false, 1080, false);
+    let rendered =
+        ConfigGenerator::generate(&profile, false, 1080, false).expect("generate config");
     assert!(
         !rendered.contains('\u{feff}'),
         "ConfigGenerator must strip UTF-8 BOM before apply_mode_configuration:\n{rendered}"

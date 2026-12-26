@@ -800,6 +800,22 @@ impl ProfileStore {
         self.save()
     }
 
+    /// Ensures a subscription profile has cached TOML before it is handed to
+    /// `outline-client`. An empty cache (profile created before caching existed,
+    /// or an initial fetch that failed) is refreshed on demand and persisted.
+    pub async fn ensure_subscription_cached(
+        &self,
+        profile: &ServerProfile,
+    ) -> Result<ServerProfile> {
+        if profile.is_subscription()
+            && profile.cached_toml.trim().is_empty()
+            && profile.raw_toml_override.trim().is_empty()
+        {
+            return SubscriptionFetcher::update_subscription(self, &profile.id).await;
+        }
+        Ok(profile.clone())
+    }
+
     /// Returns the current application settings.
     pub fn settings(&self) -> AppSettings {
         let lock = self.data.read().unwrap();

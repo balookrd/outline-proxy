@@ -214,10 +214,17 @@ fn handle_tray_menu_event(app: &AppHandle, state: &Arc<AppState>, event_id: &str
                     let _ = state_clone.process_controller.stop(Some(&app_clone)).await;
                 } else if let Some(profile) = state_clone.profile_store.active_profile() {
                     let settings = state_clone.profile_store.settings();
-                    let _ = state_clone
-                        .process_controller
-                        .start(&profile, &settings, Some(&app_clone))
-                        .await;
+                    match state_clone.profile_store.ensure_subscription_cached(&profile).await {
+                        Ok(profile) => {
+                            let _ = state_clone
+                                .process_controller
+                                .start(&profile, &settings, Some(&app_clone))
+                                .await;
+                        },
+                        Err(e) => {
+                            tracing::warn!("Failed to refresh subscription before connect: {e:#}");
+                        },
+                    }
                 }
                 let _ = update_tray_menu(&app_clone, &state_clone);
             });
