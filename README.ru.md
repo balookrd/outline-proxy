@@ -36,9 +36,10 @@
 - [`windows/`](windows/) — клиент для Windows в области уведомлений (System Tray).
   Построен на базе Tauri v2, Svelte 5 и сетевого драйвера Wintun. Переключает
   режимы системного SOCKS5-прокси (без прав администратора) и TUN (L3 VPN через
-  драйвер Wintun), управляет профилями серверов, подписками и маршрутизацией,
-  контролируя дочерний процесс `outline-client.exe`. `./scripts/package-windows.sh`
-  и GitHub Actions собирают NSIS-инсталлятор и портативную версию.
+  драйвер Wintun через привилегированную службу Windows `OutlineProxyTun`),
+  управляет профилями серверов, подписками и маршрутизацией, контролируя
+  процесс `outline-client.exe`. `./scripts/package-windows.sh` и GitHub Actions
+  собирают портативный архив.
 
 Клиент дозванивается до сервера; обе стороны говорят на одном wire-протоколе и
 делят набор общих крейтов, поэтому они в одном репозитории.
@@ -136,11 +137,10 @@ outline-proxy/
 ├── bins/
 │   ├── outline-server/    # серверный бинарь  (+ его README, CHANGELOG, docs/)
 │   ├── outline-client/    # клиентский бинарь  (+ его README, CHANGELOG, docs/)
-│   ├── outline-windows/   # Windows GUI-клиент (Tauri v2 + Svelte 5 frontend & IPC)
 │   └── outline-ui/        # агрегирующий dashboard-UI (+ его README)
 ├── android/               # Android-VPN-клиент (отдельный workspace: Rust-ядро + Gradle/Kotlin-приложение)
 ├── macos/                 # клиент для строки меню macOS (Swift/AppKit)
-├── windows/               # архитектура и документация клиента для Windows
+├── windows/               # Windows GUI-клиент (Tauri v2 + Svelte 5) + README/CHANGELOG
 ├── crates/                # общие крейты (wire-протокол, transport, uplink, tun, crypto, routing, …)
 ├── vendor/                # пропатченные h3, sockudo-ws, quinn-proto, rustls, hyper (одна копия, на уровне workspace)
 ├── .cargo/config.toml     # cross-build алиасы (server-* / client-* / ui-*)
@@ -203,7 +203,7 @@ Android-клиент живёт в [`android/`](android/) как отдельн�
 (корневой `cargo build --workspace` его не видит) плюс Gradle/Kotlin-приложение;
 собирается оттуда, см. [его README](android/README.ru.md).
 Приложение macOS собирается скриптом `./macos/scripts/package-dmg.sh` (см. [его README](macos/README.ru.md)),
-а клиент для Windows упаковывается скриптом `./scripts/package-windows.sh` (см. [его README](windows/README.ru.md)).
+а портативный архив Windows-клиента собирается скриптом `./scripts/package-windows.sh` (см. [его README](windows/README.ru.md)).
 
 ## Релизы
 
@@ -229,7 +229,7 @@ Push'и в `main` по-прежнему публикуют скользящие 
 Ручной workflow *Release* принимает необязательную серию `YY.M` (по умолчанию
 текущий месяц UTC), вычисляет следующую patch-версию по существующим тегам
 `vYY.M.*`, обновляет `[workspace.package]` в корневом `Cargo.toml`, оба
-`Cargo.lock`, `android/rust/Cargo.toml`, `bins/outline-windows/tauri.conf.json`
+`Cargo.lock`, `android/rust/Cargo.toml`, `windows/tauri.conf.json`
 и `macos/Resources/Info.plist`, пушит в `main` коммит `release: cut v<версия>`
 и печатает команду `git tag -s v<версия>` для локального запуска. Push этого
 подписанного тега запускает *Tag Release*, который параллельно собирает все

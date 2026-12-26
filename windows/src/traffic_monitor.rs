@@ -104,6 +104,8 @@ pub fn sum_traffic(rows: &[IfRow], target_is_tun: bool) -> (u64, u64) {
 /// Reads total interface bytes via GetIfTable2 on Windows.
 pub fn read_system_traffic_bytes(target_is_tun: bool) -> (u64, u64) {
     #[cfg(target_os = "windows")]
+    // SAFETY: GetIfTable2 returns an owned table pointer that is checked and
+    // freed with FreeMibTable; slice length uses the reported NumEntries.
     unsafe {
         use windows_sys::Win32::NetworkManagement::IpHelper::*;
         let mut table_ptr: *mut MIB_IF_TABLE2 = std::ptr::null_mut();

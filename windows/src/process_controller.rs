@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
 
@@ -39,23 +40,9 @@ pub struct ConnectionStatusResponse {
     pub rx_bytes: u64,
 }
 
-#[cfg(windows)]
-#[derive(Clone, Copy, Debug)]
-pub struct SafeHandle(pub windows_sys::Win32::Foundation::HANDLE);
-
-#[cfg(windows)]
-unsafe impl Send for SafeHandle {}
-#[cfg(windows)]
-unsafe impl Sync for SafeHandle {}
-
 /// Representation of an active background process.
 enum RunningChild {
     Tokio(tokio::process::Child),
-    #[cfg(windows)]
-    Win32Handle {
-        handle: SafeHandle,
-        _pid: u32,
-    },
 }
 
 /// Locates the `outline-client` binary across environment variables, adjacent folders,
@@ -127,6 +114,11 @@ pub struct ProcessController {
     child_handle: Arc<tokio::sync::Mutex<Option<RunningChild>>>,
     started_at: Arc<RwLock<Option<Instant>>>,
     pub traffic_monitor: Arc<crate::traffic_monitor::TrafficMonitor>,
+    session_generation: Arc<AtomicU64>,
+    #[cfg(windows)]
+    service_mode: std::sync::atomic::AtomicBool,
+    #[cfg(windows)]
+    service_monitor: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 impl Default for ProcessController {
@@ -145,6 +137,11 @@ impl ProcessController {
             child_handle: Arc::new(tokio::sync::Mutex::new(None)),
             started_at: Arc::new(RwLock::new(None)),
             traffic_monitor: Arc::new(crate::traffic_monitor::TrafficMonitor::new()),
+            session_generation: Arc::new(AtomicU64::new(0)),
+            #[cfg(windows)]
+            service_mode: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(windows)]
+            service_monitor: tokio::sync::Mutex::new(None),
         }
     }
 
@@ -244,6 +241,11 @@ impl ProcessController {
             },
         };
 
+        #[cfg(windows)]
+        if tun_enabled {
+            return self.start_tun_service(toml_content, app_handle).await;
+        }
+
         let binary_path = match find_outline_client_binary() {
             Ok(p) => p,
             Err(e) => {
@@ -277,9 +279,7 @@ impl ProcessController {
         );
 
         // Spawn process
-        let spawn_result = self
-            .spawn_process(&binary_path, &temp_path, tun_enabled, app_handle)
-            .await;
+        let spawn_result = self.spawn_process(&binary_path, &temp_path, app_handle).await;
 
         match spawn_result {
             Ok((child, pid)) => {
@@ -341,33 +341,213 @@ impl ProcessController {
         }
     }
 
+    #[cfg(windows)]
+    async fn ensure_tun_service(
+        &self,
+        app_handle: Option<&tauri::AppHandle>,
+    ) -> Result<(), String> {
+        let app_ver = crate::version::AppVersion::current();
+        let ping = tokio::task::spawn_blocking(|| {
+            crate::tun_service::ping(crate::tun_service::PING_TIMEOUT)
+        })
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()));
+
+        let needs_install = match &ping {
+            Ok(resp) if resp.ok => crate::tun_service::service_needs_sync(
+                resp.service_version.as_deref(),
+                resp.service_commit.as_deref(),
+                &app_ver.version,
+                &app_ver.commit,
+            ),
+            _ => true,
+        };
+        if !needs_install {
+            return Ok(());
+        }
+
+        self.push_log(
+            "Установка или обновление службы OutlineProxyTun (потребуется UAC)...".to_string(),
+            app_handle,
+        );
+        tokio::task::spawn_blocking(crate::tun_service::install_service_elevated)
+            .await
+            .map_err(|e| format!("install task join error: {e}"))??;
+
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            let ping = tokio::task::spawn_blocking(|| {
+                crate::tun_service::ping(std::time::Duration::from_millis(500))
+            })
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+            if let Ok(resp) = ping
+                && resp.ok
+                && !crate::tun_service::service_needs_sync(
+                    resp.service_version.as_deref(),
+                    resp.service_commit.as_deref(),
+                    &app_ver.version,
+                    &app_ver.commit,
+                )
+            {
+                return Ok(());
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(
+                    "Служба OutlineProxyTun установлена, но не отвечает по именованному каналу"
+                        .to_string(),
+                );
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    async fn start_tun_service(
+        &self,
+        toml_content: String,
+        app_handle: Option<&tauri::AppHandle>,
+    ) -> Result<()> {
+        if let Err(err) = self.ensure_tun_service(app_handle).await {
+            self.set_error(&err, app_handle);
+            bail!(err);
+        }
+
+        self.push_log("Подключение через службу OutlineProxyTun...".to_string(), app_handle);
+        let connect_result =
+            tokio::task::spawn_blocking(move || crate::tun_service::connect_tunnel(&toml_content))
+                .await
+                .map_err(|e| format!("connect task join error: {e}"))
+                .and_then(|r| r);
+
+        let resp = match connect_result {
+            Ok(resp) if resp.ok => resp,
+            Ok(resp) => {
+                let msg = resp.error.unwrap_or_else(|| "TUN service rejected connect".into());
+                self.set_error(&msg, app_handle);
+                bail!(msg);
+            },
+            Err(err) => {
+                self.set_error(&err, app_handle);
+                bail!(err);
+            },
+        };
+
+        let new_state = resp
+            .state
+            .as_ref()
+            .map(crate::tun_service::convert_state)
+            .unwrap_or(ProcessState::Stopped);
+        if !matches!(new_state, ProcessState::Running { .. }) {
+            let msg = format!("TUN service did not start outline-client: {new_state:?}");
+            self.set_error(&msg, app_handle);
+            bail!(msg);
+        }
+
+        {
+            let mut state_lock = self.state.write().unwrap();
+            *state_lock = new_state.clone();
+        }
+        {
+            let mut start_lock = self.started_at.write().unwrap();
+            *start_lock = Some(Instant::now());
+        }
+        self.service_mode.store(true, Ordering::SeqCst);
+        self.traffic_monitor.start(true);
+        if let Some(handle) = self.service_monitor.lock().await.take() {
+            handle.abort();
+        }
+        let generation = self.session_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let state = self.state.clone();
+        let logs = self.logs.clone();
+        let traffic = self.traffic_monitor.clone();
+        let generation_counter = self.session_generation.clone();
+        let app = app_handle.cloned();
+        // The service clears its log ring on every new session; start from 0 so
+        // the start line and any reader-thread lines are not missed.
+        let after_seq = 0u64;
+        let handle = tokio::spawn(async move {
+            let mut after_seq = after_seq;
+            loop {
+                tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
+                if generation_counter.load(Ordering::SeqCst) != generation {
+                    break;
+                }
+                let seq = after_seq;
+                let result = tokio::task::spawn_blocking(move || crate::tun_service::status(seq))
+                    .await
+                    .unwrap_or_else(|e| Err(e.to_string()));
+                if generation_counter.load(Ordering::SeqCst) != generation {
+                    break;
+                }
+                let resp = match result {
+                    Ok(resp) if resp.ok => resp,
+                    Ok(resp) => {
+                        ProcessController::append_log(
+                            &logs,
+                            format!(
+                                "Error: TUN service status failed: {}",
+                                resp.error.unwrap_or_else(|| "unknown error".into())
+                            ),
+                            app.as_ref(),
+                        );
+                        break;
+                    },
+                    Err(err) => {
+                        ProcessController::append_log(
+                            &logs,
+                            format!("Error: TUN service is unavailable: {err}"),
+                            app.as_ref(),
+                        );
+                        break;
+                    },
+                };
+                after_seq = resp.next_log_seq;
+                for entry in resp.logs {
+                    ProcessController::append_log(&logs, entry.line, app.as_ref());
+                }
+                if let Some(svc_state) = &resp.state {
+                    let new_state = crate::tun_service::convert_state(svc_state);
+                    let changed = {
+                        let mut lock = state.write().unwrap();
+                        if *lock != new_state {
+                            *lock = new_state.clone();
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if changed {
+                        if matches!(new_state, ProcessState::Error(_) | ProcessState::Stopped) {
+                            traffic.stop();
+                            if let Some(app) = app.as_ref() {
+                                let _ = app.emit("status-changed", &new_state);
+                            }
+                            break;
+                        }
+                        if let Some(app) = app.as_ref() {
+                            let _ = app.emit("status-changed", &new_state);
+                        }
+                    }
+                }
+            }
+        });
+        *self.service_monitor.lock().await = Some(handle);
+
+        self.push_log(
+            format!("outline-client started via OutlineProxyTun (PID {})", resp.pid.unwrap_or(0)),
+            app_handle,
+        );
+        self.emit_status_change(app_handle);
+        Ok(())
+    }
+
     async fn spawn_process(
         &self,
         binary_path: &Path,
         config_path: &Path,
-        _tun_enabled: bool,
         app_handle: Option<&tauri::AppHandle>,
     ) -> Result<(RunningChild, u32)> {
-        #[cfg(windows)]
-        {
-            if _tun_enabled {
-                // On Windows TUN requires administrative elevation (UAC prompt via runas)
-                match unsafe { spawn_with_uac(binary_path, config_path) } {
-                    Ok((handle, pid)) => {
-                        return Ok((
-                            RunningChild::Win32Handle { handle: SafeHandle(handle), _pid: pid },
-                            pid,
-                        ));
-                    },
-                    Err(e) => {
-                        tracing::warn!(
-                            "UAC spawn failed ({e}), falling back to standard command spawn"
-                        );
-                    },
-                }
-            }
-        }
-
         // Standard Tokio async command spawn
         let mut cmd = tokio::process::Command::new(binary_path);
         cmd.arg("--config").arg(config_path);
@@ -431,21 +611,37 @@ impl ProcessController {
         self.emit_status_change(app_handle);
         self.push_log("Stopping outline-client...".to_string(), app_handle);
 
-        // Terminate child
-        {
-            let mut child_lock = self.child_handle.lock().await;
-            if let Some(child) = child_lock.take() {
-                match child {
-                    RunningChild::Tokio(mut tokio_child) => {
-                        let _ = tokio_child.kill().await;
-                        let _ = tokio_child.wait().await;
-                    },
-                    #[cfg(windows)]
-                    RunningChild::Win32Handle { handle, .. } => unsafe {
-                        kill_win32_process(handle);
-                    },
+        #[cfg(windows)]
+        let was_tun_service = self.service_mode.swap(false, Ordering::SeqCst);
+        #[cfg(not(windows))]
+        let was_tun_service = false;
+
+        if was_tun_service {
+            #[cfg(windows)]
+            {
+                self.session_generation.fetch_add(1, Ordering::SeqCst);
+                if let Some(handle) = self.service_monitor.lock().await.take() {
+                    handle.abort();
+                }
+                if let Err(err) = tokio::task::spawn_blocking(crate::tun_service::stop_tunnel).await
+                {
+                    tracing::warn!("TUN service stop task join failed: {err}");
                 }
             }
+        } else {
+            // Terminate local child (SOCKS5 on Windows, any mode on Unix)
+            {
+                let mut child_lock = self.child_handle.lock().await;
+                if let Some(child) = child_lock.take() {
+                    match child {
+                        RunningChild::Tokio(mut tokio_child) => {
+                            let _ = tokio_child.kill().await;
+                            let _ = tokio_child.wait().await;
+                        },
+                    }
+                }
+            }
+            self.session_generation.fetch_add(1, Ordering::SeqCst);
         }
 
         // Disable system proxy
@@ -511,6 +707,8 @@ impl ProcessController {
             };
 
             tokio::task::spawn_blocking(move || {
+                // SAFETY: OpenProcess returns a new handle owned locally; pid is
+                // from our own child and access is limited to query/synchronize.
                 let h_proc = unsafe {
                     OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)
                 };
@@ -518,6 +716,8 @@ impl ProcessController {
                     return;
                 }
 
+                // SAFETY: h_proc is a valid process handle; waiting and closing
+                // it exactly once are valid kernel handle operations.
                 unsafe {
                     WaitForSingleObject(h_proc, windows_sys::Win32::System::Threading::INFINITE);
                     let mut exit_code: u32 = 0;
@@ -556,68 +756,5 @@ impl ProcessController {
         {
             let _ = (pid, state, logs, traffic_monitor, app_handle);
         }
-    }
-}
-
-#[cfg(windows)]
-unsafe fn spawn_with_uac(
-    binary_path: &Path,
-    config_path: &Path,
-) -> Result<(windows_sys::Win32::Foundation::HANDLE, u32)> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::System::Threading::GetProcessId;
-    use windows_sys::Win32::UI::Shell::{
-        SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
-    };
-    use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
-
-    let verb: Vec<u16> = std::ffi::OsStr::new("runas")
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    let file: Vec<u16> = binary_path
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    let params_str = format!("--config \"{}\"", config_path.display());
-    let params: Vec<u16> = std::ffi::OsStr::new(&params_str)
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-
-    let mut sei: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
-    sei.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
-    sei.fMask = SEE_MASK_NOCLOSEPROCESS;
-    sei.lpVerb = verb.as_ptr();
-    sei.lpFile = file.as_ptr();
-    sei.lpParameters = params.as_ptr();
-    sei.nShow = SW_HIDE;
-
-    if unsafe { ShellExecuteExW(&mut sei) } == 0 {
-        bail!(
-            "ShellExecuteExW (runas) failed with OS error: {}",
-            std::io::Error::last_os_error()
-        );
-    }
-
-    let handle = sei.hProcess;
-    if handle.is_null() {
-        bail!("ShellExecuteExW succeeded but returned null process handle");
-    }
-
-    let pid = unsafe { GetProcessId(handle) };
-    Ok((handle, pid))
-}
-
-#[cfg(windows)]
-unsafe fn kill_win32_process(handle: SafeHandle) {
-    use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::System::Threading::{TerminateProcess, WaitForSingleObject};
-
-    unsafe {
-        let _ = TerminateProcess(handle.0, 1);
-        WaitForSingleObject(handle.0, 3000);
-        CloseHandle(handle.0);
     }
 }

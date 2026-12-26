@@ -14,7 +14,7 @@
 |-----------|-----------|---------|
 | **Сервер** (`outline-server`) | [`bins/outline-server/CHANGELOG.ru.md`](bins/outline-server/CHANGELOG.ru.md) | [`CHANGELOG.md`](bins/outline-server/CHANGELOG.md) |
 | **Клиент** (`outline-client`) | [`bins/outline-client/CHANGELOG.ru.md`](bins/outline-client/CHANGELOG.ru.md) | [`CHANGELOG.md`](bins/outline-client/CHANGELOG.md) |
-| **Windows-клиент** (`outline-windows`) | [`bins/outline-windows/CHANGELOG.ru.md`](bins/outline-windows/CHANGELOG.ru.md) | [`CHANGELOG.md`](bins/outline-windows/CHANGELOG.md) |
+| **Windows-клиент** (`outline-windows`) | [`windows/CHANGELOG.ru.md`](windows/CHANGELOG.ru.md) | [`CHANGELOG.md`](windows/CHANGELOG.md) |
 | **Дашборд** (`outline-ui`) | [`bins/outline-ui/CHANGELOG.ru.md`](bins/outline-ui/CHANGELOG.ru.md) | [`CHANGELOG.md`](bins/outline-ui/CHANGELOG.md) |
 | **Android-приложение** | [`android/CHANGELOG.ru.md`](android/CHANGELOG.ru.md) | [`CHANGELOG.md`](android/CHANGELOG.md) |
 
@@ -55,7 +55,7 @@ carrier-padding, TUN GSO / GRO / USO offload и connection sniffing с
   приложении (длительность, трафик, активный носитель), футером версии билда и
   конвейером выпуска подписанного APK (единые релизы `vYY.M.PATCH`, rolling
   `android-nightly`) — плюс агрегирующий dashboard-сервис **`outline-ui`**.
-- **Windows-клиент** ([`bins/outline-windows/`](bins/outline-windows/)) на стеке
+- **Windows-клиент** ([`windows/`](windows/)) на стеке
   Tauri v2 + Svelte 5 с поддержкой режимов SOCKS5 и TUN (Wintun), встроенным
   автоапдейтером с проверкой SHA-256 по `SHA256SUMS.txt`, защитой от zip-slip
   и автореконнектом туннеля.

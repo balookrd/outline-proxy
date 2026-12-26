@@ -38,9 +38,10 @@ client, a macOS menu-bar client, and a Windows system-tray client.
 - [`windows/`](windows/) is a Windows desktop client living in the system tray.
   Built with Tauri v2, Svelte 5 and the Wintun driver, it switches between
   SOCKS5 system proxy mode (no admin) and TUN mode (L3 VPN via the Wintun
-  driver), manages server profiles, subscriptions and routing, and controls the
-  child `outline-client.exe` process. `./scripts/package-windows.sh` and GitHub
-  Actions build the installer and portable archive.
+  driver through the privileged `OutlineProxyTun` Windows service), manages
+  server profiles, subscriptions and routing, and controls the
+  `outline-client.exe` process. `./scripts/package-windows.sh` and GitHub
+  Actions build the portable archive.
 
 The client dials the server; both speak the same wire protocol and share a set
 of common crates, which is why they live in one repository.
@@ -136,11 +137,10 @@ outline-proxy/
 ├── bins/
 │   ├── outline-server/    # server binary  (+ its README, CHANGELOG, docs/)
 │   ├── outline-client/    # client binary  (+ its README, CHANGELOG, docs/)
-│   ├── outline-windows/   # Windows client GUI (Tauri v2 + Svelte 5 frontend & IPC)
 │   └── outline-ui/        # aggregating dashboard UI (+ its README)
 ├── android/               # Android VPN client (separate workspace: Rust core + Gradle/Kotlin app)
 ├── macos/                 # macOS menu-bar client (Swift/AppKit)
-├── windows/               # Windows desktop client documentation and architecture
+├── windows/               # Windows desktop client (Tauri v2 + Svelte 5) + README/CHANGELOG
 ├── crates/                # shared crates (wire protocol, transport, uplink, tun, crypto, routing, …)
 ├── vendor/                # patched h3, sockudo-ws, quinn-proto, rustls, hyper (single copy, workspace-level)
 ├── .cargo/config.toml     # cross-build aliases (server-* / client-* / ui-*)
@@ -204,7 +204,7 @@ The Android client lives under [`android/`](android/) as a separate Cargo
 workspace (the root `cargo build --workspace` does not reach it) plus a
 Gradle/Kotlin app; build it from there, see [its README](android/README.md).
 The macOS app is built via `./macos/scripts/package-dmg.sh` (see [its README](macos/README.md)),
-and the Windows installer is packaged with `./scripts/package-windows.sh` (see [its README](windows/README.md)).
+and the Windows portable archive is packaged with `./scripts/package-windows.sh` (see [its README](windows/README.md)).
 
 ## Releases
 
@@ -230,7 +230,7 @@ have landed since the last CalVer release.
 The manual *Release* workflow takes an optional `YY.M` series (defaulting to the
 current UTC month), computes the next patch version from existing `vYY.M.*`
 tags, writes it to `[workspace.package]` in the root `Cargo.toml`, both
-`Cargo.lock` files, `android/rust/Cargo.toml`, `bins/outline-windows/tauri.conf.json`,
+`Cargo.lock` files, `android/rust/Cargo.toml`, `windows/tauri.conf.json`,
 and `macos/Resources/Info.plist`, pushes a `release: cut v<version>` commit to
 `main`, and prints the `git tag -s v<version>` command to run locally. Pushing that
 signed tag starts *Tag Release*, which builds all six platforms in parallel and

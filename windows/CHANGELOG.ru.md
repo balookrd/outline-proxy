@@ -11,6 +11,22 @@ English version: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+### Добавлено
+
+- **Привилегированная служба Windows `OutlineProxyTun` для TUN-режима**:
+  `outline-proxy-service.exe` один раз устанавливается в
+  `%ProgramFiles%\OutlineProxy\` с одним UAC и дальше запускает
+  `outline-client.exe` без UAC на каждое подключение. GUI общается со службой
+  по именованному каналу `\\.\pipe\OutlineProxyTun-v1`, получает живой
+  stdout/stderr ядра и статус/код выхода. После обновления версии служба
+  синхронизируется одним UAC. Для удаления в архив добавлены
+  `uninstall-tun-service.cmd` и `uninstall-tun-service.ps1` (запрашивают UAC,
+  останавливают и удаляют службу вместе с `%ProgramFiles%\OutlineProxy\`).
+  Подробности — в [`docs/TUN-SERVICE.ru.md`](docs/TUN-SERVICE.ru.md).
+- **Платформенная раскладка**: исходники Windows-клиента перенесены из
+  `bins/outline-windows/` в `windows/`, обзорная документация из прежнего
+  `windows/` слита с README пакета.
+
 ### Исправлено
 
 - **Подписка с пустым кэшем больше не «молча» не подключается**: профиль

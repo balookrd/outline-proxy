@@ -5,5 +5,6 @@ mod process_controller;
 mod profile_store;
 mod proxy_manager;
 mod traffic_monitor;
+mod tun_service;
 mod updater;
 mod version;

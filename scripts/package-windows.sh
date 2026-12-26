@@ -45,7 +45,8 @@ print_help() {
 
 Скрипт компиляции и бандлинга Windows-клиента Outline Proxy (x86_64).
 Собирает сетевое ядро outline-client.exe, GUI-оболочку OutlineProxy.exe (Tauri v2 + Svelte 5),
-загружает проверенный драйвер Wintun (wintun.dll) и формирует архив OutlineProxy-x86_64.zip.
+TUN-службу outline-proxy-service.exe, загружает проверенный драйвер Wintun (wintun.dll)
+и формирует архив OutlineProxy-x86_64.zip.
 
 Опции:
   -h, --help           Показать эту справку и выйти
@@ -300,18 +301,18 @@ if [[ "${CHECK_ONLY}" == "true" ]]; then
         ERRORS=$((ERRORS + 1))
     fi
 
-    if [[ -f "${REPO_ROOT}/bins/outline-windows/Cargo.toml" && -f "${REPO_ROOT}/bins/outline-windows/tauri.conf.json" ]]; then
-        echo "[OK] Windows GUI: bins/outline-windows"
+    if [[ -f "${REPO_ROOT}/windows/Cargo.toml" && -f "${REPO_ROOT}/windows/tauri.conf.json" ]]; then
+        echo "[OK] Windows GUI: windows"
     else
-        echo "[ОШИБКА] Не найдены конфигурации bins/outline-windows" >&2
+        echo "[ОШИБКА] Не найдены конфигурации windows" >&2
         ERRORS=$((ERRORS + 1))
     fi
 
     # Проверка зависимостей node_modules для сборки UI
-    if [[ -d "${REPO_ROOT}/bins/outline-windows/node_modules" ]]; then
-        echo "[OK] Зависимости интерфейса: bins/outline-windows/node_modules"
+    if [[ -d "${REPO_ROOT}/windows/node_modules" ]]; then
+        echo "[OK] Зависимости интерфейса: windows/node_modules"
     else
-        echo "[ПРЕДУПРЕЖДЕНИЕ] bins/outline-windows/node_modules не найдены. Перед сборкой интерфейса выполните: (cd bins/outline-windows && pnpm install)"
+        echo "[ПРЕДУПРЕЖДЕНИЕ] windows/node_modules не найдены. Перед сборкой интерфейса выполните: (cd windows && pnpm install)"
     fi
 
     # Проверка состояния кэша Wintun
@@ -406,14 +407,21 @@ if [[ "${SKIP_UI}" == "false" ]]; then
         exit 1
     fi
 
-    if [[ -f "${REPO_ROOT}/bins/outline-windows/package.json" ]]; then
-        (cd "${REPO_ROOT}/bins/outline-windows" && "${NPM_BUILD_CMD[@]}")
-    elif [[ -f "${REPO_ROOT}/bins/outline-windows/frontend/package.json" ]]; then
-        (cd "${REPO_ROOT}/bins/outline-windows/frontend" && "${NPM_BUILD_CMD[@]}")
+    if [[ -f "${REPO_ROOT}/windows/package.json" ]]; then
+        (cd "${REPO_ROOT}/windows" && "${NPM_BUILD_CMD[@]}")
+    elif [[ -f "${REPO_ROOT}/windows/frontend/package.json" ]]; then
+        (cd "${REPO_ROOT}/windows/frontend" && "${NPM_BUILD_CMD[@]}")
     fi
 
-    echo "==> [4/5] Компиляция GUI-оболочки OutlineProxy.exe (-p outline-windows)..."
+    echo "==> [4/5] Компиляция GUI-оболочки OutlineProxy.exe и TUN-службы (-p outline-windows)..."
     (cd "${REPO_ROOT}" && "${CARGO_CMD[@]}" -p outline-windows)
+
+    SERVICE_EXE="${TARGET_DIR}/release/outline-proxy-service.exe"
+    if [[ ! -f "${SERVICE_EXE}" ]]; then
+        echo "Ошибка: собранный бинарник службы не найден: ${SERVICE_EXE}" >&2
+        exit 1
+    fi
+    cp "${SERVICE_EXE}" "${OUTPUT_DIR}/outline-proxy-service.exe"
 
     GUI_EXE=""
     if [[ -f "${TARGET_DIR}/release/OutlineProxy.exe" ]]; then
@@ -428,7 +436,9 @@ if [[ "${SKIP_UI}" == "false" ]]; then
     fi
 
     cp "${GUI_EXE}" "${OUTPUT_DIR}/OutlineProxy.exe"
-    PACK_FILES=("OutlineProxy.exe" "${PACK_FILES[@]}")
+    cp "${REPO_ROOT}/windows/scripts/uninstall-tun-service.ps1" "${OUTPUT_DIR}/uninstall-tun-service.ps1"
+    cp "${REPO_ROOT}/windows/scripts/uninstall-tun-service.cmd" "${OUTPUT_DIR}/uninstall-tun-service.cmd"
+    PACK_FILES=("OutlineProxy.exe" "outline-proxy-service.exe" "uninstall-tun-service.ps1" "uninstall-tun-service.cmd" "${PACK_FILES[@]}")
 else
     echo "==> [3/5] Пропуск сборки интерфейса (--skip-ui)"
     echo "==> [4/5] Пропуск сборки GUI-оболочки (--skip-ui)"

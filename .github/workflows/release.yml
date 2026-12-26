@@ -162,8 +162,8 @@ jobs:
                   raise SystemExit(f"failed to update {pkg} version in android/rust/Cargo.lock")
           android_lock.write_text(android_lock_text, encoding="utf-8")
 
-          # 5. bins/outline-windows/tauri.conf.json
-          tauri_path = Path("bins/outline-windows/tauri.conf.json")
+          # 5. windows/tauri.conf.json
+          tauri_path = Path("windows/tauri.conf.json")
           data = json.loads(tauri_path.read_text(encoding="utf-8"))
           data["version"] = version
           tauri_path.write_text(
@@ -195,7 +195,7 @@ jobs:
             Cargo.lock \
             android/rust/Cargo.toml \
             android/rust/Cargo.lock \
-            bins/outline-windows/tauri.conf.json \
+            windows/tauri.conf.json \
             macos/Resources/Info.plist
           if git diff --cached --quiet; then
             echo "No version file changes for ${TAG}; release will use current HEAD"

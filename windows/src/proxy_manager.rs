@@ -78,6 +78,8 @@ impl SystemProxyManager {
             INTERNET_OPTION_REFRESH, INTERNET_OPTION_SETTINGS_CHANGED, InternetSetOptionW,
         };
 
+        // SAFETY: both InternetSetOptionW calls pass null handles/options as
+        // required for global WinINet settings refresh and ignore the return.
         unsafe {
             InternetSetOptionW(
                 std::ptr::null_mut(),

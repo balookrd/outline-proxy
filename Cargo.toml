@@ -7,7 +7,7 @@ members = [
     "bins/outline-server",
     "bins/outline-client",
     "bins/outline-ui",
-    "bins/outline-windows",
+    "windows",
     "crates/outline-metrics",
     "crates/outline-net",
     "crates/outline-routing",

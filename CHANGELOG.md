@@ -14,7 +14,7 @@ history for the earlier `1.x` series lives in:
 |-----------|-----------|---------|
 | **Server** (`outline-server`) | [`bins/outline-server/CHANGELOG.md`](bins/outline-server/CHANGELOG.md) | [`CHANGELOG.ru.md`](bins/outline-server/CHANGELOG.ru.md) |
 | **Client** (`outline-client`) | [`bins/outline-client/CHANGELOG.md`](bins/outline-client/CHANGELOG.md) | [`CHANGELOG.ru.md`](bins/outline-client/CHANGELOG.ru.md) |
-| **Windows client** (`outline-windows`) | [`bins/outline-windows/CHANGELOG.md`](bins/outline-windows/CHANGELOG.md) | [`CHANGELOG.ru.md`](bins/outline-windows/CHANGELOG.ru.md) |
+| **Windows client** (`outline-windows`) | [`windows/CHANGELOG.md`](windows/CHANGELOG.md) | [`CHANGELOG.ru.md`](windows/CHANGELOG.ru.md) |
 | **Dashboard** (`outline-ui`) | [`bins/outline-ui/CHANGELOG.md`](bins/outline-ui/CHANGELOG.md) | [`CHANGELOG.ru.md`](bins/outline-ui/CHANGELOG.ru.md) |
 | **Android app** | [`android/CHANGELOG.md`](android/CHANGELOG.md) | [`CHANGELOG.ru.md`](android/CHANGELOG.ru.md) |
 
@@ -55,7 +55,7 @@ whole system:
   traffic, active carrier), a build-version footer, and a signed-APK release
   pipeline (`vYY.M.PATCH` unified releases, rolling `android-nightly`) — plus the
   **`outline-ui`** aggregating dashboard service.
-- **A Windows client** ([`bins/outline-windows/`](bins/outline-windows/)) on Tauri v2
+- **A Windows client** ([`windows/`](windows/)) on Tauri v2
   + Svelte 5 supporting SOCKS5 and TUN (Wintun) modes, built-in auto-updater with
   SHA-256 verification against `SHA256SUMS.txt`, zip-slip protection, and
   automatic tunnel reconnect.

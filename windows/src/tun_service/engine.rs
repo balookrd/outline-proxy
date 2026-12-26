@@ -1,0 +1,486 @@
+//! Privileged TUN service engine: owns the single `outline-client.exe` child,
+//! its log ring-buffer and the TOML config file passed over the named pipe.
+
+use std::collections::VecDeque;
+use std::io::{BufRead, BufReader};
+use std::os::windows::io::AsRawHandle;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+use windows_sys::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+    SetInformationJobObject,
+};
+use windows_sys::Win32::System::Threading::{
+    CREATE_NO_WINDOW, OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess,
+    WaitForSingleObject,
+};
+
+use super::protocol::{
+    CLIENT_BINARY_NAME, CLIENT_IDLE_STOP, MAX_LOGS_PER_RESPONSE, MAX_SERVICE_LOG_LINES,
+    ServiceLogLine, ServiceRequest, ServiceResponse, ServiceState, validate_connect_config,
+    validate_request_protocol,
+};
+
+struct SafeHandle(HANDLE);
+// SAFETY: Win32 HANDLE values are opaque kernel object identifiers; ownership
+// is exclusive to this wrapper and the job handle is only used under a mutex.
+unsafe impl Send for SafeHandle {}
+
+impl Drop for SafeHandle {
+    fn drop(&mut self) {
+        // SAFETY: handle is owned by this wrapper and closed exactly once.
+        unsafe {
+            CloseHandle(self.0);
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct EnginePaths {
+    pub install_dir: PathBuf,
+    pub run_dir: PathBuf,
+    pub client_exe: PathBuf,
+}
+
+impl EnginePaths {
+    pub fn production() -> Self {
+        let program_files = std::env::var_os("ProgramFiles")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"));
+        let install_dir = program_files.join(super::protocol::INSTALL_DIR_NAME);
+        let program_data = std::env::var_os("ProgramData")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
+        let run_dir = program_data.join(super::protocol::INSTALL_DIR_NAME).join("run");
+        let client_exe = install_dir.join(CLIENT_BINARY_NAME);
+        Self { install_dir, run_dir, client_exe }
+    }
+
+    #[cfg(test)]
+    pub fn for_tests(root: &Path) -> Self {
+        let install_dir = root.join("install");
+        Self {
+            run_dir: root.join("run"),
+            client_exe: install_dir.join(CLIENT_BINARY_NAME),
+            install_dir,
+        }
+    }
+}
+
+struct Inner {
+    state: ServiceState,
+    pid: Option<u32>,
+    started_at: Option<Instant>,
+    exit_code: Option<u32>,
+    config_path: Option<PathBuf>,
+    logs: VecDeque<ServiceLogLine>,
+    next_seq: u64,
+    last_seen: Instant,
+    job: Option<SafeHandle>,
+}
+
+pub struct ServiceEngine {
+    paths: EnginePaths,
+    inner: Mutex<Inner>,
+}
+
+impl ServiceEngine {
+    pub fn new(paths: EnginePaths) -> Arc<Self> {
+        let job = create_kill_on_close_job();
+        Arc::new(Self {
+            paths,
+            inner: Mutex::new(Inner {
+                state: ServiceState::Stopped,
+                pid: None,
+                started_at: None,
+                exit_code: None,
+                config_path: None,
+                logs: VecDeque::with_capacity(MAX_SERVICE_LOG_LINES),
+                next_seq: 1,
+                last_seen: Instant::now(),
+                job,
+            }),
+        })
+    }
+
+    pub fn handle_request(self: &Arc<Self>, request: ServiceRequest) -> ServiceResponse {
+        {
+            let mut inner = self.inner.lock().unwrap();
+            inner.last_seen = Instant::now();
+        }
+        match request {
+            ServiceRequest::Ping { protocol } => {
+                if let Err(err) = validate_request_protocol(protocol) {
+                    return ServiceResponse::error(err);
+                }
+                let version = crate::version::AppVersion::current();
+                let mut resp = ServiceResponse::ok();
+                resp.service_version = Some(version.version);
+                resp.service_commit = Some(version.commit);
+                resp.next_log_seq = self.next_log_seq();
+                resp
+            },
+            ServiceRequest::Connect { protocol, config_toml } => {
+                if let Err(err) = validate_request_protocol(protocol) {
+                    return ServiceResponse::error(err);
+                }
+                match self.connect(&config_toml) {
+                    Ok(resp) => resp,
+                    Err(err) => ServiceResponse::error(err),
+                }
+            },
+            ServiceRequest::Stop { protocol } => {
+                if let Err(err) = validate_request_protocol(protocol) {
+                    return ServiceResponse::error(err);
+                }
+                match self.stop() {
+                    Ok(()) => {
+                        let mut resp = self.status(0);
+                        resp.logs.clear();
+                        resp
+                    },
+                    Err(err) => ServiceResponse::error(err),
+                }
+            },
+            ServiceRequest::Status { protocol, after_log_seq } => {
+                if let Err(err) = validate_request_protocol(protocol) {
+                    return ServiceResponse::error(err);
+                }
+                self.status(after_log_seq)
+            },
+        }
+    }
+
+    fn next_log_seq(&self) -> u64 {
+        self.inner.lock().unwrap().next_seq
+    }
+
+    fn push_log(&self, line: String) {
+        let mut inner = self.inner.lock().unwrap();
+        let seq = inner.next_seq;
+        inner.next_seq = seq + 1;
+        if inner.logs.len() >= MAX_SERVICE_LOG_LINES {
+            inner.logs.pop_front();
+        }
+        inner.logs.push_back(ServiceLogLine { seq, line });
+    }
+
+    fn job_handle(&self) -> Option<HANDLE> {
+        let inner = self.inner.lock().unwrap();
+        inner.job.as_ref().map(|h| h.0)
+    }
+
+    fn prepare_config_file(&self, config_toml: &str) -> Result<PathBuf, String> {
+        std::fs::create_dir_all(&self.paths.run_dir)
+            .map_err(|e| format!("create run dir {}: {e}", self.paths.run_dir.display()))?;
+        harden_acl(&self.paths.run_dir, true)?;
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        let path = self.paths.run_dir.join(format!("config-{stamp}.toml"));
+        std::fs::write(&path, config_toml)
+            .map_err(|e| format!("write config {}: {e}", path.display()))?;
+        harden_acl(&path, false)?;
+        Ok(path)
+    }
+
+    fn connect(self: &Arc<Self>, config_toml: &str) -> Result<ServiceResponse, String> {
+        validate_connect_config(config_toml)?;
+        {
+            let inner = self.inner.lock().unwrap();
+            match &inner.state {
+                ServiceState::Stopped | ServiceState::Error(_) => {},
+                ServiceState::Running { .. } | ServiceState::Starting => {
+                    return Err("TUN tunnel is already running".to_string());
+                },
+                ServiceState::Stopping => {
+                    return Err("TUN tunnel is stopping; retry in a moment".to_string());
+                },
+            }
+        }
+
+        let config_path = self.prepare_config_file(config_toml)?;
+        {
+            let mut inner = self.inner.lock().unwrap();
+            inner.state = ServiceState::Starting;
+            inner.config_path = Some(config_path.clone());
+            inner.exit_code = None;
+            inner.pid = None;
+        }
+
+        let job = self.job_handle();
+        let (mut child, pid) = match spawn_client(&self.paths, &config_path, job) {
+            Ok(v) => v,
+            Err(err) => {
+                let _ = std::fs::remove_file(&config_path);
+                {
+                    let mut inner = self.inner.lock().unwrap();
+                    inner.state = ServiceState::Error(err.clone());
+                    inner.config_path = None;
+                }
+                self.push_log(format!("Error: {err}"));
+                return Err(err);
+            },
+        };
+
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        {
+            let mut inner = self.inner.lock().unwrap();
+            inner.state = ServiceState::Running { pid };
+            inner.pid = Some(pid);
+            inner.started_at = Some(Instant::now());
+            inner.config_path = Some(config_path.clone());
+            inner.logs.clear();
+            inner.next_seq = 1;
+        }
+        self.push_log(format!("outline-client started successfully (PID {pid})"));
+
+        if let Some(stdout) = stdout {
+            let engine = Arc::clone(self);
+            std::thread::spawn(move || {
+                for line in BufReader::new(stdout).lines() {
+                    match line {
+                        Ok(line) => engine.push_log(line),
+                        Err(_) => break,
+                    }
+                }
+            });
+        }
+        if let Some(stderr) = stderr {
+            let engine = Arc::clone(self);
+            std::thread::spawn(move || {
+                for line in BufReader::new(stderr).lines() {
+                    match line {
+                        Ok(line) => engine.push_log(line),
+                        Err(_) => break,
+                    }
+                }
+            });
+        }
+
+        let engine = Arc::clone(self);
+        std::thread::spawn(move || {
+            let status = child.wait();
+            let exit_code = status.as_ref().ok().and_then(|s| s.code());
+            let mut inner = engine.inner.lock().unwrap();
+            let was_running =
+                matches!(inner.state, ServiceState::Running { pid: cur } if cur == pid);
+            if was_running {
+                let code_text =
+                    exit_code.map(|c| c.to_string()).unwrap_or_else(|| "unknown".into());
+                let err_msg = format!("Процесс прокси неожиданно завершился (код {code_text})");
+                inner.state = ServiceState::Error(err_msg);
+                inner.exit_code = exit_code.map(|c| c as u32);
+                inner.pid = None;
+                inner.started_at = None;
+                let seq = inner.next_seq;
+                inner.next_seq = seq + 1;
+                if inner.logs.len() >= MAX_SERVICE_LOG_LINES {
+                    inner.logs.pop_front();
+                }
+                inner.logs.push_back(ServiceLogLine {
+                    seq,
+                    line: format!(
+                        "Error: outline-client (PID {pid}) exited unexpectedly with code {code_text}"
+                    ),
+                });
+            }
+            let config = inner.config_path.take();
+            drop(inner);
+            if let Some(path) = config {
+                cleanup_session_files(&path);
+            }
+        });
+
+        let mut resp = ServiceResponse::ok();
+        resp.state = Some(ServiceState::Running { pid });
+        resp.pid = Some(pid);
+        resp.next_log_seq = self.next_log_seq();
+        Ok(resp)
+    }
+
+    pub fn stop(&self) -> Result<(), String> {
+        let pid = {
+            let mut inner = self.inner.lock().unwrap();
+            match &inner.state {
+                ServiceState::Stopped => return Ok(()),
+                ServiceState::Stopping => inner.pid,
+                _ => {
+                    inner.state = ServiceState::Stopping;
+                    inner.pid
+                },
+            }
+        };
+
+        if let Some(pid) = pid {
+            terminate_pid(pid);
+        }
+
+        let config_path = {
+            let mut inner = self.inner.lock().unwrap();
+            let config = inner.config_path.take();
+            inner.state = ServiceState::Stopped;
+            inner.pid = None;
+            inner.started_at = None;
+            inner.exit_code = None;
+            inner.config_path = None;
+            config
+        };
+        if let Some(path) = config_path {
+            cleanup_session_files(&path);
+        }
+        self.push_log("outline-client stopped".to_string());
+        Ok(())
+    }
+
+    pub fn status(&self, after_log_seq: u64) -> ServiceResponse {
+        let inner = self.inner.lock().unwrap();
+        let mut resp = ServiceResponse::ok();
+        resp.state = Some(inner.state.clone());
+        resp.pid = inner.pid;
+        resp.exit_code = inner.exit_code;
+        resp.uptime_secs = inner.started_at.map(|t| t.elapsed().as_secs());
+        resp.next_log_seq = inner.next_seq;
+        if let ServiceState::Error(message) = &inner.state {
+            resp.error = Some(message.clone());
+        }
+        resp.logs = inner
+            .logs
+            .iter()
+            .filter(|entry| entry.seq > after_log_seq)
+            .take(MAX_LOGS_PER_RESPONSE)
+            .cloned()
+            .collect();
+        if let Some(last) = resp.logs.last() {
+            resp.next_log_seq = last.seq + 1;
+        }
+        resp
+    }
+
+    pub fn check_idle(&self) {
+        let should_stop = {
+            let inner = self.inner.lock().unwrap();
+            matches!(inner.state, ServiceState::Running { .. })
+                && inner.last_seen.elapsed() > CLIENT_IDLE_STOP
+        };
+        if should_stop {
+            self.push_log("GUI stopped polling the service for 5s; stopping tunnel".to_string());
+            let _ = self.stop();
+        }
+    }
+}
+
+/// Removes the generated config and the persisted state sidecars created by
+/// `outline-client` next to it (`config-*.state.toml`, `config-*.state.pmtu`).
+fn cleanup_session_files(config_path: &Path) {
+    let state_toml = config_path.with_extension("state.toml");
+    let state_pmtu = state_toml.with_extension("pmtu");
+    for path in [config_path, state_toml.as_path(), state_pmtu.as_path()] {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+fn create_kill_on_close_job() -> Option<SafeHandle> {
+    // SAFETY: null attributes/name create an unnamed job object; the returned
+    // handle is owned by SafeHandle and closed on drop.
+    let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+    if job.is_null() {
+        return None;
+    }
+    // SAFETY: the struct is a plain C layout zeroed and only LimitFlags is set;
+    // the byte length matches the API contract.
+    unsafe {
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let ok = SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            &info as *const _ as *const std::ffi::c_void,
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        );
+        if ok == 0 {
+            CloseHandle(job);
+            return None;
+        }
+    }
+    Some(SafeHandle(job))
+}
+
+fn spawn_client(
+    paths: &EnginePaths,
+    config_path: &Path,
+    job: Option<HANDLE>,
+) -> Result<(Child, u32), String> {
+    let mut cmd = Command::new(&paths.client_exe);
+    cmd.arg("--config")
+        .arg(config_path)
+        .current_dir(&paths.install_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW);
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("failed to spawn {}: {e}", paths.client_exe.display()))?;
+    let pid = child.id();
+    if let Some(job) = job {
+        // SAFETY: job is an owned job handle; child.as_raw_handle() is valid
+        // while Child is alive and not yet waited.
+        let ok = unsafe { AssignProcessToJobObject(job, child.as_raw_handle() as HANDLE) };
+        if ok == 0 {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!(
+                "failed to assign outline-client to job object: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+    }
+    Ok((child, pid))
+}
+
+fn terminate_pid(pid: u32) {
+    // SAFETY: OpenProcess returns a new handle owned here and closed below.
+    let handle = unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, pid) };
+    if handle.is_null() {
+        return;
+    }
+    // SAFETY: handle is a valid process handle with TERMINATE|SYNCHRONIZE access.
+    unsafe {
+        let _ = TerminateProcess(handle, 1);
+        WaitForSingleObject(handle, 3000);
+        CloseHandle(handle);
+    }
+}
+
+fn harden_acl(path: &Path, is_dir: bool) -> Result<(), String> {
+    let mut cmd = Command::new("icacls.exe");
+    cmd.arg(path).arg("/inheritance:r");
+    if is_dir {
+        cmd.arg("/grant:r")
+            .arg("*S-1-5-18:(OI)(CI)F")
+            .arg("*S-1-5-32-544:(OI)(CI)F");
+    } else {
+        cmd.arg("/grant:r").arg("*S-1-5-18:F").arg("*S-1-5-32-544:F");
+    }
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let output = cmd
+        .output()
+        .map_err(|e| format!("failed to run icacls for {}: {e}", path.display()))?;
+    if !output.status.success() {
+        return Err(format!(
+            "icacls failed for {}: {}",
+            path.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(())
+}

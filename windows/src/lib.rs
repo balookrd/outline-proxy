@@ -9,6 +9,7 @@ pub mod profile_store;
 pub mod proxy_manager;
 pub mod traffic_monitor;
 pub mod tray;
+pub mod tun_service;
 pub mod updater;
 pub mod version;
 
@@ -28,6 +29,8 @@ pub struct AppState {
 
 pub fn run() {
     #[cfg(target_os = "windows")]
+    // SAFETY: SetProcessDpiAwarenessContext is called once before any window is
+    // created with a documented constant handle value.
     unsafe {
         // Enforce Per-Monitor V2 DPI awareness to prevent Windows DWM bitmap stretching/blurring.
         windows_sys::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(

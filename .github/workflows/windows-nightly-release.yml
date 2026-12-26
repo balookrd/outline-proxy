@@ -6,7 +6,7 @@ on:
     branches:
       - main
     paths:
-      - "bins/outline-windows/**"
+      - "windows/**"
       - "bins/outline-client/**"
       - "crates/**"
       - "vendor/**"

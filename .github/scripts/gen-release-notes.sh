@@ -43,7 +43,7 @@ case "$component" in
     ;;
   windows)
     prefix="windows"
-    paths=(bins/outline-windows bins/outline-client crates vendor)
+    paths=(windows bins/outline-client crates vendor)
     ;;
   all)
     prefix=""

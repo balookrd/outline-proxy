@@ -11,6 +11,22 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- **Privileged Windows service `OutlineProxyTun` for TUN mode**:
+  `outline-proxy-service.exe` is installed once into
+  `%ProgramFiles%\OutlineProxy\` with one UAC and thereafter starts
+  `outline-client.exe` without UAC on every connect. The GUI talks to the
+  service over the `\\.\pipe\OutlineProxyTun-v1` named pipe and receives live
+  core stdout/stderr, status, and exit codes. After an app update the service
+  payload is synced with one UAC. The archive includes
+  `uninstall-tun-service.cmd` / `uninstall-tun-service.ps1` (UAC-elevated stop
+  and removal of the service plus `%ProgramFiles%\OutlineProxy\`). See
+  [`docs/TUN-SERVICE.md`](docs/TUN-SERVICE.md).
+- **Platform layout**: Windows client sources moved from
+  `bins/outline-windows/` to `windows/`, and the former top-level `windows/`
+  overview docs were merged into the package README.
+
 ### Fixed
 
 - **Subscriptions with an empty cache no longer fail silently on connect**: a
