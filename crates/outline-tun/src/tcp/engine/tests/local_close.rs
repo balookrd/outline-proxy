@@ -246,9 +246,8 @@ fn prometheus_counter(rendered: &str, series: &str) -> f64 {
 async fn close_flow_with_owf_writer_records_client_cancel_and_sends_reset() {
     use outline_wire::owf::{OwfFrame, OwfResetCode};
 
-    const CLIENT_CANCEL: &str = "outline_ws_owf_stream_close_total{carrier=\"h2\",cause=\"client_cancel\",transport=\"tcp\"}";
-    const DROPPED: &str =
-        "outline_ws_owf_stream_close_total{carrier=\"h2\",cause=\"dropped\",transport=\"tcp\"}";
+    const CLIENT_CANCEL: &str = "outline_ws_owf_stream_close_total{carrier=\"h2\",cause=\"client_cancel\",transport=\"tcp\",uplink=\"unknown\"}";
+    const DROPPED: &str = "outline_ws_owf_stream_close_total{carrier=\"h2\",cause=\"dropped\",transport=\"tcp\",uplink=\"unknown\"}";
 
     let (owf_writer, owf_reader, done_rx, _srv) = owf_h2_writer_fixture().await;
     assert!(owf_writer.has_pending_open(), "fresh OWF writer must have a pending OPEN");

@@ -28,7 +28,11 @@ pub async fn dial_in_uplink_scope<F, T>(uplink: &UplinkConfig, fut: F) -> T
 where
     F: Future<Output = T>,
 {
-    scope_dial(uplink.fingerprint_profile, uplink.padding, fut).await
+    outline_transport::with_dial_uplink_scope(
+        uplink.name.as_str(),
+        scope_dial(uplink.fingerprint_profile, uplink.padding, fut),
+    )
+    .await
 }
 
 /// [`dial_in_uplink_scope`] for a dial that targets a specific wire: the
@@ -53,7 +57,11 @@ pub async fn dial_in_wire_scope<F, T>(
 where
     F: Future<Output = T>,
 {
-    scope_dial(wire_fingerprint_profile, uplink.padding, fut).await
+    outline_transport::with_dial_uplink_scope(
+        uplink.name.as_str(),
+        scope_dial(wire_fingerprint_profile, uplink.padding, fut),
+    )
+    .await
 }
 
 async fn scope_dial<F, T>(

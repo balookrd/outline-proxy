@@ -373,6 +373,7 @@ use tokio::net::TcpStream;
 // future user) can reach `SessionId`, `global_resume_cache`, and friends
 // without taking a direct dependency on the inner module path.
 pub use dial_timeouts::{DEFAULT_DIAL_TIMEOUT, init_dial_timeout, set_dial_timeout};
+pub use dial_uplink::{current_dial_uplink, with_dial_uplink_scope};
 pub use resumption::{
     OwfUdpResumeEntry, ResumeCache, SessionId, UdpResumeStore, global_owf_udp_resume_cache,
     global_resume_cache,
@@ -387,6 +388,7 @@ pub mod collections;
 mod config;
 mod dial_plan;
 mod dial_timeouts;
+pub mod dial_uplink;
 mod dns;
 // The DNS cache core moved to `outline-net` (shared with the server's
 // upstream-connect path); the module alias keeps the historical

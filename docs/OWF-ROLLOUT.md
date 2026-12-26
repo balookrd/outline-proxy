@@ -284,7 +284,7 @@ exports low-cardinality Prometheus metrics on both sides:
     (`h3`/`h2`/`h1`), browser fingerprint family (`chrome`/`firefox`/`safari`/`default`),
     and stage (`ok`, `l4`, `tls`, `http_status`, `accept_tag`, `open_ok`,
     `h1_cap`, `timeout`, `other`).
-  - `outline_ws_owf_fallback_total{from,to,reason}` — carrier-ladder fallbacks
+  - `outline_ws_owf_fallback_total{from,to,reason,uplink}` — carrier-ladder fallbacks
     (`h3→h2`, `h2→h1`) by classified reason (`timeout`, `l4`, `tls`, `goaway`,
     `accept_tag`, `other`).
   - `outline_ws_owf_config_rejected_total{carrier,reason,status_class}` —
@@ -293,10 +293,10 @@ exports low-cardinality Prometheus metrics on both sides:
     `outline_ws_uplink_runtime_failure_signatures_total` as distinct signatures
     `owf_http_rejected`, `owf_accept_tag_mismatch`, `owf_accept_tag_eof`, and
     `owf_config_rejected`.
-  - `outline_ws_owf_stream_close_total{carrier,cause,transport}` (transport is
-    `tcp` or `udp`),
-    `outline_ws_owf_broken_stream_bytes{carrier,direction}`, and
-    `outline_ws_owf_broken_stream_duration_seconds{carrier}` — stream close
+  - `outline_ws_owf_stream_close_total{carrier,cause,transport,uplink}`
+    (transport is `tcp` or `udp`, uplink is the owning uplink name or
+    `unknown`), `outline_ws_owf_broken_stream_bytes{carrier,direction,uplink}`,
+    and `outline_ws_owf_broken_stream_duration_seconds{carrier,uplink}` — stream close
     causes and byte/lifetime histograms for abnormally terminated streams
     (`carrier_broken`/`protocol_reset`) to expose DPI byte/time cutoffs.
   - `outline_ws_owf_h2_pool_carriers{state}`,

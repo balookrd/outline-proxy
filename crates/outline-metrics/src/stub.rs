@@ -270,7 +270,13 @@ pub fn record_metrics_http_request(_path: &'static str, _status: u16) {}
 // ── OWF ───────────────────────────────────────────────────────────────────────
 
 pub fn record_owf_dial(_carrier: &'static str, _fp: &'static str, _stage: &'static str) {}
-pub fn record_owf_fallback(_from: &'static str, _to: &'static str, _reason: &'static str) {}
+pub fn record_owf_fallback(
+    _from: &'static str,
+    _to: &'static str,
+    _reason: &'static str,
+    _uplink: &str,
+) {
+}
 pub fn record_owf_config_rejected(
     _carrier: &'static str,
     _reason: &'static str,
@@ -281,10 +287,12 @@ pub fn record_owf_stream_close(
     _carrier: &'static str,
     _cause: &'static str,
     _transport: &'static str,
+    _uplink: &str,
 ) {
 }
 pub fn record_owf_broken_stream(
     _carrier: &'static str,
+    _uplink: &str,
     _bytes_up: u64,
     _bytes_down: u64,
     _duration: Duration,

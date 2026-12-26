@@ -1,5 +1,6 @@
 //! Shared OWF error classification, terminal state tracking, and rejection diagnostics.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -87,6 +88,9 @@ pub(in crate::owf) struct OwfTerminalState {
     bytes_down: AtomicU64,
     started_at: Instant,
     close_recorded: AtomicBool,
+    /// Owning uplink captured from the active dial scope at construction time
+    /// (`nuxt-msk`, `garage-bee`, ... or `"unknown"` outside an uplink scope).
+    uplink: Arc<str>,
 }
 
 impl Default for OwfTerminalState {
@@ -99,6 +103,7 @@ impl Default for OwfTerminalState {
             bytes_down: AtomicU64::new(0),
             started_at: Instant::now(),
             close_recorded: AtomicBool::new(false),
+            uplink: crate::current_dial_uplink().unwrap_or_else(|| Arc::from("unknown")),
         }
     }
 }
@@ -126,12 +131,18 @@ impl OwfTerminalState {
         }
         let cause = self.get();
         let cause_label = cause.map_or("dropped", OwfTerminalCause::metric_label);
-        outline_metrics::record_owf_stream_close(carrier, cause_label, transport);
+        outline_metrics::record_owf_stream_close(carrier, cause_label, transport, &self.uplink);
         if cause.is_some_and(OwfTerminalCause::is_broken) {
             let bytes_up = self.bytes_up.load(Ordering::Relaxed);
             let bytes_down = self.bytes_down.load(Ordering::Relaxed);
             let duration = self.started_at.elapsed();
-            outline_metrics::record_owf_broken_stream(carrier, bytes_up, bytes_down, duration);
+            outline_metrics::record_owf_broken_stream(
+                carrier,
+                &self.uplink,
+                bytes_up,
+                bytes_down,
+                duration,
+            );
             debug!(
                 carrier,
                 cause = cause_label,
@@ -142,6 +153,11 @@ impl OwfTerminalState {
             );
         }
     }
+    #[cfg(test)]
+    pub(in crate::owf) fn recorded_uplink(&self) -> &str {
+        &self.uplink
+    }
+
     pub(in crate::owf) fn mark_open_sent(&self) {
         if !self.open_sent.swap(true, Ordering::Release) {
             self.open_notify.notify_waiters();

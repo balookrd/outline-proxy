@@ -280,7 +280,7 @@ curl -fsS -X POST http://127.0.0.1:9191/control/apply \
     (`h3`/`h2`/`h1`), профилю отпечатка (`chrome`/`firefox`/`safari`/`default`)
     и фазе отказа (`ok`, `l4`, `tls`, `http_status`, `accept_tag`, `open_ok`,
     `h1_cap`, `timeout`, `other`).
-  - `outline_ws_owf_fallback_total{from,to,reason}` — переходы по лестнице
+  - `outline_ws_owf_fallback_total{from,to,reason,uplink}` — переходы по лестнице
     носителей (`h3→h2`, `h2→h1`) с причиной (`timeout`, `l4`, `tls`, `goaway`,
     `accept_tag`, `other`).
   - `outline_ws_owf_config_rejected_total{carrier,reason,status_class}` —
@@ -289,10 +289,10 @@ curl -fsS -X POST http://127.0.0.1:9191/control/apply \
     `outline_ws_uplink_runtime_failure_signatures_total` им соответствуют
     отдельные сигнатуры `owf_http_rejected`, `owf_accept_tag_mismatch`,
     `owf_accept_tag_eof` и `owf_config_rejected`.
-  - `outline_ws_owf_stream_close_total{carrier,cause,transport}` (transport —
-    `tcp` или `udp`),
-    `outline_ws_owf_broken_stream_bytes{carrier,direction}` и
-    `outline_ws_owf_broken_stream_duration_seconds{carrier}` — причины закрытия
+  - `outline_ws_owf_stream_close_total{carrier,cause,transport,uplink}`
+    (transport — `tcp` или `udp`, uplink — имя аплинка-владельца или
+    `unknown`), `outline_ws_owf_broken_stream_bytes{carrier,direction,uplink}` и
+    `outline_ws_owf_broken_stream_duration_seconds{carrier,uplink}` — причины закрытия
     потоков и распределение объёма/времени жизни до аварийного обрыва
     (`carrier_broken`/`protocol_reset`) для выявления пороговых сбросов DPI.
   - `outline_ws_owf_h2_pool_carriers{state}`,

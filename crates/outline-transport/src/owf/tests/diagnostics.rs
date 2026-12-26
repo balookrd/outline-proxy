@@ -49,6 +49,24 @@ fn dial_stage_and_fallback_reason_classifiers_distinguish_dpi_phases() {
     assert_eq!(classify_owf_fallback_reason(&timeout_err), "timeout");
 }
 
+#[tokio::test]
+async fn terminal_state_captures_dial_uplink_scope() {
+    let outside = OwfTerminalState::default();
+    assert_eq!(outside.recorded_uplink(), "unknown");
+
+    let inside = crate::with_dial_uplink_scope("nuxt-msk", async {
+        let state = OwfTerminalState::default();
+        state.recorded_uplink().to_owned()
+    })
+    .await;
+    assert_eq!(inside, "nuxt-msk");
+    assert_eq!(
+        crate::current_dial_uplink().as_deref().map(str::to_owned),
+        None,
+        "dial uplink scope must not leak outside the wrapped future"
+    );
+}
+
 #[test]
 fn terminal_state_tracks_broken_cause_and_bytes_idempotently() {
     let state = OwfTerminalState::default();

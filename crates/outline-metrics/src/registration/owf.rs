@@ -35,8 +35,8 @@ pub(super) fn build(registry: &Registry) -> OwfFields {
         IntCounterVec,
         "outline_ws_owf_fallback_total",
         "OWF carrier ladder fallbacks (h3 -> h2, h2 -> h1) by classified reason \
-         (timeout / l4 / tls / goaway / accept_tag / other).",
-        ["from", "to", "reason"]
+         (timeout / l4 / l4 / tls / goaway / accept_tag / other) and owning uplink.",
+        ["from", "to", "reason", "uplink"]
     );
     let owf_config_rejected_total = register_labeled!(
         registry,
@@ -51,16 +51,16 @@ pub(super) fn build(registry: &Registry) -> OwfFields {
         registry,
         IntCounterVec,
         "outline_ws_owf_stream_close_total",
-        "Closed OWF client streams by carrier (h3 / h2 / h1), transport (tcp / udp) and \
+        "Closed OWF client streams by carrier (h3 / h2 / h1), transport (tcp / udp), \
          terminal cause (clean_fin / client_cancel / upstream_reset / server_reset / \
-         protocol_reset / target_rejected / carrier_broken / dropped).",
-        ["carrier", "cause", "transport"]
+         protocol_reset / target_rejected / carrier_broken / dropped) and owning uplink.",
+        ["carrier", "cause", "transport", "uplink"]
     );
     let owf_broken_stream_bytes = register_histogram!(
         registry,
         "outline_ws_owf_broken_stream_bytes",
         "Payload bytes transferred before an OWF stream terminated abnormally \
-         (carrier_broken or protocol_reset), by carrier and direction (up / down). \
+         (carrier_broken or protocol_reset), by carrier, direction (up / down) and uplink. \
          Exposes DPI byte-threshold resets (e.g. 16 KiB / 32 KiB).",
         [
             64.0,
@@ -75,15 +75,15 @@ pub(super) fn build(registry: &Registry) -> OwfFields {
             10485760.0,
             104857600.0
         ],
-        ["carrier", "direction"]
+        ["carrier", "direction", "uplink"]
     );
     let owf_broken_stream_duration_seconds = register_histogram!(
         registry,
         "outline_ws_owf_broken_stream_duration_seconds",
         "Lifetime of OWF streams that terminated abnormally (carrier_broken or \
-         protocol_reset), by carrier. Exposes DPI time-threshold resets.",
+         protocol_reset), by carrier and uplink. Exposes DPI time-threshold resets.",
         [0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0, 900.0],
-        ["carrier"]
+        ["carrier", "uplink"]
     );
     let owf_h2_pool_carriers = register_labeled!(
         registry,

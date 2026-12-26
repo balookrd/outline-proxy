@@ -9,11 +9,16 @@ pub fn record_owf_dial(carrier: &'static str, fp: &'static str, stage: &'static 
     METRICS.owf_dial_total.with_label_values(&[carrier, fp, stage]).inc();
 }
 
-/// Records an OWF carrier-ladder fallback (`h3` -> `h2`, `h2` -> `h1`) by reason.
-pub fn record_owf_fallback(from: &'static str, to: &'static str, reason: &'static str) {
+/// Records an OWF carrier-ladder fallback (`h3` -> `h2`, `h2` -> `h1`) by reason and uplink.
+pub fn record_owf_fallback(
+    from: &'static str,
+    to: &'static str,
+    reason: &'static str,
+    uplink: &str,
+) {
     METRICS
         .owf_fallback_total
-        .with_label_values(&[from, to, reason])
+        .with_label_values(&[from, to, reason, uplink])
         .inc();
 }
 
@@ -29,36 +34,39 @@ pub fn record_owf_config_rejected(
         .inc();
 }
 
-/// Records an OWF client stream close by carrier, terminal cause and transport (`tcp` / `udp`).
+/// Records an OWF client stream close by carrier, terminal cause, transport (`tcp` / `udp`)
+/// and owning uplink.
 pub fn record_owf_stream_close(
     carrier: &'static str,
     cause: &'static str,
     transport: &'static str,
+    uplink: &str,
 ) {
     METRICS
         .owf_stream_close_total
-        .with_label_values(&[carrier, cause, transport])
+        .with_label_values(&[carrier, cause, transport, uplink])
         .inc();
 }
 
 /// Records byte volume and lifetime histograms for an abnormally terminated OWF stream.
 pub fn record_owf_broken_stream(
     carrier: &'static str,
+    uplink: &str,
     bytes_up: u64,
     bytes_down: u64,
     duration: Duration,
 ) {
     METRICS
         .owf_broken_stream_bytes
-        .with_label_values(&[carrier, "up"])
+        .with_label_values(&[carrier, "up", uplink])
         .observe(bytes_up as f64);
     METRICS
         .owf_broken_stream_bytes
-        .with_label_values(&[carrier, "down"])
+        .with_label_values(&[carrier, "down", uplink])
         .observe(bytes_down as f64);
     METRICS
         .owf_broken_stream_duration_seconds
-        .with_label_values(&[carrier])
+        .with_label_values(&[carrier, uplink])
         .observe(duration.as_secs_f64());
 }
 

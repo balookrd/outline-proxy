@@ -67,7 +67,9 @@ fn record_dial(source: DialSource, carrier: &'static str, fp: &'static str, stag
 }
 
 fn record_fallback(source: DialSource, from: &'static str, to: &'static str, reason: &'static str) {
-    outline_metrics::record_owf_fallback(from, to, reason);
+    let uplink = crate::current_dial_uplink();
+    let uplink_label = uplink.as_deref().unwrap_or("unknown");
+    outline_metrics::record_owf_fallback(from, to, reason, uplink_label);
     if source == DialSource::Traffic {
         outline_metrics::record_diagnostic_event(from, "fallback");
     }
