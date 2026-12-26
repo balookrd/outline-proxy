@@ -428,8 +428,12 @@ impl OwfTcpWriter {
         }
     }
 
-    /// Tears down the uplink stream cleanly when closed before `OPEN` was ever sent.
-    pub(super) async fn abort_without_open(&mut self) {
+    /// Tears down the uplink stream cleanly when locally closed before `OPEN` was sent.
+    ///
+    /// Records a client cancellation so dropping the paired reader does not
+    /// classify this intentional close as an unclassified drop.
+    pub async fn abort_without_open(&mut self) {
+        self.terminal.try_set(OwfTerminalCause::ClientCancelled);
         self.pending_open = None;
         self.finished = true;
         self.terminal.mark_open_sent();

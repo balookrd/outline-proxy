@@ -601,7 +601,7 @@ async fn run_owf_carrier_probe(
         .ok_or_else(|| anyhow!("uplink {} missing owf_secret", uplink.name))?;
     let auth_key = OwfAuthKey::derive(secret);
     let target = crate::config::TargetAddr::Domain("owf-probe.invalid".to_string(), 443);
-    let connected = crate::dial::dial_in_uplink_scope(
+    let mut connected = crate::dial::dial_in_uplink_scope(
         uplink,
         Box::pin(connect_owf_tcp(OwfDialOptions {
             cache,
@@ -626,6 +626,7 @@ async fn run_owf_carrier_probe(
     // carrier/auth marker and must not connect an exit target on the server
     // (closed probe transport would flush OPEN and then FIN, opening an
     // upstream connect attempt and polluting home-affinity metrics).
+    connected.writer.abort_without_open().await;
     drop(connected);
     Ok(downgraded_from)
 }

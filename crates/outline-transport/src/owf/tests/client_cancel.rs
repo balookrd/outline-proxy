@@ -414,6 +414,20 @@ async fn cancel_local_close_marks_open_sent_when_open_is_pending() {
 }
 
 #[tokio::test]
+async fn abort_without_open_records_client_cancelled_terminal_cause() {
+    let auth_key = test_auth_key();
+    let (mut writer, _reader, _done_rx, _srv) = h2_fixture(&auth_key).await;
+
+    writer.abort_without_open().await;
+
+    assert_eq!(
+        writer.shared_terminal().get(),
+        Some(OwfTerminalCause::ClientCancelled),
+        "intentional close before OPEN must not be recorded as dropped"
+    );
+}
+
+#[tokio::test]
 async fn cancel_local_close_sends_reset_abort_without_fin() {
     let auth_key = test_auth_key();
     let (mut writer, mut reader, done_rx, _srv) = h2_fixture(&auth_key).await;
