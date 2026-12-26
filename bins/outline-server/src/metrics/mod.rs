@@ -32,6 +32,7 @@ use metrics_exporter_prometheus::{PrometheusHandle, PrometheusRecorder};
 use parking_lot::RwLock;
 
 use crate::config::Config;
+use crate::server::topology::{Registry as TopologyRegistry, SessionGuard, SessionKey, Traffic};
 
 /// Maximum number of distinct SNI label values kept on
 /// `outline_ss_tls_handshake_no_cert_chain_total`. A scanner can cycle
@@ -66,6 +67,7 @@ pub struct Metrics {
     /// histogram) are cached here.
     frame_counters: frame_counters::FrameCounterMatrix,
     device_tracker: Arc<DeviceTracker>,
+    pub(crate) topology: Option<Arc<TopologyRegistry>>,
     orphan_udp_dropped_count: AtomicU64,
     pub(super) recorder: PrometheusRecorder,
     pub(super) handle: PrometheusHandle,
@@ -88,6 +90,10 @@ impl Metrics {
             tls_no_cert_chain_snis: DashMap::new(),
             frame_counters: frame_counters::FrameCounterMatrix::new(),
             device_tracker: Arc::new(DeviceTracker::new()),
+            #[cfg(feature = "control")]
+            topology: config.control.as_ref().map(|_| Arc::new(TopologyRegistry::default())),
+            #[cfg(not(feature = "control"))]
+            topology: None,
             orphan_udp_dropped_count: AtomicU64::new(0),
             recorder,
             handle,
@@ -99,6 +105,17 @@ impl Metrics {
         metrics.touch_static_info();
 
         metrics
+    }
+
+    pub(crate) fn track_session(
+        &self,
+        user: Arc<str>,
+        protocol: AppProtocol,
+        carrier: Protocol,
+        transport: impl Into<Traffic>,
+    ) -> Option<SessionGuard> {
+        let topology = self.topology.as_ref()?;
+        Some(topology.open_current(SessionKey::new(user, protocol, carrier, transport)))
     }
 
     /// Re-asserts the static `build_info` and `config_info` gauges so that

@@ -203,26 +203,29 @@ async fn tcp_upgrade_for_path(
         Some(edge) => (edge.resume, edge.source),
         None => (local, UpstreamSource::Direct),
     };
-    let mut response = apply_ws_limits(ws).on_upgrade(move |socket| async move {
-        let padding = carrier_padding::scheme_for_path(&path);
-        let route_ctx = WsTcpRouteCtx {
-            users: Arc::clone(&route.users),
-            protocol,
-            path,
-            candidate_users: Arc::clone(&route.candidate_users),
-            peer_user_cache: Arc::clone(&route.peer_user_cache),
-            padding,
-        };
-        let result = tcp::handle_tcp_connection(
-            socket,
-            server,
-            route_ctx,
-            resume,
-            Some(peer_addr),
-            upstream,
-        )
-        .await;
-        finish_ws_session(session, result, "tcp");
+    let carrier = super::topology::current();
+    let mut response = apply_ws_limits(ws).on_upgrade(move |socket| {
+        super::topology::observe(carrier, async move {
+            let padding = carrier_padding::scheme_for_path(&path);
+            let route_ctx = WsTcpRouteCtx {
+                users: Arc::clone(&route.users),
+                protocol,
+                path,
+                candidate_users: Arc::clone(&route.candidate_users),
+                peer_user_cache: Arc::clone(&route.peer_user_cache),
+                padding,
+            };
+            let result = tcp::handle_tcp_connection(
+                socket,
+                server,
+                route_ctx,
+                resume,
+                Some(peer_addr),
+                upstream,
+            )
+            .await;
+            finish_ws_session(session, result, "tcp");
+        })
     });
     echo.apply(response.headers_mut());
     response
@@ -303,18 +306,21 @@ pub(super) async fn vless_websocket_upgrade(
     };
     // Resolve the carrier-padding scheme before `path` moves into the closure.
     let padding = carrier_padding::scheme_for_path(&path);
-    let mut response = apply_ws_limits(ws).on_upgrade(move |socket| async move {
-        let route_ctx = VlessWsRouteCtx {
-            users: Arc::clone(&route.users),
-            protocol,
-            path,
-            candidate_users: Arc::clone(&route.candidate_users),
-            padding,
-            peer: Some(peer_addr.ip()),
-        };
-        let result =
-            vless::handle_vless_connection(socket, server, route_ctx, resume, upstream).await;
-        finish_ws_session(session, result, "vless");
+    let carrier = super::topology::current();
+    let mut response = apply_ws_limits(ws).on_upgrade(move |socket| {
+        super::topology::observe(carrier, async move {
+            let route_ctx = VlessWsRouteCtx {
+                users: Arc::clone(&route.users),
+                protocol,
+                path,
+                candidate_users: Arc::clone(&route.candidate_users),
+                padding,
+                peer: Some(peer_addr.ip()),
+            };
+            let result =
+                vless::handle_vless_connection(socket, server, route_ctx, resume, upstream).await;
+            finish_ws_session(session, result, "vless");
+        })
     });
     echo.apply(response.headers_mut());
     response
@@ -471,22 +477,26 @@ async fn udp_upgrade_for_path(
         Some(edge) => (edge.resume, edge.source),
         None => (local, UpstreamSource::Direct),
     };
-    let mut response = apply_ws_limits(ws).on_upgrade(move |socket| async move {
-        // Resolve the per-path padding scheme before `path` is moved into the
-        // ctx. For a combined-SS base this is the base path (the combined UDP
-        // leg reaches here via `udp_upgrade_for_path(base_path)`), so it pads
-        // iff the base path is listed — the same scheme as the TCP leg.
-        let padding = carrier_padding::scheme_for_path(&path);
-        let route_ctx = Arc::new(UdpRouteCtx {
-            users: Arc::clone(&route.users),
-            protocol,
-            path,
-            candidate_users: Arc::clone(&route.candidate_users),
-            padding,
-            session_key_cache: Arc::clone(&route.session_key_cache),
-        });
-        let result = udp::handle_udp_connection(socket, server, route_ctx, resume, upstream).await;
-        finish_ws_session(session, result, "udp");
+    let carrier = super::topology::current();
+    let mut response = apply_ws_limits(ws).on_upgrade(move |socket| {
+        super::topology::observe(carrier, async move {
+            // Resolve the per-path padding scheme before `path` is moved into the
+            // ctx. For a combined-SS base this is the base path (the combined UDP
+            // leg reaches here via `udp_upgrade_for_path(base_path)`), so it pads
+            // iff the base path is listed — the same scheme as the TCP leg.
+            let padding = carrier_padding::scheme_for_path(&path);
+            let route_ctx = Arc::new(UdpRouteCtx {
+                users: Arc::clone(&route.users),
+                protocol,
+                path,
+                candidate_users: Arc::clone(&route.candidate_users),
+                padding,
+                session_key_cache: Arc::clone(&route.session_key_cache),
+            });
+            let result =
+                udp::handle_udp_connection(socket, server, route_ctx, resume, upstream).await;
+            finish_ws_session(session, result, "udp");
+        })
     });
     echo.apply(response.headers_mut());
     response

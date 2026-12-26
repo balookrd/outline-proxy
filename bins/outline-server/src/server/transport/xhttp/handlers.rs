@@ -1066,6 +1066,7 @@ pub(in crate::server::transport::xhttp) fn spawn_relay(
     };
     let session_for_task = Arc::clone(&session);
     let session_id = Arc::clone(&session.id);
+    let topology_anchor = session.topology_anchor.as_ref().map(Arc::downgrade);
     match route {
         XhttpRoute::Vless(route) => {
             let server = Arc::clone(&services.vless_server);
@@ -1084,7 +1085,7 @@ pub(in crate::server::transport::xhttp) fn spawn_relay(
                 server
                     .metrics
                     .open_websocket_session(Transport::Tcp, protocol, AppProtocol::Vless);
-            tokio::spawn(async move {
+            crate::server::topology::spawn_with_anchor(topology_anchor, async move {
                 let _relay_permit = relay_permit;
                 // Cluster edge (v5): the client is authenticated here whichever
                 // way this goes — only the upstream may live on the home. A home
@@ -1133,7 +1134,7 @@ pub(in crate::server::transport::xhttp) fn spawn_relay(
                 protocol,
                 AppProtocol::Shadowsocks,
             );
-            tokio::spawn(async move {
+            crate::server::topology::spawn_with_anchor(topology_anchor, async move {
                 let _relay_permit = relay_permit;
                 // Cluster edge (v5): the client is authenticated here whichever
                 // way this goes — only the upstream may live on the home. A home
@@ -1177,7 +1178,7 @@ pub(in crate::server::transport::xhttp) fn spawn_relay(
                 protocol,
                 AppProtocol::Shadowsocks,
             );
-            tokio::spawn(async move {
+            crate::server::topology::spawn_with_anchor(topology_anchor, async move {
                 let _relay_permit = relay_permit;
                 // Cluster edge (v5): the client's SS-UDP crypto is terminated
                 // here whichever way this goes — only the NAT entries may live on

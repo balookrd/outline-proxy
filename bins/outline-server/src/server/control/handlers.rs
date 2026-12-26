@@ -30,6 +30,7 @@ pub(super) struct ControlState {
     pub token: Arc<str>,
     pub access_keys: Option<AccessKeysRunnerConfig>,
     pub device_tracker: Arc<DeviceTracker>,
+    pub topology: Option<Arc<crate::server::topology::Registry>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -140,6 +141,15 @@ pub(super) async fn list_devices(State(state): State<ControlState>) -> axum::res
     ok_json(DevicesResponse {
         users: state.device_tracker.snapshot(now),
     })
+}
+
+pub(super) async fn list_topology(State(state): State<ControlState>) -> axum::response::Response {
+    ok_json(
+        state
+            .topology
+            .as_ref()
+            .map_or_else(Default::default, |registry| registry.snapshot()),
+    )
 }
 
 /// Read-only snapshot of the server-wide default cipher. The dashboard needs

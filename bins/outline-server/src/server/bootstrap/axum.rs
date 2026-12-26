@@ -304,6 +304,7 @@ async fn serve_tcp_listener_inner(
             "plain HTTP",
             shutdown,
             enable_h2_connect,
+            metrics.topology.is_some(),
         )
         .await
     }
@@ -339,6 +340,7 @@ pub(in crate::server) async fn serve_listener_with_h2_connect(
         "plain HTTP",
         shutdown,
         true,
+        false,
     )
     .await
 }
@@ -367,7 +369,7 @@ pub(in crate::server) async fn serve_plain_listener(
     label: &'static str,
     shutdown: ShutdownSignal,
 ) -> Result<()> {
-    serve_plain_listener_inner(listener, app, profile, label, shutdown, false).await
+    serve_plain_listener_inner(listener, app, profile, label, shutdown, false, false).await
 }
 
 async fn serve_plain_listener_inner(
@@ -377,6 +379,7 @@ async fn serve_plain_listener_inner(
     label: &'static str,
     mut shutdown: ShutdownSignal,
     enable_h2_connect: bool,
+    observe_topology: bool,
 ) -> Result<()> {
     let connection_limit = Arc::new(Semaphore::new(PLAIN_HTTP_MAX_CONCURRENT_CONNECTIONS));
     let mut tasks: JoinSet<()> = JoinSet::new();
@@ -458,11 +461,13 @@ async fn serve_plain_listener_inner(
                 },
             }
 
-            let io = TokioIo::new(stream);
             // Inject `ConnectInfo<SocketAddr>` so the TCP-WS upgrade handler can
             // key the per-route peer-user hint cache, matching what the TLS path
             // (and the former `into_make_service_with_connect_info`) did.
             let app_with_addr = app.layer(axum::Extension(axum::extract::ConnectInfo(peer_addr)));
+            let (app_with_addr, stream) =
+                crate::server::topology::tcp_layer(app_with_addr, stream, observe_topology, |s| s);
+            let io = TokioIo::new(stream);
             let service = TowerToHyperService::new(app_with_addr);
             let builder = build_http_server_builder(
                 &profile,
@@ -1068,15 +1073,21 @@ async fn serve_tls_listener(
             // What bounds it depends on the negotiated protocol.
             let first_request_timeout = tls_first_request_timeout();
             let alpn = PostHandshakeProtocol::from_alpn(tls_stream.get_ref().1.alpn_protocol());
+            // Inject `ConnectInfo<SocketAddr>` so the TCP-WS upgrade
+            // handler can key the per-route peer-user hint cache the
+            // same way the plain (non-TLS) path does.
+            let app_with_addr = app.layer(axum::Extension(axum::extract::ConnectInfo(peer_addr)));
+            let (app_with_addr, tls_stream) = crate::server::topology::tcp_layer(
+                app_with_addr,
+                tls_stream,
+                metrics.topology.is_some(),
+                |stream| &stream.get_ref().0.inner,
+            );
             let io = TokioIo::new(FirstBytesDeadline::new(
                 tls_stream,
                 alpn.required_first_bytes(),
                 first_request_timeout,
             ));
-            // Inject `ConnectInfo<SocketAddr>` so the TCP-WS upgrade
-            // handler can key the per-route peer-user hint cache the
-            // same way the plain (non-TLS) path does.
-            let app_with_addr = app.layer(axum::Extension(axum::extract::ConnectInfo(peer_addr)));
             let service = TowerToHyperService::new(app_with_addr);
             let builder = build_http_server_builder(
                 &profile,

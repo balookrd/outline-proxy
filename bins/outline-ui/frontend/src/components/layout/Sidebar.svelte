@@ -5,7 +5,8 @@
   const current = $derived(section(route.path));
   const clusterActive = $derived(route.path.startsWith('/ss/cluster'));
   const settingsActive = $derived(route.path.startsWith('/ss/settings'));
-  const usersActive = $derived(current === 'ss' && !clusterActive && !settingsActive);
+  const serverTopologyActive = $derived(route.path === '/ss/topology' || route.path === '/ss/topology/');
+  const usersActive = $derived(current === 'ss' && !clusterActive && !settingsActive && !serverTopologyActive);
   const uplinksActive = $derived(route.path.startsWith('/ws/uplinks'));
   const routingActive = $derived(route.path.startsWith('/ws/routing'));
   const groupsActive = $derived(route.path.startsWith('/ws/groups'));
@@ -42,6 +43,18 @@
   >
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/></svg>
     Users
+  </div>
+  <div
+    class="navlink"
+    class:active={serverTopologyActive}
+    aria-current={serverTopologyActive ? 'page' : undefined}
+    role="button"
+    tabindex="0"
+    onclick={() => go('/ss/topology')}
+    onkeydown={(e) => onKey(e, '/ss/topology')}
+  >
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="5" r="2"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="19" r="2"/><path d="M12 7v4M12 11l-6 6M12 11l6 6"/></svg>
+    Server topology
   </div>
   <div
     class="navlink"

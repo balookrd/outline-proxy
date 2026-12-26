@@ -148,6 +148,90 @@ pub(in crate::server) fn sample_config(listen: SocketAddr) -> Config {
     )
 }
 
+pub(in crate::server) fn enable_topology(config: &mut Config) {
+    #[cfg(feature = "control")]
+    {
+        config.control = Some(crate::config::ControlConfig {
+            listen: "127.0.0.1:0".parse().expect("valid test control address"),
+            token: "test-token".into(),
+            access_keys_generator: None,
+            access_keys_python: "python3".into(),
+            access_keys_timeout_secs: 15,
+        });
+    }
+    #[cfg(not(feature = "control"))]
+    {
+        let _ = config;
+    }
+}
+
+#[cfg(feature = "control")]
+pub(in crate::server) fn topology_sessions(metrics: &Metrics) -> Vec<serde_json::Value> {
+    let snapshot = serde_json::to_value(
+        metrics
+            .topology
+            .as_ref()
+            .expect("test config must enable the topology registry")
+            .snapshot(),
+    )
+    .expect("topology snapshot must serialize");
+    snapshot["sessions"]
+        .as_array()
+        .expect("topology snapshot sessions must be an array")
+        .clone()
+}
+
+#[cfg(feature = "control")]
+pub(in crate::server) async fn wait_for_topology_sessions(
+    metrics: &Metrics,
+    expected: usize,
+) -> Vec<serde_json::Value> {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let sessions = topology_sessions(metrics);
+            if sessions.len() == expected {
+                return sessions;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "timed out waiting for {expected} topology session(s); current: {:?}",
+            topology_sessions(metrics)
+        )
+    })
+}
+
+#[cfg(feature = "control")]
+pub(in crate::server) fn assert_topology_session(
+    row: &serde_json::Value,
+    user: &str,
+    protocol: &str,
+    carrier: &str,
+    transport: &str,
+    sessions: u64,
+) {
+    assert_eq!(row["user"], user);
+    assert_eq!(row["protocol"], protocol);
+    assert_eq!(row["carrier"], carrier);
+    assert_eq!(row["transport"], transport);
+    assert_eq!(row["sessions"].as_u64(), Some(sessions));
+    let mut keys: Vec<&str> = row
+        .as_object()
+        .expect("topology row must be an object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        ["carrier", "protocol", "quality", "rtt_ms", "sessions", "transport", "user"],
+        "topology row must not expose addresses, keys or session identifiers"
+    );
+}
+
 fn sample_config_with_users(listen: SocketAddr, users: Vec<UserEntry>) -> Config {
     Config {
         listen: Some(listen),

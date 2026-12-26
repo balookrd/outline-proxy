@@ -24,6 +24,7 @@ pub struct SsState {
 pub fn router(state: SsState) -> Router {
     Router::new()
         .route("/dashboard/api/instances", get(api::list_instances))
+        .route("/dashboard/api/topology", get(api::topology))
         .route("/dashboard/api/overview/metrics", get(overview::metrics))
         .route("/dashboard/api/clusters", get(cluster::list_clusters))
         .route("/dashboard/api/clusters/{cluster}/defaults", get(cluster::defaults))

@@ -277,6 +277,7 @@ password = "pw-alice"
         token: Arc::from("tok"),
         access_keys: None,
         device_tracker: Arc::new(crate::metrics::DeviceTracker::new()),
+        topology: None,
     };
 
     // Initially disk matches running config -> restart_pending = false.
@@ -395,6 +396,7 @@ vless_id = "11111111-1111-4111-8111-111111111111"
         token: Arc::from("tok"),
         access_keys: None,
         device_tracker: Arc::new(crate::metrics::DeviceTracker::new()),
+        topology: None,
     };
 
     // 1. kind = "owf" with padded = false -> 400 BAD_REQUEST mentioning padded.
@@ -475,6 +477,7 @@ owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
         token: Arc::from("tok"),
         access_keys: None,
         device_tracker: Arc::new(crate::metrics::DeviceTracker::new()),
+        topology: None,
     };
 
     for bad_path in ["/api/", "/"] {
@@ -543,6 +546,7 @@ owf_secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
         token: Arc::from("tok"),
         access_keys: None,
         device_tracker: Arc::new(crate::metrics::DeviceTracker::new()),
+        topology: None,
     };
 
     let owf_padded_false: ServerConfigPatch = serde_json::from_value(serde_json::json!({

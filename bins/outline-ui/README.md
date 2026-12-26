@@ -14,7 +14,7 @@ instance's `control_url` with that instance's token.
 | Path | Dashboard | Source |
 |---|---|---|
 | `/ws` | uplinks, routing, groups, settings, topology, carrier loss | client control API (`:9191` on the fleet) |
-| `/ss` | users, mesh cluster, server settings | server control API (`:9190` on the fleet) |
+| `/ss` | users, server topology, mesh cluster, server settings | server control API (`:9190` on the fleet) |
 | `/` | Overview: links to both dashboards and optional cluster load charts | `victoria_metrics` (optional) |
 
 The service keeps no state and writes nothing to disk. The only secrets it
@@ -36,6 +36,15 @@ between configured/discovered clusters (`cluster:<name>`) and individual servers
   SVG QR codes (Outline `ssconf://`, Happ/Xray `.json`, App Config `.toml`,
   and Share Links including `owf://`) plus one-click subscription regeneration
   (`--prune`).
+- Server topology (`/ss/topology`): all configured servers, grouped by configured
+  or discovered cluster, with standalone servers listed separately. Search by
+  server or user and filter by cluster or protocol. The page shows live
+  authenticated OWF, VLESS and Shadowsocks session counts by user, protocol,
+  inbound carrier and traffic type (`TCP`, `UDP`, or `MUX`). A VLESS MUX session
+  counts once and can carry both TCP and UDP. RTT is in milliseconds; the
+  quality column shows QUIC packet loss or TCP retransmissions as percentages
+  when measured. A dash means no reading. **Partial snapshot** means the
+  server reported incomplete data.
 - Mesh cluster (`/ss/cluster`): manage the `[cluster]` section — local shard ID
   (0..15), mesh listen address, peer reachability address (`mesh_addr`), relay
   budget (ms), cluster PSK rotation (BLAKE3-derived mTLS identity and shard
@@ -310,6 +319,14 @@ two gates:
 - Everything else — `/`, a deep link like `/ws/uplinks`, a typo — serves the
   same `index.html` shell (`assets::spa_index`), including the `.fallback`
   inside the nested `/ws` and `/ss` routers.
+
+Server topology refreshes each server at `refresh_interval_secs` via
+`GET /ss/dashboard/api/topology?instance=<name>`. `outline-ui` forwards the
+request to `GET /control/topology` with the configured server token.
+VictoriaMetrics is optional and is not queried by this page. An upstream `404`
+is displayed as **Old Control API**, a connection failure as **No response**,
+and a successful snapshot with an empty `sessions` array and `truncated: false`
+as **No active sessions.** Each server's result is shown independently.
 
 Once the shell has loaded,
 [`router.svelte.ts`](frontend/src/lib/router.svelte.ts) reads

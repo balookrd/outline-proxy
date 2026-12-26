@@ -47,7 +47,7 @@ fn socks5_udp_unpack(buf: &[u8]) -> (TargetAddr, &[u8]) {
 }
 
 #[cfg(feature = "metrics")]
-fn owf_stream_close_count(carrier: &str, cause: &str) -> u64 {
+fn owf_stream_close_count(carrier: &str, cause: &str, uplink: &str) -> u64 {
     let text = outline_metrics::render_prometheus(&[]).unwrap_or_default();
     text.lines()
         .find(|l| {
@@ -55,11 +55,14 @@ fn owf_stream_close_count(carrier: &str, cause: &str) -> u64 {
                 && l.contains(&format!("carrier=\"{carrier}\""))
                 && l.contains(&format!("cause=\"{cause}\""))
                 && l.contains("transport=\"udp\"")
+                && l.contains(&format!("uplink=\"{uplink}\""))
         })
         .and_then(|l| l.split_whitespace().last())
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(0)
 }
+
+const CANCEL_METRIC_TEST_UPLINK: &str = "owf-udp-cancel-metric-test";
 
 #[tokio::test]
 async fn owf_udp_cancel_local_close_sends_reset_abort_without_fin() {
@@ -184,10 +187,13 @@ async fn owf_udp_cancel_local_close_sends_reset_abort_without_fin() {
         DialSource::Traffic,
     );
     let session = UdpSessionTransport::Owf(transport);
-    session
-        .send_packet(&socks5_udp_pack(&TargetAddr::IpV4(Ipv4Addr::new(1, 1, 1, 1), 53), b"q"))
-        .await
-        .expect("send q");
+    crate::with_dial_uplink_scope(
+        CANCEL_METRIC_TEST_UPLINK,
+        session
+            .send_packet(&socks5_udp_pack(&TargetAddr::IpV4(Ipv4Addr::new(1, 1, 1, 1), 53), b"q")),
+    )
+    .await
+    .expect("send q");
 
     tokio::time::timeout(Duration::from_secs(5), opened_rx.recv())
         .await
@@ -195,7 +201,7 @@ async fn owf_udp_cancel_local_close_sends_reset_abort_without_fin() {
         .expect("OPEN channel");
 
     #[cfg(feature = "metrics")]
-    let cancel_before = owf_stream_close_count("h2", "client_cancel");
+    let cancel_before = owf_stream_close_count("h2", "client_cancel", CANCEL_METRIC_TEST_UPLINK);
 
     session.cancel_local_close().await.expect("cancel_local_close");
     let frame = tokio::time::timeout(Duration::from_secs(5), frame_rx.recv())
@@ -219,7 +225,7 @@ async fn owf_udp_cancel_local_close_sends_reset_abort_without_fin() {
     #[cfg(feature = "metrics")]
     {
         assert_eq!(
-            owf_stream_close_count("h2", "client_cancel"),
+            owf_stream_close_count("h2", "client_cancel", CANCEL_METRIC_TEST_UPLINK),
             cancel_before + 1,
             "local UDP cancel must record client_cancel once"
         );

@@ -155,6 +155,9 @@ export async function mockOutlineApi(page: Page, overrides: E2EMockOverride[] = 
       if (p === '/ss/dashboard/api/clusters') {
         return fulfillJson(route, 200, { clusters: makeSsInstances().clusters ?? [] });
       }
+      if (p === '/ss/dashboard/api/topology') {
+        return fulfillJson(route, 200, { sessions: [], truncated: false });
+      }
       if (p === '/ss/dashboard/api/users') return fulfillJson(route, 200, { users: singleUsers });
       if (p === '/ss/dashboard/api/defaults') return fulfillJson(route, 200, makeDefaults());
       if (p === '/ss/dashboard/api/config') return fulfillJson(route, 200, singleServerConfig);

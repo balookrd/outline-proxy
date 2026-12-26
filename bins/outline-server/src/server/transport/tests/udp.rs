@@ -268,7 +268,20 @@ fn test_server_ctx() -> Arc<UdpServerCtx> {
 /// carrying no issued id, also what any client that sends no `X-Outline-Resume-*`
 /// header gets.
 fn test_server_ctx_with_resumption(resumption: bool) -> Arc<UdpServerCtx> {
-    let metrics = Metrics::new(&sample_config(SocketAddr::from((Ipv4Addr::LOCALHOST, 3000))));
+    test_server_ctx_with_options(resumption, false)
+}
+
+#[cfg(feature = "control")]
+fn test_server_ctx_with_topology() -> Arc<UdpServerCtx> {
+    test_server_ctx_with_options(false, true)
+}
+
+fn test_server_ctx_with_options(resumption: bool, topology: bool) -> Arc<UdpServerCtx> {
+    let mut config = sample_config(SocketAddr::from((Ipv4Addr::LOCALHOST, 3000)));
+    if topology {
+        crate::server::tests::enable_topology(&mut config);
+    }
+    let metrics = Metrics::new(&config);
     let orphan_registry = if resumption {
         OrphanRegistry::new(
             ResumptionConfig {
@@ -373,6 +386,101 @@ async fn response_sender_is_built_once_per_stream() -> Result<()> {
     );
 
     relay.abort();
+    Ok(())
+}
+
+#[cfg(feature = "control")]
+#[tokio::test]
+async fn mixed_ss_udp_users_each_appear_in_topology_until_carrier_closes() -> Result<()> {
+    const SLOT: usize = 4;
+
+    let upstream = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let upstream_addr = upstream.local_addr()?;
+    let alice = UserKey::new("alice", "alice-secret", None, CipherKind::Aes256Gcm, None)?;
+    let bob = UserKey::new("bob", "bob-secret", None, CipherKind::Aes256Gcm, None)?;
+    let server = test_server_ctx_with_topology();
+    let (inbound_tx, inbound_rx) = mpsc::channel::<Bytes>(4);
+    let (downlink_tx, _downlink_rx) = mpsc::unbounded_channel::<Bytes>();
+    let relay = tokio::spawn(run_udp_relay::<CountingCarrier<SLOT>>(
+        CountingCarrier {
+            inbound: inbound_rx,
+            downlink: downlink_tx,
+        },
+        Arc::clone(&server),
+        multi_user_route_ctx(&[alice.clone(), bob.clone()]),
+        ResumeContext::default(),
+        UpstreamSource::Direct,
+        None,
+    ));
+
+    let mut buf = [0_u8; 64];
+    inbound_tx
+        .send(client_datagram(&alice, upstream_addr, b"alice-1")?)
+        .await?;
+    let (n, _) = timeout(Duration::from_secs(5), upstream.recv_from(&mut buf)).await??;
+    assert_eq!(&buf[..n], b"alice-1");
+    let rows = crate::server::tests::wait_for_topology_sessions(&server.metrics, 1).await;
+    crate::server::tests::assert_topology_session(
+        &rows[0],
+        "alice",
+        "shadowsocks",
+        "http1",
+        "udp",
+        1,
+    );
+
+    inbound_tx
+        .send(client_datagram(&bob, upstream_addr, b"bob-1")?)
+        .await?;
+    let (n, _) = timeout(Duration::from_secs(5), upstream.recv_from(&mut buf)).await??;
+    assert_eq!(&buf[..n], b"bob-1");
+    let rows = crate::server::tests::wait_for_topology_sessions(&server.metrics, 2).await;
+    crate::server::tests::assert_topology_session(
+        &rows[0],
+        "alice",
+        "shadowsocks",
+        "http1",
+        "udp",
+        1,
+    );
+    crate::server::tests::assert_topology_session(
+        &rows[1],
+        "bob",
+        "shadowsocks",
+        "http1",
+        "udp",
+        1,
+    );
+
+    inbound_tx
+        .send(client_datagram(&alice, upstream_addr, b"alice-2")?)
+        .await?;
+    let (n, _) = timeout(Duration::from_secs(5), upstream.recv_from(&mut buf)).await??;
+    assert_eq!(&buf[..n], b"alice-2");
+    let rows = crate::server::tests::topology_sessions(&server.metrics);
+    assert_eq!(rows.len(), 2, "a repeat packet must not add a second user row");
+    crate::server::tests::assert_topology_session(
+        &rows[0],
+        "alice",
+        "shadowsocks",
+        "http1",
+        "udp",
+        1,
+    );
+    crate::server::tests::assert_topology_session(
+        &rows[1],
+        "bob",
+        "shadowsocks",
+        "http1",
+        "udp",
+        1,
+    );
+
+    drop(inbound_tx);
+    timeout(Duration::from_secs(5), relay)
+        .await
+        .expect("relay teardown must not hang")??;
+    crate::server::tests::wait_for_topology_sessions(&server.metrics, 0).await;
     Ok(())
 }
 

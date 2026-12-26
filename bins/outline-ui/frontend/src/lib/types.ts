@@ -55,6 +55,25 @@ export interface InstancesResponse {
   refresh_interval_secs: number;
 }
 
+export type ServerTopologyProtocol = 'owf' | 'vless' | 'shadowsocks';
+export type ServerTopologyCarrier =
+  | 'http1' | 'http2' | 'http3' | 'xhttp_h1' | 'xhttp_h2' | 'xhttp_h3' | 'socket';
+
+export interface ServerTopologyRow {
+  user: string;
+  protocol: ServerTopologyProtocol;
+  carrier: ServerTopologyCarrier;
+  transport: 'tcp' | 'udp' | 'mux';
+  sessions: number;
+  rtt_ms: number | null;
+  quality: { kind: 'quic_loss' | 'tcp_retransmits'; ratio: number } | null;
+}
+
+export interface ServerTopologyResponse {
+  sessions: ServerTopologyRow[];
+  truncated: boolean;
+}
+
 export interface SsTarget {
   kind: 'cluster' | 'instance';
   name: string;

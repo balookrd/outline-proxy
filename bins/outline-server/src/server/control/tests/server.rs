@@ -53,6 +53,7 @@ fn test_control_state() -> ControlState {
         token: Arc::from("test-token"),
         access_keys: None,
         device_tracker: Arc::new(crate::metrics::DeviceTracker::new()),
+        topology: Some(Arc::new(crate::server::topology::Registry::default())),
     }
 }
 
@@ -200,6 +201,34 @@ async fn control_router_rejects_oversized_body_with_413() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+#[tokio::test]
+async fn topology_route_requires_bearer_and_returns_an_empty_snapshot() {
+    use tower::ServiceExt;
+
+    let router = build_control_router(test_control_state());
+    let request = Request::builder()
+        .uri("/control/topology")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        router.clone().oneshot(request).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    let request = Request::builder()
+        .uri("/control/topology")
+        .header(AUTHORIZATION, "Bearer test-token")
+        .body(Body::empty())
+        .unwrap();
+    let response = router.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(response.into_body(), 1024).await.unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+        serde_json::json!({"sessions": [], "truncated": false})
+    );
 }
 
 #[tokio::test]

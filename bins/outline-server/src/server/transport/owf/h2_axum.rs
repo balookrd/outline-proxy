@@ -119,7 +119,7 @@ pub(in crate::server) async fn owf_h2_handler(
     let uplink = OwfUplinkSource::H2(request.into_body().into_data_stream());
     let sink = OwfDownlinkSink::H2(tx);
     let services = Arc::clone(&state.services);
-    tokio::spawn(async move {
+    crate::server::topology::spawn_with_carrier(async move {
         let _relay_permit = relay_permit;
         run_owf_session(uplink, sink, services, user, peer_addr, Protocol::XhttpH2, None).await;
     });

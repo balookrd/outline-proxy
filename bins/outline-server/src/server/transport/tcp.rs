@@ -421,6 +421,7 @@ pub(in crate::server::transport) async fn run_tcp_relay<T: WsSocket>(
     }
     let mut plaintext_buffer = ScratchBuf::take();
     let mut state = WsTcpRelayState::new(resume, route.padding, throttle_monitor, upstream);
+    let mut topology_session = None;
     let mut client_closed = false;
     // A carrier that *died* rather than closed. Held instead of returned on the
     // spot, because the teardown below is what parks the upstream — and a dirty
@@ -516,6 +517,14 @@ pub(in crate::server::transport) async fn run_tcp_relay<T: WsSocket>(
                                 error = error.context(sink::HandshakeRejectedMarker);
                             }
                             return Err(error);
+                        }
+                        if topology_session.is_none()
+                            && server.metrics.topology.is_some()
+                            && let Some(user) = state.authenticated_user.as_ref()
+                        {
+                            topology_session = server.metrics.track_session(
+                                user.id_arc(), AppProtocol::Shadowsocks, route.protocol, Transport::Tcp,
+                            );
                         }
                     },
                     WsFrame::Close => {

@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import { attachErrorGuard, mockOutlineApi } from './mock-api.ts';
 
 test.describe('desktop shell, navigation, and theme', () => {
-  test('renders version in sidebar footer, checks all 9 routes, theme persistence, and deep-links without errors', async ({
+  test('renders version in sidebar footer, checks all 10 routes, theme persistence, and deep-links without errors', async ({
     page,
   }) => {
     const guard = attachErrorGuard(page);
@@ -24,15 +24,16 @@ test.describe('desktop shell, navigation, and theme', () => {
     );
     expect(overflowLanding).toBe(true);
 
-    // Traverse all 9 sidebar items
+    // Traverse all 10 sidebar items
     const nav = page.getByRole('navigation');
     const settingsBtns = nav.getByRole('button', { name: 'Settings' });
 
     const navChecks: Array<{ clickTarget: ReturnType<typeof nav.getByRole>; path: string; heading: RegExp }> = [
       { clickTarget: nav.getByRole('button', { name: 'Users' }), path: '/ss', heading: /^Users$/ },
+      { clickTarget: nav.getByRole('button', { name: 'Server topology' }), path: '/ss/topology', heading: /^Server topology$/ },
       { clickTarget: nav.getByRole('button', { name: 'Mesh cluster' }), path: '/ss/cluster', heading: /Mesh Cluster/ },
       { clickTarget: settingsBtns.nth(0), path: '/ss/settings', heading: /Server Settings/ },
-      { clickTarget: nav.getByRole('button', { name: 'Topology' }), path: '/ws', heading: /Topology/ },
+      { clickTarget: nav.getByRole('button', { name: 'Topology', exact: true }), path: '/ws', heading: /^Topology$/ },
       { clickTarget: nav.getByRole('button', { name: 'Uplinks' }), path: '/ws/uplinks', heading: /Uplinks/ },
       { clickTarget: nav.getByRole('button', { name: 'Routing' }), path: '/ws/routing', heading: /Routing/ },
       { clickTarget: nav.getByRole('button', { name: 'Uplink groups' }), path: '/ws/groups', heading: /Uplink groups/ },

@@ -253,6 +253,8 @@ struct UdpSessionState {
     /// acquire load); the one-time write CAS is taken at most once
     /// per stream.
     authenticated_user_id: OnceLock<Arc<str>>,
+    topology_session: OnceLock<crate::server::topology::SessionGuard>,
+    topology_mixed_users: Mutex<crate::server::topology::MixedUdpSessions>,
     /// A stream carrying multiple authenticated users has no single owner for WS control frames.
     mixed_users: AtomicBool,
     /// Session ID the client offered for resumption, parsed at
@@ -447,6 +449,21 @@ fn authenticate_udp_datagram(
     let owner = session.authenticated_user_id.get_or_init(|| Arc::clone(&user_id));
     if owner != &user_id {
         session.mixed_users.store(true, Ordering::Relaxed);
+    }
+    if let Some(registry) = &server.metrics.topology {
+        let key = || {
+            crate::server::topology::SessionKey::new(
+                Arc::clone(&user_id),
+                AppProtocol::Shadowsocks,
+                route.protocol,
+                Transport::Udp,
+            )
+        };
+        if owner == &user_id {
+            session.topology_session.get_or_init(|| registry.open_current(key()));
+        } else {
+            session.topology_mixed_users.lock().track(registry, key());
+        }
     }
     if session.session_recorded.swap(true, Ordering::Relaxed) {
         server.metrics.record_client_last_seen(Arc::clone(&user_id));
@@ -1290,6 +1307,8 @@ pub(in crate::server::transport) async fn run_udp_relay<T: WsSocket>(
         stream_id: next_ss_udp_stream_id(),
         nat_keys: Mutex::new(StreamNatKeys::new()),
         authenticated_user_id: OnceLock::new(),
+        topology_session: OnceLock::new(),
+        topology_mixed_users: Mutex::default(),
         mixed_users: AtomicBool::new(false),
         pending_resume_request: Mutex::new(resume.requested_resume),
         issued_session_id: resume.issued_session_id,

@@ -46,7 +46,7 @@ describe('App shell', () => {
     ).toBeInTheDocument();
   });
 
-  it('navigates across all 9 sidebar items via click, keyboard, and popstate', async () => {
+  it('navigates across all 10 sidebar items via click, keyboard, and popstate', async () => {
     installFetchMock();
     const user = userEvent.setup();
     render(App);
@@ -57,9 +57,10 @@ describe('App shell', () => {
 
     const targets: Array<{ el: HTMLElement; path: string; heading: RegExp }> = [
       { el: within(nav).getByRole('button', { name: 'Users' }), path: '/ss', heading: /^Users$/ },
+      { el: within(nav).getByRole('button', { name: 'Server topology' }), path: '/ss/topology', heading: /^Server topology$/ },
       { el: within(nav).getByRole('button', { name: 'Mesh cluster' }), path: '/ss/cluster', heading: /Mesh Cluster/ },
       { el: settingsButtons[0], path: '/ss/settings', heading: /Server Settings/ },
-      { el: within(nav).getByRole('button', { name: 'Topology' }), path: '/ws', heading: /Topology/ },
+      { el: within(nav).getByRole('button', { name: /^Topology$/ }), path: '/ws', heading: /^Topology$/ },
       { el: within(nav).getByRole('button', { name: 'Uplinks' }), path: '/ws/uplinks', heading: /Uplinks/ },
       { el: within(nav).getByRole('button', { name: 'Routing' }), path: '/ws/routing', heading: /Routing/ },
       { el: within(nav).getByRole('button', { name: 'Uplink groups' }), path: '/ws/groups', heading: /Uplink groups/ },
@@ -81,7 +82,7 @@ describe('App shell', () => {
     expect(route.path).toBe('/ss');
     expect(usersBtn).toHaveClass('active');
 
-    const topologyBtn = within(nav).getByRole('button', { name: 'Topology' });
+    const topologyBtn = within(nav).getByRole('button', { name: /^Topology$/ });
     topologyBtn.focus();
     await user.keyboard(' ');
     expect(route.path).toBe('/ws');

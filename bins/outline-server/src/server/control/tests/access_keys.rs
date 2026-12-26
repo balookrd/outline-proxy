@@ -50,6 +50,7 @@ fn state_with_mock_generator(
             timeout,
         }),
         device_tracker: Arc::new(crate::metrics::DeviceTracker::new()),
+        topology: None,
     }
 }
 

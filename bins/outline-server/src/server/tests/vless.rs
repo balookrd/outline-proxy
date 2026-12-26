@@ -307,7 +307,8 @@ async fn vless_websocket_mux_tcp_relay_smoke() -> Result<()> {
 
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let listen_addr = listener.local_addr()?;
-    let config = sample_config(listen_addr);
+    let mut config = sample_config(listen_addr);
+    super::enable_topology(&mut config);
     let metrics = Metrics::new(&config);
     let vless_user = VlessUser::new(
         "550e8400-e29b-41d4-a716-446655440000".into(),
@@ -326,7 +327,7 @@ async fn vless_websocket_mux_tcp_relay_smoke() -> Result<()> {
         owf: Arc::new(BTreeMap::new()),
     }));
     let services = Arc::new(Services::new(
-        metrics,
+        Arc::clone(&metrics),
         DnsCache::new(std::time::Duration::from_secs(30)),
         false,
         None,
@@ -395,8 +396,18 @@ async fn vless_websocket_mux_tcp_relay_smoke() -> Result<()> {
     assert_eq!(meta.status, SessionStatus::Keep);
     assert_eq!(data, Some(b"pong".as_ref()));
 
+    #[cfg(feature = "control")]
+    {
+        let rows = super::wait_for_topology_sessions(&metrics, 1).await;
+        super::assert_topology_session(&rows[0], "test", "vless", "http1", "mux", 1);
+    }
+
     socket.close(None).await?;
     assert_eq!(upstream_task.await??, *b"ping");
+    #[cfg(feature = "control")]
+    {
+        super::wait_for_topology_sessions(&metrics, 0).await;
+    }
     server.abort();
     Ok(())
 }

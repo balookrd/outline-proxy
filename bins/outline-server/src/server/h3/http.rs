@@ -50,6 +50,12 @@ pub(super) async fn handle_h3_connection(
     // One datagram reader per connection, and only where UDP over DATAGRAM can
     // be agreed at all; dropped with the connection loop and the last stream.
     let datagrams = h3_connection_datagrams(&connection, &ctx);
+    let carrier = ctx
+        .udp_server
+        .metrics
+        .topology
+        .as_ref()
+        .map(|_| Arc::new(crate::server::topology::Carrier::Quic(connection.clone())));
     let mut h3_conn: H3Connection<h3_quinn::Connection, Bytes> =
         super::vendored::h3_server_builder(ctx.udp_datagrams)
             .build(h3_quinn::Connection::new(connection))
@@ -95,7 +101,7 @@ pub(super) async fn handle_h3_connection(
 
                 let ctx = Arc::clone(&ctx);
                 let datagrams = datagrams.clone();
-                tokio::spawn(async move {
+                let future = async move {
                     let _stream_permit = stream_permit;
                     if let Err(error) =
                         handle_h3_request(request, stream, ctx, peer_addr, datagrams).await
@@ -103,7 +109,11 @@ pub(super) async fn handle_h3_connection(
                     {
                         warn!(?error, "HTTP/3 request terminated with error");
                     }
-                });
+                };
+                tokio::spawn(crate::server::topology::observe(
+                    carrier.as_ref().map(Arc::downgrade),
+                    future,
+                ));
             },
             Ok(None) => break,
             Err(error) => {

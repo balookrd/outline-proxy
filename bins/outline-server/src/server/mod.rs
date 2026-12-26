@@ -44,6 +44,8 @@ mod services;
 mod setup;
 mod shutdown;
 mod state;
+#[cfg_attr(not(feature = "control"), allow(dead_code))]
+pub(crate) mod topology;
 mod transport;
 
 #[cfg(test)]
@@ -137,6 +139,7 @@ pub async fn run(config: Config) -> Result<()> {
             Arc::clone(&config),
             manager,
             Arc::clone(built.services.tcp_server.metrics.device_tracker()),
+            built.services.tcp_server.metrics.topology.clone(),
             shutdown_signal.clone(),
         );
     }

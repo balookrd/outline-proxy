@@ -511,6 +511,7 @@ pub(in crate::server) struct XhttpSession {
     /// POSTs of a packet-up session never bind datagrams: they are separate
     /// streams. Untouched on every other session.
     datagram: Arc<DatagramAnchor>,
+    topology_anchor: Option<Arc<crate::server::topology::Anchor>>,
 }
 
 pub(in crate::server) struct UplinkState {
@@ -596,6 +597,7 @@ impl XhttpSession {
             relayed_echo,
             udp_records: AtomicBool::new(false),
             datagram: Arc::new(DatagramAnchor::new(XHTTP_H3_CARRIER)),
+            topology_anchor: crate::server::topology::Anchor::capture(),
         }
     }
 
@@ -923,11 +925,18 @@ impl XhttpSession {
             return AttachOutcome::Conflict;
         }
         state.get_attached = true;
+        if let Some(anchor) = &self.topology_anchor {
+            anchor.attach_current();
+        }
         AttachOutcome::Ok
     }
 
     pub(in crate::server) fn detach_get(&self) {
-        self.downlink.lock().get_attached = false;
+        let mut state = self.downlink.lock();
+        if let Some(anchor) = &self.topology_anchor {
+            anchor.detach();
+        }
+        state.get_attached = false;
     }
 
     /// Drains all pending downlink chunks into `dst`. Returns

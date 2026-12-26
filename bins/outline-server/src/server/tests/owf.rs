@@ -711,6 +711,16 @@ async fn owf_h3_tcp_round_trip_half_close_and_connect_refused() -> Result<()> {
     let mut config = sample_config(addr);
     config.endpoints.push(owf_endpoint(OWF_PATH));
     config.users = vec![owf_user("alice", &secret)];
+    #[cfg(feature = "control")]
+    {
+        config.control = Some(crate::config::ControlConfig {
+            listen: server_addr,
+            token: "test-token".into(),
+            access_keys_generator: None,
+            access_keys_python: "python3".into(),
+            access_keys_timeout_secs: 15,
+        });
+    }
     let metrics = Metrics::new(&config);
     let (routes, services, auth) = build_test_state(
         &config,
@@ -815,6 +825,18 @@ async fn owf_h3_tcp_round_trip_half_close_and_connect_refused() -> Result<()> {
             match frame {
                 OwfFrame::OpenOk(ok) => {
                     assert_eq!(ok.status, OwfOpenStatus::Ok);
+                    #[cfg(feature = "control")]
+                    {
+                        let topology = metrics.topology.as_ref().unwrap();
+                        let snapshot = serde_json::to_value(topology.snapshot())?;
+                        let row = &snapshot["sessions"][0];
+                        assert_eq!(row["user"], "alice");
+                        assert_eq!(row["protocol"], "owf");
+                        assert_eq!(row["carrier"], "http3");
+                        assert_eq!(row["sessions"], 1);
+                        assert!(row["rtt_ms"].as_f64().is_some_and(|rtt| rtt > 0.0), "{row}");
+                        assert_eq!(row["quality"]["kind"], "quic_loss");
+                    }
                     assert!(metrics.render_prometheus().lines().any(|line| {
                         line.starts_with("outline_ss_client_open_sessions{")
                             && line.contains("app_protocol=\"owf\"")

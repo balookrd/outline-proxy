@@ -62,7 +62,8 @@ pub(super) async fn setup_xhttp_server_with_resumption_v2(
     downlink_buffer_bytes: usize,
 ) -> Result<(SocketAddr, JoinHandle<Result<()>>, Arc<XhttpRegistry>)> {
     let (listen_addr, handle, registry, _) =
-        setup_xhttp_server_with_metrics(base_path, resumption, downlink_buffer_bytes).await?;
+        setup_xhttp_server_with_metrics(base_path, resumption, downlink_buffer_bytes, false)
+            .await?;
     Ok((listen_addr, handle, registry))
 }
 
@@ -70,10 +71,14 @@ async fn setup_xhttp_server_with_metrics(
     base_path: &'static str,
     resumption: bool,
     downlink_buffer_bytes: usize,
+    topology: bool,
 ) -> Result<(SocketAddr, JoinHandle<Result<()>>, Arc<XhttpRegistry>, Arc<Metrics>)> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let listen_addr = listener.local_addr()?;
-    let config = sample_config(listen_addr);
+    let mut config = sample_config(listen_addr);
+    if topology {
+        super::enable_topology(&mut config);
+    }
     let metrics = Metrics::new(&config);
     let vless_user = VlessUser::new(TEST_UUID.into(), Arc::from("test"), None, None)?;
     let xhttp_routes = super::vless_xhttp_route_map(base_path, std::slice::from_ref(&vless_user));
@@ -249,6 +254,109 @@ async fn xhttp_packet_up_tcp_echo_round_trip() -> Result<()> {
     assert_eq!(&downlink[..2], &[VERSION, 0x00], "vless response header");
     assert_eq!(&downlink[2..6], b"pong", "echoed payload");
 
+    server.abort();
+    Ok(())
+}
+
+#[cfg(feature = "control")]
+#[tokio::test]
+async fn xhttp_packet_up_tracks_topology_across_get_reattach_and_close() -> Result<()> {
+    let upstream = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let upstream_addr = upstream.local_addr()?;
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+    let upstream_task = tokio::spawn(async move {
+        let (mut stream, _) = upstream.accept().await?;
+        let mut got = [0_u8; 4];
+        stream.read_exact(&mut got).await?;
+        stream.write_all(b"pong").await?;
+        let _ = release_rx.await;
+        Result::<_, anyhow::Error>::Ok(got)
+    });
+
+    let (listen_addr, server, registry, metrics) =
+        setup_xhttp_server_with_metrics("/xh", false, 0, true).await?;
+    let client = http_client();
+    let session_id = "topology-xhttp-session";
+    let url = format!("http://{listen_addr}/xh/{session_id}");
+
+    let get_a_resp = client
+        .request(
+            Request::builder()
+                .method(Method::GET)
+                .uri(&url)
+                .body(Full::new(Bytes::new()))?,
+        )
+        .await?;
+    assert_eq!(get_a_resp.status(), StatusCode::OK);
+    assert!(registry.get(session_id).is_some(), "GET must create the XHTTP session");
+    assert!(
+        crate::server::tests::topology_sessions(&metrics).is_empty(),
+        "an unauthenticated GET must not appear in topology"
+    );
+    let mut get_a_body = get_a_resp.into_body();
+
+    let handshake = build_vless_tcp_handshake(upstream_addr, b"ping")?;
+    let post_resp = client
+        .request(
+            Request::builder()
+                .method(Method::POST)
+                .uri(&url)
+                .header("x-xhttp-seq", "0")
+                .body(Full::new(Bytes::from(handshake)))?,
+        )
+        .await?;
+    assert_eq!(post_resp.status(), StatusCode::OK);
+
+    let downlink =
+        tokio::time::timeout(Duration::from_secs(5), read_body_until_at_least(&mut get_a_body, 6))
+            .await??;
+    assert_eq!(&downlink[..2], &[VERSION, 0x00], "vless response header");
+    assert_eq!(&downlink[2..6], b"pong", "echoed payload");
+
+    let rows = crate::server::tests::wait_for_topology_sessions(&metrics, 1).await;
+    crate::server::tests::assert_topology_session(&rows[0], "test", "vless", "xhttp_h1", "tcp", 1);
+
+    drop(get_a_body);
+    let get_b_resp = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let resp = client
+                .request(
+                    Request::builder()
+                        .method(Method::GET)
+                        .uri(&url)
+                        .body(Full::new(Bytes::new()))?,
+                )
+                .await?;
+            match resp.status() {
+                StatusCode::OK => return Result::<_, anyhow::Error>::Ok(resp),
+                StatusCode::CONFLICT => tokio::time::sleep(Duration::from_millis(10)).await,
+                other => bail!("reattaching GET returned {other}"),
+            }
+        }
+    })
+    .await??;
+    let get_b_body = get_b_resp.into_body();
+    let rows = crate::server::tests::topology_sessions(&metrics);
+    assert_eq!(rows.len(), 1, "topology must survive a GET reattach");
+    crate::server::tests::assert_topology_session(&rows[0], "test", "vless", "xhttp_h1", "tcp", 1);
+    drop(get_b_body);
+
+    let fin_resp = client
+        .request(
+            Request::builder()
+                .method(Method::POST)
+                .uri(&url)
+                .header("x-xhttp-seq", "1")
+                .header("x-xhttp-fin", "1")
+                .body(Full::new(Bytes::new()))?,
+        )
+        .await?;
+    assert_eq!(fin_resp.status(), StatusCode::OK);
+    crate::server::tests::wait_for_topology_sessions(&metrics, 0).await;
+
+    let _ = release_tx.send(());
+    let got = tokio::time::timeout(Duration::from_secs(5), upstream_task).await???;
+    assert_eq!(&got, b"ping");
     server.abort();
     Ok(())
 }
@@ -536,7 +644,7 @@ async fn xhttp_stream_one_full_duplex_round_trip() -> Result<()> {
     });
 
     let (listen_addr, server, _registry, metrics) =
-        setup_xhttp_server_with_metrics("/xh", false, 0).await?;
+        setup_xhttp_server_with_metrics("/xh", false, 0, false).await?;
     // Drive the request via a direct HTTP/2 handshake so the
     // server actually sees an h2 connection. hyper-util's legacy
     // Client speaks h1 over plain TCP unless TLS-ALPN negotiates

@@ -158,6 +158,7 @@ pub(in crate::server::transport) async fn run_vless_relay<T: WsSocket>(
     let track_client_session =
         matches!(route.protocol, Protocol::XhttpH1 | Protocol::XhttpH2 | Protocol::XhttpH3);
     let mut client_session = None;
+    let mut topology_session = None;
 
     loop {
         tokio::select! {
@@ -221,6 +222,21 @@ pub(in crate::server::transport) async fn run_vless_relay<T: WsSocket>(
                         {
                             client_session = Some(
                                 server.metrics.open_client_session(user.label_arc(), AppProtocol::Vless),
+                            );
+                        }
+                        if topology_session.is_none()
+                            && result.is_ok()
+                            && state.authenticated_user.is_some()
+                            && let Some(user) = state.topology_user.take()
+                        {
+                            use crate::server::topology::Traffic;
+                            let transport = match state.upstream {
+                                UpstreamSession::Udp(_) => Traffic::Udp,
+                                UpstreamSession::Mux(_) => Traffic::Mux,
+                                _ => Traffic::Tcp,
+                            };
+                            topology_session = server.metrics.track_session(
+                                user, AppProtocol::Vless, route.protocol, transport,
                             );
                         }
                         start_datagram_link(
@@ -607,11 +623,12 @@ where
     // Relabel by the client's source IP: downstream establishers read the
     // (now effective) accounting label off the instance, so no further
     // plumbing is needed. Accounting only — auth already matched the UUID.
-    let user = match vless::find_user(route.users.as_ref(), &request.user_id)
-        .cloned()
-        .map(|u| u.with_effective_label(route.peer))
-    {
+    let user = match vless::find_user(route.users.as_ref(), &request.user_id).cloned() {
         Some(user) => {
+            if server.metrics.topology.is_some() {
+                state.topology_user = Some(user.label_arc());
+            }
+            let user = user.with_effective_label(route.peer);
             info!(
                 user = user.label(),
                 path = %route.path,

@@ -26,10 +26,11 @@ use crate::metrics::DeviceTracker;
 
 use super::super::bootstrap::serve_plain_listener;
 use super::super::shutdown::ShutdownSignal;
+use super::super::topology::Registry;
 use super::access_keys::{AccessKeysRunnerConfig, get_user_access_keys, regenerate};
 use super::handlers::{
     ControlState, block_user, create_user, delete_user, get_config, get_defaults, get_user,
-    list_devices, list_users, patch_config, unblock_user, update_user,
+    list_devices, list_topology, list_users, patch_config, unblock_user, update_user,
 };
 use super::manager::UserManager;
 
@@ -38,10 +39,13 @@ pub(in crate::server) fn spawn_control_server(
     server_config: Arc<crate::config::Config>,
     manager: Arc<UserManager>,
     device_tracker: Arc<DeviceTracker>,
+    topology: Option<Arc<Registry>>,
     shutdown: ShutdownSignal,
 ) {
     tokio::spawn(async move {
-        if let Err(error) = run(config, server_config, manager, device_tracker, shutdown).await {
+        if let Err(error) =
+            run(config, server_config, manager, device_tracker, topology, shutdown).await
+        {
             warn!(error = %format!("{error:#}"), "control server stopped");
         }
     });
@@ -52,6 +56,7 @@ async fn run(
     server_config: Arc<crate::config::Config>,
     manager: Arc<UserManager>,
     device_tracker: Arc<DeviceTracker>,
+    topology: Option<Arc<Registry>>,
     shutdown: ShutdownSignal,
 ) -> Result<()> {
     let listener = TcpListener::bind(config.listen)
@@ -71,6 +76,7 @@ async fn run(
         token: Arc::from(config.token),
         access_keys,
         device_tracker,
+        topology,
     };
     let router = build_control_router(state);
     serve_control_router(listener, router, shutdown).await
@@ -82,6 +88,7 @@ fn build_control_router(state: ControlState) -> Router {
     Router::new()
         .route("/control/users", get(list_users).post(create_user))
         .route("/control/devices", get(list_devices))
+        .route("/control/topology", get(list_topology))
         .route("/control/users/{id}", get(get_user).patch(update_user).delete(delete_user))
         .route("/control/users/{id}/block", post(block_user))
         .route("/control/users/{id}/unblock", post(unblock_user))

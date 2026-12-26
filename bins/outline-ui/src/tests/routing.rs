@@ -44,6 +44,85 @@ async fn both_trees_are_reachable_and_distinct() {
     assert_eq!(ss.status(), StatusCode::OK);
 }
 
+#[tokio::test]
+async fn ss_topology_proxies_the_snapshot_and_distinguishes_empty_old_and_unreachable_nodes() {
+    let snapshot = serde_json::json!({
+        "sessions": [{
+            "user": "alice", "protocol": "owf", "carrier": "http3", "transport": "tcp",
+            "sessions": 2, "rtt_ms": 28, "quality": { "kind": "quic_loss", "ratio": 0.004 }
+        }, {
+            "user": "alice", "protocol": "shadowsocks", "carrier": "socket", "transport": "udp",
+            "sessions": 1, "rtt_ms": null, "quality": null
+        }],
+        "truncated": true
+    });
+    let empty = serde_json::json!({ "sessions": [], "truncated": false });
+    let upstream_snapshot = snapshot.clone();
+    let upstream_empty = empty.clone();
+    let upstream = axum::Router::new().route(
+        "/control/topology",
+        axum::routing::get(move |headers: axum::http::HeaderMap| async move {
+            let (status, body) =
+                match headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) {
+                    Some("Bearer live-token") => (StatusCode::OK, upstream_snapshot),
+                    Some("Bearer idle-token") => (StatusCode::OK, upstream_empty),
+                    Some("Bearer old-token") => {
+                        (StatusCode::NOT_FOUND, serde_json::json!({"error": "not found"}))
+                    },
+                    _ => (StatusCode::UNAUTHORIZED, serde_json::json!({"error": "wrong token"})),
+                };
+            (status, axum::Json(body))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listening = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+
+    let disconnected = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let unreachable = disconnected.local_addr().unwrap();
+    let disconnect = tokio::spawn(async move { drop(disconnected.accept().await.unwrap()) });
+
+    let mut cfg = config();
+    cfg.ss = ["live", "idle", "old", "offline"]
+        .map(|name| crate::config::InstanceConfig {
+            name: name.into(),
+            control_url: format!(
+                "http://{}",
+                if name == "offline" { unreachable } else { listening }
+            ),
+            token: format!("{name}-token"),
+            public_host: None,
+            mesh_addr: None,
+            metrics_instance: None,
+        })
+        .to_vec();
+    let app = build_app(&cfg);
+    for (name, status, expected) in [
+        ("live", StatusCode::OK, Some(snapshot)),
+        ("idle", StatusCode::OK, Some(empty)),
+        ("old", StatusCode::NOT_FOUND, Some(serde_json::json!({"error": "not found"}))),
+        ("offline", StatusCode::BAD_GATEWAY, None),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(authed(&format!("/ss/dashboard/api/topology?instance={name}")))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status, "node: {name}");
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json", "node: {name}");
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        if let Some(expected) = expected {
+            assert_eq!(body, expected, "node: {name}");
+        } else {
+            assert!(body["error"].as_str().unwrap().contains(name));
+        }
+    }
+
+    disconnect.await.unwrap();
+    server.abort();
+}
+
 /// `/` now serves the Svelte SPA shell rather than the old dashboard-listing
 /// index (see `spa_index_without_feature_serves_stub_ok` and
 /// `serves_spa_index_and_assets_with_feature` below); both dashboards remain
@@ -65,7 +144,13 @@ async fn spa_index_without_feature_serves_stub_ok() {
 async fn every_tree_is_behind_the_credential_gate() {
     let app = build_app(&config());
 
-    for uri in ["/", "/ws/dashboard", "/ss/dashboard", "/ws/dashboard/api/instances"] {
+    for uri in [
+        "/",
+        "/ws/dashboard",
+        "/ss/dashboard",
+        "/ws/dashboard/api/instances",
+        "/ss/dashboard/api/topology?instance=live",
+    ] {
         let response = app
             .clone()
             .oneshot(

@@ -464,11 +464,26 @@ The browser dashboard that used to run on a separate listener of this binary is 
 | `POST` | `/control/users/{id}/block` | Disable the user (`enabled = false`) without deleting |
 | `POST` | `/control/users/{id}/unblock` | Re-enable a blocked user |
 | `GET` | `/control/devices` | Per-user OWF device telemetry (`user`, `device_id`, active connections, last seen, payload bytes) |
+| `GET` | `/control/topology` | Active Shadowsocks, VLESS and OWF sessions by user, inbound carrier and TCP/UDP/MUX traffic |
 | `GET` | `/control/defaults` | Server-wide default cipher (`[shadowsocks].method`) |
 | `GET` | `/control/config` | Full server configuration + status: mesh cluster (`psk_fingerprint`), listeners/TLS (`[[server.certs]]`, `[[server.h3.certs]]`), `[shadowsocks]`, `[http_root]`, `[access_keys]`, session resumption, outbound, all 11 `[padding]` fields, HTTP/SNI fallback, `tuning_profile`, all 23 `[tuning]` overrides, read-only `[metrics]`/`[control]`, `[[endpoint]]` list, and `restart_pending` |
 | `PATCH` | `/control/config` | Patch configuration sections (supports explicit `null` clearing and `[[endpoint]]` CRUD). Changes to `[access_keys]` alone return `"requires_restart": false` and apply immediately; runtime/socket/TLS/endpoint changes return `"requires_restart": true` until a manual restart (`400` without a config file) |
 | `POST` | `/control/access-keys/regenerate` | Invoke `[control].access_keys_generator` (`generate_keys.py --json-report`, `--prune` on by default) to write subscription artifacts and remove stale ones. Node order: `request.nodes` -> `[access_keys].nodes` -> `[access_keys].public_host`. Redacts `write_dir` in error output; returns `501` if unconfigured |
 | `GET` | `/control/users/{id}/access-keys` | Invoke `[control].access_keys_generator` with `--links-json --user <id>` (optional `?nodes=...`) without writing files to disk; returns URLs, share links, and artifact contents (`501` if unconfigured) |
+
+`/control/topology` returns `sessions` and a `truncated` flag. Each row gives
+the user, application `protocol`, inbound `carrier`, `transport` (`tcp`,
+`udp`, or `mux`), and the number of open sessions. VLESS MUX counts as one
+session. UDP relays are counted while their authenticated client stream is
+open; NAT state kept for resumption is excluded. `rtt_ms` is the mean of the available
+RTT estimates across distinct connections in the row. `quality.ratio` is
+the fraction of sent packets declared lost by QUIC (`quic_loss`) or TCP
+segments retransmitted on Linux (`tcp_retransmits`), over the lifetime of the
+observed connections. XHTTP packet-up uses the attached downlink once present.
+Readings are `null` when unavailable. The endpoint does not require a metrics
+collector. The server tracks up to 8,192 active sessions and at most 16
+additional users on any shared Shadowsocks UDP stream. `truncated: true`
+means some open sessions are missing.
 
 ```bash
 curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:7001/control/users

@@ -463,11 +463,27 @@ token_file = "/etc/outline-server/control.token"
 | `POST` | `/control/users/{id}/block` | Заблокировать (`enabled = false`) без удаления |
 | `POST` | `/control/users/{id}/unblock` | Разблокировать |
 | `GET` | `/control/devices` | По-устройственная телеметрия OWF (`user`, `device_id`, активные соединения, время последней активности, байты payload) |
+| `GET` | `/control/topology` | Активные сессии Shadowsocks, VLESS и OWF по пользователю, входящему носителю и виду трафика TCP/UDP/MUX |
 | `GET` | `/control/defaults` | Шифр по умолчанию на весь сервер (`[shadowsocks].method`) |
 | `GET` | `/control/config` | Полная конфигурация и состояние: mesh-кластер (`psk_fingerprint`), слушатели/TLS (`[[server.certs]]`, `[[server.h3.certs]]`), `[shadowsocks]`, `[http_root]`, `[access_keys]`, session resumption, outbound, все 11 полей `[padding]`, HTTP/SNI fallback, `tuning_profile`, все 23 переопределения `[tuning]`, read-only `[metrics]`/`[control]`, список `[[endpoint]]` и `restart_pending` |
 | `PATCH` | `/control/config` | Записать изменения перечисленных секций в `config.toml` (поддерживает явный сброс полей в `null` и CRUD `[[endpoint]]`). Правки только `[access_keys]` возвращают `"requires_restart": false` и действуют сразу; изменения рантайма/сокетов/TLS/эндпоинтов возвращают `"requires_restart": true` до ручного рестарта (`400`, если сервер без конфиг-файла) |
 | `POST` | `/control/access-keys/regenerate` | Вызвать `[control].access_keys_generator` (`generate_keys.py --json-report`, `--prune` по умолчанию) для записи артефактов подписок и очистки удалённых пользователей. Приоритет узлов: `request.nodes` -> `[access_keys].nodes` -> `[access_keys].public_host`. Скрывает `write_dir` в ошибках; `501`, если генератор не настроен |
 | `GET` | `/control/users/{id}/access-keys` | Вызвать `[control].access_keys_generator` с `--links-json --user <id>` (опционально `?nodes=...`) без записи файлов на диск; возвращает ссылки, share-URI и тексты артефактов (`501`, если генератор не настроен) |
+
+`/control/topology` возвращает `sessions` и флаг `truncated`. В каждой строке:
+пользователь, прикладной протокол (`protocol`), входящий носитель (`carrier`),
+вид трафика (`transport`: `tcp`, `udp` или `mux`) и число открытых сессий.
+VLESS MUX считается одной сессией. UDP-релей учитывается, пока открыт
+аутентифицированный поток клиента; сохранённое для возобновления состояние NAT
+в счётчик не входит. `rtt_ms` —
+среднее доступных замеров RTT по отдельным соединениям в строке. `quality.ratio` —
+доля отправленных пакетов, которые QUIC признал потерянными (`quic_loss`), или
+повторно отправленных TCP-сегментов на Linux (`tcp_retransmits`) за время
+работы наблюдаемых соединений. XHTTP packet-up использует замеры на downlink
+после его подключения. Если замера нет, поле равно `null`. Сборщик метрик для
+этого API не требуется. Сервер отслеживает до 8 192 активных сессий и не более
+16 дополнительных пользователей в одном общем потоке Shadowsocks UDP.
+`truncated: true` означает, что часть открытых сессий не попала в ответ.
 
 ```bash
 curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:7001/control/users

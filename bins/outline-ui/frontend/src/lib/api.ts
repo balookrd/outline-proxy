@@ -12,6 +12,7 @@ import type {
   RegenerateReport,
   ClusterRegenerateResponse,
   UserAccessKeysBundle,
+  ServerTopologyResponse,
   TopologyResponse,
   ActivateBody,
   ActivateResponse,
@@ -71,6 +72,8 @@ export const getOverviewMetrics = (range: OverviewMetricsRange = '1h') =>
   json<OverviewMetricsResponse>(`/ss/dashboard/api/overview/metrics?range=${encodeURIComponent(range)}`);
 
 // SS — single instance
+export const getServerTopology = (instance: string, signal?: AbortSignal) =>
+  json<ServerTopologyResponse>(`/ss/dashboard/api/topology?${q(instance)}`, { signal });
 export const listUsers   = (i: string) => json<{ users: User[] }>(`/ss/dashboard/api/users?${q(i)}`).then(r => r.users);
 export const getDefaults = (i: string) => json<ServerDefaults>(`/ss/dashboard/api/defaults?${q(i)}`);
 export const createUser  = (i: string, u: NewUser)  => json<User>(`/ss/dashboard/api/users?${q(i)}`, mutate('POST', u));

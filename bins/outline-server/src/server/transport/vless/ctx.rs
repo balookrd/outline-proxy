@@ -178,6 +178,7 @@ pub(in crate::server::transport) struct VlessRelayState {
     pub(in crate::server::transport) header_buffer: Vec<u8>,
     pub(in crate::server::transport) upstream: UpstreamSession,
     pub(in crate::server::transport) authenticated_user: Option<VlessUser>,
+    pub(super) topology_user: Option<Arc<str>>,
     pub(in crate::server::transport) user_counters: Option<Arc<PerUserCounters>>,
     /// Session ID we minted at WS-Upgrade time and surfaced via
     /// `X-Outline-Session`. Used as the registry key on park.
@@ -263,6 +264,7 @@ impl VlessRelayState {
             header_buffer: Vec::with_capacity(128),
             upstream: UpstreamSession::None,
             authenticated_user: None,
+            topology_user: None,
             user_counters: None,
             issued_session_id: resume.issued_session_id,
             pending_resume_request: resume.requested_resume,

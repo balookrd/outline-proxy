@@ -1,7 +1,7 @@
-//! `/ss/dashboard/api/*` handlers — user CRUD proxied to instance control APIs.
+//! `/ss/dashboard/api/*` handlers — requests proxied to instance control APIs.
 //!
-//! Every route takes `?instance=<name>`, resolves it in the configured list and
-//! forwards to that instance's `/control/users*` with its bearer token injected
+//! Per-instance routes take `?instance=<name>` and forward the request to that
+//! instance's `/control/*` with its bearer token injected
 //! server-side. The browser never sees a control token, and `control_url` is
 //! never advertised to it either.
 
@@ -82,6 +82,13 @@ pub async fn list_instances(State(state): State<SsState>) -> Response {
         refresh_interval_secs: state.refresh_ms / 1000,
     };
     json_response(StatusCode::OK, &serde_json::to_value(payload).unwrap_or_default())
+}
+
+pub async fn topology(
+    State(state): State<SsState>,
+    Query(query): Query<InstanceQuery>,
+) -> Response {
+    forward(&state, &query.instance, Method::GET, "/control/topology", None).await
 }
 
 pub async fn list_users(
