@@ -558,6 +558,14 @@ tbody tr:hover { background: color-mix(in srgb, var(--surface-3) 30%, transparen
 .inst { margin-bottom: var(--sp-4); }
 .inst-head { display: flex; align-items: center; gap: var(--sp-3); padding: var(--sp-3) var(--sp-4);
   background: var(--surface); border: 1px solid var(--border-soft); border-radius: var(--radius) var(--radius) 0 0; cursor: pointer; }
+details.inst > summary.inst-head, details.group > summary.group-head { list-style: none; flex-wrap: wrap; min-height: 44px; cursor: pointer; touch-action: manipulation; }
+details.inst > summary.inst-head::-webkit-details-marker, details.group > summary.group-head::-webkit-details-marker { display: none; }
+details.inst > summary.inst-head:focus-visible, details.group > summary.group-head:focus-visible { outline: 2px solid var(--info); outline-offset: -2px; }
+details.inst > summary.inst-head:hover, details.group > summary.group-head:hover { background: var(--muted); }
+details.inst:not([open]) > summary.inst-head { border-radius: var(--radius); }
+summary h2, summary h3 { margin: 0; font-size: inherit; overflow-wrap: anywhere; min-width: 0; }
+.chevron { width: 14px; height: 14px; flex: none; }
+details[open] > summary .chevron { rotate: 90deg; }
 .inst-head .title { font-weight: 600; display: flex; align-items: center; gap: 8px; }
 .inst-head .sub { color: var(--fg-dim); font-size: 12px; }
 .group { border: 1px solid var(--border-soft); border-top: none; background: color-mix(in srgb, var(--surface) 55%, var(--bg)); }

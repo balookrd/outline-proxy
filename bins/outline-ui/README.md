@@ -39,8 +39,9 @@ between configured/discovered clusters (`cluster:<name>`) and individual servers
 - Topology (`/ss/topology`): all configured servers, grouped by configured
   or discovered cluster, with standalone servers listed separately. The page
   shows live authenticated OWF, VLESS and Shadowsocks session counts by user, protocol,
-  inbound carrier and traffic type (`TCP`, `UDP`, or `MUX`). A VLESS MUX session
-  counts once and can carry both TCP and UDP. RTT is in milliseconds; the
+  inbound carrier and traffic type (`TCP`, `UDP`, or `MUX`). Cluster and server
+  headers are collapsible, and the wire-chain legend matches client topology.
+  A VLESS MUX session counts once and can carry both TCP and UDP. RTT is in milliseconds; the
   quality column shows QUIC packet loss or TCP retransmissions as percentages
   when measured. A dash means no reading. **Partial snapshot** means the
   server reported incomplete data.
@@ -83,7 +84,8 @@ between configured/discovered clusters (`cluster:<name>`) and individual servers
   `owf/h2`, `owf/h1` alongside `vless/*` and `ss/*`), RTT, carrier packet-loss
   ratio per leg with a rising/falling trend arrow (tracked server-side in
   `outline-ui` across polls so the trend is visible immediately on page load),
-  manual selection of the active uplink.
+  manual selection of the active uplink. Client instance headers are collapsible
+  with the same disclosure arrow as server topology.
 - Uplinks (`/ws/uplinks`): editor of `[[outline.uplinks]]` entries and their
   fallback wire chains (`owf://`, `vless://`, `ss://` share links or explicit
   wire fields including `owf_url`, `owf_secret`, `owf_mode`, `owf_cookie_name`):

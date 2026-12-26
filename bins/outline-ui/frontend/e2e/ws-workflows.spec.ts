@@ -9,6 +9,11 @@ test.describe('WS dashboard workflows', () => {
     // 1. Topology (/ws)
     await page.goto('/ws');
     await expect(page.getByText('gw-a-primary')).toBeVisible();
+    const gwAHeader = page.locator('details.inst > summary.inst-head').filter({ hasText: 'gw-a' }).first();
+    await gwAHeader.click();
+    await expect(page.getByText('gw-a-primary')).toBeHidden();
+    await gwAHeader.click();
+    await expect(page.getByText('gw-a-primary')).toBeVisible();
     await page.getByRole('button', { name: 'Reselect the active uplink for main' }).first().click();
     await expect.poll(() => api.callsFor('POST', '/ws/dashboard/api/reselect').length).toBe(1);
 

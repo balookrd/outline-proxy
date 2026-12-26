@@ -23,6 +23,25 @@ describe('Topology view (WS)', () => {
     expect(screen.getByText('connection refused')).toBeInTheDocument();
   });
 
+  it('shows the wire legend and collapses client instance headers', async () => {
+    installFetchMock();
+    const user = userEvent.setup();
+    render(Topology);
+
+    await screen.findByText('gw-a-primary');
+    expect(screen.getByText('vless/ws')).toBeInTheDocument();
+    expect(screen.getByText('ss/xhttp')).toBeInTheDocument();
+    const summaries = document.querySelectorAll<HTMLElement>('details.inst > summary.inst-head');
+    expect(summaries).toHaveLength(2);
+    expect(summaries[0].querySelector('.chevron')).not.toBeNull();
+    const details = summaries[0].closest('details') as HTMLDetailsElement;
+    expect(details.open).toBe(true);
+    await user.click(summaries[0]);
+    expect(details.open).toBe(false);
+    await user.click(summaries[0]);
+    expect(details.open).toBe(true);
+  });
+
   it('sends activate, reselect, and set_enabled POST mutations with JSON content-type', async () => {
     const mock = installFetchMock();
     const user = userEvent.setup();

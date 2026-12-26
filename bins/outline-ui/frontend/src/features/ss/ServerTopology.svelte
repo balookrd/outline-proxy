@@ -3,6 +3,7 @@
   import { SvelteMap } from 'svelte/reactivity';
   import ErrorBanner from '../../components/layout/ErrorBanner.svelte';
   import StatusDot from '../../components/layout/StatusDot.svelte';
+  import WireLegend from '../../components/layout/WireLegend.svelte';
   import { ApiError, getServerTopology } from '../../lib/api';
   import { formatRtt } from '../../lib/format';
   import { createPoll } from '../../lib/poll.svelte';
@@ -97,12 +98,6 @@
     for (const node of nodes.values()) node.stop();
   });
 
-  function refresh() {
-    for (const { poll } of nodes.values()) {
-      if (!poll.loading) void poll.refresh();
-    }
-  }
-
   const groups = $derived.by(() => {
     const standalone = new Set(ssTargetState.instances.map(({ name }) => name));
     const groups = ssTargetState.clusters.map(({ name, members }) => ({
@@ -127,7 +122,6 @@
   const reported = $derived([...nodes.values()].flatMap(({ poll }) =>
     poll.data?.state === 'reporting' ? [poll.data.snapshot] : []));
   const reportedRows = $derived(reported.flatMap((snapshot) => snapshot.sessions));
-  const canRefresh = $derived([...nodes.values()].some(({ poll }) => !poll.loading));
 
   function users(rows: ServerTopologyRow[]) {
     return new Set(rows.map(({ user }) => user)).size;
@@ -156,14 +150,14 @@
       <h1>Topology</h1>
       <p>Active sessions and inbound connection quality by cluster and server.</p>
     </div>
-    <button class="btn" type="button" disabled={!canRefresh} onclick={refresh}>Refresh</button>
   </div>
 
+  <WireLegend />
   <ErrorBanner message={ssTargetState.error} />
   {#if !ssTargetState.loaded}
     <p class="empty" role="status">Loading servers…</p>
   {:else if ssTargetState.instances.length}
-    <div class="wire-legend">
+    <div class="topology-summary">
       <span class="chip">{reported.length}/{ssTargetState.instances.length} servers reporting</span>
       {#if reported.length}
         <span class="chip">{users(reportedRows)} connected users</span>
@@ -248,17 +242,9 @@
 </section>
 
 <style>
-  .btn { min-height: 36px; }
-  summary { list-style: none; flex-wrap: wrap; min-height: 44px; cursor: pointer; touch-action: manipulation; }
-  summary::-webkit-details-marker { display: none; }
-  summary:focus-visible { outline: 2px solid var(--info); outline-offset: -2px; }
-  summary:hover { background: var(--muted); }
-  summary h2, summary h3 { margin: 0; font-size: inherit; overflow-wrap: anywhere; min-width: 0; }
-  details:not([open]) > .inst-head { border-radius: var(--radius); }
+  .topology-summary { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-3); margin: 0 0 var(--sp-3); font-size: 12px; color: var(--fg-muted); }
   .group:last-child > .group-head { border-bottom-color: transparent; }
   .group[open] > .group-head { border-bottom-color: var(--border-soft); }
-  .chevron { width: 14px; height: 14px; flex: none; }
-  details[open] > summary .chevron { rotate: 90deg; }
   .node-message { padding: var(--sp-3) var(--sp-4); margin: 0; }
   .session-table { table-layout: fixed; }
   .session-table col:nth-child(1) { width: 25%; }
@@ -286,6 +272,5 @@
     .session-table :is(thead th, tbody th, tbody td) { padding: 7px 4px; white-space: normal; }
     .session-table thead th:nth-child(3) { white-space: nowrap; }
     .session-table .leg { margin: 2px 0 0; }
-    .btn { min-height: 44px; }
   }
 </style>
