@@ -25,7 +25,6 @@
 //! builders surface here.
 
 use std::{
-    collections::BTreeMap,
     net::{Ipv4Addr, SocketAddr},
     sync::Arc,
     time::Duration,
@@ -35,15 +34,12 @@ use anyhow::{Result, bail};
 use arc_swap::ArcSwap;
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
-use sockudo_ws::{
-    Config as H3WsConfig, Http3 as H3Transport, WebSocketServer as H3WebSocketServer,
-};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
     task::JoinHandle,
 };
-use tokio_tungstenite::tungstenite::protocol::Message;
+use tungstenite::protocol::Message;
 use url::Url;
 
 use outline_transport::{
@@ -598,9 +594,7 @@ async fn setup_xhttp_h3_server(
     super::cross_repo_install_test_tls_root_on_client();
     let bind_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
     let tls_config = super::cross_repo_test_server_tls_config(&[b"h3"]);
-    let h3_server =
-        H3WebSocketServer::<H3Transport>::bind(bind_addr, tls_config, H3WsConfig::default())
-            .await?;
+    let h3_server = super::super::h3::bind_h3_test_endpoint(bind_addr, tls_config).await?;
     let listen_addr = h3_server.local_addr()?;
 
     let config = sample_config(listen_addr);
@@ -608,9 +602,6 @@ async fn setup_xhttp_h3_server(
     let vless_user = VlessUser::new(TEST_UUID.into(), Arc::from("test"), None, None)?;
     let xhttp_routes = super::vless_xhttp_route_map(base_path, std::slice::from_ref(&vless_user));
     let routes = Arc::new(ArcSwap::from_pointee(RouteRegistry {
-        tcp: Arc::new(BTreeMap::new()),
-        udp: Arc::new(BTreeMap::new()),
-        vless: Arc::new(BTreeMap::new()),
         xhttp_vless: xhttp_routes,
         xhttp_ss: Arc::new(std::collections::BTreeMap::new()),
         xhttp_ss_udp: Arc::new(std::collections::BTreeMap::new()),
@@ -1115,9 +1106,6 @@ async fn setup_xhttp_h2_tls_server_with_resumption(
     let vless_user = VlessUser::new(TEST_UUID.into(), Arc::from("test"), None, None)?;
     let xhttp_routes = super::vless_xhttp_route_map(base_path, std::slice::from_ref(&vless_user));
     let routes = Arc::new(ArcSwap::from_pointee(RouteRegistry {
-        tcp: Arc::new(BTreeMap::new()),
-        udp: Arc::new(BTreeMap::new()),
-        vless: Arc::new(BTreeMap::new()),
         xhttp_vless: xhttp_routes,
         xhttp_ss: Arc::new(std::collections::BTreeMap::new()),
         xhttp_ss_udp: Arc::new(std::collections::BTreeMap::new()),

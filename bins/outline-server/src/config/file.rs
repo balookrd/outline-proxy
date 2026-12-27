@@ -234,7 +234,6 @@ pub(crate) struct AccessKeysSection {
     pub public_host: Option<String>,
     pub public_scheme: Option<String>,
     pub url_base: Option<String>,
-    pub file_extension: Option<String>,
     pub print: Option<bool>,
     pub write_dir: Option<PathBuf>,
     pub nodes: Option<Vec<String>>,

@@ -38,41 +38,25 @@ pub(in crate::server) async fn owf_h2_handler(
     };
 
     if request.method() != Method::POST {
-        state
-            .services
-            .tcp_server
-            .metrics
-            .record_owf_auth_reject("h2", "method");
+        state.services.metrics.record_owf_auth_reject("h2", "method");
         debug!(%peer_addr, carrier = "h2", reason = "method", "OWF auth rejected");
         return unmatched_route_response(&state, peer_addr, uri, request).await;
     }
     if request.version() != Version::HTTP_2 {
-        state
-            .services
-            .tcp_server
-            .metrics
-            .record_owf_auth_reject("h2", "version");
+        state.services.metrics.record_owf_auth_reject("h2", "version");
         debug!(%peer_addr, carrier = "h2", reason = "version", "OWF auth rejected");
         return unmatched_route_response(&state, peer_addr, uri, request).await;
     }
 
     let Some(authority) = extract_authority(request.uri(), request.headers()) else {
-        state
-            .services
-            .tcp_server
-            .metrics
-            .record_owf_auth_reject("h2", "authority");
+        state.services.metrics.record_owf_auth_reject("h2", "authority");
         debug!(%peer_addr, carrier = "h2", reason = "authority", "OWF auth rejected");
         return unmatched_route_response(&state, peer_addr, uri, request).await;
     };
     let Some((user, cookie_nonce)) =
         verify_request_cookie(request.headers(), &route, authority, uri.path())
     else {
-        state
-            .services
-            .tcp_server
-            .metrics
-            .record_owf_auth_reject("h2", "cookie");
+        state.services.metrics.record_owf_auth_reject("h2", "cookie");
         debug!(%peer_addr, carrier = "h2", reason = "cookie", "OWF auth rejected");
         return unmatched_route_response(&state, peer_addr, uri, request).await;
     };
@@ -83,14 +67,9 @@ pub(in crate::server) async fn owf_h2_handler(
         OwfH1RelayPermit::AtCapacity => {
             state
                 .services
-                .tcp_server
                 .metrics
                 .record_xhttp_session_rejected(Protocol::XhttpH2, "max_relay_tasks");
-            state
-                .services
-                .tcp_server
-                .metrics
-                .record_owf_auth_reject("h2", "capacity");
+            state.services.metrics.record_owf_auth_reject("h2", "capacity");
             debug!(%peer_addr, carrier = "h2", reason = "capacity", "OWF auth rejected");
             return unmatched_route_response(&state, peer_addr, uri, request).await;
         },
@@ -99,7 +78,6 @@ pub(in crate::server) async fn owf_h2_handler(
     let marker = build_random_accept_marker(&user.auth_key, &cookie_nonce);
     state
         .services
-        .tcp_server
         .metrics
         .add_owf_frame_bytes("h2", "down", "pad", marker.len() as u64);
     let (tx, rx) = mpsc::channel::<Bytes>(OWF_DOWNLINK_CHANNEL_CAPACITY);

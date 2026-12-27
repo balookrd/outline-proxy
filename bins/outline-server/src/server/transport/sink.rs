@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use tokio::time::sleep;
 
-use super::{super::constants::SS_TCP_HANDSHAKE_TIMEOUT_SECS, ws_socket::WsSocket};
+use super::{super::constants::SS_TCP_HANDSHAKE_TIMEOUT_SECS, session_socket::SessionSocket};
 
 /// Marker error layered into an `anyhow::Error` chain by the protocol
 /// handshake/auth paths after they have run the connection through the
@@ -99,7 +99,7 @@ fn sink_timeout() -> Duration {
 /// cap trips. The caller is expected to send a `Close` frame and tear
 /// down its outbound channels *after* this returns — the sink itself
 /// only consumes inbound traffic.
-pub(super) async fn sink_ws<T: WsSocket>(reader: &mut T::Reader) {
+pub(super) async fn sink_session<T: SessionSocket>(reader: &mut T::Reader) {
     let deadline = sleep(sink_timeout());
     tokio::pin!(deadline);
     let mut drained: usize = 0;

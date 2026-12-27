@@ -485,7 +485,7 @@ listen = "0.0.0.0:443"
 
 [[endpoint]]
 path = "/ss-ws"
-kind = "ws_ss"
+kind = "xhttp_ss"
 padded = false
 
 [[endpoint]]
@@ -565,7 +565,7 @@ password = "secret"
         endpoints: FieldPatch::Set(Some(vec![
             EndpointPatch {
                 path: "/ws".to_string(),
-                kind: Some(EndpointKind::WsSs),
+                kind: Some(EndpointKind::XhttpSs),
                 padded: Some(false),
                 cookie_name: None,
             },
@@ -651,7 +651,7 @@ listen = "0.0.0.0:443"
 
 [[endpoint]]
 path = "/test"
-kind = "ws_ss"
+kind = "xhttp_ss"
 padding = true
 "#;
     let file: crate::config::FileConfig =
@@ -820,7 +820,7 @@ listen = "127.0.0.1:443"
 
 [[endpoint]]
 path = "/ws"
-kind = "ws_ss"
+kind = "xhttp_ss"
 padded = true
 
 [[endpoint]]

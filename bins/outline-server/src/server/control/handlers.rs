@@ -327,7 +327,6 @@ pub(super) struct AccessKeysConfigView {
     pub public_host: Option<String>,
     pub public_scheme: Option<String>,
     pub url_base: Option<String>,
-    pub file_extension: Option<String>,
     pub write_dir: Option<String>,
     pub nodes: Option<Vec<String>>,
 }
@@ -338,7 +337,6 @@ impl std::fmt::Debug for AccessKeysConfigView {
             .field("public_host", &self.public_host)
             .field("public_scheme", &self.public_scheme)
             .field("url_base", &self.url_base)
-            .field("file_extension", &self.file_extension)
             .field("write_dir", &self.write_dir.as_ref().map(|_| "<redacted>"))
             .field("nodes", &self.nodes)
             .finish()
@@ -486,10 +484,6 @@ fn endpoint_to_view(
             "shadowsocks".to_string()
         },
         transport: match kind {
-            EndpointKind::WsSs
-            | EndpointKind::WsSsTcp
-            | EndpointKind::WsSsUdp
-            | EndpointKind::WsVless => "websocket".to_string(),
             EndpointKind::XhttpSs
             | EndpointKind::XhttpSsTcp
             | EndpointKind::XhttpSsUdp
@@ -667,7 +661,6 @@ pub(super) async fn get_config(State(state): State<ControlState>) -> axum::respo
                 public_host: ak.public_host.clone(),
                 public_scheme: ak.public_scheme.clone(),
                 url_base: ak.url_base.clone(),
-                file_extension: ak.file_extension.clone(),
                 write_dir: ak.write_dir.as_ref().map(|p| p.display().to_string()),
                 nodes: ak.nodes.clone(),
             });

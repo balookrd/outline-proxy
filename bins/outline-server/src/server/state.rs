@@ -1,4 +1,4 @@
-//! Shared application state used by the websocket/H3 server.
+//! Shared application state used by the XHTTP/OWF server.
 
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -14,7 +14,9 @@ use crate::{
 
 use super::auth::RootAuthRateLimiter;
 use super::cluster::ClusterCtx;
+use super::dns_cache::DnsCache;
 use super::nat::NatTable;
+use super::outbound_filter::OutboundFilter;
 use super::peer_user_cache::PeerUserCache;
 use super::replay::ReplayStore;
 use super::resumption::OrphanRegistry;
@@ -24,24 +26,15 @@ use super::transport::{
     XhttpRegistry, XhttpRegistryLimits,
 };
 
-use super::dns_cache::DnsCache;
-
-/// Per-path TCP/UDP route tables.
+/// Per-path XHTTP/OWF route tables.
 pub(super) struct RouteRegistry {
-    pub(super) tcp: Arc<BTreeMap<String, Arc<TransportRoute>>>,
-    pub(super) udp: Arc<BTreeMap<String, Arc<TransportRoute>>>,
-    pub(super) vless: Arc<BTreeMap<String, Arc<VlessTransportRoute>>>,
     /// XHTTP-VLESS routes, keyed by base path (the `{id}` capture
-    /// is appended at axum/h3 routing time). The route record is
-    /// the same `VlessTransportRoute` used for ws-vless because
-    /// the auth surface is identical — only the carrier differs.
+    /// is appended at axum/h3 routing time).
     pub(super) xhttp_vless: Arc<BTreeMap<String, Arc<VlessTransportRoute>>>,
-    /// XHTTP-Shadowsocks routes, keyed by base path. Uses the same
-    /// `TransportRoute` as SS-over-WS — the SS AEAD auth surface is
-    /// identical, only the carrier differs.
+    /// XHTTP-Shadowsocks routes, keyed by base path.
     pub(super) xhttp_ss: Arc<BTreeMap<String, Arc<TransportRoute>>>,
     /// XHTTP-Shadowsocks UDP routes, keyed by base path. Separate from
-    /// `xhttp_ss` (the TCP path), mirroring `tcp` vs `udp`.
+    /// `xhttp_ss` (the TCP path).
     pub(super) xhttp_ss_udp: Arc<BTreeMap<String, Arc<TransportRoute>>>,
     /// OWF (`Outline Wire Format`) `stream-one` routes, keyed by path.
     pub(super) owf: Arc<BTreeMap<String, Arc<OwfRoute>>>,
@@ -67,20 +60,33 @@ pub(super) struct UdpServices {
     pub(super) nat_table: Arc<NatTable>,
     pub(super) replay_store: Arc<ReplayStore>,
     /// Process-wide semaphore limiting concurrent UDP relay tasks across all
-    /// WebSocket sessions. `None` means no global cap is enforced.
+    /// sessions. `None` means no global cap is enforced.
     pub(super) relay_semaphore: Option<Arc<Semaphore>>,
 }
 
 /// Process-wide services shared by every transport handler.
 ///
-/// Each `*ServerCtx` already holds the shared `metrics` / `dns_cache` /
-/// `outbound_ipv6` / `prefer_ipv4_upstream` it needs, so callers reach those
-/// through the matching ctx (e.g. `services.tcp_server.metrics`) instead of
-/// keeping a second copy on `Services`.
+/// The shared `metrics` / `dns_cache` / `outbound_ipv6` / `orphan_registry`
+/// / `outbound_filter` / `salt_replay_store` live here directly, so XHTTP and
+/// OWF reach them without the WebSocket `*ServerCtx` wrappers. The relay
+/// engines still take a concrete `*ServerCtx`, built on demand from these
+/// fields via [`Services::tcp_server_ctx`] / [`Services::udp_server_ctx`] /
+/// [`Services::vless_server_ctx`].
 pub(super) struct Services {
-    pub(super) tcp_server: Arc<WsTcpServerCtx>,
-    pub(super) udp_server: Arc<UdpServerCtx>,
-    pub(super) vless_server: Arc<VlessWsServerCtx>,
+    pub(super) metrics: Arc<Metrics>,
+    pub(super) dns_cache: Arc<DnsCache>,
+    pub(super) prefer_ipv4_upstream: bool,
+    pub(super) outbound_ipv6: Option<Arc<OutboundIpv6>>,
+    pub(super) outbound_filter: Arc<OutboundFilter>,
+    /// Process-wide anti-replay filter for Shadowsocks TCP handshakes. Shared
+    /// across every carrier so a handshake captured on one is rejected when
+    /// replayed on any of them.
+    pub(super) salt_replay_store: Arc<SaltReplayStore>,
+    /// UDP-only services (NAT table, replay store, relay semaphore).
+    pub(super) udp: UdpServices,
+    /// Per-session bounded mpsc capacity for the writer fan-in, resolved from
+    /// `tuning.ws_data_channel_capacity`.
+    pub(super) ws_data_channel_capacity: usize,
     /// Cross-transport session-resumption registry. Always present; if
     /// resumption is disabled the registry is a no-op (see
     /// [`OrphanRegistry::enabled`]). Keeping the field unconditional avoids
@@ -146,44 +152,19 @@ impl Services {
         ws_data_channel_capacity: usize,
         xhttp_limits: XhttpRegistryLimits,
         salt_replay_store: Arc<SaltReplayStore>,
-        outbound_filter: Arc<super::outbound_filter::OutboundFilter>,
+        outbound_filter: Arc<OutboundFilter>,
     ) -> Self {
         let orphan_registry = orphan_registry
             .unwrap_or_else(|| Arc::new(OrphanRegistry::new_disabled(Arc::clone(&metrics))));
-        let tcp_server = Arc::new(WsTcpServerCtx {
-            metrics: Arc::clone(&metrics),
-            dns_cache: Arc::clone(&dns_cache),
-            prefer_ipv4_upstream,
-            outbound_ipv6: outbound_ipv6.clone(),
-            orphan_registry: Arc::clone(&orphan_registry),
-            ws_data_channel_capacity,
-            outbound_filter: Arc::clone(&outbound_filter),
-            salt_replay_store,
-        });
-        let udp_server = Arc::new(UdpServerCtx {
-            metrics: Arc::clone(&metrics),
-            nat_table: udp.nat_table,
-            replay_store: udp.replay_store,
-            dns_cache: Arc::clone(&dns_cache),
-            prefer_ipv4_upstream,
-            relay_semaphore: udp.relay_semaphore,
-            orphan_registry: Arc::clone(&orphan_registry),
-            ws_data_channel_capacity,
-            outbound_filter: Arc::clone(&outbound_filter),
-        });
-        let vless_server = Arc::new(VlessWsServerCtx {
+        Self {
             metrics,
             dns_cache,
             prefer_ipv4_upstream,
             outbound_ipv6,
-            orphan_registry: Arc::clone(&orphan_registry),
-            ws_data_channel_capacity,
             outbound_filter,
-        });
-        Self {
-            tcp_server,
-            udp_server,
-            vless_server,
+            salt_replay_store,
+            udp,
+            ws_data_channel_capacity,
             orphan_registry,
             xhttp_registry: XhttpRegistry::with_limits(xhttp_limits),
             owf_h1_registry: OwfH1Registry::with_limits(xhttp_limits),
@@ -191,6 +172,48 @@ impl Services {
             shutdown: std::sync::OnceLock::new(),
             cluster: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Builds the TCP relay's server context from the shared fields.
+    pub(super) fn tcp_server_ctx(&self) -> Arc<WsTcpServerCtx> {
+        Arc::new(WsTcpServerCtx {
+            metrics: Arc::clone(&self.metrics),
+            dns_cache: Arc::clone(&self.dns_cache),
+            prefer_ipv4_upstream: self.prefer_ipv4_upstream,
+            outbound_ipv6: self.outbound_ipv6.clone(),
+            orphan_registry: Arc::clone(&self.orphan_registry),
+            ws_data_channel_capacity: self.ws_data_channel_capacity,
+            outbound_filter: Arc::clone(&self.outbound_filter),
+            salt_replay_store: Arc::clone(&self.salt_replay_store),
+        })
+    }
+
+    /// Builds the UDP relay's server context from the shared fields.
+    pub(super) fn udp_server_ctx(&self) -> Arc<UdpServerCtx> {
+        Arc::new(UdpServerCtx {
+            metrics: Arc::clone(&self.metrics),
+            nat_table: Arc::clone(&self.udp.nat_table),
+            replay_store: Arc::clone(&self.udp.replay_store),
+            dns_cache: Arc::clone(&self.dns_cache),
+            prefer_ipv4_upstream: self.prefer_ipv4_upstream,
+            relay_semaphore: self.udp.relay_semaphore.clone(),
+            orphan_registry: Arc::clone(&self.orphan_registry),
+            ws_data_channel_capacity: self.ws_data_channel_capacity,
+            outbound_filter: Arc::clone(&self.outbound_filter),
+        })
+    }
+
+    /// Builds the VLESS relay's server context from the shared fields.
+    pub(super) fn vless_server_ctx(&self) -> Arc<VlessWsServerCtx> {
+        Arc::new(VlessWsServerCtx {
+            metrics: Arc::clone(&self.metrics),
+            dns_cache: Arc::clone(&self.dns_cache),
+            prefer_ipv4_upstream: self.prefer_ipv4_upstream,
+            outbound_ipv6: self.outbound_ipv6.clone(),
+            orphan_registry: Arc::clone(&self.orphan_registry),
+            ws_data_channel_capacity: self.ws_data_channel_capacity,
+            outbound_filter: Arc::clone(&self.outbound_filter),
+        })
     }
 
     pub(crate) fn set_cluster(&self, cluster: Arc<ClusterCtx>) {
@@ -269,24 +292,6 @@ pub(super) struct TransportRoute {
 pub(super) struct VlessTransportRoute {
     pub(super) users: Arc<[VlessUser]>,
     pub(super) candidate_users: Arc<[Arc<str>]>,
-}
-
-pub(super) fn empty_transport_route() -> Arc<TransportRoute> {
-    Arc::new(TransportRoute {
-        users: Arc::from(Vec::<UserKey>::new().into_boxed_slice()),
-        candidate_users: Arc::from(Vec::<Arc<str>>::new().into_boxed_slice()),
-        peer_user_cache: Arc::new(PeerUserCache::with_capacity(
-            super::constants::TCP_PEER_USER_CACHE_CAPACITY,
-        )),
-        session_key_cache: Arc::new(SessionKeyCache::with_default_capacity()),
-    })
-}
-
-pub(super) fn empty_vless_transport_route() -> Arc<VlessTransportRoute> {
-    Arc::new(VlessTransportRoute {
-        users: Arc::from(Vec::<VlessUser>::new().into_boxed_slice()),
-        candidate_users: Arc::from(Vec::<Arc<str>>::new().into_boxed_slice()),
-    })
 }
 
 impl Services {

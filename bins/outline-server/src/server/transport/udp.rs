@@ -6,7 +6,6 @@ use std::sync::{
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
-use axum::extract::ws::WebSocket;
 use bytes::Bytes;
 use futures_util::{FutureExt, StreamExt, future::BoxFuture, stream::FuturesUnordered};
 use metrics::Counter;
@@ -17,7 +16,6 @@ use tokio::sync::{OnceCell, OwnedSemaphorePermit, Semaphore, mpsc};
 use tracing::{debug, info, warn};
 
 use super::carrier_padding;
-use crate::server::h3::vendored::{H3Stream, H3Transport, H3WebSocketStream};
 use crate::{
     crypto::{
         CryptoError, SessionKeyCache, UdpCipherMode, UdpPacket, UserKey,
@@ -45,14 +43,14 @@ use super::super::dns_cache::DnsCache;
 use super::super::resumption::{
     OrphanRegistry, Parked, ParkedSsUdpStream, ResumeOutcome, SessionId,
 };
+use super::frame_writer;
 use super::h3_datagram::{
     DatagramAnchor, DatagramDownlink, DatagramLink, DatagramResponseSender, DatagramTarget,
-    H3DatagramRoute, LinkPolicy, SS_PROTO_LABEL, next_link_datagram,
+    LinkPolicy, SS_PROTO_LABEL, next_link_datagram,
 };
 use super::resume_headers::ResumeContext;
+use super::session_socket::{SessionFrame, SessionSocket};
 use super::upstream_source::{MeshDatagramHalves, MeshUpstreamSetup, UpstreamSource};
-use super::ws_socket::{AxumWs, H3Ws, WsFrame, WsSocket};
-use super::ws_writer;
 
 /// Process-wide counter that hands out a unique 64-bit identifier to
 /// every SS-UDP-over-WS stream. The id is stored on each registered
@@ -1281,7 +1279,7 @@ async fn ingest_udp_binary(
     Ok(())
 }
 
-pub(in crate::server::transport) async fn run_udp_relay<T: WsSocket>(
+pub(in crate::server::transport) async fn run_udp_relay<T: SessionSocket>(
     socket: T,
     server: Arc<UdpServerCtx>,
     route: Arc<UdpRouteCtx>,
@@ -1374,7 +1372,7 @@ pub(in crate::server::transport) async fn run_udp_relay<T: WsSocket>(
     // The anchor's carrier is fixed for the relay's life: the `transport` label
     // of its uplink datagram counters.
     let datagram_carrier = datagram_link.as_ref().map(DatagramLink::carrier);
-    let writer_task = tokio::spawn(ws_writer::run_ws_writer::<T>(
+    let writer_task = tokio::spawn(frame_writer::run_frame_writer::<T>(
         writer,
         outbound_ctrl_rx,
         outbound_data_rx,
@@ -1472,11 +1470,8 @@ pub(in crate::server::transport) async fn run_udp_relay<T: WsSocket>(
                         if last_inbound.elapsed() > pong_deadline {
                             debug!(
                                 elapsed_secs = last_inbound.elapsed().as_secs(),
-                                "udp websocket pong deadline exceeded; closing session"
+                                "udp relay pong deadline exceeded; closing session"
                             );
-                            server
-                                .metrics
-                                .record_pong_deadline_disconnect(Transport::Udp, AppProtocol::Shadowsocks);
                             break Ok(None);
                         }
                         let _ = outbound_ctrl_tx.send(T::ping_msg()).await;
@@ -1497,14 +1492,14 @@ pub(in crate::server::transport) async fn run_udp_relay<T: WsSocket>(
             },
         };
         let frame = T::classify(frame);
-        if matches!(frame, WsFrame::Ping(_) | WsFrame::Pong)
+        if matches!(frame, SessionFrame::Ping(_) | SessionFrame::Pong)
             && !session.mixed_users.load(Ordering::Relaxed)
             && let Some(user) = session.authenticated_user_id.get()
         {
             server.metrics.record_client_keepalive(Arc::clone(user));
         }
         match frame {
-            WsFrame::Binary(data) => {
+            SessionFrame::Binary(data) => {
                 // An anchor that attached before this packet was sent is in
                 // force for it, whichever select arm won the race above.
                 let datagrams_agreed = datagram_link.as_mut().is_some_and(|link| {
@@ -1527,18 +1522,18 @@ pub(in crate::server::transport) async fn run_udp_relay<T: WsSocket>(
                     break;
                 }
             },
-            WsFrame::Close => {
+            SessionFrame::Close => {
                 debug!("client closed udp websocket");
                 break;
             },
-            WsFrame::Ping(payload) if !T::is_h3() => {
+            SessionFrame::Ping(payload) if !T::is_h3() => {
                 if outbound_ctrl_tx.send(T::pong_msg(payload)).await.is_err() {
                     loop_result = Err(anyhow!("failed to queue websocket pong"));
                     break;
                 }
             },
-            WsFrame::Ping(_) | WsFrame::Pong => {},
-            WsFrame::Text => {
+            SessionFrame::Ping(_) | SessionFrame::Pong => {},
+            SessionFrame::Text => {
                 loop_result = Err(anyhow!("text websocket frames are not supported"));
                 break;
             },
@@ -1630,31 +1625,6 @@ async fn release_ss_udp_stream_on_drop(
         session_id,
         Parked::SsUdpStream(ParkedSsUdpStream { nat_keys: detached_keys, owner }),
     );
-}
-
-pub(super) async fn handle_udp_connection(
-    socket: WebSocket,
-    server: Arc<UdpServerCtx>,
-    route: Arc<UdpRouteCtx>,
-    resume: ResumeContext,
-    upstream: UpstreamSource,
-) -> Result<()> {
-    // Client-facing carrier either way, so local throttle detection is the right
-    // one — this node owns the last mile whether the upstream is its own NAT or
-    // a home's.
-    run_udp_relay::<AxumWs>(AxumWs(socket), server, route, resume, upstream, None).await
-}
-
-pub(in crate::server) async fn handle_udp_h3_connection(
-    socket: H3WebSocketStream<H3Stream<H3Transport>>,
-    server: Arc<UdpServerCtx>,
-    route: Arc<UdpRouteCtx>,
-    resume: ResumeContext,
-    upstream: UpstreamSource,
-    datagram: Option<H3DatagramRoute>,
-) -> Result<()> {
-    let anchor = datagram.map(DatagramAnchor::with_route);
-    run_udp_relay::<H3Ws>(H3Ws(socket), server, route, resume, upstream, anchor).await
 }
 
 #[cfg(test)]

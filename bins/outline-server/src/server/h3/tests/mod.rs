@@ -18,7 +18,7 @@ use rustls::pki_types::CertificateDer;
 
 use super::vendored::{
     QUIC_GO_ACTIVE_CONNECTION_ID_LIMIT, QUIC_GO_MAX_ACK_DELAY_MS, QUIC_GO_MAX_DATAGRAM_FRAME_SIZE,
-    QUIC_GO_TP_ORDER, h3_ws_server_from_endpoint,
+    QUIC_GO_TP_ORDER,
 };
 use super::{H3ServeCtx, build_h3_endpoint_config, build_h3_quinn_server_config, serve_h3_server};
 use crate::metrics::Metrics;
@@ -159,8 +159,7 @@ async fn start_listener(udp_datagrams: bool) -> Result<TestListener> {
         Arc::new(quinn::TokioRuntime),
     )?;
     let addr = endpoint.local_addr()?;
-    let server =
-        h3_ws_server_from_endpoint(endpoint, super::build_h3_ws_config(&probe_config.tuning));
+    let server = endpoint;
 
     let config = sample_config(addr);
     let metrics = Metrics::new(&config);
@@ -438,8 +437,11 @@ async fn datagrams_are_announced_with_udp_datagrams() -> Result<()> {
         observed.settings
     );
     assert!(
-        observed.settings.contains(&(SETTINGS_ENABLE_CONNECT_PROTOCOL, 1)),
-        "{:x?}",
+        !observed
+            .settings
+            .iter()
+            .any(|(id, value)| *id == SETTINGS_ENABLE_CONNECT_PROTOCOL && *value == 1),
+        "ENABLE_CONNECT_PROTOCOL must not be advertised without WebSocket: {:x?}",
         observed.settings
     );
     assert!(observed.connection.max_datagram_size().is_some());
@@ -463,8 +465,11 @@ async fn datagrams_are_not_announced_without_udp_datagrams() -> Result<()> {
         observed.settings
     );
     assert!(
-        observed.settings.contains(&(SETTINGS_ENABLE_CONNECT_PROTOCOL, 1)),
-        "{:x?}",
+        !observed
+            .settings
+            .iter()
+            .any(|(id, value)| *id == SETTINGS_ENABLE_CONNECT_PROTOCOL && *value == 1),
+        "ENABLE_CONNECT_PROTOCOL must not be advertised without WebSocket: {:x?}",
         observed.settings
     );
     assert!(observed.connection.max_datagram_size().is_none());

@@ -232,7 +232,7 @@ pub(super) async fn splice_plaintext_udp_with_identity(
 ) -> Result<()> {
     let MeshStream { mut send, mut recv } = stream;
     let registry = &services.orphan_registry;
-    let server = Arc::clone(&services.udp_server);
+    let server = services.udp_server_ctx();
     let user = identity.user_id.as_ref();
     if foreign_keys > 0 {
         // Not fatal — the session keeps the keys that are its own — but nothing

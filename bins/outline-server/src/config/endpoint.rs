@@ -6,20 +6,14 @@
 use serde::{Deserialize, Serialize};
 
 /// Carrier + transport shape of one endpoint. `snake_case` on the wire so the
-/// TOML reads `kind = "ws_ss"`. The variant fixes both the carrier family
-/// (WS vs XHTTP) and the Shadowsocks/VLESS shape; the HTTP version (h1/h2/h3)
-/// is chosen by the listener, not the endpoint.
+/// TOML reads `kind = "xhttp_ss"`. The variant fixes both the carrier family
+/// (XHTTP vs OWF) and the Shadowsocks/VLESS shape; the HTTP version (h1/h2/h3)
+/// is chosen by the listener, not the endpoint. The WebSocket carriers
+/// (`ws_ss`, `ws_ss_tcp`, `ws_ss_udp`, `ws_vless`) are removed and fail to
+/// parse — see `config/tests/endpoint.rs`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EndpointKind {
-    /// Combined SS-over-WS: one path carries both TCP and UDP legs.
-    WsSs,
-    /// Split SS-over-WS, TCP leg.
-    WsSsTcp,
-    /// Split SS-over-WS, UDP leg.
-    WsSsUdp,
-    /// VLESS-over-WS.
-    WsVless,
     /// Combined SS-over-XHTTP: one base carries both legs.
     XhttpSs,
     /// Split SS-over-XHTTP, TCP leg.
@@ -37,18 +31,13 @@ impl EndpointKind {
     pub fn is_ss(self) -> bool {
         matches!(
             self,
-            EndpointKind::WsSs
-                | EndpointKind::WsSsTcp
-                | EndpointKind::WsSsUdp
-                | EndpointKind::XhttpSs
-                | EndpointKind::XhttpSsTcp
-                | EndpointKind::XhttpSsUdp
+            EndpointKind::XhttpSs | EndpointKind::XhttpSsTcp | EndpointKind::XhttpSsUdp
         )
     }
 
-    /// True for the two VLESS kinds (pool = `VlessUser`s).
+    /// True for the VLESS kind (pool = `VlessUser`s).
     pub fn is_vless(self) -> bool {
-        matches!(self, EndpointKind::WsVless | EndpointKind::XhttpVless)
+        matches!(self, EndpointKind::XhttpVless)
     }
 
     /// True for OWF (`Outline Wire Format`) endpoints.
@@ -57,9 +46,9 @@ impl EndpointKind {
     }
 
     /// A combined SS kind carries both legs on one path, so it populates two
-    /// route maps and `bootstrap/axum.rs` registers a `<base>/{token}` upgrade.
+    /// route maps and `bootstrap/axum.rs` registers a `<base>/{token}` route.
     pub fn is_combined(self) -> bool {
-        matches!(self, EndpointKind::WsSs | EndpointKind::XhttpSs)
+        matches!(self, EndpointKind::XhttpSs)
     }
 }
 

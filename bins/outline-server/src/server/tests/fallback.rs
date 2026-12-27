@@ -719,10 +719,6 @@ fn fallback_ctx_for_h3(
 
 #[tokio::test]
 async fn h3_fallback_relays_unmatched_request_to_h2_upstream() -> Result<()> {
-    use sockudo_ws::{
-        Config as H3WsConfig, Http3 as H3Transport, WebSocketServer as H3WebSocketServer,
-    };
-
     let (upstream_addr, rx) = spawn_h2c_echo_upstream(
         StatusCode::OK,
         vec![("content-type", "text/plain"), ("x-upstream-marker", "h3-via-h2")],
@@ -732,9 +728,7 @@ async fn h3_fallback_relays_unmatched_request_to_h2_upstream() -> Result<()> {
 
     let server_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
     let (tls_config, cert_der) = test_h3_server_tls()?;
-    let server =
-        H3WebSocketServer::<H3Transport>::bind(server_addr, tls_config, H3WsConfig::default())
-            .await?;
+    let server = super::super::h3::bind_h3_test_endpoint(server_addr, tls_config).await?;
     let addr = server.local_addr()?;
 
     let config = sample_config(addr);
@@ -864,10 +858,6 @@ async fn h3_observable_response(
 /// the cover site — instead of a 400/405 carrying `X-Padding`.
 #[tokio::test]
 async fn h3_malformed_xhttp_requests_are_answered_like_unknown_paths() -> Result<()> {
-    use sockudo_ws::{
-        Config as H3WsConfig, Http3 as H3Transport, WebSocketServer as H3WebSocketServer,
-    };
-
     let (upstream_addr, _rx) = spawn_h2c_echo_upstream(
         StatusCode::NOT_FOUND,
         vec![("content-type", "text/html"), ("x-upstream-marker", "cover-site")],
@@ -877,9 +867,7 @@ async fn h3_malformed_xhttp_requests_are_answered_like_unknown_paths() -> Result
 
     let server_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
     let (tls_config, cert_der) = test_h3_server_tls()?;
-    let server =
-        H3WebSocketServer::<H3Transport>::bind(server_addr, tls_config, H3WsConfig::default())
-            .await?;
+    let server = super::super::h3::bind_h3_test_endpoint(server_addr, tls_config).await?;
     let addr = server.local_addr()?;
 
     let mut config = sample_config(addr);
@@ -953,10 +941,6 @@ async fn h3_malformed_xhttp_requests_are_answered_like_unknown_paths() -> Result
 
 #[tokio::test]
 async fn h3_fallback_rejects_oversized_request_body() -> Result<()> {
-    use sockudo_ws::{
-        Config as H3WsConfig, Http3 as H3Transport, WebSocketServer as H3WebSocketServer,
-    };
-
     // Upstream exists only so the fallback context is well-formed; an
     // oversized body must be rejected before the proxy ever dials it,
     // so this handler is never expected to fire.
@@ -969,9 +953,7 @@ async fn h3_fallback_rejects_oversized_request_body() -> Result<()> {
 
     let server_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
     let (tls_config, cert_der) = test_h3_server_tls()?;
-    let server =
-        H3WebSocketServer::<H3Transport>::bind(server_addr, tls_config, H3WsConfig::default())
-            .await?;
+    let server = super::super::h3::bind_h3_test_endpoint(server_addr, tls_config).await?;
     let addr = server.local_addr()?;
 
     let config = sample_config(addr);
@@ -1149,17 +1131,11 @@ async fn spawn_h2c_body_mirror_upstream() -> Result<(SocketAddr, oneshot::Receiv
 
 #[tokio::test]
 async fn h3_fallback_streams_delayed_post_body_with_content_length_in_full() -> Result<()> {
-    use sockudo_ws::{
-        Config as H3WsConfig, Http3 as H3Transport, WebSocketServer as H3WebSocketServer,
-    };
-
     let (upstream_addr, rx) = spawn_h2c_body_mirror_upstream().await?;
 
     let server_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
     let (tls_config, cert_der) = test_h3_server_tls()?;
-    let server =
-        H3WebSocketServer::<H3Transport>::bind(server_addr, tls_config, H3WsConfig::default())
-            .await?;
+    let server = super::super::h3::bind_h3_test_endpoint(server_addr, tls_config).await?;
     let addr = server.local_addr()?;
 
     let config = sample_config(addr);

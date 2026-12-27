@@ -22,21 +22,14 @@ mod auth;
 mod connect;
 mod cross_repo_ss_h3_datagram;
 mod cross_repo_ss_xhttp;
-mod cross_repo_vless;
-mod cross_repo_vless_h3_datagram;
 mod cross_repo_xhttp;
 mod dns_cache;
 mod fallback;
-mod h3;
-mod nat;
 mod owf;
 mod relay;
-mod resumption;
 mod sni_fallback;
 mod tcp_caddy_emulation;
 mod tls_first_request;
-pub(in crate::server::tests) mod vless;
-mod websocket;
 mod xhttp;
 
 /// Builds the shared app state from a parsed `Config`, driving routes off
@@ -107,19 +100,8 @@ fn test_endpoint(path: &str, kind: EndpointKind) -> EndpointConfig {
     }
 }
 
-/// A one-path VLESS-over-WS route map carrying `users`, extracted from a
-/// freshly built registry. Replaces the retired
-/// `build_vless_transport_route_map(&[VlessUserRoute { .. }])` that the many
-/// single-path VLESS tests used to hand-assemble.
-fn vless_ws_route_map(
-    path: &str,
-    users: &[VlessUser],
-) -> Arc<BTreeMap<String, Arc<VlessTransportRoute>>> {
-    build_route_registry(&[test_endpoint(path, EndpointKind::WsVless)], &[], users).vless
-}
-
-/// A one-path VLESS-over-XHTTP route map. XHTTP analogue of
-/// [`vless_ws_route_map`].
+/// A one-path VLESS-over-XHTTP route map. XHTTP analogue of the retired
+/// VLESS-over-WS helper.
 fn vless_xhttp_route_map(
     path: &str,
     users: &[VlessUser],
@@ -268,19 +250,18 @@ fn sample_config_with_users(listen: SocketAddr, users: Vec<UserEntry>) -> Config
         http_fallback: None,
         sni_fallback: None,
         cluster: None,
-        // The default SS-over-WS split: `/tcp` carries the TCP leg, `/udp` the
-        // UDP leg. `build_test_state` and the resumption harness derive their
-        // route tables from this endpoint list.
+        // The default SS-over-XHTTP split: `/tcp` carries the TCP leg, `/udp` the
+        // UDP leg. `build_test_state` derives its route tables from this list.
         endpoints: vec![
             EndpointConfig {
                 path: "/tcp".into(),
-                kind: EndpointKind::WsSsTcp,
+                kind: EndpointKind::XhttpSsTcp,
                 padded: false,
                 cookie_name: outline_wire::owf::DEFAULT_COOKIE_NAME.to_owned(),
             },
             EndpointConfig {
                 path: "/udp".into(),
-                kind: EndpointKind::WsSsUdp,
+                kind: EndpointKind::XhttpSsUdp,
                 padded: false,
                 cookie_name: outline_wire::owf::DEFAULT_COOKIE_NAME.to_owned(),
             },

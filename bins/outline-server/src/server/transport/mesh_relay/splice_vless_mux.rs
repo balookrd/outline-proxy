@@ -109,7 +109,7 @@ pub(super) async fn splice_plaintext_vless_mux(
 ) -> Result<()> {
     let MeshStream { mut send, mut recv } = stream;
     let registry = &services.orphan_registry;
-    let vless = &services.vless_server;
+    let vless = services.vless_server_ctx();
     let owner = Arc::clone(&parked.owner);
 
     // Whole or nothing, checked before anything is attached. An empty bundle is

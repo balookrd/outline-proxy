@@ -669,7 +669,7 @@ async fn relay_vless_udp_upstream_to_client<Msg>(
     padding: PaddingScheme,
     // Per-carrier downstream-throttle monitor; `Some` only on a padded path
     // with detection on. Fed inbound (from-internet) bytes + send backlog. The
-    // control frame + outbound side are fed by the shared `run_ws_writer`.
+    // control frame + outbound side are fed by the shared `run_frame_writer`.
     monitor: Option<Arc<super::throughput_monitor::ThroughputMonitor>>,
     // HTTP/3 datagram output of an agreed stream (see `send_downlink`).
     datagram: Option<Arc<DatagramDownlink>>,

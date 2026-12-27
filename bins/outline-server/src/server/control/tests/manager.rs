@@ -107,13 +107,13 @@ fn user_pool_answers_on_every_endpoint_of_its_kind() {
     config.endpoints = vec![
         crate::config::EndpointConfig {
             path: "/a".into(),
-            kind: crate::config::EndpointKind::WsSsTcp,
+            kind: crate::config::EndpointKind::XhttpSsTcp,
             padded: false,
             cookie_name: outline_wire::owf::DEFAULT_COOKIE_NAME.to_owned(),
         },
         crate::config::EndpointConfig {
             path: "/b".into(),
-            kind: crate::config::EndpointKind::WsSsTcp,
+            kind: crate::config::EndpointKind::XhttpSsTcp,
             padded: false,
             cookie_name: outline_wire::owf::DEFAULT_COOKIE_NAME.to_owned(),
         },
@@ -122,8 +122,8 @@ fn user_pool_answers_on_every_endpoint_of_its_kind() {
 
     let mgr = manager_for(config);
     let reg = mgr.routes.load();
-    assert_eq!(reg.tcp["/a"].users.len(), 1, "user missing from /a pool");
-    assert_eq!(reg.tcp["/b"].users.len(), 1, "user missing from /b pool");
+    assert_eq!(reg.xhttp_ss["/a"].users.len(), 1, "user missing from /a pool");
+    assert_eq!(reg.xhttp_ss["/b"].users.len(), 1, "user missing from /b pool");
 }
 
 /// A deployed config: several users, plus sections on both sides of the
@@ -332,7 +332,7 @@ tls_key_path = "key.pem"
 
 [[endpoint]]
 path = "/vless"
-kind = "ws_vless"
+kind = "xhttp_vless"
 
 [[users]]
 id = "vless-1"
@@ -343,7 +343,7 @@ vless_id = "00000000-0000-0000-0000-000000000001"
     config.config_path = Some(path.clone());
     config.endpoints = vec![EndpointConfig {
         path: "/vless".into(),
-        kind: crate::config::EndpointKind::WsVless,
+        kind: crate::config::EndpointKind::XhttpVless,
         padded: false,
         cookie_name: outline_wire::owf::DEFAULT_COOKIE_NAME.to_owned(),
     }];

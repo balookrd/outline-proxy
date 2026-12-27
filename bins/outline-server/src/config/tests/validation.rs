@@ -89,12 +89,12 @@ method = "chacha20-ietf-poly1305"
 
 [[endpoint]]
 path = "/pss"
-kind = "ws_ss"
+kind = "xhttp_ss"
 padded = true
 
 [[endpoint]]
 path = "/plain"
-kind = "ws_ss_tcp"
+kind = "xhttp_ss_tcp"
 
 [padding]
 max_bytes = 128
@@ -128,8 +128,8 @@ fn base(endpoints: &str) -> String {
 #[test]
 fn duplicate_endpoint_path_is_rejected() {
     let toml = base(
-        "[[endpoint]]\npath = \"/x\"\nkind = \"ws_ss_tcp\"\n\
-         [[endpoint]]\npath = \"/x\"\nkind = \"ws_vless\"\n",
+        "[[endpoint]]\npath = \"/x\"\nkind = \"xhttp_ss_tcp\"\n\
+         [[endpoint]]\npath = \"/x\"\nkind = \"xhttp_vless\"\n",
     );
     let err = parse(&toml).unwrap_err();
     assert!(err.to_string().contains("duplicate") || err.to_string().contains("distinct"));
@@ -138,21 +138,21 @@ fn duplicate_endpoint_path_is_rejected() {
 #[test]
 fn tcp_and_udp_endpoints_may_not_share_a_path() {
     let toml = base(
-        "[[endpoint]]\npath = \"/x\"\nkind = \"ws_ss_tcp\"\n\
-         [[endpoint]]\npath = \"/x\"\nkind = \"ws_ss_udp\"\n",
+        "[[endpoint]]\npath = \"/x\"\nkind = \"xhttp_ss_tcp\"\n\
+         [[endpoint]]\npath = \"/x\"\nkind = \"xhttp_ss_udp\"\n",
     );
     assert!(parse(&toml).is_err());
 }
 
 #[test]
 fn combined_ss_endpoint_is_accepted() {
-    let toml = base("[[endpoint]]\npath = \"/pss\"\nkind = \"ws_ss\"\npadded = true\n");
+    let toml = base("[[endpoint]]\npath = \"/pss\"\nkind = \"xhttp_ss\"\npadded = true\n");
     assert!(parse(&toml).is_ok());
 }
 
 #[test]
 fn endpoint_path_without_leading_slash_is_rejected() {
-    let toml = base("[[endpoint]]\npath = \"tcp\"\nkind = \"ws_ss_tcp\"\n");
+    let toml = base("[[endpoint]]\npath = \"tcp\"\nkind = \"xhttp_ss_tcp\"\n");
     let err = parse(&toml).unwrap_err();
     assert!(err.to_string().contains("must start with '/'"));
 }
@@ -202,10 +202,10 @@ fn allows_h3_listener_to_share_address_with_tcp_listener() {
 fn rejects_http_root_auth_on_root_ws_path() {
     let mut cfg = base_config();
     cfg.http_root_auth = true;
-    cfg.endpoints = vec![ep("/", EndpointKind::WsSsTcp)];
+    cfg.endpoints = vec![ep("/", EndpointKind::XhttpSsTcp)];
     let error = cfg.validate().unwrap_err().to_string();
 
-    assert!(error.contains("http_root_auth requires all websocket paths to differ from '/'"));
+    assert!(error.contains("http_root_auth requires all endpoint paths to differ from '/'"));
 }
 
 #[test]
@@ -217,19 +217,11 @@ fn accepts_xhttp_ss_tcp_endpoint_with_password_user() {
 }
 
 #[test]
-fn accepts_combined_ws_ss_endpoint() {
+fn accepts_combined_xhttp_ss_endpoint() {
     // The opt-in combined kind: one endpoint path carries both legs, told
     // apart by the hidden token bit. Must validate.
     let mut cfg = base_config();
-    cfg.endpoints = vec![ep("/both", EndpointKind::WsSs)];
-    cfg.validate().unwrap();
-}
-
-#[test]
-fn accepts_combined_xhttp_ss_endpoint() {
-    // Same on the XHTTP carrier: `xhttp_ss` is one endpoint for both legs.
-    let mut cfg = base_config();
-    cfg.endpoints = vec![ep("/ssc", EndpointKind::XhttpSs)];
+    cfg.endpoints = vec![ep("/both", EndpointKind::XhttpSs)];
     cfg.validate().unwrap();
 }
 
@@ -239,7 +231,7 @@ fn rejects_two_endpoints_sharing_one_path() {
     // two different protocol kinds is a conflict, not an implicit combine.
     let mut cfg = base_config();
     cfg.endpoints =
-        vec![ep("/shared", EndpointKind::WsSs), ep("/shared", EndpointKind::XhttpSsTcp)];
+        vec![ep("/shared", EndpointKind::XhttpSs), ep("/shared", EndpointKind::XhttpSsTcp)];
     let error = cfg.validate().unwrap_err().to_string();
 
     assert!(error.contains("distinct"), "got: {error}");
@@ -264,7 +256,7 @@ fn vless_endpoint_without_vless_id_user_still_validates() {
     // warns instead of bailing. base_config's only user has a password and
     // no vless_id.
     let mut cfg = base_config();
-    cfg.endpoints = vec![ep("/vless", EndpointKind::WsVless)];
+    cfg.endpoints = vec![ep("/vless", EndpointKind::XhttpVless)];
     cfg.validate()
         .expect("a vless_id-less VLESS endpoint warns, it does not bail");
 }
@@ -288,9 +280,9 @@ fn accepts_xhttp_ss_udp_endpoint_with_password_user() {
 }
 
 #[test]
-fn allows_vless_only_users() {
+fn alloxhttp_vless_only_users() {
     let mut cfg = base_config();
-    cfg.endpoints = vec![ep("/vless", EndpointKind::WsVless)];
+    cfg.endpoints = vec![ep("/vless", EndpointKind::XhttpVless)];
     cfg.users = vec![super::super::UserEntry {
         id: "550e8400-e29b-41d4-a716-446655440000".into(),
         password: None,
@@ -317,14 +309,15 @@ fn rejects_vless_endpoint_path_conflict_with_tcp_endpoint_path() {
         enabled: None,
         aliases: None,
     });
-    cfg.endpoints = vec![ep("/tcp", EndpointKind::WsSsTcp), ep("/tcp", EndpointKind::WsVless)];
+    cfg.endpoints =
+        vec![ep("/tcp", EndpointKind::XhttpSsTcp), ep("/tcp", EndpointKind::XhttpVless)];
     let error = cfg.validate().unwrap_err().to_string();
 
     assert!(error.contains("duplicate endpoint path"), "got: {error}");
 }
 
 #[test]
-fn allows_vless_id_without_any_endpoint() {
+fn alloxhttp_vless_id_without_any_endpoint() {
     // Raw VLESS-over-QUIC and the reverse-tunnel dialer were removed, so a
     // vless_id user with no matching endpoint no longer has a forward
     // transport. That is not a validation error: the user is warned about

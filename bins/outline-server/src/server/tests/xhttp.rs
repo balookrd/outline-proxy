@@ -6,7 +6,6 @@
 //! VLESS relay correctly proxies bytes to a local TCP echo server.
 
 use std::{
-    collections::BTreeMap,
     net::{Ipv4Addr, SocketAddr},
     sync::Arc,
     time::Duration,
@@ -83,9 +82,6 @@ async fn setup_xhttp_server_with_metrics(
     let vless_user = VlessUser::new(TEST_UUID.into(), Arc::from("test"), None, None)?;
     let xhttp_routes = super::vless_xhttp_route_map(base_path, std::slice::from_ref(&vless_user));
     let routes = Arc::new(ArcSwap::from_pointee(RouteRegistry {
-        tcp: Arc::new(BTreeMap::new()),
-        udp: Arc::new(BTreeMap::new()),
-        vless: Arc::new(BTreeMap::new()),
         xhttp_vless: xhttp_routes,
         xhttp_ss: Arc::new(std::collections::BTreeMap::new()),
         xhttp_ss_udp: Arc::new(std::collections::BTreeMap::new()),

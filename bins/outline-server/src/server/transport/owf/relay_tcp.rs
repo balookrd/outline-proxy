@@ -732,7 +732,7 @@ pub(in crate::server) async fn run_owf_session(
     protocol: Protocol,
     datagram_route: Option<H3DatagramRoute>,
 ) {
-    let tcp_ctx = &services.tcp_server;
+    let tcp_ctx = services.tcp_server_ctx();
     let carrier = owf_carrier_label(protocol);
     let session_started_at = Instant::now();
     tcp_ctx.metrics.record_tcp_authenticated_session(
@@ -1108,7 +1108,7 @@ async fn run_owf_tcp_fresh(
         );
     }
 
-    let tcp_ctx = &services.tcp_server;
+    let tcp_ctx = services.tcp_server_ctx();
     let target_host: Arc<str> = Arc::from(target.to_string());
     let connect_started = Instant::now();
     let connect_res = match await_with_pre_open_uplink(
@@ -1340,7 +1340,7 @@ async fn run_owf_tcp_fresh(
         &mut shaper,
         &open_ok,
         first_chunk.as_deref().unwrap_or(&[]),
-        (&services.tcp_server.metrics, owf_carrier_label(protocol)),
+        (&services.metrics, owf_carrier_label(protocol)),
     )
     .await
     {
@@ -1503,7 +1503,7 @@ async fn run_owf_tcp_resume(
         },
     };
 
-    let tcp_ctx = &services.tcp_server;
+    let tcp_ctx = services.tcp_server_ctx();
     let device_entry = match device_id {
         Some(id) => tcp_ctx.metrics.record_device_if_active(&user.id, id, protocol, || {
             services.is_active_owf_user(&user.id)
@@ -1563,7 +1563,7 @@ async fn run_owf_tcp_resume(
         &mut shaper,
         &open_ok,
         &replay_bytes,
-        (&services.tcp_server.metrics, owf_carrier_label(protocol)),
+        (&services.metrics, owf_carrier_label(protocol)),
     )
     .await
     {
@@ -1962,8 +1962,7 @@ async fn run_owf_tcp_post_open_ok(
                         bytes_down += len;
                         tcp_out_counter.increment(len);
                         services
-                            .tcp_server
-                            .metrics
+                                                        .metrics
                             .add_owf_frame_bytes(carrier, "down", "payload", len);
                         if let Some(d) = device_entry.as_deref() {
                             d.record_down(len);
@@ -1974,7 +1973,7 @@ async fn run_owf_tcp_post_open_ok(
                             &mut sink,
                             &mut shaper,
                             data,
-                            (&services.tcp_server.metrics, carrier),
+                            (&services.metrics, carrier),
                         )
                         .await
                         .is_err()
@@ -1993,8 +1992,7 @@ async fn run_owf_tcp_post_open_ok(
                 match chunk_opt {
                     Some(Ok(bytes)) => {
                         services
-                            .tcp_server
-                            .metrics
+                                                        .metrics
                             .record_owf_record_size(carrier, "up", bytes.len());
                         uplink_buf.extend_from_slice(&bytes);
                         let prev_fin = client_fin_received;
@@ -2003,7 +2001,7 @@ async fn run_owf_tcp_post_open_ok(
                             sink: &mut sink,
                             tcp_in_counter,
                             device_entry: device_entry.as_deref(),
-                            metrics: &services.tcp_server.metrics,
+                            metrics: &services.metrics,
                             carrier,
                             bytes_up: &mut bytes_up,
                         };
@@ -2070,7 +2068,6 @@ async fn run_owf_tcp_post_open_ok(
     match exit {
         TcpRelayExit::CleanMutualFin => {
             services
-                .tcp_server
                 .metrics
                 .record_owf_session_close(carrier, "clean", &user.id, "tcp");
             drop(live_guard);
@@ -2078,12 +2075,9 @@ async fn run_owf_tcp_post_open_ok(
             DisconnectReason::Normal
         },
         TcpRelayExit::ClientReset => {
-            services.tcp_server.metrics.record_owf_session_close(
-                carrier,
-                "client_reset",
-                &user.id,
-                "tcp",
-            );
+            services
+                .metrics
+                .record_owf_session_close(carrier, "client_reset", &user.id, "tcp");
             drop(live_guard);
             if let Some(id) = active_session_id {
                 services.orphan_registry.remove_if_owned(id, &user.id);
@@ -2092,12 +2086,9 @@ async fn run_owf_tcp_post_open_ok(
             DisconnectReason::Normal
         },
         TcpRelayExit::AbortedOrReset => {
-            services.tcp_server.metrics.record_owf_session_close(
-                carrier,
-                "upstream_error",
-                &user.id,
-                "tcp",
-            );
+            services
+                .metrics
+                .record_owf_session_close(carrier, "upstream_error", &user.id, "tcp");
             drop(live_guard);
             if let Some(id) = active_session_id {
                 services.orphan_registry.remove_if_owned(id, &user.id);
@@ -2109,19 +2100,17 @@ async fn run_owf_tcp_post_open_ok(
             let is_shutdown = matches!(exit, TcpRelayExit::ServerShutdown);
             if is_shutdown {
                 services
-                    .tcp_server
                     .metrics
                     .record_owf_session_close(carrier, "clean", &user.id, "tcp");
             } else {
                 let dur = relay_started_at.elapsed();
-                services.tcp_server.metrics.record_owf_session_close(
+                services.metrics.record_owf_session_close(
                     carrier,
                     "carrier_broken",
                     &user.id,
                     "tcp",
                 );
                 services
-                    .tcp_server
                     .metrics
                     .record_owf_broken_session(carrier, bytes_up, bytes_down, dur, "tcp");
                 debug!(

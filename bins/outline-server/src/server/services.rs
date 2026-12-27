@@ -37,9 +37,6 @@ use arc_swap::ArcSwap;
 
 pub(super) struct Built {
     pub(super) users: Arc<[UserKey]>,
-    pub(super) tcp_routes: Arc<BTreeMap<String, Arc<TransportRoute>>>,
-    pub(super) udp_routes: Arc<BTreeMap<String, Arc<TransportRoute>>>,
-    pub(super) vless_routes: Arc<BTreeMap<String, Arc<VlessTransportRoute>>>,
     pub(super) xhttp_vless_routes: Arc<BTreeMap<String, Arc<VlessTransportRoute>>>,
     pub(super) xhttp_ss_routes: Arc<BTreeMap<String, Arc<TransportRoute>>>,
     pub(super) xhttp_ss_udp_routes: Arc<BTreeMap<String, Arc<TransportRoute>>>,
@@ -88,9 +85,6 @@ pub(super) fn build(config: &Arc<Config>) -> Result<Built> {
         &vless_users,
         &owf_users,
     );
-    let tcp_routes = Arc::clone(&registry.tcp);
-    let udp_routes = Arc::clone(&registry.udp);
-    let vless_routes = Arc::clone(&registry.vless);
     let xhttp_vless_routes = Arc::clone(&registry.xhttp_vless);
     let xhttp_ss_routes = Arc::clone(&registry.xhttp_ss);
     let xhttp_ss_udp_routes = Arc::clone(&registry.xhttp_ss_udp);
@@ -267,9 +261,6 @@ pub(super) fn build(config: &Arc<Config>) -> Result<Built> {
     }
     Ok(Built {
         users,
-        tcp_routes,
-        udp_routes,
-        vless_routes,
         xhttp_vless_routes,
         xhttp_ss_routes,
         xhttp_ss_udp_routes,

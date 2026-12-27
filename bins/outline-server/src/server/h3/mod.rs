@@ -4,8 +4,6 @@ use anyhow::{Context, Result, anyhow};
 use tokio::{sync::Semaphore, time::Duration};
 use tracing::{debug, warn};
 
-use vendored::{H3Transport, H3WebSocketConfig, H3WebSocketServer};
-
 use crate::config::{Config, H3Alpn, TuningProfile};
 
 use super::{
@@ -18,10 +16,7 @@ use super::{
         H3_QUIC_PING_INTERVAL_SECS, H3_SERVER_CID_LEN, QUIC_VERSION_1,
     },
     state::{AuthPolicy, RoutesSnapshot, Services},
-    transport::{
-        HttpFallbackContext, UdpServerCtx, VlessWsServerCtx, WsTcpServerCtx, XhttpRegistry,
-        is_normal_h3_shutdown,
-    },
+    transport::{HttpFallbackContext, XhttpRegistry, is_normal_h3_shutdown},
 };
 
 pub(in crate::server) mod http;
@@ -30,15 +25,12 @@ pub(in crate::server) mod vendored;
 #[cfg(test)]
 mod tests;
 
-pub(in crate::server) async fn build_h3_server(
-    config: &Config,
-) -> Result<(H3WebSocketServer<H3Transport>, quinn::Endpoint)> {
+pub(in crate::server) async fn build_h3_server(config: &Config) -> Result<quinn::Endpoint> {
     let listen = config
         .effective_h3_listen()
         .ok_or_else(|| anyhow!("h3 server requested without tls configuration"))?;
     let profile = &config.tuning;
     let tls_config = load_h3_tls_config(config)?;
-    let ws_config = build_h3_ws_config(profile);
     let server_config = build_h3_quinn_server_config(
         tls_config,
         profile,
@@ -54,11 +46,7 @@ pub(in crate::server) async fn build_h3_server(
         Arc::new(quinn::TokioRuntime),
     )
     .context("failed to create HTTP/3 QUIC endpoint")?;
-    // Hand back a clone of the endpoint so the cert reloader can call
-    // `set_server_config` on it; `Endpoint` is a cheap `Arc` handle and
-    // the server keeps the other clone.
-    let server = vendored::h3_ws_server_from_endpoint(endpoint.clone(), ws_config);
-    Ok((server, endpoint))
+    Ok(endpoint)
 }
 
 /// Endpoint-wide QUIC settings of the public HTTP/3 listener. The mesh cluster
@@ -117,26 +105,6 @@ pub(in crate::server) fn spawn_h3_cert_reloader(
     );
 }
 
-// Compression must stay `Compression::Disabled` (the builder default; do not
-// call `.compression(..)`): clients offer `permessage-deflate` like browsers
-// but do not implement it, so an accepted extension would corrupt frames.
-pub(in crate::server) fn build_h3_ws_config(profile: &TuningProfile) -> H3WebSocketConfig {
-    H3WebSocketConfig::builder()
-        // Same pre-auth message ceiling as the axum (h1/h2) upgrade paths: the
-        // vendored sockudo-ws default is also 64 MiB message / 16 MiB frame.
-        .max_message_size(super::transport::WS_MAX_MESSAGE_SIZE)
-        .max_frame_size(super::transport::WS_MAX_MESSAGE_SIZE)
-        .idle_timeout(H3_QUIC_IDLE_TIMEOUT_SECS as u32)
-        .ping_interval(H3_QUIC_PING_INTERVAL_SECS as u32)
-        .max_backpressure(profile.h3_max_backpressure_bytes)
-        .write_buffer_size(profile.h3_write_buffer_bytes)
-        .http3_idle_timeout(H3_QUIC_IDLE_TIMEOUT_SECS * 1_000)
-        .http3_stream_window_size(profile.h3_stream_window_bytes)
-        .http3_enable_connect_protocol(true)
-        .http3_max_udp_payload_size(H3_MAX_UDP_PAYLOAD_SIZE)
-        .build()
-}
-
 pub(in crate::server) fn build_h3_quinn_server_config(
     tls_config: rustls::ServerConfig,
     profile: &TuningProfile,
@@ -175,9 +143,9 @@ fn build_h3_transport_config(
         ))
         // Send QUIC PING frames from the server side so that NAT mappings and
         // stateful firewalls stay alive even when only the server is sending
-        // data.  Without this, a one-directional idle on the client→server path
+        // data. Without this, a one-directional idle on the client→server path
         // can expire a NAT mapping and the server's own idle timer fires after
-        // H3_QUIC_IDLE_TIMEOUT_SECS, killing all multiplexed WebSocket sessions.
+        // H3_QUIC_IDLE_TIMEOUT_SECS, killing all multiplexed sessions.
         .keep_alive_interval(Some(Duration::from_secs(H3_QUIC_PING_INTERVAL_SECS)))
         .stream_receive_window(quinn::VarInt::from_u32(
             u32::try_from(profile.h3_stream_window_bytes)
@@ -283,9 +251,6 @@ fn bind_h3_udp_socket(
 pub(in crate::server) struct H3ConnectionCtx {
     routes: RoutesSnapshot,
     pub(in crate::server) auth: Arc<AuthPolicy>,
-    tcp_paths: Arc<BTreeSet<String>>,
-    udp_paths: Arc<BTreeSet<String>>,
-    vless_paths: Arc<BTreeSet<String>>,
     /// XHTTP base paths (without the `{id}` suffix), for both the VLESS
     /// and the SS tables. Lookup against the request URI is a
     /// longest-prefix scan, so the set must not contain entries that
@@ -298,10 +263,6 @@ pub(in crate::server) struct H3ConnectionCtx {
     /// through the common `spawn_relay` on the XHTTP path.
     pub(in crate::server) services: Arc<Services>,
     xhttp_registry: Arc<XhttpRegistry>,
-    ws_config: H3WebSocketConfig,
-    tcp_server: Arc<WsTcpServerCtx>,
-    udp_server: Arc<UdpServerCtx>,
-    vless_server: Arc<VlessWsServerCtx>,
     stream_semaphore: Arc<Semaphore>,
     alpn: Arc<[H3Alpn]>,
     /// Per-process fallback context — `Some` and active for h3 only
@@ -347,7 +308,7 @@ pub(in crate::server) struct H3ServeCtx {
 }
 
 pub(in crate::server) async fn serve_h3_server(
-    server: H3WebSocketServer<H3Transport>,
+    endpoint: quinn::Endpoint,
     ctx: H3ServeCtx,
     mut shutdown: super::shutdown::ShutdownSignal,
 ) -> Result<()> {
@@ -362,12 +323,6 @@ pub(in crate::server) async fn serve_h3_server(
         max_connections_per_ip,
     } = ctx;
     let initial = routes.load();
-    let tcp_paths: Arc<BTreeSet<String>> =
-        Arc::new(initial.tcp.keys().cloned().collect::<BTreeSet<_>>());
-    let udp_paths: Arc<BTreeSet<String>> =
-        Arc::new(initial.udp.keys().cloned().collect::<BTreeSet<_>>());
-    let vless_paths: Arc<BTreeSet<String>> =
-        Arc::new(initial.vless.keys().cloned().collect::<BTreeSet<_>>());
     // One match set covers both XHTTP protocols; the per-base lookup
     // in `http::handle_h3_request` then picks the vless-or-ss table.
     let xhttp_paths: Arc<BTreeSet<String>> = Arc::new(
@@ -381,10 +336,6 @@ pub(in crate::server) async fn serve_h3_server(
     );
     drop(initial);
     let xhttp_registry = Arc::clone(&services.xhttp_registry);
-    let (endpoint, ws_config) = vendored::h3_ws_server_into_parts(server);
-    let tcp_server = Arc::clone(&services.tcp_server);
-    let udp_server = Arc::clone(&services.udp_server);
-    let vless_server = Arc::clone(&services.vless_server);
 
     let connection_semaphore = Arc::new(Semaphore::new(H3_MAX_CONCURRENT_CONNECTIONS));
     let stream_semaphore = Arc::new(Semaphore::new(H3_MAX_CONCURRENT_STREAMS));
@@ -438,16 +389,9 @@ pub(in crate::server) async fn serve_h3_server(
         let ctx = Arc::new(H3ConnectionCtx {
             routes: Arc::clone(&routes),
             auth: Arc::clone(&auth),
-            tcp_paths: Arc::clone(&tcp_paths),
-            udp_paths: Arc::clone(&udp_paths),
-            vless_paths: Arc::clone(&vless_paths),
             xhttp_paths: Arc::clone(&xhttp_paths),
             services: Arc::clone(&services),
             xhttp_registry: Arc::clone(&xhttp_registry),
-            ws_config: ws_config.clone(),
-            tcp_server: Arc::clone(&tcp_server),
-            udp_server: Arc::clone(&udp_server),
-            vless_server: Arc::clone(&vless_server),
             stream_semaphore: Arc::clone(&stream_semaphore),
             alpn: Arc::clone(&alpn),
             http_fallback: http_fallback.clone(),
@@ -488,4 +432,26 @@ async fn handle_quic_connection(
             Ok(())
         },
     }
+}
+
+/// Test-only builder for an h3 (QUIC) listener endpoint, mirroring what
+/// [`build_h3_server`] does but taking a caller-supplied TLS config and binding
+/// an ephemeral address. Replaces the `sockudo_ws::WebSocketServer::bind`
+/// harness the h3 tests used before WebSocket was removed; the returned
+/// endpoint feeds [`serve_h3_server`] directly.
+#[cfg(test)]
+pub(in crate::server) async fn bind_h3_test_endpoint(
+    bind_addr: std::net::SocketAddr,
+    tls_config: rustls::ServerConfig,
+) -> Result<quinn::Endpoint> {
+    let profile = &TuningProfile::default();
+    let server_config = build_h3_quinn_server_config(tls_config, profile, None, None, true)?;
+    let socket = bind_h3_udp_socket(bind_addr, profile)?;
+    quinn::Endpoint::new(
+        build_h3_endpoint_config()?,
+        Some(server_config),
+        socket,
+        Arc::new(quinn::TokioRuntime),
+    )
+    .context("failed to create test HTTP/3 QUIC endpoint")
 }

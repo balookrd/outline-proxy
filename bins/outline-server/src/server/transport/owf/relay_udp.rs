@@ -335,7 +335,7 @@ pub(in crate::server) async fn send_downlink_udp_packet(
         h3_route,
         target_opt,
         payload,
-        udp_ctx,
+        &udp_ctx,
         udp_out_counter,
         device_entry,
         dgram_pad_range,
@@ -480,7 +480,7 @@ pub(in crate::server) async fn park_owf_udp(
         nat_slot_guard,
         default_resolved,
         initial_packets,
-        Arc::clone(&services.udp_server.metrics),
+        Arc::clone(&services.metrics),
         device_entry,
     )
     .await;
@@ -645,8 +645,8 @@ pub(super) async fn run_owf_udp_session(
 
     let (mut uplink, mut sink, mut decoder, mut uplink_buf, mut initial_udps, mut client_fin) =
         (uplink, sink, decoder, uplink_buf, initial_udps, client_fin);
-    let udp_ctx = &services.udp_server;
-    let tcp_ctx = &services.tcp_server;
+    let udp_ctx = services.udp_server_ctx();
+    let tcp_ctx = services.tcp_server_ctx();
 
     let (
         mut sockets,
@@ -905,7 +905,7 @@ pub(super) async fn run_owf_udp_session(
             default_resolved,
             from,
             payload.clone(),
-            udp_ctx,
+            &&udp_ctx,
             udp_out_counter,
             device_entry.as_deref(),
             dgram_pad_range,
@@ -946,7 +946,7 @@ pub(super) async fn run_owf_udp_session(
     let mut resolve_queue = UdpResolveQueue::new();
     for (target, payload) in initial_udps {
         if let Some(len) = resolve_queue
-            .dispatch(&mut sockets, udp_ctx, default_resolved, target, payload, true)
+            .dispatch(&mut sockets, &udp_ctx, default_resolved, target, payload, true)
             .await
         {
             udp_in_counter.increment(len as u64);
@@ -1046,7 +1046,7 @@ pub(super) async fn run_owf_udp_session(
                     default_resolved,
                     from,
                     payload.clone(),
-                    udp_ctx,
+                    &udp_ctx,
                     udp_out_counter,
                     device_entry.as_deref(),
                     dgram_pad_range,
@@ -1073,7 +1073,7 @@ pub(super) async fn run_owf_udp_session(
                         if let Some(len) = resolve_queue
                             .dispatch(
                                 &mut sockets,
-                                udp_ctx,
+                                &udp_ctx,
                                 default_resolved,
                                 decoded.target,
                                 decoded.payload,
@@ -1120,7 +1120,7 @@ pub(super) async fn run_owf_udp_session(
                                     if let Some(len) = resolve_queue
                                         .dispatch(
                                             &mut sockets,
-                                            udp_ctx,
+                                            &udp_ctx,
                                             default_resolved,
                                             target,
                                             payload,

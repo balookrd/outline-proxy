@@ -44,8 +44,8 @@ use crate::server::transport::resume_headers::{
     ACK_PREFIX_HEADER, EdgeResumeAdvert, RESUME_CAPABLE_HEADER, RESUME_REQUEST_HEADER,
     ResumeContext, SYMMETRIC_REPLAY_HEADER,
 };
+use crate::server::transport::session_socket::{SessionFrame, SessionSocket};
 use crate::server::transport::upstream_source::UpstreamSource;
-use crate::server::transport::ws_socket::{WsFrame, WsSocket};
 use outline_net::task::AbortOnDrop;
 
 fn key(port: u16) -> NatKey {
@@ -149,7 +149,7 @@ enum CountingMsg {
     Control,
 }
 
-/// A [`WsSocket`] carrier that feeds the relay a scripted sequence of inbound
+/// A [`SessionSocket`] carrier that feeds the relay a scripted sequence of inbound
 /// datagrams, reports every downlink frame the writer task emits, and counts
 /// how many response senders the relay builds for the stream (into
 /// `RESPONSE_SENDERS_BUILT[SLOT]`).
@@ -162,7 +162,7 @@ struct CountingReader(mpsc::Receiver<Bytes>);
 
 struct CountingWriter(mpsc::UnboundedSender<Bytes>);
 
-impl<const SLOT: usize> WsSocket for CountingCarrier<SLOT> {
+impl<const SLOT: usize> SessionSocket for CountingCarrier<SLOT> {
     type Msg = CountingMsg;
     type Reader = CountingReader;
     type Writer = CountingWriter;
@@ -192,10 +192,10 @@ impl<const SLOT: usize> WsSocket for CountingCarrier<SLOT> {
         false
     }
 
-    fn classify(msg: Self::Msg) -> WsFrame {
+    fn classify(msg: Self::Msg) -> SessionFrame {
         match msg {
-            CountingMsg::Binary(b) => WsFrame::Binary(b),
-            CountingMsg::Control => WsFrame::Pong,
+            CountingMsg::Binary(b) => SessionFrame::Binary(b),
+            CountingMsg::Control => SessionFrame::Pong,
         }
     }
 
@@ -706,7 +706,7 @@ struct FramedReader(ReadHalf<DuplexStream>);
 
 struct FramedWriter(WriteHalf<DuplexStream>);
 
-impl WsSocket for FramedCarrier {
+impl SessionSocket for FramedCarrier {
     type Msg = CountingMsg;
     type Reader = FramedReader;
     type Writer = FramedWriter;
@@ -740,10 +740,10 @@ impl WsSocket for FramedCarrier {
         true
     }
 
-    fn classify(msg: Self::Msg) -> WsFrame {
+    fn classify(msg: Self::Msg) -> SessionFrame {
         match msg {
-            CountingMsg::Binary(b) => WsFrame::Binary(b),
-            CountingMsg::Control => WsFrame::Pong,
+            CountingMsg::Binary(b) => SessionFrame::Binary(b),
+            CountingMsg::Control => SessionFrame::Pong,
         }
     }
 
@@ -1405,7 +1405,9 @@ async fn padded_datagram_ingest_and_reply_round_trip() -> Result<()> {
 
     use crate::server::transport::carrier_padding::{CoverParams, frame_message};
     use crate::server::transport::h3_datagram::tests::quic_datagram_pair;
-    use crate::server::transport::h3_datagram::{DatagramAnchor, H3DatagramRoute};
+    use crate::server::transport::h3_datagram::{
+        DatagramAnchor, H3DatagramRoute, XHTTP_H3_CARRIER,
+    };
 
     const SLOT: usize = 8;
     let scheme = PaddingScheme::new(4, 16);
@@ -1437,11 +1439,15 @@ async fn padded_datagram_ingest_and_reply_round_trip() -> Result<()> {
         route_ctx,
         ResumeContext::default(),
         UpstreamSource::Direct,
-        Some(DatagramAnchor::with_route(H3DatagramRoute {
-            connection: pair.server.clone(),
-            quarter_stream_id: quarter_id,
-            registration: demux.register(quarter_id),
-        })),
+        Some({
+            let anchor = DatagramAnchor::new(XHTTP_H3_CARRIER);
+            anchor.attach(H3DatagramRoute {
+                connection: pair.server.clone(),
+                quarter_stream_id: quarter_id,
+                registration: demux.register(quarter_id),
+            });
+            Arc::new(anchor)
+        }),
     ));
 
     let cover = CoverParams::new(scheme, true, 100, 100).unwrap();
@@ -1471,12 +1477,12 @@ async fn padded_datagram_ingest_and_reply_round_trip() -> Result<()> {
     let rendered = server.metrics.render_prometheus();
     assert!(
         rendered.contains(
-            "outline_ss_udp_h3_datagrams_total{direction=\"up\",transport=\"ws_h3\",proto=\"ss\"} 1"
+            "outline_ss_udp_h3_datagrams_total{direction=\"up\",transport=\"xhttp_h3\",proto=\"ss\"} 1"
         ),
         "only the real packet is counted, not the cover datagram:\n{rendered}"
     );
     assert!(rendered.contains(
-        "outline_ss_udp_h3_datagrams_total{direction=\"down\",transport=\"ws_h3\",proto=\"ss\"} 1"
+        "outline_ss_udp_h3_datagrams_total{direction=\"down\",transport=\"xhttp_h3\",proto=\"ss\"} 1"
     ));
     assert!(!rendered.contains("outline_ss_udp_h3_datagram_fallback_total"));
 
@@ -1739,13 +1745,5 @@ async fn silent_non_h3_udp_ws_is_closed_after_pong_deadline() -> Result<()> {
     );
     let result = (&mut relay).await?;
     assert!(result.is_ok(), "pong-deadline close must be a clean exit: {result:?}");
-
-    let rendered = server.metrics.render_prometheus();
-    assert!(
-        rendered.contains(
-            "outline_ss_websocket_pong_deadline_total{transport=\"udp\",app_protocol=\"shadowsocks\"} 1"
-        ),
-        "expected udp pong_deadline metric increment, got:\n{rendered}"
-    );
     Ok(())
 }

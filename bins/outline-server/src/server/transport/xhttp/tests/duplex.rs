@@ -99,7 +99,7 @@ async fn recv_recovers_datagram_boundaries_from_arbitrary_chunks() {
     let mut received = Vec::new();
     while let Some(msg) = XhttpDuplex::recv(&mut reader).await.expect("uplink read") {
         match XhttpDuplex::classify(msg) {
-            WsFrame::Binary(data) => received.push(data.to_vec()),
+            SessionFrame::Binary(data) => received.push(data.to_vec()),
             other => panic!("expected binary frames, got {:?}", std::mem::discriminant(&other)),
         }
     }
@@ -160,7 +160,7 @@ async fn unnegotiated_session_keeps_the_plain_wire() {
         .unwrap()
         .map(XhttpDuplex::classify)
     {
-        Some(WsFrame::Binary(data)) => assert_eq!(data.to_vec(), b"raw chunk".to_vec()),
+        Some(SessionFrame::Binary(data)) => assert_eq!(data.to_vec(), b"raw chunk".to_vec()),
         _ => panic!("expected the chunk to pass through unframed"),
     }
 

@@ -10,7 +10,7 @@ workspace = true
 anyhow = { workspace = true }
 arc-swap = { workspace = true }
 aws-lc-rs = { workspace = true }
-axum = { workspace = true, features = ["ws", "http2"] }
+axum = { workspace = true, features = ["http2"] }
 base64 = { workspace = true, features = ["std"] }
 blake3 = { workspace = true }
 bytes = { workspace = true }
@@ -48,12 +48,10 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 shadowsocks-crypto = { path = "../../crates/shadowsocks-crypto" }
 socket2 = { workspace = true }
-sockudo-ws = { version = "1.7.3", default-features = false, features = ["tokio", "http3", "fastrand"] }
 subtle = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "sync", "time", "io-util", "macros", "signal", "process"] }
 tokio-rustls = { workspace = true, features = ["logging", "tls12", "aws_lc_rs"] }
-tungstenite = { version = "0.29", default-features = false }
 toml = { workspace = true }
 toml_edit = { workspace = true, features = ["serde"], optional = true }
 tracing = { workspace = true }
@@ -79,11 +77,15 @@ proptest = { workspace = true }
 # (e.g. the WebSocket writer's control-flush cadence) can be tested without
 # real-time sleeps.
 tokio = { workspace = true, features = ["test-util"] }
-tokio-tungstenite = { workspace = true }
 # Drives axum routers directly in control-plane tests via `ServiceExt::oneshot`,
 # without binding a real listener. The "util" feature is already pulled in
 # transitively by axum's own `tower` dependency; no explicit features needed.
 tower = { workspace = true }
+# Test-only: names the `Message` type that `outline_transport::TransportStream`
+# yields on the client side of the cross-repo XHTTP tests. The server's own data
+# plane no longer uses tungstenite; this is removed when `outline-transport`
+# drops its WebSocket carriers (Task 2).
+tungstenite = { version = "0.29", default-features = false }
 # End-to-end tests dial the outline-client client transport against this
 # server. Now an in-workspace path dependency (previously cross-repo).
 # `metrics` turns the client's counters on, so the HTTP/3 datagram e2e tests

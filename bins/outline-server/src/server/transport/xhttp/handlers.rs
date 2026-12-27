@@ -36,7 +36,7 @@ use super::super::tcp::{WsTcpRouteCtx, run_tcp_relay};
 use super::super::udp::{UdpRouteCtx, run_udp_relay};
 use super::super::upstream_source::UpstreamSource;
 use super::super::vless::{VlessWsRouteCtx, run_vless_relay};
-use super::super::{finish_ws_session, is_normal_h3_shutdown, sink, unmatched_route_response};
+use super::super::{finish_session, is_normal_h3_shutdown, sink, unmatched_route_response};
 use super::{
     AttachOutcome, FIN_HEADER, RelayPermit, SEQ_HEADER, SessionSlot, UDP_RECORDS_ENABLED,
     UDP_RECORDS_HEADER, UPLINK_ROOM_PATIENCE, UplinkIngestError, XhttpDuplex, XhttpRegistry,
@@ -349,10 +349,8 @@ async fn xhttp_get(
     // Parse the resume headers up-front so the create branch below
     // can mint an `issued_session_id` exactly once and stash it in
     // the session for any subsequent reconnect-attach to read back.
-    let resume_for_create = ResumeContext::from_request_headers(
-        headers,
-        &state.parent.services.vless_server.orphan_registry,
-    );
+    let resume_for_create =
+        ResumeContext::from_request_headers(headers, &state.parent.services.orphan_registry);
     // Snapshot the Ack-Prefix capability bit BEFORE `resume_for_create`
     // moves into `spawn_relay` — the field is still needed by the
     // response-header echo at the bottom of this handler.
@@ -386,7 +384,6 @@ async fn xhttp_get(
             state
                 .parent
                 .services
-                .tcp_server
                 .metrics
                 .record_xhttp_session_rejected(protocol, reason);
             warn!(base = %state.base_path, "xhttp session registry at capacity; rejecting session");
@@ -470,10 +467,8 @@ async fn xhttp_post(
     // response; if we attach to an existing session, this context
     // is dropped — the resume token has been negotiated already by
     // whatever request created the session.
-    let resume_for_create = ResumeContext::from_request_headers(
-        &headers,
-        &state.parent.services.vless_server.orphan_registry,
-    );
+    let resume_for_create =
+        ResumeContext::from_request_headers(&headers, &state.parent.services.orphan_registry);
     // Snapshot before the move into `spawn_relay`. Same rationale as
     // in `xhttp_get`: the response-header echo at the bottom needs
     // the field after `resume_for_create` is gone.
@@ -518,7 +513,6 @@ async fn xhttp_post(
                 state
                     .parent
                     .services
-                    .tcp_server
                     .metrics
                     .record_xhttp_session_rejected(protocol, reason);
                 warn!(base = %state.base_path, "xhttp session registry at capacity; rejecting session");
@@ -638,10 +632,8 @@ async fn xhttp_stream_one(
         },
     };
     let protocol = protocol_from_http_version(version);
-    let resume_for_create = ResumeContext::from_request_headers(
-        &headers,
-        &state.parent.services.vless_server.orphan_registry,
-    );
+    let resume_for_create =
+        ResumeContext::from_request_headers(&headers, &state.parent.services.orphan_registry);
     // Snapshot before the move into `spawn_relay`. Same pattern as
     // `xhttp_get` / `xhttp_post`.
     let ack_prefix_for_response = resume_for_create.ack_prefix_requested;
@@ -671,7 +663,6 @@ async fn xhttp_stream_one(
             state
                 .parent
                 .services
-                .tcp_server
                 .metrics
                 .record_xhttp_session_rejected(protocol, reason);
             warn!(base = %state.base_path, "xhttp session registry at capacity; rejecting session");
@@ -991,24 +982,18 @@ pub(in crate::server::transport::xhttp) async fn xhttp_edge(
     // byte splice would destroy the boundary the home's router keys on. The rest
     // is identical across the three carriers.
     let (metrics, orphan_registry, protocol, framing) = match route {
-        XhttpRoute::Ss(_) => (
-            &services.tcp_server.metrics,
-            &services.tcp_server.orphan_registry,
-            MeshProtocol::Ss,
-            MeshFraming::Tcp,
-        ),
+        XhttpRoute::Ss(_) => {
+            (&services.metrics, &services.orphan_registry, MeshProtocol::Ss, MeshFraming::Tcp)
+        },
         XhttpRoute::Vless(_) => (
-            &services.vless_server.metrics,
-            &services.vless_server.orphan_registry,
+            &services.metrics,
+            &services.orphan_registry,
             MeshProtocol::Vless,
             MeshFraming::Tcp,
         ),
-        XhttpRoute::SsUdp(_) => (
-            &services.udp_server.metrics,
-            &services.udp_server.orphan_registry,
-            MeshProtocol::Ss,
-            MeshFraming::Udp,
-        ),
+        XhttpRoute::SsUdp(_) => {
+            (&services.metrics, &services.orphan_registry, MeshProtocol::Ss, MeshFraming::Udp)
+        },
     };
     let stream = open_edge_relay(cluster, shard, &advert, framing, protocol, peer_addr)
         .await
@@ -1057,7 +1042,6 @@ pub(in crate::server::transport::xhttp) fn spawn_relay(
             session.close();
             registry.remove_session_if_same(&session.id, &session);
             services
-                .tcp_server
                 .metrics
                 .record_xhttp_session_rejected(protocol, "max_relay_tasks");
             warn!(base = %base_path, "xhttp global relay-task limit reached; rejecting session");
@@ -1069,7 +1053,7 @@ pub(in crate::server::transport::xhttp) fn spawn_relay(
     let topology_anchor = session.topology_anchor.as_ref().map(Arc::downgrade);
     match route {
         XhttpRoute::Vless(route) => {
-            let server = Arc::clone(&services.vless_server);
+            let server = services.vless_server_ctx();
             // Resolve the carrier-padding scheme before `base_path` moves into
             // the route context (mirrors the SS-over-XHTTP arm below).
             let padding = crate::server::transport::carrier_padding::scheme_for_path(&base_path);
@@ -1111,13 +1095,13 @@ pub(in crate::server::transport::xhttp) fn spawn_relay(
                 // handshake.
                 session_for_task.close();
                 registry.remove_session_if_same(&session_id, &session_for_task);
-                finish_ws_session(metrics_session, classify_relay_result(result), "vless");
+                finish_session(metrics_session, classify_relay_result(result), "vless");
             });
         },
         XhttpRoute::Ss(route) => {
-            let server = Arc::clone(&services.tcp_server);
+            let server = services.tcp_server_ctx();
             // SS-over-XHTTP TCP rides the same `run_tcp_relay` as SS-over-WS
-            // (via the `XhttpDuplex` WsSocket adapter), so padding is resolved
+            // (via the `XhttpDuplex` SessionSocket adapter), so padding is resolved
             // and applied here exactly like the WS path — the relay's decode
             // (uplink) and `ChannelSink` encode (downlink) cover both carriers.
             let padding = crate::server::transport::carrier_padding::scheme_for_path(&base_path);
@@ -1156,11 +1140,11 @@ pub(in crate::server::transport::xhttp) fn spawn_relay(
                 .await;
                 session_for_task.close();
                 registry.remove_session_if_same(&session_id, &session_for_task);
-                finish_ws_session(metrics_session, classify_relay_result(result), "ss");
+                finish_session(metrics_session, classify_relay_result(result), "ss");
             });
         },
         XhttpRoute::SsUdp(route) => {
-            let server = Arc::clone(&services.udp_server);
+            let server = services.udp_server_ctx();
             // Combined-SS base resolves the same scheme as the TCP leg (both
             // reach here via the shared base path), so listing the base path
             // pads both legs uniformly.
@@ -1212,7 +1196,7 @@ pub(in crate::server::transport::xhttp) fn spawn_relay(
                 .await;
                 session_for_task.close();
                 registry.remove_session_if_same(&session_id, &session_for_task);
-                finish_ws_session(metrics_session, classify_relay_result(result), "ss-udp");
+                finish_session(metrics_session, classify_relay_result(result), "ss-udp");
             });
         },
     }

@@ -497,14 +497,11 @@ pub(in crate::server) async fn relay_owf_tcp_fresh_via_mesh(
         },
     }
 
-    let user_counters = services.tcp_server.metrics.user_counters(&user.id);
+    let user_counters = services.metrics.user_counters(&user.id);
     let device_entry = device_id.and_then(|id| {
-        services
-            .tcp_server
-            .metrics
-            .record_device_if_active(&user.id, id, protocol, || {
-                services.is_active_owf_user(&user.id)
-            })
+        services.metrics.record_device_if_active(&user.id, id, protocol, || {
+            services.is_active_owf_user(&user.id)
+        })
     });
     let tcp_in_counter = user_counters.tcp_in(AppProtocol::Owf, protocol);
     let tcp_out_counter = user_counters.tcp_out(AppProtocol::Owf, protocol);
@@ -671,7 +668,7 @@ pub(in crate::server) async fn relay_owf_tcp_fresh_via_mesh(
         &mut shaper,
         &open_ok,
         first_chunk.as_deref().unwrap_or(&[]),
-        (&services.tcp_server.metrics, owf_carrier_label(protocol)),
+        (&services.metrics, owf_carrier_label(protocol)),
     )
     .await
     {
@@ -841,7 +838,7 @@ pub(in crate::server) async fn relay_owf_tcp_resume_via_mesh(
         &mut shaper,
         &open_ok,
         &replay_bytes,
-        (&services.tcp_server.metrics, owf_carrier_label(protocol)),
+        (&services.metrics, owf_carrier_label(protocol)),
     )
     .await
     {
@@ -860,14 +857,11 @@ pub(in crate::server) async fn relay_owf_tcp_resume_via_mesh(
         return DisconnectReason::Error;
     }
 
-    let user_counters = services.tcp_server.metrics.user_counters(&user.id);
+    let user_counters = services.metrics.user_counters(&user.id);
     let device_entry = device_id.and_then(|id| {
-        services
-            .tcp_server
-            .metrics
-            .record_device_if_active(&user.id, id, protocol, || {
-                services.is_active_owf_user(&user.id)
-            })
+        services.metrics.record_device_if_active(&user.id, id, protocol, || {
+            services.is_active_owf_user(&user.id)
+        })
     });
 
     if client_fin
@@ -950,7 +944,7 @@ async fn run_owf_tcp_edge_loop(args: OwfTcpEdgeLoopArgs) -> DisconnectReason {
 
     let tcp_in_counter = user_counters.tcp_in(AppProtocol::Owf, protocol);
     let tcp_out_counter = user_counters.tcp_out(AppProtocol::Owf, protocol);
-    let downlink_metrics = (services.tcp_server.metrics.as_ref(), owf_carrier_label(protocol));
+    let downlink_metrics = (services.metrics.as_ref(), owf_carrier_label(protocol));
 
     let mut server_fin_sent = false;
     if tcp_eof {

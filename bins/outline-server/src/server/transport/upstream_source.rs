@@ -158,7 +158,7 @@ pub(in crate::server::transport) struct MeshUpstreamHalves {
 /// stand-in for the socket the home owns — a NAT entry for SS-UDP, a single
 /// connected socket for VLESS-UDP.
 ///
-/// Handed over raw rather than behind a `WsSocket`-shaped carrier adapter
+/// Handed over raw rather than behind a `SessionSocket`-shaped carrier adapter
 /// because the two directions are driven by different owners — the relay loop
 /// writes the uplink inline, a pump task reads the downlink — and because the
 /// edge closes each half deliberately (`finish` on the uplink,

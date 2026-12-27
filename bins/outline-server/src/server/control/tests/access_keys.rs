@@ -128,7 +128,7 @@ else:
 
     let state = state_with_mock_generator(&cfg_path, &mock_py, Duration::from_secs(5));
 
-    // 1. Regenerate default -> uses [access_keys].nodes, passes --prune and --file-extension .conf
+    // 1. Regenerate default -> uses [access_keys].nodes, passes --prune but NOT --file-extension
     let resp = regenerate(State(state.clone()), None).await;
     assert_eq!(resp.status(), StatusCode::OK);
     let regen_json: Value =
@@ -138,8 +138,11 @@ else:
     let recorded: Vec<String> =
         serde_json::from_str(&std::fs::read_to_string(&args_log).unwrap()).unwrap();
     assert!(recorded.contains(&"--prune".to_string()));
-    assert!(recorded.contains(&"--file-extension".to_string()));
-    assert!(recorded.contains(&".conf".to_string()));
+    assert!(
+        !recorded.contains(&"--file-extension".to_string()),
+        "--file-extension must no longer be passed to the generator: {recorded:?}"
+    );
+    assert!(!recorded.contains(&".conf".to_string()));
     assert!(recorded.contains(&"relay-a.fleet.example".to_string()));
     assert!(recorded.contains(&"relay-b.fleet.example".to_string()));
 

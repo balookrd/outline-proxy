@@ -14,7 +14,7 @@ use tokio::time::timeout;
 
 use super::{
     AnchorUpdate, DatagramActivity, DatagramAnchor, DatagramDownlink, DatagramPeer,
-    DatagramResponseSender, DatagramTarget, H3DatagramRoute, WS_H3_CARRIER,
+    DatagramResponseSender, DatagramTarget, H3DatagramRoute, XHTTP_H3_CARRIER,
 };
 use crate::metrics::{AppProtocol, Metrics, Protocol, Transport};
 use crate::server::constants::H3_DATAGRAM_BUFFER_BYTES;
@@ -111,7 +111,7 @@ fn padded_sender(
             protocol: Protocol::Http3,
             app_protocol: AppProtocol::Shadowsocks,
             proto: super::SS_PROTO_LABEL,
-            carrier: WS_H3_CARRIER,
+            carrier: XHTTP_H3_CARRIER,
         },
         stream: UdpResponseSender::new(Arc::new(Arc::clone(stream))),
         padding: SCHEME,
@@ -263,7 +263,7 @@ async fn anchor_keeps_the_latest_update_and_unregisters_the_superseded_route() -
             }
         }),
     );
-    let anchor = DatagramAnchor::new(WS_H3_CARRIER);
+    let anchor = DatagramAnchor::new(XHTTP_H3_CARRIER);
     assert!(anchor.take_update().is_none());
 
     anchor.attach(route_on(&pair, &demux, 4));
@@ -297,7 +297,7 @@ async fn anchor_next_update_wakes_on_attach() -> Result<()> {
 
     let pair = quic_datagram_pair().await?;
     let demux = DatagramDemux::spawn(pair.server.clone(), Arc::new(|_| {}));
-    let anchor = Arc::new(DatagramAnchor::new(WS_H3_CARRIER));
+    let anchor = Arc::new(DatagramAnchor::new(XHTTP_H3_CARRIER));
 
     let waiter = tokio::spawn({
         let anchor = Arc::clone(&anchor);
@@ -325,7 +325,9 @@ async fn link_empties_the_target_when_its_route_stops_delivering() -> Result<()>
 
     let pair = quic_datagram_pair().await?;
     let demux = DatagramDemux::spawn(pair.server.clone(), Arc::new(|_| {}));
-    let anchor = DatagramAnchor::with_route(route_on(&pair, &demux, QUARTER_ID));
+    let anchor = DatagramAnchor::new(XHTTP_H3_CARRIER);
+    anchor.attach(route_on(&pair, &demux, QUARTER_ID));
+    let anchor = Arc::new(anchor);
     let target = Arc::new(DatagramTarget::empty());
     let mut link = DatagramLink::new(
         Arc::clone(&anchor),
@@ -377,7 +379,8 @@ async fn unarmed_target_counts_the_stream_packet() -> Result<()> {
         .lines()
         .find(|line| line.starts_with("outline_ss_udp_h3_datagram_fallback_total{"))
         .expect("an unarmed packet is counted");
-    for label in ["direction=\"down\"", "transport=\"ws_h3\"", "proto=\"ss\"", "reason=\"unarmed\""]
+    for label in
+        ["direction=\"down\"", "transport=\"xhttp_h3\"", "proto=\"ss\"", "reason=\"unarmed\""]
     {
         assert!(line.contains(label), "{label} missing in {line}");
     }

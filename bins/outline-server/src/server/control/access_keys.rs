@@ -133,13 +133,6 @@ fn resolve_effective_nodes(
     Ok(Vec::new())
 }
 
-fn needs_default_file_extension(disk_file: Option<&FileConfig>) -> bool {
-    disk_file
-        .and_then(|f| f.access_keys.as_ref())
-        .and_then(|ak| ak.file_extension.as_deref())
-        .is_none_or(|ext| ext.trim().is_empty())
-}
-
 async fn read_disk_file_config(path: &Path) -> Option<FileConfig> {
     let path = path.to_path_buf();
     tokio::task::spawn_blocking(move || {
@@ -280,10 +273,6 @@ pub(super) async fn regenerate(
     if prune {
         args.push("--prune".to_owned());
     }
-    if needs_default_file_extension(disk_file.as_ref()) {
-        args.push("--file-extension".to_owned());
-        args.push(".conf".to_owned());
-    }
     for node in &nodes {
         args.push("--node".to_owned());
         args.push(node.clone());
@@ -364,10 +353,6 @@ pub(super) async fn get_user_access_keys(
         id,
         "--links-json".to_owned(),
     ];
-    if needs_default_file_extension(disk_file.as_ref()) {
-        args.push("--file-extension".to_owned());
-        args.push(".conf".to_owned());
-    }
     for node in &nodes {
         args.push("--node".to_owned());
         args.push(node.clone());

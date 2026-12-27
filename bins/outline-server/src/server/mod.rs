@@ -109,9 +109,6 @@ pub async fn run(config: Config) -> Result<()> {
         Arc::clone(&shutdown_sender),
     );
 
-    let tcp_paths = built.tcp_routes.keys().cloned().collect::<BTreeSet<_>>();
-    let udp_paths = built.udp_routes.keys().cloned().collect::<BTreeSet<_>>();
-    let vless_paths = built.vless_routes.keys().cloned().collect::<BTreeSet<_>>();
     let xhttp_paths = built.xhttp_vless_routes.keys().cloned().collect::<BTreeSet<_>>();
     let xhttp_ss_paths = built.xhttp_ss_routes.keys().cloned().collect::<BTreeSet<_>>();
     let xhttp_ss_udp_paths = built.xhttp_ss_udp_routes.keys().cloned().collect::<BTreeSet<_>>();
@@ -138,8 +135,8 @@ pub async fn run(config: Config) -> Result<()> {
             control_config,
             Arc::clone(&config),
             manager,
-            Arc::clone(built.services.tcp_server.metrics.device_tracker()),
-            built.services.tcp_server.metrics.topology.clone(),
+            Arc::clone(built.services.metrics.device_tracker()),
+            built.services.metrics.topology.clone(),
             shutdown_signal.clone(),
         );
     }
@@ -154,9 +151,6 @@ pub async fn run(config: Config) -> Result<()> {
         h3_listen = ?config.effective_h3_listen(),
         metrics_listen = ?config.metrics_listen,
         metrics_path = %config.metrics_path,
-        tcp_ws_paths = ?tcp_paths,
-        udp_ws_paths = ?udp_paths,
-        vless_paths = ?vless_paths,
         xhttp_paths = ?xhttp_paths,
         xhttp_ss_paths = ?xhttp_ss_paths,
         xhttp_ss_udp_paths = ?xhttp_ss_udp_paths,
@@ -167,8 +161,8 @@ pub async fn run(config: Config) -> Result<()> {
         owf_users = built.owf_users_count,
         udp_nat_idle_timeout_secs = config.tuning.udp_nat_idle_timeout_secs,
         prefer_ipv4_upstream = config.prefer_ipv4_upstream,
-        outbound_ipv6 = ?built.services.tcp_server.outbound_ipv6.as_deref().map(|o| o.to_string()),
-        "websocket shadowsocks server listening",
+        outbound_ipv6 = ?built.services.outbound_ipv6.as_deref().map(|o| o.to_string()),
+        "shadowsocks server listening",
     );
 
     let mut tasks = JoinSet::new();
@@ -176,7 +170,7 @@ pub async fn run(config: Config) -> Result<()> {
         let config = Arc::clone(&config);
         let shutdown = shutdown_signal.clone();
         let sni_fallback = built.sni_fallback.clone();
-        let metrics = Arc::clone(&built.services.tcp_server.metrics);
+        let metrics = Arc::clone(&built.services.metrics);
         tasks.spawn(async move {
             serve_tcp_listener(listener, app, config, sni_fallback, metrics, shutdown).await
         });
@@ -214,10 +208,8 @@ pub async fn run(config: Config) -> Result<()> {
         spawn_h3_cert_reloader(h3_endpoint, Arc::clone(&config), shutdown_signal.clone());
     }
     if let Some(metrics_listener) = bound.metrics_listener {
-        let metrics_app = build_metrics_app(
-            built.services.tcp_server.metrics.clone(),
-            config.metrics_path.clone(),
-        );
+        let metrics_app =
+            build_metrics_app(built.services.metrics.clone(), config.metrics_path.clone());
         let shutdown = shutdown_signal.clone();
         tasks.spawn(async move {
             serve_metrics_listener(metrics_listener, metrics_app, shutdown).await

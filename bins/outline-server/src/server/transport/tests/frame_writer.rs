@@ -21,9 +21,9 @@ use crate::server::tests::sample_config;
 use crate::server::constants::WS_CONTROL_FLUSH_INTERVAL_SECS;
 
 use super::super::carrier_padding::CoverParams;
+use super::super::frame_writer::run_frame_writer;
 use super::super::h3_datagram::DatagramActivity;
-use super::super::ws_socket::{WsFrame, WsSocket};
-use super::super::ws_writer::run_ws_writer;
+use super::super::session_socket::{SessionFrame, SessionSocket};
 use outline_wire::padding::PaddingScheme;
 
 #[derive(Default)]
@@ -32,11 +32,11 @@ struct Counters {
     send: AtomicUsize,
 }
 
-/// A `WsSocket` whose writer half only records how many times the writer
+/// A `SessionSocket` whose writer half only records how many times the writer
 /// task `flush`ed versus `send`. The reader half and frame-coding helpers
-/// are unreachable on the writer-only path `run_ws_writer` drives, so they
+/// are unreachable on the writer-only path `run_frame_writer` drives, so they
 /// are left `unimplemented!()`.
-struct MockWs;
+struct MockSession;
 
 struct MockReader;
 
@@ -47,13 +47,13 @@ enum MockMsg {
     Ctrl,
 }
 
-impl WsSocket for MockWs {
+impl SessionSocket for MockSession {
     type Msg = MockMsg;
     type Reader = MockReader;
     type Writer = MockWriter;
 
     fn split_io(self) -> (Self::Reader, Self::Writer) {
-        unimplemented!("run_ws_writer is handed the writer half directly")
+        unimplemented!("run_frame_writer is handed the writer half directly")
     }
 
     async fn recv(_reader: &mut Self::Reader) -> Result<Option<Self::Msg>> {
@@ -76,7 +76,7 @@ impl WsSocket for MockWs {
         false
     }
 
-    fn classify(_msg: Self::Msg) -> WsFrame {
+    fn classify(_msg: Self::Msg) -> SessionFrame {
         unimplemented!("the writer task never classifies")
     }
 
@@ -137,7 +137,7 @@ async fn writer_flushes_periodically_without_sending_on_quiet_channel() {
     let (ctrl_tx, ctrl_rx) = mpsc::channel::<MockMsg>(8);
     let (data_tx, data_rx) = mpsc::channel::<MockMsg>(8);
 
-    let task = tokio::spawn(run_ws_writer::<MockWs>(
+    let task = tokio::spawn(run_frame_writer::<MockSession>(
         writer,
         ctrl_rx,
         data_rx,
@@ -188,7 +188,7 @@ async fn writer_emits_cover_frames_on_quiet_channel_when_enabled() {
     let cover = CoverParams::new(PaddingScheme::new(8, 8), true, 100, 100)
         .map(|c| c.with_limits(0, 0, 100));
 
-    let task = tokio::spawn(run_ws_writer::<MockWs>(
+    let task = tokio::spawn(run_frame_writer::<MockSession>(
         writer,
         ctrl_rx,
         data_rx,
@@ -230,7 +230,7 @@ async fn writer_holds_cover_while_datagrams_flow_and_resumes_when_they_stop() {
     let cover = CoverParams::new(PaddingScheme::new(8, 8), true, 100, 100)
         .map(|c| c.with_limits(0, 0, 100));
 
-    let task = tokio::spawn(run_ws_writer::<MockWs>(
+    let task = tokio::spawn(run_frame_writer::<MockSession>(
         writer,
         ctrl_rx,
         data_rx,
@@ -276,7 +276,7 @@ async fn writer_stops_cover_after_max_frames_and_wakes_on_activity() {
     let cover = CoverParams::new(PaddingScheme::new(8, 8), true, 100, 100)
         .map(|c| c.with_limits(0, 2, 100));
 
-    let task = tokio::spawn(run_ws_writer::<MockWs>(
+    let task = tokio::spawn(run_frame_writer::<MockSession>(
         writer,
         ctrl_rx,
         data_rx,

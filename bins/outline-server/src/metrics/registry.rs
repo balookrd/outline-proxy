@@ -137,10 +137,6 @@ pub(super) fn register_descriptions() {
         "outline_ss_websocket_frame_size_bytes",
         "Distribution of binary websocket frame payload sizes by app_protocol/direction."
     );
-    describe_counter!(
-        "outline_ss_websocket_pong_deadline_total",
-        "Sessions torn down by the server because no inbound frame arrived within the pong deadline."
-    );
     describe_histogram!(
         "outline_ss_websocket_data_channel_fill",
         "Depth of the upstream→ws-writer mpsc channel sampled at every push, by app_protocol/transport."

@@ -23,7 +23,7 @@ use super::super::resume_headers::{
     ACK_PREFIX_HEADER, EdgeResumeAdvert, RESUME_CAPABLE_HEADER, RESUME_REQUEST_HEADER,
     SYMMETRIC_REPLAY_HEADER,
 };
-use super::super::ws_socket::{WsFrame, WsSocket};
+use super::super::session_socket::{SessionFrame, SessionSocket};
 use super::super::xhttp::handlers::XhttpEdge;
 use super::*;
 use crate::config::CipherKind;
@@ -84,7 +84,7 @@ impl MockWs {
 struct MockReader(VecDeque<Step>);
 
 struct MockWriter {
-    /// Never read. The test observes when `run_ws_writer` returned by
+    /// Never read. The test observes when `run_frame_writer` returned by
     /// awaiting the paired receiver: it resolves the moment this writer
     /// half is dropped, which can only happen once every clone of the
     /// outbound data sender — including the one the relay task holds in
@@ -93,7 +93,7 @@ struct MockWriter {
     sent: SentFrames,
 }
 
-impl WsSocket for MockWs {
+impl SessionSocket for MockWs {
     type Msg = MockMsg;
     type Reader = MockReader;
     type Writer = MockWriter;
@@ -143,12 +143,12 @@ impl WsSocket for MockWs {
         false
     }
 
-    fn classify(msg: Self::Msg) -> WsFrame {
+    fn classify(msg: Self::Msg) -> SessionFrame {
         match msg {
-            MockMsg::Binary(data) => WsFrame::Binary(data),
-            MockMsg::Close => WsFrame::Close,
+            MockMsg::Binary(data) => SessionFrame::Binary(data),
+            MockMsg::Close => SessionFrame::Close,
             // The script never feeds other control frames inbound.
-            MockMsg::Ctrl => WsFrame::Pong,
+            MockMsg::Ctrl => SessionFrame::Pong,
         }
     }
 

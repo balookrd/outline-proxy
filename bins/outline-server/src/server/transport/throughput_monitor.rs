@@ -1,6 +1,6 @@
 //! Per-carrier downstream-throttle detection.
 //!
-//! A [`ThroughputMonitor`] lives for one WS carrier (one `run_ws_writer`). The
+//! A [`ThroughputMonitor`] lives for one WS carrier (one `run_frame_writer`). The
 //! relay tasks feeding that carrier increment `in_bytes` (payload read from the
 //! upstream target — i.e. from the internet) and the writer increments
 //! `out_bytes` (payload actually handed to the carrier toward the client). A

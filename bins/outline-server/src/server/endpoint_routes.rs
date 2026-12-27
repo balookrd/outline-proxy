@@ -1,4 +1,4 @@
-//! Turns the startup endpoint list + the global user pools into the six
+//! Turns the startup endpoint list + the global user pools into the
 //! `RouteRegistry` maps. One place, shared by startup (`services::build`) and
 //! live user mutation (`control::manager::rebuild_snapshots`).
 //!
@@ -84,9 +84,6 @@ pub(super) fn build_route_registry_with_owf(
             .into_boxed_slice(),
     );
 
-    let mut tcp = BTreeMap::new();
-    let mut udp = BTreeMap::new();
-    let mut vless = BTreeMap::new();
     let mut xhttp_vless = BTreeMap::new();
     let mut xhttp_ss = BTreeMap::new();
     let mut xhttp_ss_udp = BTreeMap::new();
@@ -95,19 +92,6 @@ pub(super) fn build_route_registry_with_owf(
     for ep in endpoints {
         let p = ep.path.clone();
         match ep.kind {
-            EndpointKind::WsSs => {
-                tcp.insert(p.clone(), ss_route(&ss_pool, &ss_candidates));
-                udp.insert(p, ss_route(&ss_pool, &ss_candidates));
-            },
-            EndpointKind::WsSsTcp => {
-                tcp.insert(p, ss_route(&ss_pool, &ss_candidates));
-            },
-            EndpointKind::WsSsUdp => {
-                udp.insert(p, ss_route(&ss_pool, &ss_candidates));
-            },
-            EndpointKind::WsVless => {
-                vless.insert(p, vless_route(&vless_pool, &vless_candidates));
-            },
             EndpointKind::XhttpSs => {
                 xhttp_ss.insert(p.clone(), ss_route(&ss_pool, &ss_candidates));
                 xhttp_ss_udp.insert(p, ss_route(&ss_pool, &ss_candidates));
@@ -135,9 +119,6 @@ pub(super) fn build_route_registry_with_owf(
     }
 
     RouteRegistry {
-        tcp: Arc::new(tcp),
-        udp: Arc::new(udp),
-        vless: Arc::new(vless),
         xhttp_vless: Arc::new(xhttp_vless),
         xhttp_ss: Arc::new(xhttp_ss),
         xhttp_ss_udp: Arc::new(xhttp_ss_udp),

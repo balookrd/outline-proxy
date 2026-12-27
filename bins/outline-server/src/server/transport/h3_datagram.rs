@@ -2,8 +2,8 @@
 //! stream.
 //!
 //! A session agrees datagrams on its anchor request (`x-outline-udp-datagram:
-//! 1` both ways): the CONNECT of a `ws_h3` stream, or the GET (packet-up) /
-//! the single POST (stream-one) of an `xhttp_h3` session. From then on every SS
+//! 1` both ways): the GET (packet-up) / the single POST (stream-one) of an
+//! `xhttp_h3` session. From then on every SS
 //! packet that fits rides one QUIC datagram `varint(quarter_stream_id) ||
 //! bytes`, where `bytes` is exactly what one WS Binary frame would carry (the
 //! padded frame on a padded path) — on xhttp *without* the `len || payload`
@@ -44,8 +44,6 @@ use crate::server::nat::{ResponseSender, UdpResponseSender};
 pub(in crate::server) const SS_PROTO_LABEL: &str = "ss";
 /// `proto` label of the VLESS-UDP datagram counters.
 pub(in crate::server) const VLESS_PROTO_LABEL: &str = "vless";
-/// `transport` label of the datagram counters for a CONNECT (WebSocket) carrier.
-pub(in crate::server) const WS_H3_CARRIER: &str = "ws_h3";
 /// `transport` label of the datagram counters for an xhttp carrier.
 pub(in crate::server) const XHTTP_H3_CARRIER: &str = "xhttp_h3";
 
@@ -130,14 +128,13 @@ pub(in crate::server) enum AnchorUpdate {
 
 /// Hands datagram routes to an SS-UDP relay.
 ///
-/// A `ws_h3` stream agrees datagrams once, on its CONNECT, before its relay
-/// starts ([`Self::with_route`]). An `xhttp_h3` session is different: its relay
-/// is spawned by whichever request creates the session, and that may be a POST
-/// that came before the GET, so the anchor (GET or stream-one) attaches its
-/// route to a relay that is already running — and a reconnected GET of the same
-/// session replaces it. The relay therefore reads updates from here while it
-/// runs: right before each stream packet it ingests (so an attach that happened
-/// before that packet was sent is always in force) and from its select loop.
+/// An `xhttp_h3` session's relay is spawned by whichever request creates the
+/// session, and that may be a POST that came before the GET, so the anchor
+/// (GET or stream-one) attaches its route to a relay that is already running
+/// — and a reconnected GET of the same session replaces it. The relay
+/// therefore reads updates from here while it runs: right before each stream
+/// packet it ingests (so an attach that happened before that packet was sent
+/// is always in force) and from its select loop.
 ///
 /// Only the latest update is kept: an attach that is superseded before the
 /// relay saw it is dropped, which unregisters it.
@@ -176,13 +173,6 @@ impl DatagramAnchor {
 
     pub(in crate::server) fn carrier(&self) -> &'static str {
         self.carrier
-    }
-
-    /// An anchor whose route is already agreed (`ws_h3`).
-    pub(in crate::server) fn with_route(route: H3DatagramRoute) -> Arc<Self> {
-        let anchor = Arc::new(Self::new(WS_H3_CARRIER));
-        anchor.attach(route);
-        anchor
     }
 
     pub(in crate::server) fn attach(&self, route: H3DatagramRoute) {

@@ -148,23 +148,12 @@ pub(in crate::server) fn ws_keepalive_interval() -> std::time::Duration {
 /// idle window. A multiplier of 3 means we tolerate two missed pongs
 /// before declaring the peer gone.
 pub(super) const WS_PONG_DEADLINE_MULTIPLIER: u32 = 3;
-/// Cadence at which the per-session WebSocket writer task flushes any
-/// control-frame responses its split reader has buffered — chiefly a
-/// `Pong` queued in reply to a client keepalive `Ping`. On the H3 carrier
-/// the vendored `sockudo-ws` split reader swallows the inbound Ping and
-/// parks the Pong in an internal channel that is only drained when the
-/// writer next runs `process_control_requests` (via `send`/`flush`). On a
-/// quiet UDP datagram channel the writer would otherwise never run — no
-/// downlink packets, and the SS-UDP relay sends no server-originated
-/// Ping — so the Pong would sit unsent until the client's
-/// `WS_READ_IDLE_TIMEOUT` (300 s on outline-client) trips and tears the
-/// session down. Pumping a flush on this cadence delivers that Pong
-/// WITHOUT writing a server-originated Ping: an unconditional Ping write
-/// is unsafe on H3, where it races stream teardown on a `shuffle_timer`
-/// reroll and escalates to a connection-level `H3_INTERNAL_ERROR` that
-/// kills every multiplexed stream on the QUIC connection. 30 s is an
-/// order of magnitude inside the 300 s client watchdog, so even several
-/// dropped flushes leave a wide margin.
+/// Cadence at which the per-session writer task flushes any control-frame
+/// responses its split reader has buffered. The WebSocket carriers that queued
+/// a reactive `Pong` in reply to a client keepalive `Ping` are gone, so the
+/// only remaining carrier (XHTTP) has a no-op flush — but the timer is kept so
+/// the writer task still wakes to observe control/data-channel teardown on a
+/// quiet channel. 30 s is far inside the 300 s client watchdog.
 pub(super) const WS_CONTROL_FLUSH_INTERVAL_SECS: u64 = 30;
 pub(super) const TCP_HAPPY_EYEBALLS_DELAY_MS: u64 = 250;
 

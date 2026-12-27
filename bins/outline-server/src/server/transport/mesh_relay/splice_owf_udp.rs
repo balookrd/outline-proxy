@@ -179,7 +179,7 @@ fn park_owf_udp_on_home(
         rx_upstream,
         nat_slot_guard,
         default_resolved,
-        Arc::clone(&services.udp_server.metrics),
+        Arc::clone(&services.metrics),
         initial_packets,
     )
     .with_device_entry(device_entry);
@@ -271,7 +271,7 @@ pub(super) async fn splice_owf_udp_home(
                     rx_upstream,
                     nat_slot_guard,
                     default_resolved,
-                    Arc::clone(&services.udp_server.metrics),
+                    Arc::clone(&services.metrics),
                     queued_packets,
                 )
                 .with_device_entry(device_entry);
@@ -290,7 +290,7 @@ pub(super) async fn splice_owf_udp_home(
             .register_live_owf(id, Arc::clone(&owner), ParkShape::OwfUdp)
     });
 
-    let idle_timeout = services.udp_server.nat_table.idle_timeout();
+    let idle_timeout = services.udp.nat_table.idle_timeout();
     let mut last_activity = Instant::now();
     let mut shutdown = services.shutdown_signal();
     let mut mesh_buf = BytesMut::new();
@@ -337,7 +337,7 @@ pub(super) async fn splice_owf_udp_home(
                                     if let Some(len) = resolve_queue
                                         .dispatch(
                                             &mut sockets,
-                                            &services.udp_server,
+                                            &services.udp_server_ctx(),
                                             default_resolved,
                                             target,
                                             payload,
@@ -431,7 +431,7 @@ pub(super) async fn splice_owf_udp_home(
                     rx_upstream,
                     nat_slot_guard,
                     default_resolved,
-                    Arc::clone(&services.udp_server.metrics),
+                    Arc::clone(&services.metrics),
                     initial_packets,
                 )
                 .with_device_entry(device_entry);
@@ -500,7 +500,7 @@ pub(in crate::server) async fn relay_owf_udp_via_mesh(
         mut pre_open_budget,
     } = args;
 
-    let udp_ctx = &services.udp_server;
+    let udp_ctx = services.udp_server_ctx();
     let budget = cluster.relay_budget;
     let user_frame = UserFrame { user: user.id.to_string() }.encode();
 
@@ -735,7 +735,7 @@ pub(in crate::server) async fn relay_owf_udp_via_mesh(
                         h3_route.as_ref(),
                         target,
                         payload,
-                        udp_ctx,
+                        &udp_ctx,
                         udp_out_counter,
                         device_entry.as_deref(),
                         dgram_pad_range,

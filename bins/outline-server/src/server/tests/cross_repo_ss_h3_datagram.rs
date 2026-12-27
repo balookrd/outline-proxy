@@ -1,6 +1,6 @@
-//! End-to-end SS-UDP over HTTP/3 DATAGRAM (RFC 9297) on both HTTP/3 carriers:
-//! the real client transport (`UdpWsTransport` on `TransportMode::WsH3` and on
-//! `TransportMode::XhttpH3` in its packet-up and stream-one submodes) against
+//! End-to-end SS-UDP over HTTP/3 DATAGRAM (RFC 9297) on the XHTTP H3 carrier:
+//! the real client transport (`UdpWsTransport` on `TransportMode::XhttpH3` in
+//! its packet-up and stream-one submodes) against
 //! the production HTTP/3 accept path (`serve_h3_server` on an endpoint built
 //! with the production QUIC transport config), over loopback.
 //!
@@ -36,7 +36,6 @@ use super::super::endpoint_routes::{
     build_route_registry, build_ss_user_pool, build_vless_user_pool,
 };
 use super::super::h3::build_h3_quinn_server_config;
-use super::super::h3::vendored::h3_ws_server_from_endpoint;
 use super::super::nat::NatTable;
 use super::super::resumption::{OrphanRegistry, ResumptionConfig};
 use super::super::shutdown::ShutdownSignal;
@@ -60,8 +59,6 @@ const XHTTP_UDP_PATH: &str = "/xu";
 /// datagrams to.
 #[derive(Clone, Copy, Debug)]
 enum Carrier {
-    /// RFC 9220 WebSocket: the CONNECT stream.
-    WsH3,
     /// xhttp packet-up: the long-lived GET (uplink POSTs are separate streams).
     XhttpPacketUp,
     /// xhttp stream-one: the single bidirectional POST.
@@ -71,7 +68,6 @@ enum Carrier {
 impl Carrier {
     fn mode(self) -> TransportMode {
         match self {
-            Carrier::WsH3 => TransportMode::WsH3,
             Carrier::XhttpPacketUp | Carrier::XhttpStreamOne => TransportMode::XhttpH3,
         }
     }
@@ -79,7 +75,6 @@ impl Carrier {
     /// `transport` label of the client counters.
     fn label(self) -> (&'static str, &'static str) {
         match self {
-            Carrier::WsH3 => ("transport", "ws_h3"),
             Carrier::XhttpPacketUp | Carrier::XhttpStreamOne => ("transport", "xhttp_h3"),
         }
     }
@@ -87,15 +82,12 @@ impl Carrier {
     /// `protocol` label of the server's series for this carrier.
     fn server_protocol(self) -> &'static str {
         match self {
-            Carrier::WsH3 => "http3",
             Carrier::XhttpPacketUp | Carrier::XhttpStreamOne => "xhttp_h3",
         }
     }
 
     fn url(self, port: u16) -> Result<Url> {
         let url = match self {
-            // WS-h3 mandates `wss://`.
-            Carrier::WsH3 => format!("wss://localhost:{port}/udp"),
             Carrier::XhttpPacketUp => format!("https://localhost:{port}{XHTTP_UDP_PATH}"),
             Carrier::XhttpStreamOne => {
                 format!("https://localhost:{port}{XHTTP_UDP_PATH}?mode=stream-one")
@@ -159,8 +151,7 @@ pub(super) async fn serve_h3_datagram_config(config: Config) -> Result<DatagramT
         Arc::new(quinn::TokioRuntime),
     )?;
     let addr = endpoint.local_addr()?;
-    let server =
-        h3_ws_server_from_endpoint(endpoint, super::super::h3::build_h3_ws_config(&config.tuning));
+    let server = endpoint.clone();
 
     let metrics = Metrics::new(&config);
     let effective = config.effective_users()?;
@@ -665,7 +656,6 @@ macro_rules! carrier_tests {
 }
 
 carrier_tests! {
-    ws_h3 => Carrier::WsH3,
     xhttp_h3_packet_up => Carrier::XhttpPacketUp,
     xhttp_h3_stream_one => Carrier::XhttpStreamOne,
 }

@@ -325,8 +325,6 @@ pub(super) struct AccessKeysPatch {
     #[serde(default)]
     pub url_base: FieldPatch<String>,
     #[serde(default)]
-    pub file_extension: FieldPatch<String>,
-    #[serde(default)]
     pub write_dir: FieldPatch<String>,
     #[serde(default)]
     pub nodes: FieldPatch<Vec<String>>,
@@ -672,7 +670,6 @@ fn patch_toml_config(original: &str, patch: &ServerConfigPatch) -> Result<String
         apply_str(table, "public_host", &ak.public_host);
         apply_str(table, "public_scheme", &ak.public_scheme);
         apply_str(table, "url_base", &ak.url_base);
-        apply_str(table, "file_extension", &ak.file_extension);
         apply_str(table, "write_dir", &ak.write_dir);
         apply_str_list(table, "nodes", &ak.nodes, false);
     });
@@ -990,10 +987,6 @@ fn replace_endpoints(doc: &mut DocumentMut, endpoints: &[EndpointPatch]) -> Resu
 
 pub(super) fn endpoint_kind_str(kind: EndpointKind) -> &'static str {
     match kind {
-        EndpointKind::WsSs => "ws_ss",
-        EndpointKind::WsSsTcp => "ws_ss_tcp",
-        EndpointKind::WsSsUdp => "ws_ss_udp",
-        EndpointKind::WsVless => "ws_vless",
         EndpointKind::XhttpSs => "xhttp_ss",
         EndpointKind::XhttpSsTcp => "xhttp_ss_tcp",
         EndpointKind::XhttpSsUdp => "xhttp_ss_udp",

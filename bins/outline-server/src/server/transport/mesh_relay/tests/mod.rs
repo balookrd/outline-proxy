@@ -779,7 +779,7 @@ impl MeshHomeHarness {
     }
 
     fn nat_table(&self) -> &Arc<NatTable> {
-        &self.services.udp_server.nat_table
+        &self.services.udp.nat_table
     }
 
     /// Opens a relay and reports the outcome, sending the USER frame only if
@@ -2881,7 +2881,7 @@ async fn home_affinity_vless_udp_accepts_aliased_user_label() {
     )
     .unwrap();
     let endpoints = [crate::config::EndpointConfig {
-        kind: crate::config::EndpointKind::WsVless,
+        kind: crate::config::EndpointKind::XhttpVless,
         path: "/pvless".to_owned(),
         padded: false,
         cookie_name: outline_wire::owf::DEFAULT_COOKIE_NAME.to_owned(),

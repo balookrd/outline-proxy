@@ -589,7 +589,7 @@ pub(super) async fn serve_relayed(
 fn find_ss_user_fwmark(services: &Services, user: &str) -> Option<u32> {
     let routes = services.routes.get()?.load_full();
     let mut alias_match = None;
-    for map in [&routes.tcp, &routes.udp, &routes.xhttp_ss, &routes.xhttp_ss_udp] {
+    for map in [&routes.xhttp_ss, &routes.xhttp_ss_udp] {
         for route in map.values() {
             if let Some(uk) = route.users.iter().find(|u| u.id_arc().as_ref() == user) {
                 return uk.fwmark();
@@ -607,7 +607,7 @@ fn find_ss_user_fwmark(services: &Services, user: &str) -> Option<u32> {
 fn find_vless_user(services: &Services, user: &str) -> Option<crate::protocol::vless::VlessUser> {
     let routes = services.routes.get()?.load_full();
     let mut alias_match = None;
-    for map in [&routes.vless, &routes.xhttp_vless] {
+    for map in [&routes.xhttp_vless] {
         for route in map.values() {
             if let Some(vu) = route.users.iter().find(|u| u.label() == user) {
                 return Some(vu.clone());
@@ -838,7 +838,7 @@ async fn serve_owf_resume(
                                 rx_upstream,
                                 nat_slot_guard,
                                 default_resolved,
-                                Arc::clone(&services.udp_server.metrics),
+                                Arc::clone(&services.metrics),
                                 queued_packets,
                             )
                             .with_device_entry(device_entry);
@@ -948,7 +948,7 @@ async fn serve_home_affinity_fresh(
     };
 
     let owner: Arc<str> = Arc::from(user.user.as_str());
-    let user_counters = services.tcp_server.metrics.user_counters(&owner);
+    let user_counters = services.metrics.user_counters(&owner);
     if header.protocol == MeshProtocol::Owf {
         let issued_session_id =
             match tokio::time::timeout(USER_FRAME_WAIT, read_optional_session_id(&mut stream.recv))
@@ -969,12 +969,12 @@ async fn serve_home_affinity_fresh(
                 let tcp_fut = tokio::time::timeout(
                     OWF_CONNECT_BUDGET,
                     crate::server::connect::connect_tcp_target(
-                        &services.tcp_server.dns_cache,
+                        &services.dns_cache,
                         &target,
                         fwmark,
-                        services.tcp_server.prefer_ipv4_upstream,
-                        services.tcp_server.outbound_ipv6.as_deref(),
-                        &services.tcp_server.outbound_filter,
+                        services.prefer_ipv4_upstream,
+                        services.outbound_ipv6.as_deref(),
+                        &services.outbound_filter,
                     ),
                 );
                 let tcp_res = tokio::select! {
@@ -1027,7 +1027,7 @@ async fn serve_home_affinity_fresh(
                 } else {
                     0
                 });
-                let upstream_guard = services.tcp_server.metrics.open_tcp_upstream_connection(
+                let upstream_guard = services.metrics.open_tcp_upstream_connection(
                     Arc::clone(&owner),
                     crate::metrics::Protocol::Http3,
                     crate::metrics::AppProtocol::Owf,
@@ -1056,7 +1056,7 @@ async fn serve_home_affinity_fresh(
                 .await;
             },
             FreshSessionKind::OwfUdp(default_target) => {
-                let udp_ctx = &services.udp_server;
+                let udp_ctx = services.udp_server_ctx();
                 let Some(nat_slot_guard) =
                     udp_ctx.nat_table.try_reserve_session_slot(&owner, &udp_ctx.metrics)
                 else {
@@ -1118,11 +1118,8 @@ async fn serve_home_affinity_fresh(
                 };
                 let (tx_upstream, rx_upstream) =
                     tokio::sync::mpsc::channel(udp_ctx.ws_data_channel_capacity);
-                let mut sockets = UdpSocketPair::new_empty(
-                    tx_upstream,
-                    fwmark,
-                    services.tcp_server.outbound_ipv6.clone(),
-                );
+                let mut sockets =
+                    UdpSocketPair::new_empty(tx_upstream, fwmark, services.outbound_ipv6.clone());
                 if sockets.get_or_bind(default_resolved).is_err() {
                     cluster.metrics.record_mesh_relay_outcome("error", CLOSE_NONE);
                     let _ = write_owf_mesh_reply(
@@ -1184,12 +1181,12 @@ async fn serve_home_affinity_fresh(
     match fresh_kind {
         crate::server::cluster::mesh::FreshSessionKind::Tcp(target) => {
             let tcp_stream = match crate::server::connect::connect_tcp_target(
-                &services.tcp_server.dns_cache,
+                &services.dns_cache,
                 &target,
                 fwmark,
-                services.tcp_server.prefer_ipv4_upstream,
-                services.tcp_server.outbound_ipv6.as_deref(),
-                &services.tcp_server.outbound_filter,
+                services.prefer_ipv4_upstream,
+                services.outbound_ipv6.as_deref(),
+                &services.outbound_filter,
             )
             .await
             {
@@ -1218,7 +1215,7 @@ async fn serve_home_affinity_fresh(
                     MeshProtocol::Owf => unreachable!("handled above"),
                 },
                 user_counters,
-                upstream_guard: services.tcp_server.metrics.open_tcp_upstream_connection(
+                upstream_guard: services.metrics.open_tcp_upstream_connection(
                     owner,
                     crate::metrics::Protocol::Http3,
                     app_proto,
@@ -1262,10 +1259,10 @@ async fn serve_home_affinity_fresh(
                 return Ok(());
             };
             let addr = match crate::server::connect::resolve_udp_target(
-                &services.vless_server.dns_cache,
+                &services.dns_cache,
                 &target,
-                services.vless_server.prefer_ipv4_upstream,
-                &services.vless_server.outbound_filter,
+                services.prefer_ipv4_upstream,
+                &services.outbound_filter,
             )
             .await
             {
@@ -1279,7 +1276,7 @@ async fn serve_home_affinity_fresh(
             };
             let socket = match crate::server::nat::bind_nat_udp_socket(
                 addr,
-                services.vless_server.outbound_ipv6.as_deref(),
+                services.outbound_ipv6.as_deref(),
             ) {
                 Ok(s) => s,
                 Err(error) => {

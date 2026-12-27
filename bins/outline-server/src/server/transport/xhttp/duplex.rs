@@ -1,6 +1,6 @@
-//! `WsSocket` impl over an XHTTP session pair.
+//! `SessionSocket` impl over an XHTTP session pair.
 //!
-//! Lets the existing `run_vless_relay::<T: WsSocket>` drive a
+//! Lets the existing `run_vless_relay::<T: SessionSocket>` drive a
 //! VLESS session whose underlying transport is the GET/POST pair
 //! of an XHTTP packet-up handshake. The reader pops in-order
 //! uplink chunks from the session ring; the writer enqueues
@@ -26,7 +26,7 @@ use crate::{
     server::nat::{ResponseSender, UdpResponseSender},
 };
 
-use super::super::ws_socket::{WsFrame, WsSocket};
+use super::super::session_socket::{SessionFrame, SessionSocket};
 use super::{DownlinkPushError, XhttpSession};
 
 /// Message exchanged on an XHTTP duplex. The variants mirror the
@@ -78,7 +78,7 @@ pub(in crate::server) struct XhttpWriter {
     udp_records: bool,
 }
 
-impl WsSocket for XhttpDuplex {
+impl SessionSocket for XhttpDuplex {
     type Msg = XhttpMsg;
     type Reader = XhttpReader;
     type Writer = XhttpWriter;
@@ -197,14 +197,14 @@ impl WsSocket for XhttpDuplex {
         false
     }
 
-    fn classify(msg: XhttpMsg) -> WsFrame {
+    fn classify(msg: XhttpMsg) -> SessionFrame {
         match msg {
-            XhttpMsg::Binary(b) => WsFrame::Binary(b),
-            XhttpMsg::Close => WsFrame::Close,
+            XhttpMsg::Binary(b) => SessionFrame::Binary(b),
+            XhttpMsg::Close => SessionFrame::Close,
             // Pong is a benign no-op for the relay; we never read
             // Noop messages off the wire (recv only emits Binary or
             // None), so this branch is theoretical.
-            XhttpMsg::Noop => WsFrame::Pong,
+            XhttpMsg::Noop => SessionFrame::Pong,
         }
     }
 

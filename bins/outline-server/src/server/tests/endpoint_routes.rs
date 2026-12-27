@@ -18,28 +18,30 @@ fn ep(path: &str, kind: EndpointKind, padded: bool) -> EndpointConfig {
 }
 
 #[test]
-fn combined_ws_ss_populates_both_tcp_and_udp() {
-    let eps = [ep("/pss", EndpointKind::WsSs, true)];
+fn combined_xhttp_ss_populates_both_ss_tables() {
+    let eps = [ep("/pss", EndpointKind::XhttpSs, true)];
     let reg = build_route_registry(&eps, &[ss_user("alice"), ss_user("bob")], &[]);
-    assert!(reg.tcp.contains_key("/pss"), "combined lands in tcp");
-    assert!(reg.udp.contains_key("/pss"), "combined lands in udp");
-    assert_eq!(reg.tcp["/pss"].users.len(), 2, "pool = every ss user");
+    assert!(reg.xhttp_ss.contains_key("/pss"), "combined lands in xhttp_ss");
+    assert!(reg.xhttp_ss_udp.contains_key("/pss"), "combined lands in xhttp_ss_udp");
+    assert_eq!(reg.xhttp_ss["/pss"].users.len(), 2, "pool = every ss user");
 }
 
 #[test]
 fn split_kinds_land_in_one_map_each() {
-    let eps = [ep("/tcp", EndpointKind::WsSsTcp, false), ep("/udp", EndpointKind::WsSsUdp, false)];
+    let eps =
+        [ep("/tcp", EndpointKind::XhttpSsTcp, false), ep("/udp", EndpointKind::XhttpSsUdp, false)];
     let reg = build_route_registry(&eps, &[ss_user("a")], &[]);
-    assert!(reg.tcp.contains_key("/tcp") && !reg.udp.contains_key("/tcp"));
-    assert!(reg.udp.contains_key("/udp") && !reg.tcp.contains_key("/udp"));
+    assert!(reg.xhttp_ss.contains_key("/tcp") && !reg.xhttp_ss_udp.contains_key("/tcp"));
+    assert!(reg.xhttp_ss_udp.contains_key("/udp") && !reg.xhttp_ss.contains_key("/udp"));
 }
 
 #[test]
 fn ss_endpoint_does_not_pull_vless_users_and_vice_versa() {
-    let eps = [ep("/vl", EndpointKind::WsVless, false), ep("/tcp", EndpointKind::WsSsTcp, false)];
+    let eps =
+        [ep("/vl", EndpointKind::XhttpVless, false), ep("/tcp", EndpointKind::XhttpSsTcp, false)];
     let reg = build_route_registry(&eps, &[ss_user("a")], &[]);
-    assert_eq!(reg.tcp["/tcp"].users.len(), 1);
-    assert!(reg.vless.get("/vl").map(|r| r.users.is_empty()).unwrap_or(true));
+    assert_eq!(reg.xhttp_ss["/tcp"].users.len(), 1);
+    assert!(reg.xhttp_vless.get("/vl").map(|r| r.users.is_empty()).unwrap_or(true));
 }
 
 fn ss_user_entry(id: &str, password: &str) -> UserEntry {

@@ -40,9 +40,6 @@ fn encode_frame_into(frame: &OwfFrame, out: &mut BytesMut) {
 }
 use outline_wire::varint::encode_varint;
 use rustls::pki_types::ServerName;
-use sockudo_ws::{
-    Config as H3WsConfig, Http3 as H3Transport, WebSocketServer as H3WebSocketServer,
-};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf},
     net::{TcpListener, TcpStream},
@@ -397,9 +394,7 @@ async fn owf_active_probing_h3_returns_cover_site() -> Result<()> {
     let cover_addr = spawn_cover_site_h2c().await?;
     let server_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
     let (tls_config, cert_der) = test_h3_server_tls()?;
-    let h3_server =
-        H3WebSocketServer::<H3Transport>::bind(server_addr, tls_config, H3WsConfig::default())
-            .await?;
+    let h3_server = super::super::h3::bind_h3_test_endpoint(server_addr, tls_config).await?;
     let addr = h3_server.local_addr()?;
 
     let secret = test_owf_secret();
@@ -701,9 +696,7 @@ async fn owf_h3_tcp_round_trip_half_close_and_connect_refused() -> Result<()> {
     let echo_addr = spawn_echo_target(true).await?;
     let server_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
     let (tls_config, cert_der) = test_h3_server_tls()?;
-    let h3_server =
-        H3WebSocketServer::<H3Transport>::bind(server_addr, tls_config, H3WsConfig::default())
-            .await?;
+    let h3_server = super::super::h3::bind_h3_test_endpoint(server_addr, tls_config).await?;
     let addr = h3_server.local_addr()?;
 
     let secret = test_owf_secret();
@@ -1957,8 +1950,7 @@ async fn owf_h1_rejects_post_before_get_wrong_user_duplicate_get_and_bad_seq_via
     let cover_h2_addr = spawn_cover_site_h2c().await?;
     let h3_bind = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
     let (tls_config, cert_der) = test_h3_server_tls()?;
-    let h3_server =
-        H3WebSocketServer::<H3Transport>::bind(h3_bind, tls_config, H3WsConfig::default()).await?;
+    let h3_server = super::super::h3::bind_h3_test_endpoint(h3_bind, tls_config).await?;
     let h3_addr = h3_server.local_addr()?;
 
     let mut h3_cfg = sample_config(h3_addr);
@@ -2209,9 +2201,7 @@ async fn owf_h3_udp_datagram_multi_target_and_oversize_fallback() -> Result<()> 
 
     let server_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
     let (tls_config, cert_der) = test_h3_server_tls()?;
-    let h3_server =
-        H3WebSocketServer::<H3Transport>::bind(server_addr, tls_config, H3WsConfig::default())
-            .await?;
+    let h3_server = super::super::h3::bind_h3_test_endpoint(server_addr, tls_config).await?;
     let addr = h3_server.local_addr()?;
 
     let secret = test_owf_secret();
@@ -2618,9 +2608,7 @@ async fn owf_udp_enforces_per_user_nat_limit_and_outbound_filter() -> Result<()>
     // 1. Per-user NAT limit (max_entries_per_user = 1) + malformed H3 datagram drop counter.
     let server_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
     let (tls_config, cert_der) = test_h3_server_tls()?;
-    let h3_server =
-        H3WebSocketServer::<H3Transport>::bind(server_addr, tls_config, H3WsConfig::default())
-            .await?;
+    let h3_server = super::super::h3::bind_h3_test_endpoint(server_addr, tls_config).await?;
     let h3_addr = h3_server.local_addr()?;
 
     let secret = test_owf_secret();
@@ -3064,8 +3052,7 @@ async fn owf_tcp_resume_across_h3_h2_h1_replays_exact_bytes_and_mutual_fin_does_
 
     let h3_bind = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
     let (tls_config, cert_der) = test_h3_server_tls()?;
-    let h3_server =
-        H3WebSocketServer::<H3Transport>::bind(h3_bind, tls_config, H3WsConfig::default()).await?;
+    let h3_server = super::super::h3::bind_h3_test_endpoint(h3_bind, tls_config).await?;
     let h3_addr = h3_server.local_addr()?;
 
     let secret = test_owf_secret();
@@ -6355,7 +6342,7 @@ async fn owf_local_tcp_resume_with_initial_data_drops_parked_session() -> Result
     let (read_half, write_half) = client_sock.into_split();
 
     let sid = services.orphan_registry.mint_session_id().expect("sid");
-    let metrics = Arc::clone(&services.tcp_server.metrics);
+    let metrics = Arc::clone(&services.metrics);
     let counters = metrics.user_counters(&user.id);
     services.orphan_registry.park(
         sid,

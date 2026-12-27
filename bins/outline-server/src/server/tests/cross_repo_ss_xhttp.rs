@@ -59,9 +59,6 @@ async fn setup_ss_xhttp_server(
     let ss_routes = super::ss_xhttp_route_map(base_path, std::slice::from_ref(&user));
     let empty = Arc::new(BTreeMap::new());
     let routes = Arc::new(ArcSwap::from_pointee(RouteRegistry {
-        tcp: Arc::new(BTreeMap::new()),
-        udp: Arc::new(BTreeMap::new()),
-        vless: Arc::new(BTreeMap::new()),
         xhttp_vless: Arc::new(BTreeMap::new()),
         xhttp_ss: if udp {
             Arc::clone(&empty)
@@ -327,9 +324,6 @@ async fn setup_ss_combined_xhttp_server(
         UserKey::new("ss-combined-user".to_string(), TEST_PASSWORD, None, TEST_CIPHER, None)?;
     let ss_routes = super::ss_xhttp_route_map(base_path, std::slice::from_ref(&user));
     let routes = Arc::new(ArcSwap::from_pointee(RouteRegistry {
-        tcp: Arc::new(BTreeMap::new()),
-        udp: Arc::new(BTreeMap::new()),
-        vless: Arc::new(BTreeMap::new()),
         xhttp_vless: Arc::new(BTreeMap::new()),
         // Same route map under both keys → the base path is combined.
         xhttp_ss: Arc::clone(&ss_routes),

@@ -1,14 +1,12 @@
 use std::sync::Arc;
 
 use anyhow::{Result, anyhow};
-use axum::extract::ws::WebSocket;
 use bytes::Bytes;
 use outline_wire::padding::PaddingDecoder;
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
 use crate::server::cluster::mesh::MeshShape;
-use crate::server::h3::vendored::{H3Stream, H3Transport, H3WebSocketStream};
 use crate::{
     metrics::{AppProtocol, Protocol, Transport},
     protocol::vless::{self, VlessCommand, VlessUser, mask_uuid},
@@ -21,18 +19,18 @@ use super::super::{
     resumption::{Parked, ResumeOutcome, SessionId},
 };
 use super::carrier_padding;
+use super::frame_writer;
 use super::h3_datagram::{
-    DatagramAnchor, DatagramDownlink, DatagramLink, DatagramTarget, H3DatagramRoute, LinkPolicy,
-    VLESS_PROTO_LABEL, next_link_datagram,
+    DatagramAnchor, DatagramDownlink, DatagramLink, DatagramTarget, LinkPolicy, VLESS_PROTO_LABEL,
+    next_link_datagram,
 };
 use super::resume_headers::ResumeContext;
+use super::session_socket::{SessionFrame, SessionSocket};
 use super::sink;
 use super::throughput_monitor;
 use super::upstream_source::UpstreamSource;
 use super::vless_mux::{self, MuxAccounting, MuxRouteCtx, MuxServerCtx, MuxState};
 use super::vless_udp::{self, forward_vless_udp_client_frames, forward_vless_udp_datagram};
-use super::ws_socket::{AxumWs, H3Ws, WsFrame, WsSocket};
-use super::ws_writer;
 
 mod ctx;
 mod tcp;
@@ -74,7 +72,7 @@ use udp::try_park_vless_udp_single;
 /// becomes of it, so it is only read once the upstream is established: a plain
 /// VLESS-UDP session uses its routes ([`LinkPolicy::AfterUplink`]), any other
 /// command declines them ([`LinkPolicy::Decline`]).
-pub(in crate::server::transport) async fn run_vless_relay<T: WsSocket>(
+pub(in crate::server::transport) async fn run_vless_relay<T: SessionSocket>(
     socket: T,
     server: &VlessWsServerCtx,
     route: &VlessWsRouteCtx,
@@ -108,7 +106,7 @@ pub(in crate::server::transport) async fn run_vless_relay<T: WsSocket>(
     });
     let mut datagram_anchor = datagram;
     let mut datagram_link: Option<DatagramLink> = None;
-    let writer_task = tokio::spawn(ws_writer::run_ws_writer::<T>(
+    let writer_task = tokio::spawn(frame_writer::run_frame_writer::<T>(
         writer,
         outbound_ctrl_rx,
         outbound_data_rx,
@@ -174,13 +172,13 @@ pub(in crate::server::transport) async fn run_vless_relay<T: WsSocket>(
                 };
                 last_inbound = std::time::Instant::now();
                 let frame = T::classify(msg);
-                if matches!(frame, WsFrame::Ping(_) | WsFrame::Pong)
+                if matches!(frame, SessionFrame::Ping(_) | SessionFrame::Pong)
                     && let Some(user) = state.authenticated_user.as_ref()
                 {
                     server.metrics.record_client_keepalive(user.label_arc());
                 }
                 match frame {
-                    WsFrame::Binary(data) => {
+                    SessionFrame::Binary(data) => {
                         // Strip carrier padding before VLESS parsing/relaying
                         // when this path pads. A cover frame (real_len = 0)
                         // decodes to nothing and is skipped; a padding frame may
@@ -271,7 +269,7 @@ pub(in crate::server::transport) async fn run_vless_relay<T: WsSocket>(
                             // that distinguishes VLESS from a benign WS peer.
                             //
                             // For Fatal (parser/auth) failures we additionally
-                            // run the inbound side through `sink::sink_ws`
+                            // run the inbound side through `sink::sink_session`
                             // before the close: the VLESS parser bails on the
                             // 18th byte while the SS-AEAD path stalls until
                             // the handshake timeout, so an immediate close
@@ -287,7 +285,7 @@ pub(in crate::server::transport) async fn run_vless_relay<T: WsSocket>(
                                     (T::close_try_again_msg(), false)
                                 },
                                 VlessFrameError::Fatal(_) => {
-                                    sink::sink_ws::<T>(&mut reader).await;
+                                    sink::sink_session::<T>(&mut reader).await;
                                     (T::close_msg(), true)
                                 },
                             };
@@ -302,19 +300,19 @@ pub(in crate::server::transport) async fn run_vless_relay<T: WsSocket>(
                             return Err(error);
                         }
                     },
-                    WsFrame::Close => {
+                    SessionFrame::Close => {
                         debug!("client closed vless websocket");
                         client_closed = true;
                         break;
                     },
-                    WsFrame::Ping(payload) if !T::is_h3() => {
+                    SessionFrame::Ping(payload) if !T::is_h3() => {
                         outbound_ctrl_tx
                             .send(T::pong_msg(payload))
                             .await
                             .map_err(|_| anyhow!("failed to queue websocket pong"))?;
                     },
-                    WsFrame::Ping(_) | WsFrame::Pong => {},
-                    WsFrame::Text => return Err(anyhow!("text websocket frames are not supported")),
+                    SessionFrame::Ping(_) | SessionFrame::Pong => {},
+                    SessionFrame::Text => return Err(anyhow!("text websocket frames are not supported")),
                 }
             },
             // Client datagrams of a plain VLESS-UDP session (the only link that
@@ -344,7 +342,7 @@ pub(in crate::server::transport) async fn run_vless_relay<T: WsSocket>(
                     return Err(error);
                 }
             },
-            // Disabled on the H3 carrier (see `WsSocket::is_h3`): a server
+            // Disabled on the H3 carrier (see `SessionSocket::is_h3`): a server
             // Ping would risk a connection-level `H3_INTERNAL_ERROR`, and the
             // WS frames alone do not measure liveness on a QUIC connection.
             // QUIC keep-alive detects a dead peer; the writer task's periodic
@@ -353,11 +351,8 @@ pub(in crate::server::transport) async fn run_vless_relay<T: WsSocket>(
                 if last_inbound.elapsed() > pong_deadline {
                     debug!(
                         elapsed_secs = last_inbound.elapsed().as_secs(),
-                        "vless websocket pong deadline exceeded; closing session"
+                        "vless relay pong deadline exceeded; closing session"
                     );
-                    server
-                        .metrics
-                        .record_pong_deadline_disconnect(Transport::Tcp, AppProtocol::Vless);
                     break;
                 }
                 let _ = outbound_ctrl_tx.send(T::ping_msg()).await;
@@ -924,30 +919,4 @@ fn start_datagram_link(
         policy,
         Arc::clone(&server.metrics),
     ));
-}
-
-pub(super) async fn handle_vless_connection(
-    socket: WebSocket,
-    server: Arc<VlessWsServerCtx>,
-    route: VlessWsRouteCtx,
-    resume: ResumeContext,
-    upstream: UpstreamSource,
-) -> Result<()> {
-    // Client-terminating carrier either way, so local throttle detection is the
-    // right one — including for a relayed session, where this node still owns
-    // the last mile to the client.
-    run_vless_relay::<AxumWs>(AxumWs(socket), &server, &route, resume, upstream, None).await
-}
-
-/// `datagram`: the route of a CONNECT that agreed UDP over HTTP/3 datagrams.
-pub(in crate::server) async fn handle_vless_h3_connection(
-    socket: H3WebSocketStream<H3Stream<H3Transport>>,
-    server: Arc<VlessWsServerCtx>,
-    route: VlessWsRouteCtx,
-    resume: ResumeContext,
-    upstream: UpstreamSource,
-    datagram: Option<H3DatagramRoute>,
-) -> Result<()> {
-    let anchor = datagram.map(DatagramAnchor::with_route);
-    run_vless_relay::<H3Ws>(H3Ws(socket), &server, &route, resume, upstream, anchor).await
 }

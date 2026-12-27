@@ -6,12 +6,11 @@ use tokio::net::TcpListener;
 use crate::config::Config;
 
 use super::h3::build_h3_server;
-use super::h3::vendored::{H3Transport, H3WebSocketServer};
 
 pub(super) struct Bound {
     pub(super) listener: Option<TcpListener>,
     pub(super) metrics_listener: Option<TcpListener>,
-    pub(super) h3_server: Option<H3WebSocketServer<H3Transport>>,
+    pub(super) h3_server: Option<quinn::Endpoint>,
     /// Clone of the QUIC endpoint behind `h3_server`, kept so the cert
     /// reloader can swap the listener's TLS config at runtime via
     /// `set_server_config`. `Some` exactly when `h3_server` is.
@@ -39,8 +38,8 @@ pub(super) async fn bind(config: &Config) -> Result<Bound> {
         None
     };
     let (h3_server, h3_endpoint) = if config.h3_enabled() {
-        let (server, endpoint) = build_h3_server(config).await?;
-        (Some(server), Some(endpoint))
+        let endpoint = build_h3_server(config).await?;
+        (Some(endpoint.clone()), Some(endpoint))
     } else {
         (None, None)
     };

@@ -121,7 +121,6 @@ listen = "0.0.0.0:3000"
 public_host = "vpn.example.com"
 public_scheme = "wss"
 url_base = "https://vpn.example.com/secret"
-file_extension = ".conf"
 print = true
 write_dir = "/var/www/html/secret"
 
@@ -136,6 +135,24 @@ password = "secret"
     assert_eq!(section.public_host.as_deref(), Some("vpn.example.com"));
     assert_eq!(section.write_dir.as_deref(), Some(std::path::Path::new("/var/www/html/secret")));
     assert_eq!(section.print, Some(true));
+}
+
+/// `file_extension` was the Outline App `.conf` generator flag and existed only
+/// for the removed split-WS endpoints. It must now fail to parse rather than
+/// being silently dropped.
+#[test]
+fn access_keys_file_extension_is_rejected() {
+    let err = toml::from_str::<FileConfig>(
+        r#"
+[server]
+listen = "0.0.0.0:3000"
+
+[access_keys]
+file_extension = ".conf"
+"#,
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("file_extension"));
 }
 
 #[test]
@@ -310,7 +327,8 @@ ws_path_tcp = "/tcp"
 #[test]
 fn endpoint_array_of_tables_parses_singular_key() {
     let cfg: FileConfig =
-        toml::from_str("[[endpoint]]\npath = \"/pss\"\nkind = \"ws_ss\"\npadded = true\n").unwrap();
+        toml::from_str("[[endpoint]]\npath = \"/pss\"\nkind = \"xhttp_ss\"\npadded = true\n")
+            .unwrap();
     let eps = cfg.endpoints.expect("endpoints parsed");
     assert_eq!(eps.len(), 1);
     assert_eq!(eps[0].path, "/pss");

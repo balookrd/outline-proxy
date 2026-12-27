@@ -14,7 +14,9 @@ use tokio::sync::{Notify, mpsc};
 
 use super::super::carrier_padding::frame_message;
 use super::super::h3_datagram::tests::{QuicDatagramPair, quic_datagram_pair, target_on};
-use super::super::h3_datagram::{DatagramActivity, DatagramPeer, VLESS_PROTO_LABEL, WS_H3_CARRIER};
+use super::super::h3_datagram::{
+    DatagramActivity, DatagramPeer, VLESS_PROTO_LABEL, XHTTP_H3_CARRIER,
+};
 use super::super::upstream_source::VlessUdpSink;
 use super::super::vless::{UdpUpstream, VlessRelayOutcome, VlessWsRouteCtx};
 use super::{DatagramDownlink, forward_vless_udp_datagram, send_downlink};
@@ -66,7 +68,8 @@ async fn padded_datagrams_reach_the_upstream_only_as_one_whole_record() -> Resul
     // A truncated padding frame decodes to nothing: not a cover (none travels
     // as a datagram), so malformed.
     let truncated = padded(&[0, 3, b'x', b'y', b'z']).slice(..6);
-    forward_vless_udp_datagram(&mut udp, truncated, None, &metrics, &route, WS_H3_CARRIER).await?;
+    forward_vless_udp_datagram(&mut udp, truncated, None, &metrics, &route, XHTTP_H3_CARRIER)
+        .await?;
     // A whole frame around a record whose length overruns it.
     forward_vless_udp_datagram(
         &mut udp,
@@ -74,7 +77,7 @@ async fn padded_datagrams_reach_the_upstream_only_as_one_whole_record() -> Resul
         None,
         &metrics,
         &route,
-        WS_H3_CARRIER,
+        XHTTP_H3_CARRIER,
     )
     .await?;
     assert_eq!(counter(&metrics, malformed[0], &malformed[1..]), 2.0);
@@ -86,7 +89,7 @@ async fn padded_datagrams_reach_the_upstream_only_as_one_whole_record() -> Resul
         None,
         &metrics,
         &route,
-        WS_H3_CARRIER,
+        XHTTP_H3_CARRIER,
     )
     .await?;
     let mut buf = [0_u8; 64];
@@ -102,7 +105,7 @@ async fn padded_datagrams_reach_the_upstream_only_as_one_whole_record() -> Resul
         counter(
             &metrics,
             "outline_ss_udp_h3_datagrams_total",
-            &["direction=\"up\"", "transport=\"ws_h3\"", "proto=\"vless\""]
+            &["direction=\"up\"", "transport=\"xhttp_h3\"", "proto=\"vless\""]
         ),
         1.0
     );
@@ -123,7 +126,7 @@ fn datagram_downlink(pair: &QuicDatagramPair) -> DatagramDownlink {
         protocol: Protocol::Http3,
         app_protocol: AppProtocol::Vless,
         proto: VLESS_PROTO_LABEL,
-        carrier: WS_H3_CARRIER,
+        carrier: XHTTP_H3_CARRIER,
     }
 }
 

@@ -3,7 +3,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context, Result, anyhow};
-use axum::extract::ws::WebSocket;
 use bytes::Bytes;
 use std::time::Duration;
 
@@ -33,7 +32,6 @@ impl From<anyhow::Error> for FrameError {
     }
 }
 
-use crate::server::h3::vendored::{H3Stream, H3Transport, H3WebSocketStream};
 use crate::{
     crypto::{
         AeadStreamDecryptor, AeadStreamEncryptor, CryptoError, UserKey, diagnose_stream_handshake,
@@ -59,14 +57,14 @@ use super::super::resumption::{
 };
 use super::super::scratch::ScratchBuf;
 use super::carrier_padding;
+use super::frame_writer;
 use super::resume_headers::ResumeContext;
+use super::session_socket::{SessionFrame, SessionSocket};
 use super::sink;
 use super::tcp_linger::linger_until_delivered;
 use super::upstream_source::{
     HarvestedUpstream, MeshUpstreamHalves, MeshUpstreamSetup, UpstreamSource, UpstreamWriter,
 };
-use super::ws_socket::{AxumWs, H3Ws, WsFrame, WsSocket};
-use super::ws_writer;
 use outline_wire::padding::{PaddingDecoder, PaddingScheme};
 use outline_wire::padding_frames::OutboundFramer;
 
@@ -207,7 +205,7 @@ struct WsTcpRelayState {
     /// Per-carrier downstream-throttle monitor, `Some` only on a padded path
     /// with detection enabled. Cloned into each relay-task spawn (fed inbound
     /// bytes) and the `ChannelSink` (fed send backlog). The writer half is fed
-    /// by `run_ws_writer`.
+    /// by `run_frame_writer`.
     throttle_monitor: Option<Arc<super::throughput_monitor::ThroughputMonitor>>,
     /// Cluster edge: the mesh relay this session's upstream lives behind, taken
     /// once the client authenticates (which is when the home can finally be told
@@ -372,7 +370,7 @@ const DIRECT_LINGER_BUDGET: Duration = Duration::from_secs(4);
 /// lives on the home, so this node authenticates the client, attests the user
 /// over the mesh and exchanges plaintext with the home instead of dialling. A
 /// mesh session is never parked here (see [`try_park_on_drop`]).
-pub(in crate::server::transport) async fn run_tcp_relay<T: WsSocket>(
+pub(in crate::server::transport) async fn run_tcp_relay<T: SessionSocket>(
     socket: T,
     server: &WsTcpServerCtx,
     route: &WsTcpRouteCtx,
@@ -390,7 +388,7 @@ pub(in crate::server::transport) async fn run_tcp_relay<T: WsSocket>(
     // keeps the wire byte-for-byte identical.
     let throttle_monitor = carrier_padding::throttle_params_for_path(&route.path)
         .map(super::throughput_monitor::ThroughputMonitor::new);
-    let writer_task = tokio::spawn(ws_writer::run_ws_writer::<T>(
+    let writer_task = tokio::spawn(frame_writer::run_frame_writer::<T>(
         writer,
         outbound_ctrl_rx,
         outbound_data_rx,
@@ -461,7 +459,7 @@ pub(in crate::server::transport) async fn run_tcp_relay<T: WsSocket>(
                 };
                 last_inbound = std::time::Instant::now();
                 let frame = T::classify(msg);
-                if matches!(frame, WsFrame::Ping(_) | WsFrame::Pong)
+                if matches!(frame, SessionFrame::Ping(_) | SessionFrame::Pong)
                     && let Some(user) = state.authenticated_user.as_ref()
                 {
                     server.metrics.record_client_keepalive(
@@ -469,7 +467,7 @@ pub(in crate::server::transport) async fn run_tcp_relay<T: WsSocket>(
                     );
                 }
                 match frame {
-                    WsFrame::Binary(data) => {
+                    SessionFrame::Binary(data) => {
                         if let Err(frame_err) = handle_tcp_binary_frame(
                             &mut state,
                             &mut decryptor,
@@ -504,7 +502,7 @@ pub(in crate::server::transport) async fn run_tcp_relay<T: WsSocket>(
                                     (T::close_try_again_msg(), false)
                                 },
                                 FrameError::Fatal(_) => {
-                                    sink::sink_ws::<T>(&mut reader).await;
+                                    sink::sink_session::<T>(&mut reader).await;
                                     (T::close_msg(), true)
                                 },
                             };
@@ -528,22 +526,22 @@ pub(in crate::server::transport) async fn run_tcp_relay<T: WsSocket>(
                             );
                         }
                     },
-                    WsFrame::Close => {
+                    SessionFrame::Close => {
                         debug!("client closed tcp websocket");
                         client_closed = true;
                         break;
                     },
-                    WsFrame::Ping(payload) if !T::is_h3() => {
+                    SessionFrame::Ping(payload) if !T::is_h3() => {
                         outbound_ctrl_tx
                             .send(T::pong_msg(payload))
                             .await
                             .map_err(|_| anyhow!("failed to queue websocket pong"))?;
                     },
-                    WsFrame::Ping(_) | WsFrame::Pong => {},
-                    WsFrame::Text => return Err(anyhow!("text websocket frames are not supported")),
+                    SessionFrame::Ping(_) | SessionFrame::Pong => {},
+                    SessionFrame::Text => return Err(anyhow!("text websocket frames are not supported")),
                 }
             },
-            // Disabled on the H3 carrier (see `WsSocket::is_h3`): a server
+            // Disabled on the H3 carrier (see `SessionSocket::is_h3`): a server
             // Ping would risk a connection-level `H3_INTERNAL_ERROR`, and the
             // WS frames alone do not measure liveness on a QUIC connection.
             // QUIC keep-alive detects a dead peer; the writer task's periodic
@@ -557,11 +555,8 @@ pub(in crate::server::transport) async fn run_tcp_relay<T: WsSocket>(
                 if last_inbound.elapsed() > pong_deadline {
                     debug!(
                         elapsed_secs = last_inbound.elapsed().as_secs(),
-                        "tcp websocket pong deadline exceeded; closing session"
+                        "tcp relay pong deadline exceeded; closing session"
                     );
-                    server
-                        .metrics
-                        .record_pong_deadline_disconnect(Transport::Tcp, AppProtocol::Shadowsocks);
                     break;
                 }
                 // Don't fail the session on a Ping send error — the writer task
@@ -1689,31 +1684,6 @@ async fn forward_plaintext_to_writer(
         plaintext_buffer.clear();
     }
     Ok(())
-}
-
-pub(super) async fn handle_tcp_connection(
-    socket: WebSocket,
-    server: Arc<WsTcpServerCtx>,
-    route: WsTcpRouteCtx,
-    resume: ResumeContext,
-    peer_addr: Option<SocketAddr>,
-    upstream: UpstreamSource,
-) -> Result<()> {
-    // Client-terminating carrier either way, so local throttle detection is the
-    // right one — including for a relayed session, where this node still owns
-    // the last mile to the client.
-    run_tcp_relay::<AxumWs>(AxumWs(socket), &server, &route, resume, peer_addr, upstream).await
-}
-
-pub(in crate::server) async fn handle_tcp_h3_connection(
-    socket: H3WebSocketStream<H3Stream<H3Transport>>,
-    server: Arc<WsTcpServerCtx>,
-    route: WsTcpRouteCtx,
-    resume: ResumeContext,
-    peer_addr: Option<SocketAddr>,
-    upstream: UpstreamSource,
-) -> Result<()> {
-    run_tcp_relay::<H3Ws>(H3Ws(socket), &server, &route, resume, peer_addr, upstream).await
 }
 
 #[cfg(test)]

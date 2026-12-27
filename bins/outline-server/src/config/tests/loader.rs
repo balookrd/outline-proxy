@@ -167,7 +167,7 @@ listen = "127.0.0.1:443"
 
 [[endpoint]]
 path = "/ws"
-kind = "ws_ss"
+kind = "xhttp_ss"
 cookie_name = "sid"
 
 [[users]]
@@ -198,7 +198,7 @@ downlink_buffer_bytes = 3145728
 
 [[endpoint]]
 path = "/ws"
-kind = "ws_ss"
+kind = "xhttp_ss"
 
 [[users]]
 id = "alice"
@@ -223,7 +223,7 @@ listen = "127.0.0.1:443"
 
 [[endpoint]]
 path = "{bad_path}"
-kind = "ws_ss"
+kind = "xhttp_ss"
 
 [[users]]
 id = "alice"

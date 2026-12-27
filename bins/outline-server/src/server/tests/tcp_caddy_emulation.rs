@@ -477,7 +477,8 @@ async fn test_tls_dynamic_record_sizing() -> Result<()> {
 async fn test_h3_caddy_settings_shape() -> Result<()> {
     use super::super::h3::vendored::h3_server_builder;
 
-    // With datagrams enabled: Caddy writes MAX_FIELD_SECTION_SIZE, H3_DATAGRAM, and ENABLE_CONNECT_PROTOCOL
+    // With datagrams enabled: MAX_FIELD_SECTION_SIZE, H3_DATAGRAM. ENABLE_CONNECT_PROTOCOL
+    // is gone with the WebSocket (RFC 9220) carrier.
     let builder_with_dg = h3_server_builder(true);
     let entries_with_dg = builder_with_dg
         .build_settings_entries()
@@ -488,7 +489,6 @@ async fn test_h3_caddy_settings_shape() -> Result<()> {
         vec![
             (0x06, 16_384), // MAX_FIELD_SECTION_SIZE = 16 KiB
             (0x33, 1),      // H3_DATAGRAM = 1
-            (0x08, 1),      // ENABLE_CONNECT_PROTOCOL = 1
         ],
         "H3 SETTINGS with datagrams must match Caddy quic-go wire order and values"
     );
@@ -503,7 +503,6 @@ async fn test_h3_caddy_settings_shape() -> Result<()> {
         entries_no_dg,
         vec![
             (0x06, 16_384), // MAX_FIELD_SECTION_SIZE = 16 KiB
-            (0x08, 1),      // ENABLE_CONNECT_PROTOCOL = 1
         ],
         "H3 SETTINGS without datagrams must omit 0x33"
     );

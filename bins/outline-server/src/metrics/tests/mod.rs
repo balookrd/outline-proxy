@@ -98,7 +98,6 @@ fn renders_prometheus_metrics() {
         "up",
         123,
     );
-    metrics.record_pong_deadline_disconnect(Transport::Tcp, AppProtocol::Shadowsocks);
     metrics.observe_ws_data_channel_fill(Transport::Tcp, AppProtocol::Shadowsocks, 7);
     metrics.record_tcp_authenticated_session("default", Protocol::Http2, AppProtocol::Shadowsocks);
     metrics.record_tcp_connect(
@@ -126,7 +125,6 @@ fn renders_prometheus_metrics() {
     assert!(rendered.contains("outline_ss_websocket_upgrades_total"));
     assert!(rendered.contains("app_protocol=\"shadowsocks\""));
     assert!(rendered.contains("outline_ss_websocket_frame_size_bytes_bucket"));
-    assert!(rendered.contains("outline_ss_websocket_pong_deadline_total"));
     assert!(rendered.contains("outline_ss_websocket_data_channel_fill_bucket"));
     assert!(rendered.contains("outline_ss_build_info"));
     assert!(rendered.contains("user=\"default\",protocol=\"http2\""));

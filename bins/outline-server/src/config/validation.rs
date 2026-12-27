@@ -68,7 +68,7 @@ impl Config {
         // path now (users are pure credentials that work on every endpoint of
         // their kind — see `config::endpoint`). axum/h3 register one handler
         // per literal path, so no two endpoints may ever share a path,
-        // regardless of kind: a combined kind (`ws_ss` / `xhttp_ss`)
+        // regardless of kind: a combined kind (`xhttp_ss`)
         // legitimately reuses *its own* path for both legs of one protocol
         // (that is the point of "combined"), but two different endpoint
         // entries claiming the same path is always a conflict — the same
@@ -167,7 +167,7 @@ impl Config {
             );
         }
         if self.http_root_auth && claimed_paths.contains_key("/") {
-            bail!("http_root_auth requires all websocket paths to differ from '/'");
+            bail!("http_root_auth requires all endpoint paths to differ from '/'");
         }
         if self.http_root_realm.chars().any(char::is_control) {
             bail!("http_root_realm must not contain control characters");

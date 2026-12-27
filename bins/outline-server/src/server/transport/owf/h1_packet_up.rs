@@ -518,22 +518,12 @@ pub(in crate::server) async fn owf_h1_get_handler(
         return unmatched_route_response(&state.parent, peer_addr, uri, request).await;
     };
     if request.method() != Method::GET {
-        state
-            .parent
-            .services
-            .tcp_server
-            .metrics
-            .record_owf_auth_reject("h1", "method");
+        state.parent.services.metrics.record_owf_auth_reject("h1", "method");
         debug!(%peer_addr, carrier = "h1", reason = "method", "OWF H1 GET auth rejected");
         return unmatched_route_response(&state.parent, peer_addr, uri, request).await;
     }
     if request.version() != Version::HTTP_11 {
-        state
-            .parent
-            .services
-            .tcp_server
-            .metrics
-            .record_owf_auth_reject("h1", "version");
+        state.parent.services.metrics.record_owf_auth_reject("h1", "version");
         debug!(%peer_addr, carrier = "h1", reason = "version", "OWF H1 GET auth rejected");
         return unmatched_route_response(&state.parent, peer_addr, uri, request).await;
     }
@@ -541,7 +531,6 @@ pub(in crate::server) async fn owf_h1_get_handler(
         state
             .parent
             .services
-            .tcp_server
             .metrics
             .record_owf_auth_reject("h1", "stream_id");
         debug!(%peer_addr, carrier = "h1", reason = "stream_id", "OWF H1 GET auth rejected");
@@ -556,7 +545,6 @@ pub(in crate::server) async fn owf_h1_get_handler(
         state
             .parent
             .services
-            .tcp_server
             .metrics
             .record_owf_auth_reject("h1", "authority");
         debug!(%peer_addr, carrier = "h1", reason = "authority", "OWF H1 GET auth rejected");
@@ -565,12 +553,7 @@ pub(in crate::server) async fn owf_h1_get_handler(
     let Some((user, cookie_nonce)) =
         verify_request_cookie(request.headers(), &route, authority, &state.base_path)
     else {
-        state
-            .parent
-            .services
-            .tcp_server
-            .metrics
-            .record_owf_auth_reject("h1", "cookie");
+        state.parent.services.metrics.record_owf_auth_reject("h1", "cookie");
         debug!(%peer_addr, carrier = "h1", reason = "cookie", "OWF H1 GET auth rejected");
         return unmatched_route_response(&state.parent, peer_addr, uri, request).await;
     };
@@ -582,15 +565,9 @@ pub(in crate::server) async fn owf_h1_get_handler(
             state
                 .parent
                 .services
-                .tcp_server
                 .metrics
                 .record_xhttp_session_rejected(Protocol::XhttpH1, "max_relay_tasks");
-            state
-                .parent
-                .services
-                .tcp_server
-                .metrics
-                .record_owf_auth_reject("h1", "capacity");
+            state.parent.services.metrics.record_owf_auth_reject("h1", "capacity");
             debug!(%peer_addr, carrier = "h1", reason = "capacity", "OWF H1 GET auth rejected");
             return unmatched_route_response(&state.parent, peer_addr, uri, request).await;
         },
@@ -608,13 +585,11 @@ pub(in crate::server) async fn owf_h1_get_handler(
             state
                 .parent
                 .services
-                .tcp_server
                 .metrics
                 .record_xhttp_session_rejected(Protocol::XhttpH1, reason);
             state
                 .parent
                 .services
-                .tcp_server
                 .metrics
                 .record_owf_auth_reject("h1", "h1_session");
             debug!(
@@ -629,12 +604,11 @@ pub(in crate::server) async fn owf_h1_get_handler(
     };
 
     let marker = build_random_accept_marker(&user.auth_key, &cookie_nonce);
-    state.parent.services.tcp_server.metrics.add_owf_frame_bytes(
-        "h1",
-        "down",
-        "pad",
-        marker.len() as u64,
-    );
+    state
+        .parent
+        .services
+        .metrics
+        .add_owf_frame_bytes("h1", "down", "pad", marker.len() as u64);
     let (tx, rx) = mpsc::channel::<Bytes>(OWF_DOWNLINK_CHANNEL_CAPACITY);
     let get_guard = OwfH1GetGuard {
         session: Arc::clone(&session),
@@ -687,22 +661,12 @@ pub(in crate::server) async fn owf_h1_post_handler(
         return unmatched_route_response(&state.parent, peer_addr, uri, request).await;
     };
     if request.method() != Method::POST {
-        state
-            .parent
-            .services
-            .tcp_server
-            .metrics
-            .record_owf_auth_reject("h1", "method");
+        state.parent.services.metrics.record_owf_auth_reject("h1", "method");
         debug!(%peer_addr, carrier = "h1", reason = "method", "OWF H1 POST auth rejected");
         return unmatched_route_response(&state.parent, peer_addr, uri, request).await;
     }
     if request.version() != Version::HTTP_11 {
-        state
-            .parent
-            .services
-            .tcp_server
-            .metrics
-            .record_owf_auth_reject("h1", "version");
+        state.parent.services.metrics.record_owf_auth_reject("h1", "version");
         debug!(%peer_addr, carrier = "h1", reason = "version", "OWF H1 POST auth rejected");
         return unmatched_route_response(&state.parent, peer_addr, uri, request).await;
     }
@@ -710,7 +674,6 @@ pub(in crate::server) async fn owf_h1_post_handler(
         state
             .parent
             .services
-            .tcp_server
             .metrics
             .record_owf_auth_reject("h1", "stream_id");
         debug!(%peer_addr, carrier = "h1", reason = "stream_id", "OWF H1 POST auth rejected");
@@ -720,7 +683,6 @@ pub(in crate::server) async fn owf_h1_post_handler(
         state
             .parent
             .services
-            .tcp_server
             .metrics
             .record_owf_auth_reject("h1", "stream_id");
         return unmatched_route_response(&state.parent, peer_addr, uri, request).await;
@@ -734,7 +696,6 @@ pub(in crate::server) async fn owf_h1_post_handler(
         state
             .parent
             .services
-            .tcp_server
             .metrics
             .record_owf_auth_reject("h1", "authority");
         debug!(%peer_addr, carrier = "h1", reason = "authority", "OWF H1 POST auth rejected");
@@ -743,12 +704,7 @@ pub(in crate::server) async fn owf_h1_post_handler(
     let Some((user, _)) =
         verify_request_cookie(request.headers(), &route, authority, &state.base_path)
     else {
-        state
-            .parent
-            .services
-            .tcp_server
-            .metrics
-            .record_owf_auth_reject("h1", "cookie");
+        state.parent.services.metrics.record_owf_auth_reject("h1", "cookie");
         debug!(%peer_addr, carrier = "h1", reason = "cookie", "OWF H1 POST auth rejected");
         return unmatched_route_response(&state.parent, peer_addr, uri, request).await;
     };
@@ -757,7 +713,6 @@ pub(in crate::server) async fn owf_h1_post_handler(
         state
             .parent
             .services
-            .tcp_server
             .metrics
             .record_owf_auth_reject("h1", "h1_session");
         debug!(%peer_addr, carrier = "h1", reason = "h1_session", "OWF H1 POST unknown session");
@@ -767,7 +722,6 @@ pub(in crate::server) async fn owf_h1_post_handler(
         state
             .parent
             .services
-            .tcp_server
             .metrics
             .record_owf_auth_reject("h1", "h1_session");
         return unmatched_route_response(&state.parent, peer_addr, uri, request).await;

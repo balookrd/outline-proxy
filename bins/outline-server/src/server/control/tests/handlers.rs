@@ -257,7 +257,7 @@ mesh_listen = "127.0.0.1:9443"
 
 [[endpoint]]
 path = "/ws"
-kind = "ws_ss"
+kind = "xhttp_ss"
 padded = false
 
 [[users]]
@@ -286,7 +286,7 @@ password = "pw-alice"
     let body = axum::body::to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
     let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(json["restart_pending"], false);
-    assert_eq!(json["endpoints"][0]["kind"], "ws_ss");
+    assert_eq!(json["endpoints"][0]["kind"], "xhttp_ss");
     let fp = json["cluster"]["psk_fingerprint"]
         .as_str()
         .expect("psk_fingerprint present");
@@ -321,7 +321,7 @@ password = "pw-alice"
     // Patching endpoints with duplicate path -> 400 Bad Request.
     let dup_ep_patch: ServerConfigPatch = serde_json::from_value(serde_json::json!({
         "endpoints": [
-            { "path": "/dup", "kind": "ws_ss", "padded": false },
+            { "path": "/dup", "kind": "xhttp_ss", "padded": false },
             { "path": "/dup", "kind": "xhttp_ss", "padded": false }
         ]
     }))
@@ -332,7 +332,7 @@ password = "pw-alice"
     // Patching runtime endpoint -> requires_restart = true & restart_pending = true.
     let ep_patch: ServerConfigPatch = serde_json::from_value(serde_json::json!({
         "endpoints": [
-            { "path": "/ws", "kind": "ws_ss", "padded": false },
+            { "path": "/ws", "kind": "xhttp_ss", "padded": false },
             { "path": "/vless", "kind": "xhttp_vless", "padded": true }
         ]
     }))
@@ -412,10 +412,10 @@ vless_id = "11111111-1111-4111-8111-111111111111"
     let msg = String::from_utf8_lossy(&body);
     assert!(msg.contains("padded"), "expected padded error, got: {msg}");
 
-    // 2. cookie_name on kind = "ws_vless" -> 400 BAD_REQUEST.
+    // 2. cookie_name on kind = "xhttp_vless" -> 400 BAD_REQUEST.
     let bad_cookie: ServerConfigPatch = serde_json::from_value(serde_json::json!({
         "endpoints": [
-            { "path": "/vless", "kind": "ws_vless", "padded": false, "cookie_name": "sid2" }
+            { "path": "/vless", "kind": "xhttp_vless", "padded": false, "cookie_name": "sid2" }
         ]
     }))
     .unwrap();
@@ -527,7 +527,7 @@ kind = "owf"
 
 [[endpoint]]
 path = "/ws"
-kind = "ws_ss"
+kind = "xhttp_ss"
 
 [[users]]
 id = "alice"

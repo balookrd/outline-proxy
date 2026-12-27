@@ -82,7 +82,7 @@ fn negotiate_udp_datagram(
     if !offers_udp_datagrams(headers) {
         return false;
     }
-    let metrics = &ctx.services.udp_server.metrics;
+    let metrics = &ctx.services.metrics;
     let Some((connection, demux)) = ctx.datagram.as_ref() else {
         metrics.record_udp_h3_datagram_session(XHTTP_H3_CARRIER, "declined");
         return false;
@@ -183,10 +183,7 @@ async fn xhttp_h3_get(
     ) {
         SessionSlot::Ready { session, created } => (session, created),
         SessionSlot::Rejected(reason) => {
-            ctx.services
-                .tcp_server
-                .metrics
-                .record_xhttp_session_rejected(protocol, reason);
+            ctx.services.metrics.record_xhttp_session_rejected(protocol, reason);
             warn!(base = %ctx.base_path, "xhttp session registry at capacity; rejecting session");
             return finish_with_status(stream, StatusCode::SERVICE_UNAVAILABLE).await;
         },
@@ -322,10 +319,7 @@ async fn xhttp_h3_post(
         ) {
             SessionSlot::Ready { session, created } => (session, created),
             SessionSlot::Rejected(reason) => {
-                ctx.services
-                    .tcp_server
-                    .metrics
-                    .record_xhttp_session_rejected(protocol, reason);
+                ctx.services.metrics.record_xhttp_session_rejected(protocol, reason);
                 warn!(base = %ctx.base_path, "xhttp session registry at capacity; rejecting session");
                 return finish_with_status(stream, StatusCode::SERVICE_UNAVAILABLE).await;
             },
@@ -505,10 +499,7 @@ async fn xhttp_h3_stream_one(
     ) {
         SessionSlot::Ready { session, created } => (session, created),
         SessionSlot::Rejected(reason) => {
-            ctx.services
-                .tcp_server
-                .metrics
-                .record_xhttp_session_rejected(protocol, reason);
+            ctx.services.metrics.record_xhttp_session_rejected(protocol, reason);
             warn!(base = %ctx.base_path, "xhttp session registry at capacity; rejecting session");
             return finish_with_status(stream, StatusCode::SERVICE_UNAVAILABLE).await;
         },

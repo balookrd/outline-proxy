@@ -39,11 +39,10 @@ use super::super::{
     shutdown::ShutdownSignal,
     state::{AppState, AuthPolicy, RoutesSnapshot, Services},
     transport::{
-        HttpFallbackContext, OwfAxumState, XhttpAppProtocol, XhttpAxumState,
-        combined_websocket_upgrade, http_fallback_handler, metrics_handler, not_found_handler,
-        owf_h1_get_handler, owf_h1_post_handler, owf_h2_handler, root_http_auth_handler,
-        sni_fallback, tcp_websocket_upgrade, udp_websocket_upgrade, vless_websocket_upgrade,
-        xhttp_handler, xhttp_handler_no_session, xhttp_handler_with_path_seq,
+        HttpFallbackContext, OwfAxumState, XhttpAppProtocol, XhttpAxumState, http_fallback_handler,
+        metrics_handler, not_found_handler, owf_h1_get_handler, owf_h1_post_handler,
+        owf_h2_handler, root_http_auth_handler, sni_fallback, xhttp_handler,
+        xhttp_handler_no_session, xhttp_handler_with_path_seq,
     },
 };
 use super::cert_reload::{spawn_cert_reloader, tcp_cert_paths};
@@ -65,34 +64,6 @@ pub(in crate::server) fn build_app(
     }
 
     let snap = routes.load();
-    // A WS base path present in BOTH the tcp and udp tables is a *combined*
-    // path: it carries both legs, told apart by the hidden bit in the
-    // `/{token}` segment. Register it once as `<base>/{token}` on the
-    // combined handler; split paths keep their bare per-leg routes.
-    let combined_ws: BTreeSet<String> = snap
-        .tcp
-        .keys()
-        .filter(|p| snap.udp.contains_key(*p))
-        .cloned()
-        .collect();
-    for path in snap.tcp.keys() {
-        if combined_ws.contains(path) {
-            router = router.route(&format!("{path}/{{token}}"), any(combined_websocket_upgrade));
-        } else {
-            router = router.route(path, any(tcp_websocket_upgrade));
-        }
-    }
-
-    for path in snap.udp.keys() {
-        // Combined paths were already registered via the tcp loop above.
-        if !combined_ws.contains(path) {
-            router = router.route(path, any(udp_websocket_upgrade));
-        }
-    }
-
-    for path in snap.vless.keys() {
-        router = router.route(path, any(vless_websocket_upgrade));
-    }
     let owf_bases: Vec<String> = snap.owf.keys().cloned().collect();
     for path in &owf_bases {
         router = router.route(path, any(owf_h2_handler));
@@ -234,20 +205,6 @@ pub(in crate::server) async fn serve_tcp_listener(
     serve_tcp_listener_inner(listener, app, config, sni_fallback, metrics, shutdown, false).await
 }
 
-/// Test-only variant of [`serve_tcp_listener`] that advertises HTTP/2
-/// `SETTINGS_ENABLE_CONNECT_PROTOCOL` for isolated RFC 8441 (`ws_h2`) tests.
-#[cfg(test)]
-pub(in crate::server) async fn serve_tcp_listener_with_h2_connect(
-    listener: TcpListener,
-    app: Router,
-    config: Arc<Config>,
-    sni_fallback: Option<Arc<SniFallbackContext>>,
-    metrics: Arc<Metrics>,
-    shutdown: ShutdownSignal,
-) -> Result<()> {
-    serve_tcp_listener_inner(listener, app, config, sni_fallback, metrics, shutdown, true).await
-}
-
 async fn serve_tcp_listener_inner(
     listener: TcpListener,
     app: Router,
@@ -323,26 +280,6 @@ pub(in crate::server) async fn serve_listener(
     shutdown: ShutdownSignal,
 ) -> Result<()> {
     serve_plain_listener(listener, app, TuningProfile::default(), "plain HTTP", shutdown).await
-}
-
-/// Test-only variant of [`serve_listener`] that enables HTTP/2
-/// `SETTINGS_ENABLE_CONNECT_PROTOCOL` for isolated RFC 8441 (`ws_h2`) tests.
-#[cfg(test)]
-pub(in crate::server) async fn serve_listener_with_h2_connect(
-    listener: TcpListener,
-    app: Router,
-    shutdown: ShutdownSignal,
-) -> Result<()> {
-    serve_plain_listener_inner(
-        listener,
-        app,
-        TuningProfile::default(),
-        "plain HTTP",
-        shutdown,
-        true,
-        false,
-    )
-    .await
 }
 
 /// Accept loop for a plain (non-TLS) HTTP listener — used for both the main
