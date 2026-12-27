@@ -165,7 +165,6 @@ export interface AccessKeysConfigView {
   public_host?: string | null;
   public_scheme?: string | null;
   url_base?: string | null;
-  file_extension?: string | null;
   write_dir?: string | null;
   nodes?: string[] | null;
 }
@@ -270,10 +269,6 @@ export interface ControlReadOnlyView {
 }
 
 export type EndpointKind =
-  | 'ws_ss'
-  | 'ws_ss_tcp'
-  | 'ws_ss_udp'
-  | 'ws_vless'
   | 'xhttp_ss'
   | 'xhttp_ss_tcp'
   | 'xhttp_ss_udp'
@@ -415,13 +410,11 @@ export interface UserAccessKeysBundle {
   source_node?: string;
   user: string;
   enabled: boolean;
-  outline_url?: string | null;
   happ_url?: string | null;
   ws_url?: string | null;
   txt_url?: string | null;
   share_links?: string[];
   artifacts?: {
-    conf?: string;
     json?: string;
     toml?: string;
     txt?: string;
@@ -627,17 +620,13 @@ export interface WireConfig {
   /// both the primary wire and the fallback pre-pass — see `apply_link` in
   /// config/load/uplinks/fallback_resolution.rs).
   link?: string;
-  tcp_ws_url?: string;
   tcp_xhttp_url?: string;
   tcp_mode?: string;
-  udp_ws_url?: string;
   udp_xhttp_url?: string;
   udp_mode?: string;
-  vless_ws_url?: string;
   vless_xhttp_url?: string;
   vless_mode?: string;
   vless_id?: string;
-  ss_ws_url?: string;
   ss_xhttp_url?: string;
   ss_mode?: string;
   owf_url?: string;

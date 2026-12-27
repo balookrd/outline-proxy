@@ -73,6 +73,8 @@ const VIEWPORTS = [
   { name: 'desktop-1280', width: 1280, height: 900 },
   { name: 'laptop-1080', width: 1080, height: 900 },
   { name: 'mobile-390', width: 390, height: 844 },
+  { name: 'mobile-375', width: 375, height: 812 },
+  { name: 'mobile-landscape', width: 844, height: 390 },
 ] as const;
 
 for (const vp of VIEWPORTS) {
@@ -129,7 +131,7 @@ for (const vp of VIEWPORTS) {
       // Switch back to cluster:cloud so SS target state is clean
       await selector.selectOption('cluster:cloud');
 
-      // 3. AccessKeysModal (Outline + Share Links tabs)
+      // 3. AccessKeysModal (App Config + Share Links tabs)
       await page.goto('/ss');
       await page.getByRole('button', { name: 'Links for alice' }).click();
       const dialog = page.locator('dialog.links-dialog');

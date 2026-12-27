@@ -11,11 +11,11 @@ export const TRANSPORTS = ['ss', 'vless', 'owf'] as const;
 
 // All four `*_mode` fields (tcp_mode/udp_mode/vless_mode/ss_mode) deserialize
 // into the same backend `TransportMode` enum (crates/outline-transport/src/
-// config.rs, `#[serde(rename_all = "snake_case")]`) — WsH1/H2/H3 +
-// XhttpH1/H2/H3. Shared verbatim by fallback entries too: `FallbackSection`'s
+// config.rs, `#[serde(rename_all = "snake_case")]`) — XhttpH1/H2/H3.
+// Shared verbatim by fallback entries too: `FallbackSection`'s
 // `tcp_mode`/`udp_mode`/`vless_mode`/`ss_mode` are the exact same
 // `Option<TransportMode>` type as the primary wire's.
-export const MODES = ['', 'ws_h1', 'ws_h2', 'ws_h3', 'xhttp_h1', 'xhttp_h2', 'xhttp_h3'] as const;
+export const MODES = ['', 'xhttp_h1', 'xhttp_h2', 'xhttp_h3'] as const;
 
 // OWF carries traffic strictly over XHTTP framing (H3/H2/H1), never WebSocket.
 export const OWF_MODES = ['', 'xhttp_h3', 'xhttp_h2', 'xhttp_h1'] as const;
@@ -41,17 +41,13 @@ export interface WireFields {
   useShareLink: boolean;
   link: string;
   transport: string;
-  tcpWsUrl: string;
   tcpXhttpUrl: string;
   tcpMode: string;
-  udpWsUrl: string;
   udpXhttpUrl: string;
   udpMode: string;
-  vlessWsUrl: string;
   vlessXhttpUrl: string;
   vlessMode: string;
   vlessId: string;
-  ssWsUrl: string;
   ssXhttpUrl: string;
   ssMode: string;
   owfUrl: string;
@@ -96,17 +92,13 @@ export function emptyWireFields(): WireFields {
     useShareLink: false,
     link: '',
     transport: 'ss',
-    tcpWsUrl: '',
     tcpXhttpUrl: '',
     tcpMode: '',
-    udpWsUrl: '',
     udpXhttpUrl: '',
     udpMode: '',
-    vlessWsUrl: '',
     vlessXhttpUrl: '',
     vlessMode: '',
     vlessId: '',
-    ssWsUrl: '',
     ssXhttpUrl: '',
     ssMode: '',
     owfUrl: '',
@@ -163,17 +155,13 @@ function wireFieldsFromConfig(cfg: Record<string, unknown>): WireFields {
     useShareLink: hasLink,
     link: hasLink ? (cfg.link as string) : '',
     transport: typeof cfg.transport === 'string' && cfg.transport ? cfg.transport : 'ss',
-    tcpWsUrl: typeof cfg.tcp_ws_url === 'string' ? cfg.tcp_ws_url : '',
     tcpXhttpUrl: typeof cfg.tcp_xhttp_url === 'string' ? cfg.tcp_xhttp_url : '',
     tcpMode: typeof cfg.tcp_mode === 'string' ? cfg.tcp_mode : '',
-    udpWsUrl: typeof cfg.udp_ws_url === 'string' ? cfg.udp_ws_url : '',
     udpXhttpUrl: typeof cfg.udp_xhttp_url === 'string' ? cfg.udp_xhttp_url : '',
     udpMode: typeof cfg.udp_mode === 'string' ? cfg.udp_mode : '',
-    vlessWsUrl: typeof cfg.vless_ws_url === 'string' ? cfg.vless_ws_url : '',
     vlessXhttpUrl: typeof cfg.vless_xhttp_url === 'string' ? cfg.vless_xhttp_url : '',
     vlessMode: typeof cfg.vless_mode === 'string' ? cfg.vless_mode : '',
     vlessId: typeof cfg.vless_id === 'string' ? cfg.vless_id : '',
-    ssWsUrl: typeof cfg.ss_ws_url === 'string' ? cfg.ss_ws_url : '',
     ssXhttpUrl: typeof cfg.ss_xhttp_url === 'string' ? cfg.ss_xhttp_url : '',
     ssMode: typeof cfg.ss_mode === 'string' ? cfg.ss_mode : '',
     owfUrl: typeof cfg.owf_url === 'string' ? cfg.owf_url : '',
@@ -239,7 +227,7 @@ export function fallbacksFromConfig(config: UplinkConfig | null | undefined): Fa
 // share-link uplink with a blank `link` would submit a payload with no
 // transport and no carrier URLs at all (buildUplinkPayload sends nothing
 // else in this mode), which the backend would reject anyway (e.g. "requires
-// tcp_ws_url") — catch it here with a clearer message instead. Edit has no
+// tcp_xhttp_url") — catch it here with a clearer message instead. Edit has no
 // required fields in either mode: a PATCH can touch just weight/fwmark/
 // ipv6_first, leaving `link` (or the explicit fields) untouched.
 export function validateDscp(dscp: number | null): string | null {
@@ -317,17 +305,13 @@ export function buildWireFields(fields: WireFields): Record<string, unknown> {
     if (fields.link.trim()) out.link = fields.link.trim();
   } else {
     if (fields.transport.trim()) out.transport = fields.transport.trim();
-    if (fields.tcpWsUrl.trim()) out.tcp_ws_url = fields.tcpWsUrl.trim();
     if (fields.tcpXhttpUrl.trim()) out.tcp_xhttp_url = fields.tcpXhttpUrl.trim();
     if (fields.tcpMode.trim()) out.tcp_mode = fields.tcpMode.trim();
-    if (fields.udpWsUrl.trim()) out.udp_ws_url = fields.udpWsUrl.trim();
     if (fields.udpXhttpUrl.trim()) out.udp_xhttp_url = fields.udpXhttpUrl.trim();
     if (fields.udpMode.trim()) out.udp_mode = fields.udpMode.trim();
-    if (fields.vlessWsUrl.trim()) out.vless_ws_url = fields.vlessWsUrl.trim();
     if (fields.vlessXhttpUrl.trim()) out.vless_xhttp_url = fields.vlessXhttpUrl.trim();
     if (fields.vlessMode.trim()) out.vless_mode = fields.vlessMode.trim();
     if (fields.vlessId.trim()) out.vless_id = fields.vlessId.trim();
-    if (fields.ssWsUrl.trim()) out.ss_ws_url = fields.ssWsUrl.trim();
     if (fields.ssXhttpUrl.trim()) out.ss_xhttp_url = fields.ssXhttpUrl.trim();
     if (fields.ssMode.trim()) out.ss_mode = fields.ssMode.trim();
     if (fields.owfUrl.trim()) out.owf_url = fields.owfUrl.trim();

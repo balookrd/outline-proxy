@@ -270,13 +270,11 @@ export function makeAccessKeysBundle(
           links: {
             user,
             enabled: true,
-            outline_url: `ssconf://cloud1.fleet.example/keys/${user}.conf`,
             happ_url: `https://cloud1.fleet.example/keys/${user}.json`,
             ws_url: `https://cloud1.fleet.example/keys/${user}.toml`,
             txt_url: `https://cloud1.fleet.example/keys/${user}.txt`,
             share_links: [`ss://abc@${encodeURIComponent('cloud1.fleet.example')}:443#cloud1-${user}`],
             artifacts: {
-              conf: '{"server":"cloud1.fleet.example"}',
               json: '{"outbounds":[]}',
               toml: '[[outline.uplinks]]\nname="cloud1"\n',
               txt: `ss://abc@cloud1.fleet.example:443#cloud1-${user}\n`,
@@ -290,13 +288,11 @@ export function makeAccessKeysBundle(
           links: {
             user,
             enabled: true,
-            outline_url: `ssconf://cloud2.fleet.example/keys/${user}.conf`,
             happ_url: `https://cloud2.fleet.example/keys/${user}.json`,
             ws_url: `https://cloud2.fleet.example/keys/${user}.toml`,
             txt_url: `https://cloud2.fleet.example/keys/${user}.txt`,
             share_links: [`ss://def@${encodeURIComponent('cloud2.fleet.example')}:443#cloud2-${user}`],
             artifacts: {
-              conf: '{"server":"cloud2.fleet.example"}',
               json: '{"outbounds":[{"tag":"cloud2"}]}',
               toml: '[[outline.uplinks]]\nname="cloud2"\n',
               txt: `ss://def@cloud2.fleet.example:443#cloud2-${user}\n`,
@@ -312,7 +308,6 @@ export function makeAccessKeysBundle(
     source_node: 'cloud1',
     user,
     enabled: true,
-    outline_url: `ssconf://cloud1.fleet.example/keys/${user}.conf`,
     happ_url: `https://cloud1.fleet.example/keys/${user}.json`,
     ws_url: `https://cloud1.fleet.example/keys/${user}.toml`,
     txt_url: `https://cloud1.fleet.example/keys/${user}.txt`,
@@ -321,7 +316,6 @@ export function makeAccessKeysBundle(
       `vless://11111111-1111-4111-8111-111111111111@cloud2.fleet.example:443#cloud2-${user}`,
     ],
     artifacts: {
-      conf: `{"server":"cloud1.fleet.example","user":"${user}"}`,
       json: `{"remarks":"${user}"}`,
       toml: `[[outline.uplinks]]\nname = "${user}"\n`,
       txt: `ss://abc@cloud1.fleet.example:443#cloud1-${user}\n`,
@@ -364,7 +358,6 @@ export function makeServerConfig(overrides: Partial<ServerConfigResponse> = {}):
       public_host: 'cloud1.fleet.example',
       public_scheme: 'https',
       url_base: 'https://cloud1.fleet.example/sub',
-      file_extension: '.json',
       write_dir: '/var/lib/outline/keys',
       nodes: ['cloud1.fleet.example', 'cloud2.fleet.example'],
     },
@@ -425,7 +418,7 @@ export function makeServerConfig(overrides: Partial<ServerConfigResponse> = {}):
     metrics: { listen: '127.0.0.1:9100', path: '/metrics' },
     control: { listen: '127.0.0.1:9190', access_keys_enabled: true },
     endpoints: [
-      { path: '/ws-ss', kind: 'ws_ss', protocol: 'shadowsocks', transport: 'websocket', padded: true },
+      { path: '/xhttp-ss', kind: 'xhttp_ss', protocol: 'shadowsocks', transport: 'xhttp', padded: true },
       { path: '/xhttp-vl', kind: 'xhttp_vless', protocol: 'vless', transport: 'xhttp', padded: false },
     ],
   };
@@ -462,7 +455,6 @@ export function makeClusterConfigResponse(
       public_host: `${members[1]}.fleet.example`,
       public_scheme: 'https',
       url_base: `https://${members[1]}.fleet.example/sub`,
-      file_extension: '.json',
       write_dir: '/var/lib/outline/keys',
       nodes: [`${members[0]}.fleet.example`, `${members[1]}.fleet.example`],
     },
@@ -503,7 +495,7 @@ export function makeClusterMutationResponse(
 export function makeRegenerateReport(): RegenerateReport {
   return clone({
     nodes: ['cloud1.fleet.example', 'cloud2.fleet.example'],
-    written: [{ user: 'alice', files: ['alice.conf', 'alice.json', 'alice.toml', 'alice.txt'] }],
+    written: [{ user: 'alice', files: ['alice.json', 'alice.toml', 'alice.txt'] }],
     pruned: [],
     warnings: [],
   });
@@ -523,11 +515,11 @@ export function makeUplink(overrides: Partial<Uplink> = {}): Uplink {
   return clone({
     name: 'cloud1-edge',
     index: 0,
-    transport: 'websocket',
-    tcp_mode: 'h2',
-    udp_mode: 'h3',
-    tcp_mode_effective: 'h2',
-    udp_mode_effective: 'h3',
+    transport: 'ss',
+    tcp_mode: 'xhttp_h2',
+    udp_mode: 'xhttp_h3',
+    tcp_mode_effective: 'xhttp_h2',
+    udp_mode_effective: 'xhttp_h3',
     weight: 10,
     tcp_healthy: true,
     udp_healthy: true,
@@ -546,8 +538,8 @@ export function makeUplink(overrides: Partial<Uplink> = {}): Uplink {
     active_udp_reason: 'best_score',
     configured_fallbacks: ['fallback-h3'],
     configured_wire_chain: [
-      { transport: 'websocket', tcp_mode: 'h2', tcp_mode_effective: 'h2', udp_mode: 'h3', udp_mode_effective: 'h3' },
-      { transport: 'xhttp', tcp_mode: 'h3', tcp_mode_effective: 'h3', udp_mode: 'h3', udp_mode_effective: 'h3' },
+      { transport: 'ss', tcp_mode: 'xhttp_h2', tcp_mode_effective: 'xhttp_h2', udp_mode: 'xhttp_h3', udp_mode_effective: 'xhttp_h3' },
+      { transport: 'vless', tcp_mode: 'xhttp_h3', tcp_mode_effective: 'xhttp_h3', udp_mode: 'xhttp_h3', udp_mode_effective: 'xhttp_h3' },
     ],
     tcp_active_wire: 0,
     udp_active_wire: 0,
@@ -610,10 +602,10 @@ export function makeUplinksResponse(): UplinksListResponse {
         config: {
           name: 'cloud1-edge',
           transport: 'ss',
-          tcp_ws_url: 'wss://cloud1.fleet.example/tcp',
-          tcp_mode: 'ws_h2',
-          udp_ws_url: 'wss://cloud1.fleet.example/udp',
-          udp_mode: 'ws_h3',
+          tcp_xhttp_url: 'https://cloud1.fleet.example/tcp',
+          tcp_mode: 'xhttp_h2',
+          udp_xhttp_url: 'https://cloud1.fleet.example/udp',
+          udp_mode: 'xhttp_h3',
           method: '2022-blake3-aes-256-gcm',
           password: 'secret-password',
           weight: 10,

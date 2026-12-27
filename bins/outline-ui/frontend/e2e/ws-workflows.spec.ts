@@ -2,6 +2,25 @@ import { expect, test } from '@playwright/test';
 import { attachErrorGuard, mockOutlineApi } from './mock-api.ts';
 
 test.describe('WS dashboard workflows', () => {
+  test('primary and fallback controls offer only XHTTP modes and no WS URLs', async ({ page }) => {
+    const guard = attachErrorGuard(page);
+    await mockOutlineApi(page);
+    await page.goto('/ws/uplinks');
+    await expect(page.getByText('cloud1-edge')).toBeVisible();
+    await page.getByRole('button', { name: 'Add uplink' }).click();
+    const drawer = page.locator('aside.drawer.open');
+    await drawer.getByRole('button', { name: 'Add fallback', exact: true }).click();
+    await expect(drawer.getByLabel('WS URL', { exact: true })).toHaveCount(0);
+    const modes = drawer.getByLabel('Mode', { exact: true });
+    await expect(modes).toHaveCount(8);
+    for (const select of await modes.all()) {
+      expect(await select.locator('option').evaluateAll((options) =>
+        options.map((option) => (option as HTMLOptionElement).value),
+      )).toEqual(['', 'xhttp_h1', 'xhttp_h2', 'xhttp_h3']);
+    }
+    guard.assertClean();
+  });
+
   test('exercises Topology, Uplinks, Routing, UplinkGroups, and WsSettings flows', async ({ page }) => {
     const guard = attachErrorGuard(page);
     const api = await mockOutlineApi(page);

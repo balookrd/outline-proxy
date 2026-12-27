@@ -33,7 +33,7 @@ between configured/discovered clusters (`cluster:<name>`) and individual servers
   badges `Synced` / `Partial` / `Drift`, `OWF` credential badges, and BLAKE3
   secret fingerprints `password_fp` / `vless_id_fp` / `owf_secret_fp`). Includes
   an **Access links & subscriptions** dialog (`<dialog>`) with locally rendered
-  SVG QR codes (Outline `ssconf://`, Happ/Xray `.json`, App Config `.toml`,
+  SVG QR codes (Happ/Xray `.json`, App Config `.toml`,
   and Share Links including `owf://`) plus one-click subscription regeneration
   (`--prune`).
 - Topology (`/ss/topology`): all configured servers, grouped by configured
@@ -60,7 +60,8 @@ between configured/discovered clusters (`cluster:<name>`) and individual servers
   save-bar, cluster `drift` badges with per-node diff & align, and a
   post-save banner showing `restart_pending` / subscription regeneration:
   - `[[endpoint]]` CRUD (`path`, `kind`, `padded`, and `cookie_name` for
-    `kind = "owf"`), `[shadowsocks].method`, `[http_root]` (`auth`, `realm`);
+    `kind = "owf"`), with XHTTP SS/VLESS and OWF kinds only;
+    `[shadowsocks].method`, `[http_root]` (`auth`, `realm`);
   - per-node & shared TCP/TLS and HTTP/3 settings (`listen`, `cert_path`,
     `key_path`, `[[server.certs]]`, `max_connections_per_ip`, `h3_listen`,
     `h3_cert_path`, `h3_key_path`, `[[server.h3.certs]]`, `h3_alpn`,
@@ -68,7 +69,7 @@ between configured/discovered clusters (`cluster:<name>`) and individual servers
   - `[session_resumption]`, all 11 `[padding]` fields, `[http_fallback]`, and
     `[sni_fallback]` with dynamic backends;
   - `[access_keys]` (`public_host`, `public_scheme`, `url_base`,
-    `file_extension`, `write_dir`, `nodes`), which apply immediately without a
+    `write_dir`, `nodes`), which apply immediately without a
     server restart;
   - `tuning_profile` (`small`, `medium`, `large`) plus all 23 `[tuning]`
     override fields and read-only `[metrics]` / `[control]` status.
@@ -82,14 +83,16 @@ between configured/discovered clusters (`cluster:<name>`) and individual servers
 ## Client dashboard (`/ws`)
 
 - Topology (`/ws`): active wires (`WireChain` rendering chips such as `owf/h3`,
-  `owf/h2`, `owf/h1` alongside `vless/*` and `ss/*`), RTT, carrier packet-loss
+  `owf/h2`, `owf/h1` alongside `vless/xhttp/*` and `ss/xhttp/*`), RTT,
+  carrier packet-loss
   ratio per leg with a rising/falling trend arrow (tracked server-side in
   `outline-ui` across polls so the trend is visible immediately on page load),
   manual selection of the active uplink. Client instance headers are collapsible
   with the same disclosure arrow as server topology.
 - Uplinks (`/ws/uplinks`): editor of `[[outline.uplinks]]` entries and their
   fallback wire chains (`owf://`, `vless://`, `ss://` share links or explicit
-  wire fields including `owf_url`, `owf_secret`, `owf_mode`, `owf_cookie_name`):
+  XHTTP/OWF wire fields including `owf_url`, `owf_secret`, `owf_mode`,
+  `owf_cookie_name`):
   order, per-wire `ipv4_only` / `ipv6_first` (unset / true / false),
   `shuffle_wires`, `shuffle_timer`, per-uplink `padding` override.
 - Routing (`/ws/routing`): `[[route]]` rules — create, edit, delete, reorder

@@ -7,12 +7,27 @@ import { makeClusterConfigResponse, makeClusterMutationResponse, makeServerConfi
 import { installFetchMock } from '../../test/mockApi';
 
 describe('ServerSettings view (SS)', () => {
+  it('offers only XHTTP/OWF endpoints and omits the removed subscription extension field', async () => {
+    installFetchMock();
+    const user = userEvent.setup();
+    render(ServerSettings);
+
+    await screen.findByRole('tab', { name: 'Carriers & Endpoints' });
+    const options = screen.getAllByRole('option');
+    expect(options.some((option) => option.getAttribute('value') === 'xhttp_ss')).toBe(true);
+    expect(options.some((option) => option.getAttribute('value') === 'owf')).toBe(true);
+    expect(options.some((option) => option.getAttribute('value')?.startsWith('ws_'))).toBe(false);
+
+    await user.click(screen.getByRole('tab', { name: 'Subscriptions' }));
+    expect(screen.queryByLabelText(/file_extension/i)).not.toBeInTheDocument();
+  });
+
   it('renders all 5 tabs, supports click + keyboard tab switching, and shows DriftBadge', async () => {
     const cfg = makeClusterConfigResponse('cloud');
     cfg.drift = ['endpoints'];
     cfg.nodes[1].config = makeServerConfig({
       endpoints: [
-        { path: '/ws-alt', kind: 'ws_ss', protocol: 'shadowsocks', transport: 'websocket', padded: false },
+        { path: '/xhttp-alt', kind: 'xhttp_ss', protocol: 'shadowsocks', transport: 'xhttp', padded: false },
       ],
     });
     installFetchMock([

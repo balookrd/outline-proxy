@@ -56,7 +56,7 @@ impl MockControlState {
                 },
                 "tuning_profile": "large",
                 "endpoints": [
-                    { "path": "/ws", "kind": "ws_ss", "protocol": "shadowsocks", "transport": "websocket", "padded": false }
+                    { "path": "/xhttp", "kind": "xhttp_ss", "protocol": "shadowsocks", "transport": "xhttp", "padded": false }
                 ]
             }))),
             users: Arc::new(Mutex::new(users)),
@@ -163,8 +163,8 @@ async fn spawn_mock_node(state: MockControlState) -> SocketAddr {
                         StatusCode::OK,
                         Json(json!({
                             "nodes": body.get("nodes").cloned().unwrap_or(json!([s.name])),
-                            "written": [{"user": "alice", "files": ["alice.conf"]}],
-                            "pruned": ["stale.conf"],
+                            "written": [{"user": "alice", "files": ["alice.toml", "alice.txt"]}],
+                            "pruned": ["stale.toml"],
                             "warnings": []
                         })),
                     )
@@ -183,12 +183,11 @@ async fn spawn_mock_node(state: MockControlState) -> SocketAddr {
                         Json(json!({
                             "user": id,
                             "enabled": true,
-                            "outline_url": format!("ssconf://{}.fleet.example/{id}.conf", s.name),
                             "happ_url": null,
-                            "ws_url": null,
+                            "ws_url": format!("https://{}.fleet.example/{id}.toml", s.name),
                             "txt_url": null,
                             "share_links": [format!("ss://example@{nodes}#{id}")],
-                            "artifacts": { "conf": "{}" },
+                            "artifacts": { "toml": "[[outline.uplinks]]" },
                             "warnings": []
                         })),
                     )

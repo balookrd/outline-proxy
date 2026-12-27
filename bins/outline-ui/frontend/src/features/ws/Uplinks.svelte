@@ -230,14 +230,14 @@
   // Every URL an uplink may carry. A share-link uplink has only `link` on disk
   // (transport/carrier expansion happens server-side at load — see types.ts),
   // so `link` is its sole source; explicit-field uplinks carry one or more of
-  // the *_ws_url/*_xhttp_url/owf_url instead.
+  // the *_xhttp_url/owf_url instead.
   function wireUrls(cfg: UplinkConfig): string[] {
     return [
       cfg.link,
-      cfg.tcp_ws_url, cfg.tcp_xhttp_url,
-      cfg.udp_ws_url, cfg.udp_xhttp_url,
-      cfg.vless_ws_url, cfg.vless_xhttp_url,
-      cfg.ss_ws_url, cfg.ss_xhttp_url,
+      cfg.tcp_xhttp_url,
+      cfg.udp_xhttp_url,
+      cfg.vless_xhttp_url,
+      cfg.ss_xhttp_url,
       cfg.owf_url,
     ].filter((s): s is string => typeof s === 'string' && s.length > 0);
   }

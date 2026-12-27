@@ -49,10 +49,10 @@ function baseUplink(overrides: Partial<Uplink> = {}): Uplink {
   return {
     name: 'cloud1',
     transport: 'vless',
-    tcp_mode: 'ws_h3',
-    udp_mode: 'ws_h3',
-    tcp_mode_effective: 'ws_h3',
-    udp_mode_effective: 'ws_h3',
+    tcp_mode: 'xhttp_h3',
+    udp_mode: 'xhttp_h3',
+    tcp_mode_effective: 'xhttp_h3',
+    udp_mode_effective: 'xhttp_h3',
     weight: 10,
     tcp_healthy: true,
     udp_healthy: true,
@@ -270,21 +270,20 @@ describe('single_exit presentation (active_active + cluster_resume_enabled)', ()
 });
 
 describe('parseWireMode — Variant B tunnel/carrier split', () => {
-  it('parses every ws_* tier', () => {
-    expect(parseWireMode('ws_h3')).toEqual({ tunnel: 'ws', carrier: 'h3' });
-    expect(parseWireMode('ws_h2')).toEqual({ tunnel: 'ws', carrier: 'h2' });
-    expect(parseWireMode('ws_h1')).toEqual({ tunnel: 'ws', carrier: 'h1' });
+  it('does not classify removed WebSocket modes or legacy aliases as carriers', () => {
+    for (const mode of ['ws_h1', 'ws_h2', 'ws_h3', 'http1', 'h1', 'h2', 'h3']) {
+      expect(parseWireMode(mode)).toEqual({ tunnel: null, carrier: null });
+    }
   });
+
   it('parses every xhttp_* tier', () => {
     expect(parseWireMode('xhttp_h3')).toEqual({ tunnel: 'xhttp', carrier: 'h3' });
     expect(parseWireMode('xhttp_h2')).toEqual({ tunnel: 'xhttp', carrier: 'h2' });
     expect(parseWireMode('xhttp_h1')).toEqual({ tunnel: 'xhttp', carrier: 'h1' });
   });
-  it('is case-insensitive and accepts the http1/bare h2/h3 synonyms', () => {
-    expect(parseWireMode('WS_H3')).toEqual({ tunnel: 'ws', carrier: 'h3' });
-    expect(parseWireMode('http1')).toEqual({ tunnel: 'ws', carrier: 'h1' });
-    expect(parseWireMode('h3')).toEqual({ tunnel: null, carrier: 'h3' });
-    expect(parseWireMode('h2')).toEqual({ tunnel: null, carrier: 'h2' });
+  it('is case-insensitive for supported modes only', () => {
+    expect(parseWireMode('XHTTP_H3')).toEqual({ tunnel: 'xhttp', carrier: 'h3' });
+    expect(parseWireMode('WS_H3')).toEqual({ tunnel: null, carrier: null });
   });
   it('tolerates a missing mode (Shadowsocks wire with no *_mode field)', () => {
     expect(parseWireMode(null)).toEqual({ tunnel: null, carrier: null });
@@ -308,9 +307,9 @@ describe('proxyLabel — owner: "vless=vl not V, ss=ss not SS"', () => {
 
 describe('legWireChain — dashboard.html legWireChainCell()/wireAt() (:837-950) ordering/active-index, Variant B shape', () => {
   it('single-wire uplink (no chain, no fallbacks) reads the top-level effective mode and its own transport', () => {
-    const u = baseUplink({ transport: 'vless', tcp_mode_effective: 'ws_h3', configured_wire_chain: undefined });
+    const u = baseUplink({ transport: 'vless', tcp_mode_effective: 'xhttp_h3', configured_wire_chain: undefined });
     expect(legWireChain(u, 'tcp')).toEqual({
-      links: [{ transport: 'vless', tunnel: 'ws', carrier: 'h3' }],
+      links: [{ transport: 'vless', tunnel: 'xhttp', carrier: 'h3' }],
       activeIdx: 0,
     });
   });
@@ -318,28 +317,28 @@ describe('legWireChain — dashboard.html legWireChainCell()/wireAt() (:837-950)
     const u = baseUplink({ tcp_mode: 'xhttp_h1', tcp_mode_effective: null, configured_wire_chain: undefined });
     expect(legWireChain(u, 'tcp').links).toEqual([{ transport: 'vless', tunnel: 'xhttp', carrier: 'h1' }]);
   });
-  it('multi-wire chain: h3 primary, h2 fallback, ws_h1 fallback — active on the middle wire, h1 distinct from h2/h3', () => {
+  it('multi-wire XHTTP chain: h3 primary, h2 fallback, h1 fallback — active on the middle wire', () => {
     const chain: WireChainEntry[] = [
-      { transport: 'vless', tcp_mode: 'ws_h3', tcp_mode_effective: 'ws_h3' },
-      { transport: 'vless', tcp_mode: 'ws_h2', tcp_mode_effective: 'ws_h2' },
-      { transport: 'vless', tcp_mode: 'ws_h1', tcp_mode_effective: 'ws_h1' },
+      { transport: 'vless', tcp_mode: 'xhttp_h3', tcp_mode_effective: 'xhttp_h3' },
+      { transport: 'vless', tcp_mode: 'xhttp_h2', tcp_mode_effective: 'xhttp_h2' },
+      { transport: 'vless', tcp_mode: 'xhttp_h1', tcp_mode_effective: 'xhttp_h1' },
     ];
     const u = baseUplink({ configured_fallbacks: ['vless', 'vless'], configured_wire_chain: chain, tcp_active_wire: 1 });
     expect(legWireChain(u, 'tcp')).toEqual({
       links: [
-        { transport: 'vless', tunnel: 'ws', carrier: 'h3' },
-        { transport: 'vless', tunnel: 'ws', carrier: 'h2' },
-        { transport: 'vless', tunnel: 'ws', carrier: 'h1' },
+        { transport: 'vless', tunnel: 'xhttp', carrier: 'h3' },
+        { transport: 'vless', tunnel: 'xhttp', carrier: 'h2' },
+        { transport: 'vless', tunnel: 'xhttp', carrier: 'h1' },
       ],
       activeIdx: 1,
     });
   });
   it('a Shadowsocks wire with a real mode reads its own transport (ss), not the vless bucket', () => {
-    const chain: WireChainEntry[] = [{ transport: 'ss', udp_mode: 'ws_h2', udp_mode_effective: 'ws_h2' }];
+    const chain: WireChainEntry[] = [{ transport: 'ss', udp_mode: 'xhttp_h2', udp_mode_effective: 'xhttp_h2' }];
     const u = baseUplink({ transport: 'ss', configured_wire_chain: chain, tcp_mode: null, tcp_mode_effective: null });
     // tcp leg on a wire with no tcp_mode/tcp_mode_effective borrows the wire's udp_mode (mirrors dashboard.html's
     // `w.tcp_mode_effective || w.tcp_mode || w.tcp_mode || w.udp_mode` chain) before ever reaching "no info at all".
-    expect(legWireChain(u, 'tcp').links).toEqual([{ transport: 'ss', tunnel: 'ws', carrier: 'h2' }]);
+    expect(legWireChain(u, 'tcp').links).toEqual([{ transport: 'ss', tunnel: 'xhttp', carrier: 'h2' }]);
   });
   it('a Shadowsocks wire with genuinely no mode fields renders transport-only (null tunnel/carrier)', () => {
     const chain: WireChainEntry[] = [{ transport: 'ss' }];
@@ -349,7 +348,7 @@ describe('legWireChain — dashboard.html legWireChainCell()/wireAt() (:837-950)
   it('a name-only fallback (configured_fallbacks entry, no matching wire-chain entry) still reports its own transport', () => {
     const u = baseUplink({ transport: 'vless', configured_fallbacks: ['ss'], configured_wire_chain: undefined });
     expect(legWireChain(u, 'tcp').links).toEqual([
-      { transport: 'vless', tunnel: 'ws', carrier: 'h3' },
+      { transport: 'vless', tunnel: 'xhttp', carrier: 'h3' },
       { transport: 'ss', tunnel: null, carrier: null },
     ]);
   });
@@ -359,8 +358,8 @@ describe('legWireChain — dashboard.html legWireChainCell()/wireAt() (:837-950)
   });
   it('tcp and udp legs read their own independent active-wire index', () => {
     const chain: WireChainEntry[] = [
-      { transport: 'vless', tcp_mode: 'ws_h3', udp_mode: 'ws_h3' },
-      { transport: 'vless', tcp_mode: 'ws_h2', udp_mode: 'ws_h2' },
+      { transport: 'vless', tcp_mode: 'xhttp_h3', udp_mode: 'xhttp_h3' },
+      { transport: 'vless', tcp_mode: 'xhttp_h2', udp_mode: 'xhttp_h2' },
     ];
     const u = baseUplink({
       configured_fallbacks: ['vless'],
@@ -373,21 +372,19 @@ describe('legWireChain — dashboard.html legWireChainCell()/wireAt() (:837-950)
   });
 });
 
-describe('wireComboKey — 4 owner-approved transport+tunnel combos + neutral fallback (wire-active-full.html)', () => {
-  it('vless+ws → vlws', () => expect(wireComboKey({ transport: 'vless', tunnel: 'ws' })).toBe('vlws'));
+describe('wireComboKey — supported transport+tunnel combos + neutral fallback', () => {
   it('vless+xhttp → vlxh', () => expect(wireComboKey({ transport: 'vless', tunnel: 'xhttp' })).toBe('vlxh'));
-  it('ss+ws → ssws', () => expect(wireComboKey({ transport: 'ss', tunnel: 'ws' })).toBe('ssws'));
   it('ss+xhttp → ssxh', () => expect(wireComboKey({ transport: 'ss', tunnel: 'xhttp' })).toBe('ssxh'));
-  it('is case-insensitive on transport', () => expect(wireComboKey({ transport: 'VLESS', tunnel: 'ws' })).toBe('vlws'));
+  it('is case-insensitive on transport', () => expect(wireComboKey({ transport: 'VLESS', tunnel: 'xhttp' })).toBe('vlxh'));
   it('unresolved tunnel (null) degrades to neutral instead of guessing a combo', () => {
     expect(wireComboKey({ transport: 'vless', tunnel: null })).toBe('neutral');
     expect(wireComboKey({ transport: 'ss', tunnel: null })).toBe('neutral');
   });
   it('unrecognised transport degrades to neutral even with a resolved tunnel', () => {
-    expect(wireComboKey({ transport: 'mystery', tunnel: 'ws' })).toBe('neutral');
+    expect(wireComboKey({ transport: 'mystery', tunnel: 'xhttp' })).toBe('neutral');
   });
   it('missing transport degrades to neutral', () => {
-    expect(wireComboKey({ transport: null, tunnel: 'ws' })).toBe('neutral');
+    expect(wireComboKey({ transport: null, tunnel: 'xhttp' })).toBe('neutral');
     expect(wireComboKey({ transport: undefined, tunnel: 'xhttp' })).toBe('neutral');
   });
 });
@@ -407,8 +404,8 @@ describe('wireFullText — slash-joined full text, degrading layer by layer inst
   it('all 3 layers resolved: "vless/xhttp/h3"', () => {
     expect(wireFullText({ transport: 'vless', tunnel: 'xhttp', carrier: 'h3' })).toBe('vless/xhttp/h3');
   });
-  it('ss + ws + h1: "ss/ws/h1"', () => {
-    expect(wireFullText({ transport: 'ss', tunnel: 'ws', carrier: 'h1' })).toBe('ss/ws/h1');
+  it('ss + xhttp + h1: "ss/xhttp/h1"', () => {
+    expect(wireFullText({ transport: 'ss', tunnel: 'xhttp', carrier: 'h1' })).toBe('ss/xhttp/h1');
   });
   it('a bare carrier token with no tunnel degrades to "vless/h3", not "vless//h3"', () => {
     expect(wireFullText({ transport: 'vless', tunnel: null, carrier: 'h3' })).toBe('vless/h3');

@@ -4,9 +4,7 @@
      per-instance topology so every TCP/UDP wire-chain cell below reads
      without a per-cell legend. -->
 <div class="wire-legend">
-  <span class="wl-group"><span class="wl-swatch vlws"></span><b>vless/ws</b></span>
   <span class="wl-group"><span class="wl-swatch vlxh"></span><b>vless/xhttp</b></span>
-  <span class="wl-group"><span class="wl-swatch ssws"></span><b>ss/ws</b></span>
   <span class="wl-group"><span class="wl-swatch ssxh"></span><b>ss/xhttp</b></span>
   <span class="wl-group"><span class="wl-swatch owf"></span><b>owf</b></span>
   <span class="muted">— combo colour</span>

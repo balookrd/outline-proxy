@@ -15,9 +15,8 @@
     onclose?: () => void;
   } = $props();
 
-  type TabId = 'outline' | 'happ' | 'app' | 'links';
+  type TabId = 'happ' | 'app' | 'links';
   const TABS: ReadonlyArray<{ id: TabId; label: string }> = [
-    { id: 'outline', label: 'Outline' },
     { id: 'happ', label: 'Happ / Xray' },
     { id: 'app', label: 'App Config' },
     { id: 'links', label: 'Share Links' },
@@ -25,7 +24,7 @@
 
   let dialogEl: HTMLDialogElement | undefined;
   let pressedOutside = false;
-  let activeTab = $state<TabId>('outline');
+  let activeTab = $state<TabId>('app');
   let selectedPerNode = $state('');
   let loading = $state(false);
   let errorMsg = $state<string | null>(null);
@@ -36,7 +35,6 @@
   let selectedShareQr = $state(0);
 
   let tabRefs: Record<TabId, HTMLButtonElement | undefined> = {
-    outline: undefined,
     happ: undefined,
     app: undefined,
     links: undefined,
@@ -57,7 +55,7 @@
 
   $effect(() => {
     if (!open || !target || !userId) return;
-    activeTab = 'outline';
+    activeTab = 'app';
     selectedShareQr = 0;
     void fetchLinks(target, userId);
   });
@@ -83,8 +81,8 @@
       } else {
         selectedPerNode = '';
       }
-      if (effective && !effective.outline_url) {
-        if (effective.ws_url) {
+      if (effective) {
+        if (effective.ws_url || effective.artifacts?.toml) {
           activeTab = 'app';
         } else if (
           data.share_links?.length ||
@@ -263,39 +261,6 @@
         </div>
 
         <div class="tab-panels">
-          <div
-            role="tabpanel"
-            aria-labelledby="ak-tab-outline"
-            hidden={activeTab !== 'outline'}
-            class="ak-panel"
-          >
-            {#if activeNodeBundle?.outline_url}
-              <div class="ak-grid">
-                <QrCode value={activeNodeBundle.outline_url} label="Outline subscription QR code" />
-                <div class="ak-details">
-                  <div class="fieldrow">
-                    <label for="ak-outline-url">Outline dynamic key URL (ssconf://)</label>
-                    <input id="ak-outline-url" class="field-mono" type="text" readonly value={activeNodeBundle.outline_url} />
-                  </div>
-                  <div class="ak-actions">
-                    <button type="button" class="btn primary sm" onclick={() => copyText('outline', activeNodeBundle.outline_url!, 'Outline URL')}>
-                      {copiedKey === 'outline' ? 'Copied' : 'Copy URL'}
-                    </button>
-                    {#if activeNodeBundle.artifacts?.conf}
-                      <button type="button" class="btn sm" onclick={() => downloadText(`${bundle?.user ?? 'user'}.conf`, activeNodeBundle.artifacts!.conf!, 'application/json')}>
-                        Download .conf
-                      </button>
-                    {/if}
-                  </div>
-                </div>
-              </div>
-            {:else}
-              <div class="empty">
-                Outline subscription is unavailable for this user (requires Shadowsocks password and split WS endpoints or access_keys.url_base).
-              </div>
-            {/if}
-          </div>
-
           <div
             role="tabpanel"
             aria-labelledby="ak-tab-happ"

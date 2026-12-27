@@ -29,7 +29,9 @@ describe('Topology view (WS)', () => {
     render(Topology);
 
     await screen.findByText('gw-a-primary');
-    expect(screen.getByText('vless/ws')).toBeInTheDocument();
+    expect(screen.getByText('vless/xhttp')).toBeInTheDocument();
+    expect(screen.queryByText('vless/ws')).not.toBeInTheDocument();
+    expect(screen.queryByText('ss/ws')).not.toBeInTheDocument();
     expect(screen.getByText('ss/xhttp')).toBeInTheDocument();
     const summaries = document.querySelectorAll<HTMLElement>('details.inst > summary.inst-head');
     expect(summaries).toHaveLength(2);

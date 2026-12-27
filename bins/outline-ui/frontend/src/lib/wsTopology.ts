@@ -160,10 +160,10 @@ export function uplinkRoleTooltip(u: Uplink, group?: Group): string | undefined 
 // instead of the old single terse pill. WireChain.svelte renders the result
 // and builds the hover tooltip; this module only resolves the data.
 
-// The tunnel a wire's mode token names — the WS/XHTTP framing carrying the
+// The tunnel a wire's mode token names — the XHTTP framing carrying the
 // proxy protocol. `null` when the mode is missing (e.g. a Shadowsocks wire
 // with no *_mode field at all) or unrecognised.
-export type Tunnel = 'ws' | 'xhttp' | null;
+export type Tunnel = 'xhttp' | null;
 // The HTTP version actually carrying the tunnel. `null` under the same
 // missing/unrecognised conditions as `Tunnel`.
 export type Carrier = 'h3' | 'h2' | 'h1' | null;
@@ -173,32 +173,20 @@ export interface ParsedMode {
   carrier: Carrier;
 }
 
-// Parses one wire's mode token (ws_h1/ws_h2/ws_h3/xhttp_h1/xhttp_h2/xhttp_h3,
-// plus the bare h2/h3 synonyms dashboard.html's transportLabel() also
-// accepted) into its tunnel and carrier layers. Tolerates a missing mode —
+// Parses one wire's XHTTP mode token into its tunnel and carrier layers.
+// Tolerates a missing mode —
 // returns all-null rather than guessing — which is the normal shape for a
 // Shadowsocks wire carrying no *_mode field, and for a mode that hasn't
 // resolved yet.
 export function parseWireMode(mode: string | null | undefined): ParsedMode {
   const v = (mode ?? '').toLowerCase();
   switch (v) {
-    case 'ws_h3':
-      return { tunnel: 'ws', carrier: 'h3' };
-    case 'ws_h2':
-      return { tunnel: 'ws', carrier: 'h2' };
-    case 'ws_h1':
-    case 'http1':
-      return { tunnel: 'ws', carrier: 'h1' };
     case 'xhttp_h3':
       return { tunnel: 'xhttp', carrier: 'h3' };
     case 'xhttp_h2':
       return { tunnel: 'xhttp', carrier: 'h2' };
     case 'xhttp_h1':
       return { tunnel: 'xhttp', carrier: 'h1' };
-    case 'h3':
-      return { tunnel: null, carrier: 'h3' };
-    case 'h2':
-      return { tunnel: null, carrier: 'h2' };
     default:
       return { tunnel: null, carrier: null };
   }
@@ -297,14 +285,14 @@ export function legWireChain(u: Uplink, leg: Leg): WireChainView {
 // no text at all — see WireChain.svelte and app.css's `.wcombo-*`/
 // `.wcarrier-*`.
 
-// The 4 owner-approved transport+tunnel combos, plus 'neutral' — the
+// The supported transport+tunnel combos, plus 'neutral' — the
 // deliberate don't-fabricate fallback for a wire whose tunnel didn't resolve
-// (a Shadowsocks wire with no *_mode field, or a bare h3/h2 token with no
-// ws_/xhttp_ prefix — see parseWireMode()) or whose transport isn't one of
+// (a Shadowsocks wire with no *_mode field, or an unrecognised token
+// — see parseWireMode()) or whose transport isn't one of
 // the two known proxies. There is no correct combo hue to guess at in either
 // case, so 'neutral' renders as a plain muted square/chip (app.css's
-// `.wcombo-neutral`) instead of picking one of the 4 real combos at random.
-export type ComboKey = 'vlws' | 'vlxh' | 'ssws' | 'ssxh' | 'owf' | 'neutral';
+// `.wcombo-neutral`) instead of guessing a real combo.
+export type ComboKey = 'vlxh' | 'ssxh' | 'owf' | 'neutral';
 
 // (transport, tunnel) → combo key. `transport` is nullable here — unlike
 // WireLink's own always-a-string field — so call sites can pass a WireLink
@@ -315,10 +303,7 @@ export type ComboKey = 'vlws' | 'vlxh' | 'ssws' | 'ssxh' | 'owf' | 'neutral';
 export function wireComboKey(link: { transport: string | null | undefined; tunnel: Tunnel }): ComboKey {
   const t = (link.transport ?? '').toLowerCase();
   if (t === 'owf') return 'owf';
-  if (link.tunnel === 'ws') {
-    if (t === 'vless') return 'vlws';
-    if (t === 'ss') return 'ssws';
-  } else if (link.tunnel === 'xhttp') {
+  if (link.tunnel === 'xhttp') {
     if (t === 'vless') return 'vlxh';
     if (t === 'ss') return 'ssxh';
   }

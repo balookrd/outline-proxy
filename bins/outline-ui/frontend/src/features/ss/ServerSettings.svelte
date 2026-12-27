@@ -565,12 +565,12 @@
 
   function addEndpoint() {
     const existing = new Set(currShared.endpoints.map((e) => e.path));
-    let candidate = '/ws';
+    let candidate = '/xhttp';
     let idx = 2;
     while (existing.has(candidate)) {
-      candidate = `/ws-${idx++}`;
+      candidate = `/xhttp-${idx++}`;
     }
-    currShared.endpoints.push({ path: candidate, kind: 'ws_ss', padded: false, cookie_name: '' });
+    currShared.endpoints.push({ path: candidate, kind: 'xhttp_ss', padded: false, cookie_name: '' });
   }
 
   function removeEndpoint(index: number) {
@@ -912,7 +912,7 @@
                 </p>
 
                 {#if currShared.endpoints.length === 0}
-                  <div class="empty">No endpoints configured. Add at least one WebSocket or XHTTP endpoint.</div>
+                  <div class="empty">No endpoints configured. Add at least one XHTTP or OWF endpoint.</div>
                 {:else}
                   <div class="stack-form">
                     {#each currShared.endpoints as ep, idx (idx)}
@@ -927,7 +927,7 @@
                               data-val-key={epKey}
                               type="text"
                               class="field-mono"
-                              placeholder="/ws-ss"
+                              placeholder="/xhttp-ss"
                               bind:value={ep.path}
                               aria-invalid={epErr ? 'true' : 'false'}
                               aria-describedby={describedBy(`ep-path-hint-${idx}`, epErr ? `ep-path-err-${idx}` : null)}
@@ -2337,31 +2337,10 @@
                       aria-describedby="ak-url-base-hint"
                     />
                     <span id="ak-url-base-hint" class="hint">
-                      Base HTTP URL serving generated subscription artifacts (for <code>ssconf://</code> / <code>wsconf://</code> / <code>happ://</code> links).
+                      Base HTTP URL serving generated subscription artifacts (for <code>wsconf://</code> / <code>happ://</code> links).
                     </span>
                   </div>
 
-                  <div class="fieldrow">
-                    <div class="field-head">
-                      <label for="ak-file-ext">file_extension</label>
-                      {#if isCluster}
-                        <DriftBadge
-                          fieldKey="access_keys.file_extension"
-                          {drift}
-                          nodes={clusterNodes}
-                          extractValue={(c) => c.access_keys?.file_extension ?? ''}
-                          onAlign={(v) => (currShared.accessKeys.file_extension = String(v ?? ''))}
-                        />
-                      {/if}
-                    </div>
-                    <input
-                      id="ak-file-ext"
-                      type="text"
-                      class="field-mono"
-                      placeholder=".txt or leave blank"
-                      bind:value={currShared.accessKeys.file_extension}
-                    />
-                  </div>
                 </div>
 
                 <div class="stack-form">

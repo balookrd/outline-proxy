@@ -139,7 +139,7 @@
   let quicUdpDatagrams = $state<boolean>(true);
 
   // H2
-  // `null` = key absent: windows then follow the carrier (ws_h2 / xhttp_h2).
+  // `null` = key absent: windows then follow the carrier (xhttp_h2).
   let h2StreamWindowSize = $state<number | null>(null);
   let h2ConnWindowSize = $state<number | null>(null);
   let h2KeepaliveIntervalSecs = $state<number | null>(null);
@@ -932,7 +932,7 @@
             <div class="fieldrow">
               <label class="switch">
                 <input type="checkbox" bind:checked={probeWsEnabled} onchange={markDirty} />
-                <span>Enable WebSocket probes</span>
+                <span>Enable carrier probes</span>
               </label>
             </div>
 
@@ -1623,7 +1623,7 @@
             <div class="fieldrow">
               <label class="switch">
                 <input type="checkbox" bind:checked={quicUdpDatagrams} onchange={markDirty} />
-                <span>UDP over HTTP/3 datagrams (ws_h3 / xhttp_h3)</span>
+                <span>UDP over HTTP/3 datagrams (xhttp_h3)</span>
               </label>
             </div>
 

@@ -134,9 +134,8 @@
   function comboClass(protocol: ServerTopologyProtocol, carrier: ServerTopologyCarrier) {
     if (protocol === 'owf') return 'wcombo-owf';
     if (carrier === 'socket') return 'wcombo-neutral';
-    const xhttp = carrier.startsWith('xhttp');
-    return protocol === 'vless' ? (xhttp ? 'wcombo-vlxh' : 'wcombo-vlws')
-      : (xhttp ? 'wcombo-ssxh' : 'wcombo-ssws');
+    if (!carrier.startsWith('xhttp')) return 'wcombo-neutral';
+    return protocol === 'vless' ? 'wcombo-vlxh' : 'wcombo-ssxh';
   }
 </script>
 

@@ -3,7 +3,7 @@ import { buildQrMatrix, qrPathData } from './qr';
 
 describe('qr encoder wrapper', () => {
   it('encodes payload with a >= 4 module quiet-zone border', () => {
-    const matrix = buildQrMatrix('ssconf://edge.fleet.example/alice.conf');
+    const matrix = buildQrMatrix('wsconf://edge.fleet.example/alice.toml');
     expect(matrix.size).toBeGreaterThanOrEqual(29); // 21 (v1) + 4*2 border
     expect(matrix.rows.length).toBe(matrix.size);
     // Top 4 and bottom 4 border rows must be all white (false)

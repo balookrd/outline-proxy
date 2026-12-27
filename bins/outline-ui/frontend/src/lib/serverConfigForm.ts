@@ -25,10 +25,6 @@ export const ENDPOINT_KIND_OPTIONS: ReadonlyArray<{
   transport: string;
   protocol: string;
 }> = [
-  { kind: 'ws_ss', label: 'ws_ss (WS + Shadowsocks combined)', transport: 'websocket', protocol: 'shadowsocks' },
-  { kind: 'ws_ss_tcp', label: 'ws_ss_tcp (WS + SS TCP leg)', transport: 'websocket', protocol: 'shadowsocks' },
-  { kind: 'ws_ss_udp', label: 'ws_ss_udp (WS + SS UDP leg)', transport: 'websocket', protocol: 'shadowsocks' },
-  { kind: 'ws_vless', label: 'ws_vless (WS + VLESS)', transport: 'websocket', protocol: 'vless' },
   { kind: 'xhttp_ss', label: 'xhttp_ss (XHTTP + Shadowsocks combined)', transport: 'xhttp', protocol: 'shadowsocks' },
   { kind: 'xhttp_ss_tcp', label: 'xhttp_ss_tcp (XHTTP + SS TCP leg)', transport: 'xhttp', protocol: 'shadowsocks' },
   { kind: 'xhttp_ss_udp', label: 'xhttp_ss_udp (XHTTP + SS UDP leg)', transport: 'xhttp', protocol: 'shadowsocks' },
@@ -229,7 +225,6 @@ export interface SharedSettingsModel {
     public_host: string;
     public_scheme: '' | 'ws' | 'wss';
     url_base: string;
-    file_extension: string;
     write_dir: string;
     nodesText: string;
   };
@@ -255,10 +250,7 @@ export interface PerNodeSettingsModel {
 export function inferEndpointKind(ep: EndpointConfigItem): EndpointKind {
   if (ep.kind) return ep.kind;
   if (ep.transport === 'owf' || ep.protocol === 'owf') return 'owf';
-  if (ep.transport === 'xhttp') {
-    return ep.protocol === 'vless' ? 'xhttp_vless' : 'xhttp_ss';
-  }
-  return ep.protocol === 'vless' ? 'ws_vless' : 'ws_ss';
+  return ep.protocol === 'vless' ? 'xhttp_vless' : 'xhttp_ss';
 }
 
 export function normalizeEditableEndpoint(ep: EndpointConfigItem): EditableEndpoint {
@@ -369,7 +361,6 @@ export function sharedFromConfig(cfg: ServerConfigResponse): SharedSettingsModel
       public_host: cfg.access_keys?.public_host ?? '',
       public_scheme,
       url_base: cfg.access_keys?.url_base ?? '',
-      file_extension: cfg.access_keys?.file_extension ?? '',
       write_dir: cfg.access_keys?.write_dir ?? '',
       nodesText: (cfg.access_keys?.nodes ?? []).join(', '),
     },
@@ -594,7 +585,7 @@ export function buildSharedPatch(
   }
 
   const akPatch: NonNullable<ServerConfigPatch['access_keys']> = {};
-  for (const key of ['public_host', 'public_scheme', 'url_base', 'file_extension', 'write_dir'] as const) {
+  for (const key of ['public_host', 'public_scheme', 'url_base', 'write_dir'] as const) {
     const val = nullableStrPatch(curr.accessKeys[key], init.accessKeys[key]);
     if (val !== undefined) akPatch[key] = val;
   }

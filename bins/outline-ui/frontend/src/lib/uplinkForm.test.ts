@@ -54,6 +54,22 @@ describe('validateUplinkForm', () => {
 });
 
 describe('buildUplinkPayload — create, explicit mode', () => {
+  it('does not send removed WS URL fields from stale primary or fallback form state', () => {
+    const legacyUrls = {
+      tcpWsUrl: 'https://old.example/tcp',
+      udpWsUrl: 'https://old.example/udp',
+      vlessWsUrl: 'https://old.example/vless',
+      ssWsUrl: 'https://old.example/ss',
+    };
+    const fields = { ...emptyUplinkFields(), name: 'edge', ...legacyUrls };
+    const fallback = { ...emptyFallbackFields(), ...legacyUrls };
+    expect(buildUplinkPayload(fields, false, [fallback])).toEqual({
+      name: 'edge',
+      transport: 'ss',
+      fallbacks: [{ transport: 'ss' }],
+    });
+  });
+
   it('minimal create sends name + default transport + empty fallbacks only', () => {
     const fields = { ...emptyUplinkFields(), name: 'cloud1' };
     expect(buildUplinkPayload(fields, false, [])).toEqual({ name: 'cloud1', transport: 'ss', fallbacks: [] });
@@ -149,17 +165,13 @@ describe('buildUplinkPayload — create, explicit mode', () => {
       useShareLink: false,
       link: '',
       transport: 'vless',
-      tcpWsUrl: 'wss://cloud1/tcp',
       tcpXhttpUrl: 'https://cloud1/tcp-xhttp',
-      tcpMode: 'ws_h2',
-      udpWsUrl: 'wss://cloud1/udp',
+      tcpMode: 'xhttp_h2',
       udpXhttpUrl: 'https://cloud1/udp-xhttp',
-      udpMode: 'ws_h3',
-      vlessWsUrl: 'wss://cloud1/vless',
+      udpMode: 'xhttp_h3',
       vlessXhttpUrl: 'https://cloud1/xhttp',
       vlessMode: 'xhttp_h3',
       vlessId: 'uuid-1',
-      ssWsUrl: 'wss://cloud1/ss',
       ssXhttpUrl: 'https://cloud1/ss-xhttp',
       ssMode: 'xhttp_h1',
       owfUrl: '',
@@ -181,17 +193,13 @@ describe('buildUplinkPayload — create, explicit mode', () => {
     expect(buildUplinkPayload(fields, false, [])).toEqual({
       name: 'cloud1',
       transport: 'vless',
-      tcp_ws_url: 'wss://cloud1/tcp',
       tcp_xhttp_url: 'https://cloud1/tcp-xhttp',
-      tcp_mode: 'ws_h2',
-      udp_ws_url: 'wss://cloud1/udp',
+      tcp_mode: 'xhttp_h2',
       udp_xhttp_url: 'https://cloud1/udp-xhttp',
-      udp_mode: 'ws_h3',
-      vless_ws_url: 'wss://cloud1/vless',
+      udp_mode: 'xhttp_h3',
       vless_xhttp_url: 'https://cloud1/xhttp',
       vless_mode: 'xhttp_h3',
       vless_id: 'uuid-1',
-      ss_ws_url: 'wss://cloud1/ss',
       ss_xhttp_url: 'https://cloud1/ss-xhttp',
       ss_mode: 'xhttp_h1',
       method: 'chacha20-ietf-poly1305',
@@ -233,26 +241,25 @@ describe('buildUplinkPayload — share-link vs explicit emit rule (Task 8b core 
       ...emptyUplinkFields(),
       name: 'cloud1',
       useShareLink: true,
-      link: 'vless://uuid@host:443?type=ws#cloud1',
+      link: 'vless://uuid@host:443?type=xhttp#cloud1',
       weight: 5,
       fwmark: 10,
       ipv6First: 'true',
       // Stale explicit values left over from before the toggle was flipped —
       // must never leak into the payload regardless.
       transport: 'vless',
-      tcpWsUrl: 'wss://leftover/tcp',
       tcpXhttpUrl: 'https://leftover/tcp',
-      udpWsUrl: 'wss://leftover/udp',
-      vlessWsUrl: 'wss://leftover/vless',
+      udpXhttpUrl: 'https://leftover/udp',
+      vlessXhttpUrl: 'https://leftover/vless',
       vlessId: 'leftover-uuid',
-      ssWsUrl: 'wss://leftover/ss',
+      ssXhttpUrl: 'https://leftover/ss',
       method: 'aes-256-gcm',
       password: 'leftover-secret',
     };
     const out = buildUplinkPayload(fields, false, []);
     expect(out).toEqual({
       name: 'cloud1',
-      link: 'vless://uuid@host:443?type=ws#cloud1',
+      link: 'vless://uuid@host:443?type=xhttp#cloud1',
       weight: 5,
       fwmark: 10,
       ipv6_first: true,
@@ -315,17 +322,13 @@ describe('fieldsFromConfig', () => {
   it('populates every explicit field from an existing config', () => {
     const cfg: UplinkConfig = {
       transport: 'vless',
-      tcp_ws_url: '/tcp',
       tcp_xhttp_url: '/tcp-xhttp',
-      tcp_mode: 'ws_h2',
-      udp_ws_url: '/udp',
+      tcp_mode: 'xhttp_h2',
       udp_xhttp_url: '/udp-xhttp',
-      udp_mode: 'ws_h3',
-      vless_ws_url: '/vless',
+      udp_mode: 'xhttp_h3',
       vless_xhttp_url: '/xhttp',
       vless_mode: 'xhttp_h2',
       vless_id: 'uuid',
-      ss_ws_url: '/ss',
       ss_xhttp_url: '/ss-xhttp',
       ss_mode: 'xhttp_h1',
       method: 'aes-256-gcm',
@@ -344,17 +347,13 @@ describe('fieldsFromConfig', () => {
       useShareLink: false,
       link: '',
       transport: 'vless',
-      tcpWsUrl: '/tcp',
       tcpXhttpUrl: '/tcp-xhttp',
-      tcpMode: 'ws_h2',
-      udpWsUrl: '/udp',
+      tcpMode: 'xhttp_h2',
       udpXhttpUrl: '/udp-xhttp',
-      udpMode: 'ws_h3',
-      vlessWsUrl: '/vless',
+      udpMode: 'xhttp_h3',
       vlessXhttpUrl: '/xhttp',
       vlessMode: 'xhttp_h2',
       vlessId: 'uuid',
-      ssWsUrl: '/ss',
       ssXhttpUrl: '/ss-xhttp',
       ssMode: 'xhttp_h1',
       owfUrl: '',
@@ -414,7 +413,7 @@ describe('fieldsFromConfig', () => {
   });
 
   it('link absent ⇒ explicit mode', () => {
-    expect(fieldsFromConfig({ transport: 'ss', tcp_ws_url: '/tcp' }).useShareLink).toBe(false);
+    expect(fieldsFromConfig({ transport: 'ss', tcp_xhttp_url: '/tcp' }).useShareLink).toBe(false);
   });
 
   it('link present but blank/whitespace-only ⇒ explicit mode (not a real link)', () => {
@@ -430,17 +429,13 @@ describe('emptyUplinkFields', () => {
       useShareLink: false,
       link: '',
       transport: 'ss',
-      tcpWsUrl: '',
       tcpXhttpUrl: '',
       tcpMode: '',
-      udpWsUrl: '',
       udpXhttpUrl: '',
       udpMode: '',
-      vlessWsUrl: '',
       vlessXhttpUrl: '',
       vlessMode: '',
       vlessId: '',
-      ssWsUrl: '',
       ssXhttpUrl: '',
       ssMode: '',
       owfUrl: '',
@@ -477,17 +472,13 @@ describe('buildFallbackPayload — explicit mode', () => {
       useShareLink: false,
       link: '',
       transport: 'vless',
-      tcpWsUrl: 'wss://fb/tcp',
       tcpXhttpUrl: 'https://fb/tcp-xhttp',
-      tcpMode: 'ws_h2',
-      udpWsUrl: 'wss://fb/udp',
+      tcpMode: 'xhttp_h2',
       udpXhttpUrl: 'https://fb/udp-xhttp',
-      udpMode: 'ws_h3',
-      vlessWsUrl: 'wss://fb/vless',
+      udpMode: 'xhttp_h3',
       vlessXhttpUrl: 'https://fb/xhttp',
       vlessMode: 'xhttp_h3',
       vlessId: 'uuid-fb',
-      ssWsUrl: 'wss://fb/ss',
       ssXhttpUrl: 'https://fb/ss-xhttp',
       ssMode: 'xhttp_h1',
       owfUrl: '',
@@ -503,17 +494,13 @@ describe('buildFallbackPayload — explicit mode', () => {
     };
     expect(buildFallbackPayload(fields)).toEqual({
       transport: 'vless',
-      tcp_ws_url: 'wss://fb/tcp',
       tcp_xhttp_url: 'https://fb/tcp-xhttp',
-      tcp_mode: 'ws_h2',
-      udp_ws_url: 'wss://fb/udp',
+      tcp_mode: 'xhttp_h2',
       udp_xhttp_url: 'https://fb/udp-xhttp',
-      udp_mode: 'ws_h3',
-      vless_ws_url: 'wss://fb/vless',
+      udp_mode: 'xhttp_h3',
       vless_xhttp_url: 'https://fb/xhttp',
       vless_mode: 'xhttp_h3',
       vless_id: 'uuid-fb',
-      ss_ws_url: 'wss://fb/ss',
       ss_xhttp_url: 'https://fb/ss-xhttp',
       ss_mode: 'xhttp_h1',
       method: 'chacha20-ietf-poly1305',
@@ -542,8 +529,8 @@ describe('buildFallbackPayload — share-link vs explicit emit rule (mirrors Tas
       // must never leak into the payload regardless (same guarantee Task 8b
       // established for the primary wire — see buildWireFields).
       transport: 'vless',
-      tcpWsUrl: 'wss://leftover/tcp',
-      vlessWsUrl: 'wss://leftover/vless',
+      tcpXhttpUrl: 'https://leftover/tcp',
+      vlessXhttpUrl: 'https://leftover/vless',
       vlessId: 'leftover-uuid',
       method: 'aes-256-gcm',
       password: 'leftover-secret',
@@ -566,13 +553,13 @@ describe('buildFallbackPayload — share-link vs explicit emit rule (mirrors Tas
     const fields: FallbackFormFields = {
       ...emptyFallbackFields(),
       transport: 'ss',
-      tcpWsUrl: 'wss://fb/tcp',
-      tcpMode: 'ws_h1',
+      tcpXhttpUrl: 'https://fb/tcp',
+      tcpMode: 'xhttp_h1',
       // Leftover link value from a mode toggle — must never leak either.
       link: 'ss://leftover',
     };
     const out = buildFallbackPayload(fields);
-    expect(out).toEqual({ transport: 'ss', tcp_ws_url: 'wss://fb/tcp', tcp_mode: 'ws_h1' });
+    expect(out).toEqual({ transport: 'ss', tcp_xhttp_url: 'https://fb/tcp', tcp_mode: 'xhttp_h1' });
     expect(out).not.toHaveProperty('link');
   });
 });
@@ -581,17 +568,13 @@ describe('fallbackFieldsFromConfig', () => {
   it('populates every field from an existing fallback config (no name/weight in the shape)', () => {
     const cfg: FallbackConfig = {
       transport: 'vless',
-      tcp_ws_url: '/tcp',
       tcp_xhttp_url: '/tcp-xhttp',
-      tcp_mode: 'ws_h2',
-      udp_ws_url: '/udp',
+      tcp_mode: 'xhttp_h2',
       udp_xhttp_url: '/udp-xhttp',
-      udp_mode: 'ws_h3',
-      vless_ws_url: '/vless',
+      udp_mode: 'xhttp_h3',
       vless_xhttp_url: '/xhttp',
       vless_mode: 'xhttp_h2',
       vless_id: 'uuid',
-      ss_ws_url: '/ss',
       ss_xhttp_url: '/ss-xhttp',
       ss_mode: 'xhttp_h1',
       method: 'aes-256-gcm',
@@ -604,17 +587,13 @@ describe('fallbackFieldsFromConfig', () => {
       useShareLink: false,
       link: '',
       transport: 'vless',
-      tcpWsUrl: '/tcp',
       tcpXhttpUrl: '/tcp-xhttp',
-      tcpMode: 'ws_h2',
-      udpWsUrl: '/udp',
+      tcpMode: 'xhttp_h2',
       udpXhttpUrl: '/udp-xhttp',
-      udpMode: 'ws_h3',
-      vlessWsUrl: '/vless',
+      udpMode: 'xhttp_h3',
       vlessXhttpUrl: '/xhttp',
       vlessMode: 'xhttp_h2',
       vlessId: 'uuid',
-      ssWsUrl: '/ss',
       ssXhttpUrl: '/ss-xhttp',
       ssMode: 'xhttp_h1',
       owfUrl: '',
@@ -643,7 +622,7 @@ describe('fallbackFieldsFromConfig', () => {
   });
 
   it('link absent ⇒ explicit mode', () => {
-    expect(fallbackFieldsFromConfig({ transport: 'ss', tcp_ws_url: '/tcp' }).useShareLink).toBe(false);
+    expect(fallbackFieldsFromConfig({ transport: 'ss', tcp_xhttp_url: '/tcp' }).useShareLink).toBe(false);
   });
 
   it('link present but blank/whitespace-only ⇒ explicit mode (not a real link)', () => {
@@ -657,7 +636,7 @@ describe('fallbacksFromConfig', () => {
     expect(fallbacksFromConfig(null)).toEqual([]);
     expect(fallbacksFromConfig(undefined)).toEqual([]);
     expect(fallbacksFromConfig({})).toEqual([]);
-    expect(fallbacksFromConfig({ transport: 'ss', tcp_ws_url: '/tcp' })).toEqual([]);
+    expect(fallbacksFromConfig({ transport: 'ss', tcp_xhttp_url: '/tcp' })).toEqual([]);
   });
 
   it('a non-array `fallbacks` value (unexpected server response) fails open to no rows rather than throwing', () => {
@@ -667,10 +646,10 @@ describe('fallbacksFromConfig', () => {
   it('multiple fallback entries preserved in order, each independently detecting share-link vs explicit', () => {
     const config: UplinkConfig = {
       transport: 'ss',
-      tcp_ws_url: '/primary',
+      tcp_xhttp_url: '/primary',
       fallbacks: [
         { link: 'vless://uuid-a@host-a:443' },
-        { transport: 'ss', tcp_ws_url: '/fallback-b', tcp_mode: 'ws_h1' },
+        { transport: 'ss', tcp_xhttp_url: '/fallback-b', tcp_mode: 'xhttp_h1' },
         { link: 'ss://fallback-c@host-c:443' },
       ],
     };
@@ -680,8 +659,8 @@ describe('fallbacksFromConfig', () => {
     expect(out[0].link).toBe('vless://uuid-a@host-a:443');
     expect(out[1].useShareLink).toBe(false);
     expect(out[1].transport).toBe('ss');
-    expect(out[1].tcpWsUrl).toBe('/fallback-b');
-    expect(out[1].tcpMode).toBe('ws_h1');
+    expect(out[1].tcpXhttpUrl).toBe('/fallback-b');
+    expect(out[1].tcpMode).toBe('xhttp_h1');
     expect(out[2].useShareLink).toBe(true);
     expect(out[2].link).toBe('ss://fallback-c@host-c:443');
   });
@@ -693,17 +672,13 @@ describe('emptyFallbackFields', () => {
       useShareLink: false,
       link: '',
       transport: 'ss',
-      tcpWsUrl: '',
       tcpXhttpUrl: '',
       tcpMode: '',
-      udpWsUrl: '',
       udpXhttpUrl: '',
       udpMode: '',
-      vlessWsUrl: '',
       vlessXhttpUrl: '',
       vlessMode: '',
       vlessId: '',
-      ssWsUrl: '',
       ssXhttpUrl: '',
       ssMode: '',
       owfUrl: '',
@@ -759,23 +734,23 @@ describe('buildUplinkPayload — fallbacks (Task 8c)', () => {
     };
     const fb2: FallbackFormFields = {
       ...emptyFallbackFields(),
-      tcpWsUrl: 'wss://fb2/tcp',
-      tcpMode: 'ws_h1',
+      tcpXhttpUrl: 'https://fb2/tcp',
+      tcpMode: 'xhttp_h1',
     };
     const out = buildUplinkPayload(fields, false, [fb1, fb2]);
     expect(out.fallbacks).toEqual([
       { link: 'vless://uuid@host:443' },
-      { transport: 'ss', tcp_ws_url: 'wss://fb2/tcp', tcp_mode: 'ws_h1' },
+      { transport: 'ss', tcp_xhttp_url: 'https://fb2/tcp', tcp_mode: 'xhttp_h1' },
     ]);
   });
 
   it('round-trip: config -> fieldsFromConfig/fallbacksFromConfig -> buildUplinkPayload reproduces the original fallbacks shape', () => {
     const config: UplinkConfig = {
       transport: 'ss',
-      tcp_ws_url: '/primary',
-      tcp_mode: 'ws_h1',
+      tcp_xhttp_url: '/primary',
+      tcp_mode: 'xhttp_h1',
       fallbacks: [
-        { transport: 'vless', vless_ws_url: '/fb1', vless_mode: 'ws_h2', vless_id: 'uuid-1' },
+        { transport: 'vless', vless_xhttp_url: '/fb1', vless_mode: 'xhttp_h2', vless_id: 'uuid-1' },
         { link: 'ss://ZmFrZTpmYWtl@host:8443' },
       ],
     };
@@ -784,10 +759,10 @@ describe('buildUplinkPayload — fallbacks (Task 8c)', () => {
     const out = buildUplinkPayload(fields, true, fallbackRows);
     expect(out).toEqual({
       transport: 'ss',
-      tcp_ws_url: '/primary',
-      tcp_mode: 'ws_h1',
+      tcp_xhttp_url: '/primary',
+      tcp_mode: 'xhttp_h1',
       fallbacks: [
-        { transport: 'vless', vless_ws_url: '/fb1', vless_mode: 'ws_h2', vless_id: 'uuid-1' },
+        { transport: 'vless', vless_xhttp_url: '/fb1', vless_mode: 'xhttp_h2', vless_id: 'uuid-1' },
         { link: 'ss://ZmFrZTpmYWtl@host:8443' },
       ],
     });
@@ -819,7 +794,7 @@ describe('dscp support on uplinks and fallbacks (0..=63, clear-null, share-link)
         ...emptyUplinkFields(),
         name: 'up',
         useShareLink: true,
-        link: 'vless://uuid@host:443?type=ws',
+        link: 'vless://uuid@host:443?type=xhttp',
         dscp: 59,
       },
       false,
@@ -827,7 +802,7 @@ describe('dscp support on uplinks and fallbacks (0..=63, clear-null, share-link)
     );
     expect(upLink).toEqual({
       name: 'up',
-      link: 'vless://uuid@host:443?type=ws',
+      link: 'vless://uuid@host:443?type=xhttp',
       dscp: 59,
       fallbacks: [],
     });

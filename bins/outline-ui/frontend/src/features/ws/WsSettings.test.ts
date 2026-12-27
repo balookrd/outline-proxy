@@ -20,6 +20,7 @@ describe('WsSettings view (WS)', () => {
     expect(await screen.findByLabelText('SOCKS5 Listen Address')).toHaveValue('127.0.0.1:1080');
     expect(screen.getByLabelText('Probe Interval (s)')).toHaveValue(30);
     expect(screen.getByLabelText('TUN Device Name')).toHaveValue('tun0');
+    await user.click(screen.getByLabelText('Enable carrier probes'));
 
     // Add a SOCKS5 user and remove the existing one
     await user.click(screen.getByRole('button', { name: '+ Add User' }));
@@ -43,6 +44,9 @@ describe('WsSettings view (WS)', () => {
     const patchCall = mock.callsFor('PATCH', '/ws/dashboard/api/config')[0];
     expect(patchCall.headers['content-type']).toBe('application/json');
     expect(patchCall.url).toBe('/ws/dashboard/api/config?instance=gw-a');
+    expect((patchCall.body as { probe: { ws_enabled: boolean } }).probe).toEqual({
+      ws_enabled: false,
+    });
     expect(
       (patchCall.body as { socks5: { users: Array<{ username: string }> } }).socks5.users,
     ).toEqual([{ username: 'bob', password: 'pass-bob' }]);

@@ -10,15 +10,14 @@
   // the active link from an outline to full readable text, and drops
   // fallback links to pure colour since they don't need to be read, only
   // scanned). Every link (active or fallback) shares one visual grammar:
-  //   - COMBO background — the (transport, tunnel) pair (vless+ws, vless+
-  //     xhttp, ss+ws, ss+xhttp — wsTopology.ts's wireComboKey()) drives the
+   //   - COMBO background — the (transport, tunnel) pair (vless+xhttp,
+   //     ss+xhttp, owf — wsTopology.ts's wireComboKey()) drives the
   //     chip/square's tint and border (app.css `.wcombo-*`, custom property
   //     `--wcc`). 'neutral' when the tunnel didn't resolve — never
-  //     fabricates one of the 4 real hues for a wire that can't back it up.
+   //     fabricates a real hue for a wire that can't back it up.
   //   - CARRIER left-accent edge — h3/h2/h1 (app.css `.wcarrier-*`, custom
-  //     property `--wce`), independent of whether the combo resolved: a bare
-  //     "h3"/"h2" mode token can resolve carrier with no tunnel at all (see
-  //     lib/wsTopology.ts's parseWireMode()). Carrier never colours text.
+   //     property `--wce`), resolved from the XHTTP mode token (see
+   //     lib/wsTopology.ts's parseWireMode()). Carrier never colours text.
   // Active vs fallback is then purely a matter of shape/content:
   //   - Active (`i === activeIdx`): `.wchip-full`, full slash-joined text
   //     (wsTopology.ts's wireFullText()), single flat text colour, no
@@ -35,7 +34,7 @@
   let { links, activeIdx }: { links: WireLink[]; activeIdx: number } = $props();
 
   const PROXY_NAME: Record<string, string> = { vless: 'VLESS', ss: 'Shadowsocks', owf: 'OWF' };
-  const TUNNEL_NAME: Record<Exclude<Tunnel, null>, string> = { ws: 'WebSocket', xhttp: 'XHTTP' };
+   const TUNNEL_NAME: Record<Exclude<Tunnel, null>, string> = { xhttp: 'XHTTP' };
   const CARRIER_NAME: Record<Exclude<Carrier, null>, string> = { h3: 'HTTP/3', h2: 'HTTP/2', h1: 'HTTP/1.1' };
 
   // combo/carrier class strings — presentation-only (single consumer, unlike
@@ -67,7 +66,7 @@
 
   // Compact tooltip for a fallback square — it has no visible text of its
   // own, so the tooltip carries the same slash form the active chip shows as
-  // text, e.g. "vless/ws/h2 (fallback)".
+   // text, e.g. "vless/xhttp/h2 (fallback)".
   function fallbackTooltip(link: WireLink): string {
     return `${wireFullText(link)} (fallback)`;
   }

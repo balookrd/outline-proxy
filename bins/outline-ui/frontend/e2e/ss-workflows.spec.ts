@@ -36,11 +36,14 @@ test.describe('SS dashboard workflows', () => {
 
     await expect(page.getByRole('table').getByText('e2e-user')).toBeVisible();
 
-    // Open native <dialog> AccessKeysModal and navigate all 4 tabs + SVG QR
+    // Open native <dialog> AccessKeysModal and navigate all 3 tabs + SVG QR
     await page.getByRole('button', { name: 'Links for e2e-user' }).click();
     const linksDialog = page.locator('dialog.links-dialog');
     await expect(linksDialog).toHaveJSProperty('open', true);
-    await expect(linksDialog.getByRole('img', { name: 'Outline subscription QR code' })).toBeVisible();
+    await expect(linksDialog.getByRole('img', { name: 'App Config subscription QR code' })).toBeVisible();
+    await expect(linksDialog.getByRole('tab')).toHaveCount(3);
+    await expect(linksDialog.getByRole('tab', { name: 'Outline', exact: true })).toHaveCount(0);
+    await expect(linksDialog.getByRole('button', { name: 'Download .conf' })).toHaveCount(0);
 
     await linksDialog.getByRole('tab', { name: 'Happ / Xray' }).click();
     await expect(linksDialog.getByLabel('Happ / Xray subscription URL')).toBeVisible();

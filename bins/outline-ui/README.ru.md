@@ -33,7 +33,7 @@ Web-UI парка. Отдаёт клиентский и серверный да�
   статуса синхронизации `Synced` / `Partial` / `Drift`, бейджи `OWF`
   и BLAKE3-отпечатки секретов `password_fp` / `vless_id_fp` / `owf_secret_fp`).
   Встроено модальное окно **Access links & subscriptions** (`<dialog>`) с
-  локальной генерацией SVG QR-кодов (Outline `ssconf://`, Happ/Xray `.json`,
+  локальной генерацией SVG QR-кодов (Happ/Xray `.json`,
   App Config `.toml`, список Share Links включая `owf://`) и перегенерацией
   подписок с очисткой удалённых (`--prune`).
 - Топология (`/ss/topology`): все настроенные серверы сгруппированы по
@@ -60,7 +60,8 @@ Web-UI парка. Отдаёт клиентский и серверный да�
   save-bar, бейджи расхождений кластера (`drift`) с поузловым сравнением и
   выравниванием, а также баннер `restart_pending` / перегенерации подписок:
   - `[[endpoint]]` CRUD (`path`, `kind`, `padded`, а также `cookie_name` для
-    `kind = "owf"`), `[shadowsocks].method`, `[http_root]` (`auth`, `realm`);
+    `kind = "owf"`): только XHTTP SS/VLESS и OWF;
+    `[shadowsocks].method`, `[http_root]` (`auth`, `realm`);
   - per-node и shared-параметры TCP/TLS и HTTP/3 (`listen`, `cert_path`,
     `key_path`, `[[server.certs]]`, `max_connections_per_ip`, `h3_listen`,
     `h3_cert_path`, `h3_key_path`, `[[server.h3.certs]]`, `h3_alpn`,
@@ -68,7 +69,7 @@ Web-UI парка. Отдаёт клиентский и серверный да�
   - `[session_resumption]`, все 11 полей `[padding]`, `[http_fallback]` и
     `[sni_fallback]` с динамическими бэкендами;
   - `[access_keys]` (`public_host`, `public_scheme`, `url_base`,
-    `file_extension`, `write_dir`, `nodes`) — применяются сразу без рестарта
+    `write_dir`, `nodes`) — применяются сразу без рестарта
     сервера;
   - `tuning_profile` (`small`, `medium`, `large`), все 23 переопределения
     `[tuning]` и read-only сводка `[metrics]` / `[control]`.
@@ -82,14 +83,16 @@ Web-UI парка. Отдаёт клиентский и серверный да�
 ## Дашборд клиента (`/ws`)
 
 - Топология (`/ws`): активные пути (wires, компонент `WireChain` отображает
-  бейдж `owf/h3`, `owf/h2`, `owf/h1` наряду с `vless/*` и `ss/*`), RTT, доля
+  бейдж `owf/h3`, `owf/h2`, `owf/h1` наряду с `vless/xhttp/*` и `ss/xhttp/*`),
+  RTT, доля
   потерь пакетов носителя по каждому плечу со стрелкой динамики роста/снижения
   (отслеживается на стороне `outline-ui` в фоне, поэтому тренд виден сразу при
   открытии страницы), ручной выбор активного аплинка. Заголовки экземпляров
   сворачиваются той же стрелкой, что и в серверной топологии.
 - Аплинки (`/ws/uplinks`): редактор `[[outline.uplinks]]` и их цепочек
   резервных путей (fallbacks, включая share-ссылки `owf://`, `vless://`, `ss://`
-  или явные поля `owf_url`, `owf_secret`, `owf_mode`, `owf_cookie_name`):
+  или явные XHTTP/OWF-поля `owf_url`, `owf_secret`, `owf_mode`,
+  `owf_cookie_name`):
   порядок, `ipv4_only` / `ipv6_first` на уровне пути (не задано / true / false),
   `shuffle_wires`, `shuffle_timer`, переопределение `padding` на уровне
   аплинка.

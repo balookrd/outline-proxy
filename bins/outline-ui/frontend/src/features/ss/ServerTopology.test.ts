@@ -60,7 +60,9 @@ describe('/ss/topology', () => {
     const mocks = openTopology();
 
     expect(await screen.findByRole('heading', { name: 'Topology' })).toBeVisible();
-    expect(screen.getByText('vless/ws')).toBeVisible();
+    expect(screen.getByText('vless/xhttp')).toBeVisible();
+    expect(screen.queryByText('vless/ws')).not.toBeInTheDocument();
+    expect(screen.queryByText('ss/ws')).not.toBeInTheDocument();
     expect(screen.getByText('ss/xhttp')).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Refresh' })).not.toBeInTheDocument();
     const table = await screen.findByRole('table', { name: 'Active sessions on live' });

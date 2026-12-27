@@ -339,10 +339,6 @@
       <fieldset class="fieldset">
         <legend>TCP (transport=ss)</legend>
         <div class="fieldrow">
-          <label for="uplink-tcp-ws-url">WS URL</label>
-          <input id="uplink-tcp-ws-url" class="field-mono" type="text" bind:value={fields.tcpWsUrl} autocomplete="off" />
-        </div>
-        <div class="fieldrow">
           <label for="uplink-tcp-xhttp-url">XHTTP URL</label>
           <input id="uplink-tcp-xhttp-url" class="field-mono" type="text" bind:value={fields.tcpXhttpUrl} autocomplete="off" />
         </div>
@@ -357,10 +353,6 @@
       <fieldset class="fieldset">
         <legend>UDP (transport=ss)</legend>
         <div class="fieldrow">
-          <label for="uplink-udp-ws-url">WS URL</label>
-          <input id="uplink-udp-ws-url" class="field-mono" type="text" bind:value={fields.udpWsUrl} autocomplete="off" />
-        </div>
-        <div class="fieldrow">
           <label for="uplink-udp-xhttp-url">XHTTP URL</label>
           <input id="uplink-udp-xhttp-url" class="field-mono" type="text" bind:value={fields.udpXhttpUrl} autocomplete="off" />
         </div>
@@ -374,10 +366,6 @@
 
       <fieldset class="fieldset">
         <legend>SS combined-path (transport=ss)</legend>
-        <div class="fieldrow">
-          <label for="uplink-ss-ws-url">WS URL</label>
-          <input id="uplink-ss-ws-url" class="field-mono" type="text" bind:value={fields.ssWsUrl} autocomplete="off" />
-        </div>
         <div class="fieldrow">
           <label for="uplink-ss-xhttp-url">XHTTP URL</label>
           <input id="uplink-ss-xhttp-url" class="field-mono" type="text" bind:value={fields.ssXhttpUrl} autocomplete="off" />
@@ -401,10 +389,6 @@
 
       <fieldset class="fieldset">
         <legend>VLESS</legend>
-        <div class="fieldrow">
-          <label for="uplink-vless-ws-url">WS URL</label>
-          <input id="uplink-vless-ws-url" class="field-mono" type="text" bind:value={fields.vlessWsUrl} autocomplete="off" />
-        </div>
         <div class="fieldrow">
           <label for="uplink-vless-xhttp-url">XHTTP URL</label>
           <input id="uplink-vless-xhttp-url" class="field-mono" type="text" bind:value={fields.vlessXhttpUrl} autocomplete="off" />
@@ -574,10 +558,6 @@
               <fieldset class="fieldset">
                 <legend>TCP (transport=ss)</legend>
                 <div class="fieldrow">
-                  <label for={`fb-${row.key}-tcp-ws-url`}>WS URL</label>
-                  <input id={`fb-${row.key}-tcp-ws-url`} class="field-mono" type="text" bind:value={row.fields.tcpWsUrl} autocomplete="off" />
-                </div>
-                <div class="fieldrow">
                   <label for={`fb-${row.key}-tcp-xhttp-url`}>XHTTP URL</label>
                   <input id={`fb-${row.key}-tcp-xhttp-url`} class="field-mono" type="text" bind:value={row.fields.tcpXhttpUrl} autocomplete="off" />
                 </div>
@@ -592,10 +572,6 @@
               <fieldset class="fieldset">
                 <legend>UDP (transport=ss)</legend>
                 <div class="fieldrow">
-                  <label for={`fb-${row.key}-udp-ws-url`}>WS URL</label>
-                  <input id={`fb-${row.key}-udp-ws-url`} class="field-mono" type="text" bind:value={row.fields.udpWsUrl} autocomplete="off" />
-                </div>
-                <div class="fieldrow">
                   <label for={`fb-${row.key}-udp-xhttp-url`}>XHTTP URL</label>
                   <input id={`fb-${row.key}-udp-xhttp-url`} class="field-mono" type="text" bind:value={row.fields.udpXhttpUrl} autocomplete="off" />
                 </div>
@@ -609,10 +585,6 @@
 
               <fieldset class="fieldset">
                 <legend>SS combined-path (transport=ss)</legend>
-                <div class="fieldrow">
-                  <label for={`fb-${row.key}-ss-ws-url`}>WS URL</label>
-                  <input id={`fb-${row.key}-ss-ws-url`} class="field-mono" type="text" bind:value={row.fields.ssWsUrl} autocomplete="off" />
-                </div>
                 <div class="fieldrow">
                   <label for={`fb-${row.key}-ss-xhttp-url`}>XHTTP URL</label>
                   <input id={`fb-${row.key}-ss-xhttp-url`} class="field-mono" type="text" bind:value={row.fields.ssXhttpUrl} autocomplete="off" />
@@ -636,10 +608,6 @@
 
               <fieldset class="fieldset">
                 <legend>VLESS</legend>
-                <div class="fieldrow">
-                  <label for={`fb-${row.key}-vless-ws-url`}>WS URL</label>
-                  <input id={`fb-${row.key}-vless-ws-url`} class="field-mono" type="text" bind:value={row.fields.vlessWsUrl} autocomplete="off" />
-                </div>
                 <div class="fieldrow">
                   <label for={`fb-${row.key}-vless-xhttp-url`}>XHTTP URL</label>
                   <input id={`fb-${row.key}-vless-xhttp-url`} class="field-mono" type="text" bind:value={row.fields.vlessXhttpUrl} autocomplete="off" />

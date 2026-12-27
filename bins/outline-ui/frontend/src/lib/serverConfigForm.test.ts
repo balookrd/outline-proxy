@@ -35,7 +35,6 @@ const sampleConfig: ServerConfigResponse = {
     public_host: 'edge.fleet.example',
     public_scheme: 'wss',
     url_base: null,
-    file_extension: '.conf',
     write_dir: '/var/lib/keys',
     nodes: ['relay-a.fleet.example', 'relay-b.fleet.example'],
   },
@@ -65,10 +64,17 @@ const sampleConfig: ServerConfigResponse = {
   tuning: { ws_data_channel_capacity: 64 },
   metrics: { listen: '127.0.0.1:9100', path: '/metrics' },
   control: { listen: '127.0.0.1:9191', access_keys_enabled: true },
-  endpoints: [{ path: '/ws', kind: 'ws_ss', protocol: 'shadowsocks', transport: 'websocket', padded: false }],
+  endpoints: [{ path: '/xhttp', kind: 'xhttp_ss', protocol: 'shadowsocks', transport: 'xhttp', padded: false }],
 };
 
 describe('serverConfigForm', () => {
+  it('never sends removed access_keys.file_extension from stale form state', () => {
+    const init = sharedFromConfig(sampleConfig);
+    const curr = structuredClone(init);
+    (curr.accessKeys as unknown as Record<string, unknown>).file_extension = '.legacy';
+    expect(buildSharedPatch(curr, init).patch).not.toHaveProperty('access_keys');
+  });
+
   it('produces minimal patch and emits explicit null when optional fields are cleared', () => {
     const init = sharedFromConfig(sampleConfig);
     const curr = structuredClone(init);
@@ -83,7 +89,7 @@ describe('serverConfigForm', () => {
     expect(patch.http_fallback).toBeNull();
     expect(patch.tuning).toBeNull();
     expect(patch.endpoints).toEqual([
-      { path: '/ws', kind: 'ws_ss', padded: false },
+      { path: '/xhttp', kind: 'xhttp_ss', padded: false },
       { path: '/vless', kind: 'xhttp_vless', padded: true },
     ]);
   });
@@ -104,17 +110,17 @@ describe('serverConfigForm', () => {
   it('validates endpoint paths, public_scheme, and padding bounds', () => {
     const model = sharedFromConfig(sampleConfig);
     model.endpoints = [
-      { path: 'no-slash', kind: 'ws_ss', padded: false, cookie_name: '' },
+      { path: 'no-slash', kind: 'xhttp_ss', padded: false, cookie_name: '' },
     ];
     expect(validateSharedSettings(model)).toContain("must start with '/'");
 
     model.endpoints = [
-      { path: '/dup', kind: 'ws_ss', padded: false, cookie_name: '' },
+      { path: '/dup', kind: 'xhttp_vless', padded: false, cookie_name: '' },
       { path: '/dup', kind: 'xhttp_ss', padded: false, cookie_name: '' },
     ];
     expect(validateSharedSettings(model)).toContain('Duplicate endpoint path');
 
-    model.endpoints = [{ path: '/ok', kind: 'ws_ss', padded: false, cookie_name: '' }];
+    model.endpoints = [{ path: '/ok', kind: 'xhttp_ss', padded: false, cookie_name: '' }];
     model.accessKeys.public_scheme = 'https' as any;
     expect(validateSharedSettings(model)).toContain('ws');
   });
@@ -208,7 +214,7 @@ describe('serverConfigForm', () => {
     expect(validateSharedSettings(badCookie)).toMatch(/cookie/i);
 
     const matchitPath = structuredClone(base);
-    matchitPath.endpoints = [{ path: '/ws/{id}', kind: 'ws_ss', padded: false, cookie_name: '' }];
+    matchitPath.endpoints = [{ path: '/xhttp/{id}', kind: 'xhttp_ss', padded: false, cookie_name: '' }];
     expect(validateSharedSettings(matchitPath)).toMatch(/matchit|\{|\}|\*/i);
 
     const tooLargeReplay = structuredClone(base);

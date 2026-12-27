@@ -48,9 +48,7 @@
      those, see cabc01c0). Values here are the DARK-theme ones (this file's
      default); light-theme values are redefined below, same split as
      --chip-*. */
-  --vlws: #a78bfa;
   --vlxh: #e879f9;
-  --ssws: #2dd4bf;
   --ssxh: #38bdf8;
   --owf: #34d399;
   --h3: #22c55e;
@@ -91,7 +89,7 @@
     --chip-info-text: #0369a1; --chip-info-bg: color-mix(in srgb, #0284c7 16%, #fff); --chip-info-border: color-mix(in srgb, #0284c7 42%, #fff);
     --chip-owf-text: #065f46; --chip-owf-bg: color-mix(in srgb, #059669 16%, #fff); --chip-owf-border: color-mix(in srgb, #059669 42%, #fff);
     --chip-off-text: #334155;
-    --vlws: #7c3aed; --vlxh: #c026d3; --ssws: #0d9488; --ssxh: #0369a1; --owf: #047857; --h3: #16a34a; --h2: #d97706; --h1: #dc2626;
+    --vlxh: #c026d3; --ssxh: #0369a1; --owf: #047857; --h3: #16a34a; --h2: #d97706; --h1: #dc2626;
     --series-1: #0284c7; --series-2: #16a34a; --series-3: #7c3aed; --series-4: #d97706;
     --chart-grid: rgba(15, 23, 42, 0.09); --chart-crosshair: rgba(15, 23, 42, 0.35);
   }
@@ -109,7 +107,7 @@
   --chip-info-text: #0369a1; --chip-info-bg: color-mix(in srgb, #0284c7 16%, #fff); --chip-info-border: color-mix(in srgb, #0284c7 42%, #fff);
   --chip-owf-text: #065f46; --chip-owf-bg: color-mix(in srgb, #059669 16%, #fff); --chip-owf-border: color-mix(in srgb, #059669 42%, #fff);
   --chip-off-text: #334155;
-  --vlws: #7c3aed; --vlxh: #c026d3; --ssws: #0d9488; --ssxh: #0369a1; --owf: #047857; --h3: #16a34a; --h2: #d97706; --h1: #dc2626;
+  --vlxh: #c026d3; --ssxh: #0369a1; --owf: #047857; --h3: #16a34a; --h2: #d97706; --h1: #dc2626;
   --series-1: #0284c7; --series-2: #16a34a; --series-3: #7c3aed; --series-4: #d97706;
   --chart-grid: rgba(15, 23, 42, 0.09); --chart-crosshair: rgba(15, 23, 42, 0.35);
 }
@@ -394,16 +392,15 @@ tbody tr:hover { background: color-mix(in srgb, var(--surface-3) 30%, transparen
    replaces cabc01c0's single-chip-per-link design (transport-hue text +
    tunnel-accent edge + de-emphasised carrier text) with one shared visual
    grammar for every link in the chain:
-     - COMBO background — the (transport, tunnel) pair (vless+ws, vless+
-       xhttp, ss+ws, ss+xhttp — lib/wsTopology.ts's wireComboKey(), custom
+     - COMBO background — the (transport, tunnel) pair (vless+xhttp,
+       ss+xhttp, owf — lib/wsTopology.ts's wireComboKey(), custom
        property `--wcc`) drives both the chip/square's tint and its border.
        'neutral' (the fallback wireComboKey() returns for a wire whose
        tunnel never resolved) renders as a plain grey tint — it never
-       fabricates one of the 4 real hues.
+       fabricates a real hue.
      - CARRIER left-accent edge — h3/h2/h1 (custom property `--wce`), 3px,
-       resolved independently of whether the combo did: a bare "h3"/"h2"
-       mode token can resolve carrier with no tunnel at all (see
-       lib/wsTopology.ts's parseWireMode()). Carrier never colours text.
+       resolved from an XHTTP mode token (see lib/wsTopology.ts's
+       parseWireMode()). Carrier never colours text.
    The ACTIVE link (`.wchip-full`) renders its full slash-joined text
    ("vless/xhttp/h3", lib/wsTopology.ts's wireFullText()) in ONE flat text
    colour — no outline; the text itself is what marks it active. Every
@@ -413,8 +410,8 @@ tbody tr:hover { background: color-mix(in srgb, var(--surface-3) 30%, transparen
    the var()-with-default below when no `.wcombo-*`/`.wcarrier-*` modifier
    is present, so a stray unstyled link degrades instead of losing its box
    entirely. Formulas mix toward `var(--surface)`/`var(--fg)` (not
-   `transparent`) so both themes read correctly straight from the `--vlws`/
-   `--vlxh`/`--ssws`/`--ssxh`/`--h3`/`--h2`/`--h1` token values alone — no
+   `transparent`) so both themes read correctly straight from the
+   `--vlxh`/`--ssxh`/`--owf`/`--h3`/`--h2`/`--h1` token values alone — no
    separate light-theme override block needed here (contrast: chip text
    mixes 80% combo hue into `--fg`, background only 15% combo hue into
    `--surface`, same recipe the light-theme `--chip-ok-bg` etc. tokens use
@@ -438,9 +435,7 @@ tbody tr:hover { background: color-mix(in srgb, var(--surface-3) 30%, transparen
   border-color: color-mix(in srgb, var(--wcc, var(--fg-dim)) 45%, var(--surface));
   border-left-color: var(--wce, var(--border));
 }
-.wcombo-vlws { --wcc: var(--vlws); }
 .wcombo-vlxh { --wcc: var(--vlxh); }
-.wcombo-ssws { --wcc: var(--ssws); }
 .wcombo-ssxh { --wcc: var(--ssxh); }
 .wcombo-owf { --wcc: var(--owf); }
 .wcombo-neutral { --wcc: var(--fg-dim); }
@@ -534,15 +529,13 @@ tbody tr:hover { background: color-mix(in srgb, var(--surface-3) 30%, transparen
 :root:not([data-theme="dark"]) .iconbtn.act-danger:hover { background: color-mix(in srgb, #dc2626 28%, #fff); }
 
 /* ---- Wire-chain legend (combo colour / carrier edge key), above the topology ----
-   Full-name pairs only (vless/ws, not "vl"+edge) — owner: the legend must
+   Full-name pairs only (vless/xhttp, not "vl"+edge) — owner: the legend must
    spell out every combo, not abbreviate it. */
 .wire-legend { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-4); margin: -6px 0 var(--sp-4); font-size: 12px; color: var(--fg-muted); }
 .wire-legend b { color: var(--fg); font-weight: 600; }
 .wl-group { display: inline-flex; align-items: center; gap: 6px; }
 .wl-swatch { display: inline-block; width: 9px; height: 9px; border-radius: 3px; margin-right: 3px; vertical-align: -1px; }
-.wl-swatch.vlws { background: var(--vlws); }
 .wl-swatch.vlxh { background: var(--vlxh); }
-.wl-swatch.ssws { background: var(--ssws); }
 .wl-swatch.ssxh { background: var(--ssxh); }
 .wl-swatch.owf { background: var(--owf); }
 /* Mirrors the chip's own carrier accent (a coloured left edge on a neutral

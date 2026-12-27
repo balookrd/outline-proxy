@@ -6,7 +6,17 @@ import { makeAccessKeysBundle } from '../../test/fixtures';
 import { installFetchMock } from '../../test/mockApi';
 
 describe('AccessKeysModal', () => {
-  it('renders all 4 subscription tabs, SVG QR codes, and supports keyboard navigation', async () => {
+  it('does not expose the removed Outline tab or .conf download', async () => {
+    installFetchMock();
+    render(AccessKeysModal, {
+      props: { open: true, target: { kind: 'cluster', name: 'cloud' }, userId: 'alice' },
+    });
+    await screen.findByRole('tab', { name: 'App Config' });
+    expect(screen.queryByRole('tab', { name: 'Outline' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Download .conf' })).not.toBeInTheDocument();
+  });
+
+  it('renders the 3 supported subscription tabs, SVG QR codes, and keyboard navigation', async () => {
     installFetchMock();
     const user = userEvent.setup();
     render(AccessKeysModal, {
@@ -17,15 +27,15 @@ describe('AccessKeysModal', () => {
       },
     });
 
-    expect(await screen.findByLabelText('Outline dynamic key URL (ssconf://)')).toHaveValue(
-      'ssconf://cloud1.fleet.example/keys/alice.conf',
+    expect(await screen.findByLabelText('outline-client config URL (.toml)')).toHaveValue(
+      'https://cloud1.fleet.example/keys/alice.toml',
     );
-    expect(screen.getByRole('img', { name: 'Outline subscription QR code' })).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'App Config subscription QR code' })).toBeInTheDocument();
 
-    const outlineTab = screen.getByRole('tab', { name: 'Outline' });
     const happTab = screen.getByRole('tab', { name: 'Happ / Xray' });
     const appTab = screen.getByRole('tab', { name: 'App Config' });
     const linksTab = screen.getByRole('tab', { name: 'Share Links' });
+    expect(screen.getAllByRole('tab')).toHaveLength(3);
 
     // Click tab switch
     await user.click(happTab);
@@ -44,7 +54,7 @@ describe('AccessKeysModal', () => {
     expect(screen.getByRole('button', { name: 'Copy all' })).toBeVisible();
 
     await user.keyboard('{Home}');
-    expect(outlineTab).toHaveAttribute('aria-selected', 'true');
+    expect(happTab).toHaveAttribute('aria-selected', 'true');
     await user.keyboard('{ArrowLeft}');
     expect(linksTab).toHaveAttribute('aria-selected', 'true');
   });
@@ -65,7 +75,7 @@ describe('AccessKeysModal', () => {
     const copyBtn = await screen.findByRole('button', { name: 'Copy URL' });
     await user.click(copyBtn);
 
-    expect(writeSpy).toHaveBeenCalledWith('ssconf://cloud1.fleet.example/keys/alice.conf');
+    expect(writeSpy).toHaveBeenCalledWith('https://cloud1.fleet.example/keys/alice.toml');
     expect(await screen.findByRole('button', { name: 'Copied' })).toBeInTheDocument();
   });
 
@@ -88,14 +98,14 @@ describe('AccessKeysModal', () => {
     });
 
     const nodeSelect = await screen.findByLabelText('Node subscription view');
-    expect(screen.getByLabelText('Outline dynamic key URL (ssconf://)')).toHaveValue(
-      'ssconf://cloud1.fleet.example/keys/alice.conf',
+    expect(screen.getByLabelText('outline-client config URL (.toml)')).toHaveValue(
+      'https://cloud1.fleet.example/keys/alice.toml',
     );
 
     await user.selectOptions(nodeSelect, 'cloud2');
     await waitFor(() =>
-      expect(screen.getByLabelText('Outline dynamic key URL (ssconf://)')).toHaveValue(
-        'ssconf://cloud2.fleet.example/keys/alice.conf',
+      expect(screen.getByLabelText('outline-client config URL (.toml)')).toHaveValue(
+        'https://cloud2.fleet.example/keys/alice.toml',
       ),
     );
   });
@@ -139,7 +149,7 @@ describe('AccessKeysModal', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('backend timeout');
   });
 
-  it('auto-selects App Config tab for owf-only users without outline_url', async () => {
+  it('auto-selects App Config tab for owf-only users', async () => {
     installFetchMock([
       {
         method: 'GET',
@@ -147,7 +157,6 @@ describe('AccessKeysModal', () => {
         handler: () => ({
           mode: 'single',
           user_id: 'owf-user',
-          outline_url: null,
           happ_url: null,
           ws_url: 'https://keys.example.com/secret/owf-user.toml',
           txt_url: 'https://keys.example.com/secret/owf-user.txt',
