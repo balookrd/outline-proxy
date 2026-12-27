@@ -337,12 +337,10 @@ fn record_transport_success(
 /// downgrade window's `effective_mode`), so confirming the configured
 /// carrier is back requires an explicit attempt at the higher rank.
 ///
-/// Covers both families:
-/// * WS (`UplinkTransport::Ss`) configured at `WsH3` — capped to `WsH2`.
-///   Recovery probes `WsH3` and clears the cap when it answers.
-/// * VLESS+XHTTP (`UplinkTransport::Vless`) configured at `XhttpH3` —
-///   capped to `XhttpH2` or `XhttpH1`; recovery probes `XhttpH3`.
-/// * VLESS+XHTTP configured at `XhttpH2` — capped to `XhttpH1`; recovery
+/// Covers the XHTTP family:
+/// * SS/VLESS/OWF configured at `XhttpH3` — capped to `XhttpH2` or
+///   `XhttpH1`; recovery probes `XhttpH3`.
+/// * SS/VLESS/OWF configured at `XhttpH2` — capped to `XhttpH1`; recovery
 ///   probes `XhttpH2`.
 ///
 /// Returns `false` while the slot's recovery-probe cooldown
@@ -373,16 +371,16 @@ fn needs_carrier_recovery(
         return false;
     }
     match (uplink_transport, uplink_configured_mode) {
-        (UplinkTransport::Ss, TransportMode::WsH3) => {
-            matches!(effective_mode, TransportMode::WsH2 | TransportMode::WsH1)
-        },
-        (UplinkTransport::Ss, TransportMode::WsH2) => effective_mode == TransportMode::WsH1,
-        (UplinkTransport::Vless | UplinkTransport::Owf, TransportMode::XhttpH3) => {
+        (
+            UplinkTransport::Ss | UplinkTransport::Vless | UplinkTransport::Owf,
+            TransportMode::XhttpH3,
+        ) => {
             matches!(effective_mode, TransportMode::XhttpH2 | TransportMode::XhttpH1)
         },
-        (UplinkTransport::Vless | UplinkTransport::Owf, TransportMode::XhttpH2) => {
-            effective_mode == TransportMode::XhttpH1
-        },
+        (
+            UplinkTransport::Ss | UplinkTransport::Vless | UplinkTransport::Owf,
+            TransportMode::XhttpH2,
+        ) => effective_mode == TransportMode::XhttpH1,
         _ => false,
     }
 }

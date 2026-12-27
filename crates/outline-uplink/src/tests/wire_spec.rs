@@ -27,16 +27,12 @@ fn from_fallback_projects_the_fallback_wire_but_keeps_the_parent_name() {
     let mut uplink = sample_uplink_config();
     let fallback = crate::config::FallbackTransport {
         transport: UplinkTransport::Ss,
-        tcp_ws_url: Some(Url::parse("wss://example.test/ss").unwrap()),
-        tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH3,
-        udp_ws_url: Some(Url::parse("wss://example.test/ssu").unwrap()),
-        udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH3,
-        vless_ws_url: None,
+        tcp_xhttp_url: Some(Url::parse("wss://example.test/ss").unwrap()),
+        tcp_mode: TransportMode::XhttpH3,
+        udp_xhttp_url: Some(Url::parse("wss://example.test/ssu").unwrap()),
+        udp_mode: TransportMode::XhttpH3,
         vless_xhttp_url: None,
-        vless_mode: TransportMode::WsH3,
-        ss_ws_url: None,
+        vless_mode: TransportMode::XhttpH3,
         ss_xhttp_url: None,
         ss_mode: None,
         vless_id: None,
@@ -78,21 +74,17 @@ fn from_fallback_projects_the_fallback_wire_but_keeps_the_parent_name() {
 #[test]
 fn combined_ss_discriminator_comes_from_the_wire_not_the_parent() {
     let mut uplink = sample_uplink_config();
-    uplink.ss_ws_url = Some(Url::parse("wss://example.test/combined").unwrap());
-    uplink.ss_mode = Some(TransportMode::WsH3);
+    uplink.ss_xhttp_url = Some(Url::parse("wss://example.test/combined").unwrap());
+    uplink.ss_mode = Some(TransportMode::XhttpH3);
     uplink.transport = UplinkTransport::Ss;
     uplink.fallbacks.push(crate::config::FallbackTransport {
         transport: UplinkTransport::Ss,
-        tcp_ws_url: Some(Url::parse("wss://example.test/split-tcp").unwrap()),
-        tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH3,
-        udp_ws_url: Some(Url::parse("wss://example.test/split-udp").unwrap()),
-        udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH3,
-        vless_ws_url: None,
+        tcp_xhttp_url: Some(Url::parse("wss://example.test/split-tcp").unwrap()),
+        tcp_mode: TransportMode::XhttpH3,
+        udp_xhttp_url: Some(Url::parse("wss://example.test/split-udp").unwrap()),
+        udp_mode: TransportMode::XhttpH3,
         vless_xhttp_url: None,
-        vless_mode: TransportMode::WsH3,
-        ss_ws_url: None,
+        vless_mode: TransportMode::XhttpH3,
         ss_xhttp_url: None,
         ss_mode: None,
         vless_id: None,

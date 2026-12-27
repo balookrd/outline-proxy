@@ -3,29 +3,23 @@
 //! When `resume_store` already holds a `SessionId` for the SS-UDP scope (e.g.
 //! during a `soft switch`, carrier redial, or failover), `acquire_udp_on_wire`
 //! must bypass the warm-standby pool and dial on-demand so `X-Outline-Resume`
-//! can be sent during the upgrade handshake — a pooled carrier has already
-//! completed its upgrade with an empty `X-Outline-Resume` and a fresh
+//! can be sent during the session-open handshake — a pooled carrier has already
+//! completed its handshake with an empty `X-Outline-Resume` and a fresh
 //! `SessionId` on the target server.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
-
-use tokio::net::TcpListener;
-use tokio::sync::{mpsc, oneshot};
-use tokio::task::JoinHandle;
-use tokio_tungstenite::accept_hdr_async;
-use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
-use tokio_tungstenite::tungstenite::http::{HeaderMap, HeaderValue};
 use url::Url;
 
 use outline_transport::{SessionId, UdpResumeStore, global_resume_cache};
-use outline_wire::resume::{RESUME_REQUEST_HEADER, SESSION_RESPONSE_HEADER};
+use outline_wire::resume::RESUME_REQUEST_HEADER;
 
 use crate::config::{
     CipherKind, LoadBalancingConfig, LoadBalancingMode, RoutingScope, TransportMode, UplinkConfig,
     UplinkTransport,
 };
 use crate::manager::standby::resume_cache_key;
+use crate::tests::xhttp_mock::{
+    CapturedRequest, MockXhttpOpts, next_captured_get, spawn_xhttp_mock,
+};
 use crate::types::{TransportKind, UplinkCandidate, UplinkManager};
 
 use super::tests::{lb, probe_cfg};
@@ -47,79 +41,22 @@ fn udp_acquire_count(uplink: &str, outcome: &str) -> u64 {
         .sum()
 }
 
-struct CapturedUpgrade {
-    headers: HeaderMap,
-    issued: SessionId,
-}
-
-#[allow(clippy::result_large_err)]
-async fn spawn_udp_resume_server(
-    minted: Vec<SessionId>,
-) -> (
-    Url,
-    mpsc::UnboundedReceiver<CapturedUpgrade>,
-    oneshot::Sender<()>,
-    JoinHandle<()>,
-) {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let (upgrades_tx, upgrades_rx) = mpsc::unbounded_channel();
-    let (shutdown_tx, mut shutdown_rx) = oneshot::channel();
-    let task = tokio::spawn(async move {
-        let next = AtomicUsize::new(0);
-        let mut live = Vec::new();
-        loop {
-            let stream = tokio::select! {
-                accepted = listener.accept() => match accepted {
-                    Ok((stream, _)) => stream,
-                    Err(_) => break,
-                },
-                _ = &mut shutdown_rx => break,
-            };
-            let upgrades_tx = upgrades_tx.clone();
-            let issued = minted
-                .get(next.fetch_add(1, Ordering::SeqCst))
-                .copied()
-                .unwrap_or_else(|| SessionId::from_bytes([0xFF; 16]));
-            let callback = |req: &Request, mut resp: Response| -> Result<Response, ErrorResponse> {
-                let _ =
-                    upgrades_tx.send(CapturedUpgrade { headers: req.headers().clone(), issued });
-                resp.headers_mut().insert(
-                    SESSION_RESPONSE_HEADER,
-                    HeaderValue::from_str(&issued.to_hex()).unwrap(),
-                );
-                Ok(resp)
-            };
-            match accept_hdr_async(stream, callback).await {
-                Ok(ws) => live.push(ws),
-                Err(_) => break,
-            }
-        }
-    });
-    (Url::parse(&format!("ws://{addr}/udp")).unwrap(), upgrades_rx, shutdown_tx, task)
-}
-
-async fn next_upgrade(rx: &mut mpsc::UnboundedReceiver<CapturedUpgrade>) -> CapturedUpgrade {
-    tokio::time::timeout(Duration::from_secs(5), rx.recv())
-        .await
-        .expect("dial must reach mock server within timeout")
-        .expect("mock server must capture upgrade")
+/// Await the next anchor GET (skipping the uplink POSTs) and surface its
+/// issued session id.
+fn issued(r: &CapturedRequest) -> SessionId {
+    r.issued.expect("the mock mints a session id on the anchor GET")
 }
 
 fn make_ss_udp_uplink(name: &str, url: &Url) -> UplinkConfig {
     UplinkConfig {
         name: name.to_string(),
         transport: UplinkTransport::Ss,
-        tcp_ws_url: Some(url.clone()),
-        tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH1,
-        udp_ws_url: Some(url.clone()),
-        udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH1,
-        vless_ws_url: None,
+        tcp_xhttp_url: Some(url.clone()),
+        tcp_mode: TransportMode::XhttpH1,
+        udp_xhttp_url: Some(url.clone()),
+        udp_mode: TransportMode::XhttpH1,
         vless_xhttp_url: None,
-        vless_mode: TransportMode::WsH1,
-        ss_ws_url: None,
+        vless_mode: TransportMode::XhttpH1,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: None,
@@ -158,10 +95,13 @@ async fn ss_udp_acquire_with_stored_session_id_bypasses_warm_pool_and_keeps_pool
     let pooled_id = SessionId::from_bytes([0x11; 16]);
     let resumed_id = SessionId::from_bytes([0x22; 16]);
     let stored_id = SessionId::from_bytes([0xAA; 16]);
-    let (url, mut upgrades_rx, shutdown_tx, task) =
-        spawn_udp_resume_server(vec![pooled_id, resumed_id]).await;
+    let mut mock = spawn_xhttp_mock(MockXhttpOpts {
+        minted: vec![pooled_id, resumed_id],
+        stale_first: 0,
+    })
+    .await;
 
-    let uplink = make_ss_udp_uplink(UPLINK_BYPASS, &url);
+    let uplink = make_ss_udp_uplink(UPLINK_BYPASS, &mock.url);
     let manager = UplinkManager::new_for_test(
         "udp-bypass-group",
         vec![uplink.clone()],
@@ -179,8 +119,8 @@ async fn ss_udp_acquire_with_stored_session_id_bypasses_warm_pool_and_keeps_pool
 
     // Pre-warm the UDP pool: 1 pooled stream dialed with no X-Outline-Resume.
     manager.maintain_pool(0, TransportKind::Udp).await;
-    let first = next_upgrade(&mut upgrades_rx).await;
-    assert_eq!(first.issued, pooled_id);
+    let first = next_captured_get(&mut mock.captured).await;
+    assert_eq!(issued(&first), pooled_id);
     assert!(first.headers.get(RESUME_REQUEST_HEADER).is_none());
     assert_eq!(manager.snapshot().await.uplinks[0].standby_udp_ready, 1);
 
@@ -197,7 +137,7 @@ async fn ss_udp_acquire_with_stored_session_id_bypasses_warm_pool_and_keeps_pool
         .await
         .expect("on-demand resume dial must succeed");
 
-    let second = next_upgrade(&mut upgrades_rx).await;
+    let second = next_captured_get(&mut mock.captured).await;
     assert_eq!(
         second
             .headers
@@ -227,18 +167,21 @@ async fn ss_udp_acquire_with_stored_session_id_bypasses_warm_pool_and_keeps_pool
         "bypassing the pool must not record a false warm_standby miss",
     );
 
-    let _ = shutdown_tx.send(());
-    task.abort();
+    let _ = mock.shutdown.send(());
+    mock.task.abort();
 }
 
 #[tokio::test]
 async fn ss_udp_acquire_without_session_id_still_reuses_warm_pool_and_stores_issued_id() {
     let pooled_id = SessionId::from_bytes([0x33; 16]);
     let refill_id = SessionId::from_bytes([0x44; 16]);
-    let (url, mut upgrades_rx, shutdown_tx, task) =
-        spawn_udp_resume_server(vec![pooled_id, refill_id]).await;
+    let mut mock = spawn_xhttp_mock(MockXhttpOpts {
+        minted: vec![pooled_id, refill_id],
+        stale_first: 0,
+    })
+    .await;
 
-    let uplink = make_ss_udp_uplink(UPLINK_FRESH_POOL, &url);
+    let uplink = make_ss_udp_uplink(UPLINK_FRESH_POOL, &mock.url);
     let manager = UplinkManager::new_for_test(
         "udp-fresh-group",
         vec![uplink.clone()],
@@ -255,8 +198,8 @@ async fn ss_udp_acquire_without_session_id_still_reuses_warm_pool_and_stores_iss
     let candidate = UplinkCandidate { index: 0, uplink: uplink.into() };
 
     manager.maintain_pool(0, TransportKind::Udp).await;
-    let first = next_upgrade(&mut upgrades_rx).await;
-    assert_eq!(first.issued, pooled_id);
+    let first = next_captured_get(&mut mock.captured).await;
+    assert_eq!(issued(&first), pooled_id);
     assert_eq!(manager.snapshot().await.uplinks[0].standby_udp_ready, 1);
 
     let store = UdpResumeStore::private();
@@ -280,8 +223,8 @@ async fn ss_udp_acquire_without_session_id_still_reuses_warm_pool_and_stores_iss
         "fresh flow must retain the pooled stream's issued SessionId for future migrations",
     );
 
-    let _ = shutdown_tx.send(());
-    task.abort();
+    let _ = mock.shutdown.send(());
+    mock.task.abort();
 }
 
 #[tokio::test]
@@ -289,10 +232,13 @@ async fn ss_udp_process_wide_store_uses_pool_when_empty_and_bypasses_when_cached
     let pooled_id_1 = SessionId::from_bytes([0x55; 16]);
     let pooled_id_2 = SessionId::from_bytes([0x66; 16]);
     let resumed_id = SessionId::from_bytes([0x77; 16]);
-    let (url, mut upgrades_rx, shutdown_tx, task) =
-        spawn_udp_resume_server(vec![pooled_id_1, pooled_id_2, resumed_id]).await;
+    let mut mock = spawn_xhttp_mock(MockXhttpOpts {
+        minted: vec![pooled_id_1, pooled_id_2, resumed_id],
+        stale_first: 0,
+    })
+    .await;
 
-    let uplink = make_ss_udp_uplink(UPLINK_PROCESS_WIDE, &url);
+    let uplink = make_ss_udp_uplink(UPLINK_PROCESS_WIDE, &mock.url);
     let manager = UplinkManager::new_for_test(
         "udp-pw-group",
         vec![uplink.clone()],
@@ -313,8 +259,8 @@ async fn ss_udp_process_wide_store_uses_pool_when_empty_and_bypasses_when_cached
 
     // First prewarm.
     manager.maintain_pool(0, TransportKind::Udp).await;
-    let up1 = next_upgrade(&mut upgrades_rx).await;
-    assert_eq!(up1.issued, pooled_id_1);
+    let up1 = next_captured_get(&mut mock.captured).await;
+    assert_eq!(issued(&up1), pooled_id_1);
 
     // 1st acquire with empty cache: reuses pooled stream, caches `pooled_id_1`.
     let hits_before = udp_acquire_count(UPLINK_PROCESS_WIDE, "hit");
@@ -326,8 +272,8 @@ async fn ss_udp_process_wide_store_uses_pool_when_empty_and_bypasses_when_cached
     assert_eq!(global_resume_cache().get(&key), Some(pooled_id_1));
 
     // Wait for refill (triggered by try_take_alive) or run maintenance so pool is full again.
-    let up2 = next_upgrade(&mut upgrades_rx).await;
-    assert_eq!(up2.issued, pooled_id_2);
+    let up2 = next_captured_get(&mut mock.captured).await;
+    assert_eq!(issued(&up2), pooled_id_2);
     manager.maintain_pool(0, TransportKind::Udp).await;
     assert_eq!(manager.snapshot().await.uplinks[0].standby_udp_ready, 1);
 
@@ -339,7 +285,7 @@ async fn ss_udp_process_wide_store_uses_pool_when_empty_and_bypasses_when_cached
         .await
         .expect("2nd ProcessWide acquire must succeed via resume dial");
 
-    let up3 = next_upgrade(&mut upgrades_rx).await;
+    let up3 = next_captured_get(&mut mock.captured).await;
     assert_eq!(
         up3.headers.get(RESUME_REQUEST_HEADER).and_then(|v| v.to_str().ok()),
         Some(pooled_id_1.to_hex().as_str()),
@@ -350,6 +296,6 @@ async fn ss_udp_process_wide_store_uses_pool_when_empty_and_bypasses_when_cached
     assert_eq!(udp_acquire_count(UPLINK_PROCESS_WIDE, "hit"), hits_mid);
     assert_eq!(udp_acquire_count(UPLINK_PROCESS_WIDE, "miss"), misses_mid);
 
-    let _ = shutdown_tx.send(());
-    task.abort();
+    let _ = mock.shutdown.send(());
+    mock.task.abort();
 }

@@ -375,34 +375,14 @@ impl UplinkManager {
     /// straight to a push-path helper (e.g. `StandbyCtx::try_pool_dialed_stream`)
     /// instead of staging pool state through `fill_pool_for_test`.
     ///
-    /// A genuine loopback TCP socket wrapped as an `Http1` `TransportStream`
-    /// (mirrors the pattern in
-    /// `taking_a_carrier_from_the_warm_pool_registers_its_loss_probe`): the
-    /// take path peeks the socket for liveness before handing it out, so a
-    /// fabricated stream would be discarded as stale before a test ever
-    /// observes the behaviour under test. The accepted server-side socket is
-    /// kept open for the life of the process (leaked into a pending task)
-    /// rather than dropped at the end of this function — dropping it would
-    /// close the TCP connection, so the client side the caller actually gets
-    /// would observe closure and fail the same liveness peek.
+    /// An inert, never-closed XHTTP `TransportStream` (see
+    /// `outline_transport::TransportStream::for_test`): the take path peeks
+    /// the stream for liveness before handing it out, and an inert stream
+    /// stays open so the peek passes.
     #[doc(hidden)]
     #[allow(dead_code)]
     pub(crate) async fn dialed_stream_for_test() -> outline_transport::TransportStream {
-        use tokio_tungstenite::tungstenite::protocol::Role;
-        use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let client = tokio::net::TcpStream::connect(addr).await.unwrap();
-        let (server, _) = listener.accept().await.unwrap();
-        tokio::spawn(async move {
-            let _server = server;
-            std::future::pending::<()>().await
-        });
-        let ws =
-            WebSocketStream::from_raw_socket(MaybeTlsStream::Plain(client), Role::Client, None)
-                .await;
-        outline_transport::TransportStream::new_http1(ws)
+        outline_transport::TransportStream::for_test()
     }
 
     /// Test helper: make `(index, transport)`'s warm-standby pool prewarm

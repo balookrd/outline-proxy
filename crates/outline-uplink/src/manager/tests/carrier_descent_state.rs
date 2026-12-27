@@ -212,17 +212,6 @@ fn walk_up_steps_one_rank_and_holds_below_configured() {
 }
 
 #[test]
-fn walk_up_clears_cross_family_cap() {
-    let mut state = CarrierDescentState::default();
-    let now = Instant::now();
-    state.seed_window(now + WINDOW, TransportMode::XhttpH2);
-    let outcome = state.walk_up(now, WINDOW, TransportMode::WsH3, 2, 2);
-    assert!(matches!(outcome, WalkUpOutcome::Cleared { from: TransportMode::XhttpH2 }));
-    assert!(state.active_cap(now).is_none());
-    assert!(state.until().is_none());
-}
-
-#[test]
 fn wire_change_reset_keeps_grace_anchor() {
     let mut state = CarrierDescentState::default();
     let now = Instant::now();
@@ -253,7 +242,7 @@ fn recovery_streak_counts_only_while_window_installed() {
     // No window at all: the streak resets and reports zero.
     assert_eq!(state.note_recovery_success_streak(), 0);
     let now = Instant::now();
-    state.seed_window(now + WINDOW, TransportMode::WsH2);
+    state.seed_window(now + WINDOW, TransportMode::XhttpH2);
     assert_eq!(state.note_recovery_success_streak(), 1);
     assert_eq!(state.note_recovery_success_streak(), 2);
 }
@@ -262,11 +251,11 @@ fn recovery_streak_counts_only_while_window_installed() {
 fn recovery_fail_parks_cooldown_and_resets_streak() {
     let mut state = CarrierDescentState::default();
     let now = Instant::now();
-    state.seed_window(now + WINDOW, TransportMode::WsH2);
+    state.seed_window(now + WINDOW, TransportMode::XhttpH2);
     assert_eq!(state.note_recovery_success_streak(), 1);
     let outcome = applied(state.apply_descent_trigger(DescentTrigger {
         is_recovery_fail: true,
-        ..runtime_trigger(now, TransportMode::WsH2, TransportMode::WsH3)
+        ..runtime_trigger(now, TransportMode::XhttpH2, TransportMode::XhttpH3)
     }));
     // Same cap re-written: not a change, but the recovery bookkeeping
     // still ran.
@@ -279,7 +268,7 @@ fn recovery_fail_parks_cooldown_and_resets_streak() {
 fn clear_and_open_grace_resets_everything_and_stamps_anchor() {
     let mut state = CarrierDescentState::default();
     let now = Instant::now();
-    state.seed_window(now + WINDOW, TransportMode::WsH2);
+    state.seed_window(now + WINDOW, TransportMode::XhttpH2);
     state.note_recovery_success_streak();
     state.clear_and_open_grace(now);
     assert!(state.until().is_none());
@@ -375,12 +364,12 @@ fn loss_downgrade_installs_cap_and_parks_recovery_cooldown_until_expiry() {
     let base = Duration::from_secs(60);
     let max = Duration::from_secs(900);
 
-    let applied = state.apply_loss_downgrade(now, base, max, TransportMode::WsH2);
+    let applied = state.apply_loss_downgrade(now, base, max, TransportMode::XhttpH2);
     assert_eq!(applied.duration, Duration::from_secs(60));
     assert_eq!(applied.escalation, 0);
     assert!(applied.cap_changed);
     assert!(applied.advances_deadline);
-    assert_eq!(state.active_cap(now), Some(TransportMode::WsH2));
+    assert_eq!(state.active_cap(now), Some(TransportMode::XhttpH2));
     assert!(state.loss_window_active(now));
     assert!(state.recovery_cooldown_active(now + Duration::from_secs(59)));
     assert!(!state.recovery_cooldown_active(now + Duration::from_secs(60)));
@@ -394,26 +383,26 @@ fn loss_downgrade_escalates_exponentially_and_caps_at_max() {
     let base = Duration::from_secs(60);
     let max = Duration::from_secs(300);
 
-    let a0 = state.apply_loss_downgrade(t0, base, max, TransportMode::WsH2);
+    let a0 = state.apply_loss_downgrade(t0, base, max, TransportMode::XhttpH2);
     assert_eq!(a0.duration, Duration::from_secs(60));
     assert_eq!(a0.escalation, 0);
     assert_eq!(state.loss_escalation(), 0);
 
     // Re-trigger shortly after the first window expires (within 2 × 60s).
     let t1 = t0 + Duration::from_secs(90);
-    let a1 = state.apply_loss_downgrade(t1, base, max, TransportMode::WsH2);
+    let a1 = state.apply_loss_downgrade(t1, base, max, TransportMode::XhttpH2);
     assert_eq!(a1.duration, Duration::from_secs(120));
     assert_eq!(a1.escalation, 1);
 
     // Re-trigger within 2 × 120s after t1 + 120s.
     let t2 = t1 + Duration::from_secs(180);
-    let a2 = state.apply_loss_downgrade(t2, base, max, TransportMode::WsH2);
+    let a2 = state.apply_loss_downgrade(t2, base, max, TransportMode::XhttpH2);
     assert_eq!(a2.duration, Duration::from_secs(240));
     assert_eq!(a2.escalation, 2);
 
     // Next escalation would be 480s, clamped to max = 300s.
     let t3 = t2 + Duration::from_secs(300);
-    let a3 = state.apply_loss_downgrade(t3, base, max, TransportMode::WsH2);
+    let a3 = state.apply_loss_downgrade(t3, base, max, TransportMode::XhttpH2);
     assert_eq!(a3.duration, Duration::from_secs(300));
     assert_eq!(a3.escalation, 3);
 }
@@ -425,15 +414,15 @@ fn loss_downgrade_resets_escalation_after_clean_observation_window() {
     let base = Duration::from_secs(60);
     let max = Duration::from_secs(900);
 
-    let _ = state.apply_loss_downgrade(t0, base, max, TransportMode::WsH2);
+    let _ = state.apply_loss_downgrade(t0, base, max, TransportMode::XhttpH2);
     let t1 = t0 + Duration::from_secs(90);
-    let a1 = state.apply_loss_downgrade(t1, base, max, TransportMode::WsH2);
+    let a1 = state.apply_loss_downgrade(t1, base, max, TransportMode::XhttpH2);
     assert_eq!(a1.escalation, 1);
     assert_eq!(a1.duration, Duration::from_secs(120));
 
     // Clean run longer than 2 × 120s after window expiry (t1 + 120s + 241s).
     let t2 = t1 + Duration::from_secs(120 + 241);
-    let a2 = state.apply_loss_downgrade(t2, base, max, TransportMode::WsH2);
+    let a2 = state.apply_loss_downgrade(t2, base, max, TransportMode::XhttpH2);
     assert_eq!(a2.escalation, 0);
     assert_eq!(a2.duration, Duration::from_secs(60));
 }

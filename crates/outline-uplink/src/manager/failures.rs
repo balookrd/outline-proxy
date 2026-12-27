@@ -304,7 +304,6 @@ impl UplinkManager {
                 outline_transport::TransportMode::XhttpH1 => "h1",
                 outline_transport::TransportMode::XhttpH2 => "h2",
                 outline_transport::TransportMode::XhttpH3 => "h3",
-                _ => "",
             };
             if !carrier.is_empty() {
                 outline_metrics::record_diagnostic_event(carrier, "runtime");

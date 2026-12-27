@@ -26,7 +26,7 @@ use tokio::time::Instant;
 
 use crate::config::TransportMode;
 
-use super::carrier_descent::{family, one_step_up, rank};
+use super::carrier_descent::{one_step_up, rank};
 
 /// One descent slot: the primary wire of one `(uplink, transport)` pair.
 ///
@@ -306,13 +306,7 @@ impl CarrierDescentState {
         let updated_until = prev_until.map_or(new_until, |prev| prev.max(new_until));
 
         let updated_cap = match prev_cap {
-            Some(prev)
-                if window_active
-                    && family(prev) == family(new_cap)
-                    && rank(prev) < rank(new_cap) =>
-            {
-                prev
-            },
+            Some(prev) if window_active && rank(prev) < rank(new_cap) => prev,
             _ => new_cap,
         };
         let cap_changed = prev_cap != Some(updated_cap);
@@ -406,11 +400,7 @@ impl CarrierDescentState {
         // runtime / silent-fallback triggers are stronger real-traffic
         // signals and descend immediately.
         let probe_at_or_below_cap = match prev_cap {
-            Some(prev) => {
-                window_active
-                    && family(prev) == family(failed_mode)
-                    && rank(failed_mode) <= rank(prev)
-            },
+            Some(prev) => window_active && rank(failed_mode) <= rank(prev),
             None => false,
         };
         let descent_gated_at_cap = probe_trigger
@@ -454,13 +444,7 @@ impl CarrierDescentState {
         // gate releases).
         let updated_cap = match prev_cap {
             Some(prev) if descent_gated_at_cap => prev,
-            Some(prev)
-                if window_active
-                    && family(prev) == family(new_cap)
-                    && rank(prev) < rank(new_cap) =>
-            {
-                prev
-            },
+            Some(prev) if window_active && rank(prev) < rank(new_cap) => prev,
             _ => new_cap,
         };
 
@@ -530,14 +514,6 @@ impl CarrierDescentState {
         }
         if consecutive_successes < min_successes {
             return WalkUpOutcome::NoOp;
-        }
-        // Defensive: a cross-family cap shouldn't exist alongside the
-        // current configured family (the descent path enforces same-
-        // family writes), but if it does we'd rather clear it than
-        // mis-walk into the wrong chain.
-        if family(prev_cap) != family(configured_mode) {
-            self.clear_window_keep_grace_anchor();
-            return WalkUpOutcome::Cleared { from: prev_cap };
         }
         match one_step_up(prev_cap) {
             None => {

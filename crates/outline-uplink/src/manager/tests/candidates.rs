@@ -29,16 +29,12 @@ use crate::types::{TransportKind, UplinkManager};
 fn ss_fallback(tag: &str) -> FallbackTransport {
     FallbackTransport {
         transport: UplinkTransport::Ss,
-        tcp_ws_url: Some(Url::parse(&format!("wss://dead.example.com/{tag}/tcp")).unwrap()),
-        tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH1,
-        udp_ws_url: Some(Url::parse(&format!("wss://dead.example.com/{tag}/udp")).unwrap()),
-        udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH1,
-        vless_ws_url: None,
+        tcp_xhttp_url: Some(Url::parse(&format!("wss://dead.example.com/{tag}/tcp")).unwrap()),
+        tcp_mode: TransportMode::XhttpH1,
+        udp_xhttp_url: Some(Url::parse(&format!("wss://dead.example.com/{tag}/udp")).unwrap()),
+        udp_mode: TransportMode::XhttpH1,
         vless_xhttp_url: None,
-        vless_mode: TransportMode::WsH1,
-        ss_ws_url: None,
+        vless_mode: TransportMode::XhttpH1,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: None,
@@ -63,16 +59,12 @@ fn dead_uplink(name: &str, weight: f64) -> UplinkConfig {
     UplinkConfig {
         name: name.to_string(),
         transport: UplinkTransport::Ss,
-        tcp_ws_url: Some(Url::parse("wss://dead.example.com/primary/tcp").unwrap()),
-        tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH1,
-        udp_ws_url: Some(Url::parse("wss://dead.example.com/primary/udp").unwrap()),
-        udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH1,
-        vless_ws_url: None,
+        tcp_xhttp_url: Some(Url::parse("wss://dead.example.com/primary/tcp").unwrap()),
+        tcp_mode: TransportMode::XhttpH1,
+        udp_xhttp_url: Some(Url::parse("wss://dead.example.com/primary/udp").unwrap()),
+        udp_mode: TransportMode::XhttpH1,
         vless_xhttp_url: None,
-        vless_mode: TransportMode::WsH1,
-        ss_ws_url: None,
+        vless_mode: TransportMode::XhttpH1,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: None,
@@ -101,8 +93,8 @@ fn dead_uplink(name: &str, weight: f64) -> UplinkConfig {
 /// Plain single-wire healthy standby.
 fn healthy_uplink(name: &str, weight: f64) -> UplinkConfig {
     let mut u = dead_uplink(name, weight);
-    u.tcp_ws_url = Some(Url::parse("wss://live.example.com/primary/tcp").unwrap());
-    u.udp_ws_url = Some(Url::parse("wss://live.example.com/primary/udp").unwrap());
+    u.tcp_xhttp_url = Some(Url::parse("wss://live.example.com/primary/tcp").unwrap());
+    u.udp_xhttp_url = Some(Url::parse("wss://live.example.com/primary/udp").unwrap());
     u.fallbacks = Vec::new();
     u.shuffle_wires = false;
     u
@@ -670,7 +662,7 @@ async fn carrier_degraded_active_fails_over_to_clean_candidate() {
     manager.test_seed_mode_downgrade_with_episode_for_test(
         0,
         TransportKind::Tcp,
-        TransportMode::WsH2,
+        TransportMode::XhttpH2,
         DEGRADED_LONG,
     );
     manager.test_apply_probe_outcome_for_test(1, probe_ok());
@@ -709,7 +701,7 @@ async fn short_carrier_degradation_keeps_the_active() {
     manager.test_seed_mode_downgrade_with_episode_for_test(
         0,
         TransportKind::Tcp,
-        TransportMode::WsH2,
+        TransportMode::XhttpH2,
         Duration::from_secs(30), // well under the 180 s threshold
     );
     manager.test_apply_probe_outcome_for_test(1, probe_ok());
@@ -746,14 +738,14 @@ async fn degraded_candidate_is_not_a_switch_target() {
     manager.test_seed_mode_downgrade_with_episode_for_test(
         0,
         TransportKind::Tcp,
-        TransportMode::WsH2,
+        TransportMode::XhttpH2,
         DEGRADED_LONG,
     );
     manager.test_apply_probe_outcome_for_test(1, probe_ok());
     manager.test_apply_probe_outcome_for_test(1, probe_ok());
     // ...but up-b is degraded too (freshly — duration does not matter for a
     // candidate: any active window disqualifies it).
-    manager.test_seed_mode_downgrade_for_test(1, TransportKind::Tcp, TransportMode::WsH2);
+    manager.test_seed_mode_downgrade_for_test(1, TransportKind::Tcp, TransportMode::XhttpH2);
 
     let _ = manager
         .strict_transport_candidates(TransportKind::Tcp, None, None, true)
@@ -783,7 +775,7 @@ async fn lower_weight_candidate_does_not_take_the_leg() {
     manager.test_seed_mode_downgrade_with_episode_for_test(
         0,
         TransportKind::Tcp,
-        TransportMode::WsH2,
+        TransportMode::XhttpH2,
         DEGRADED_LONG,
     );
     manager.test_apply_probe_outcome_for_test(1, probe_ok());
@@ -817,7 +809,7 @@ async fn unstable_candidate_does_not_take_the_leg() {
     manager.test_seed_mode_downgrade_with_episode_for_test(
         0,
         TransportKind::Tcp,
-        TransportMode::WsH2,
+        TransportMode::XhttpH2,
         DEGRADED_LONG,
     );
     // Only one probe success — min_failures is 2.
@@ -854,7 +846,7 @@ async fn disabled_carrier_failover_keeps_the_active() {
     manager.test_seed_mode_downgrade_with_episode_for_test(
         0,
         TransportKind::Tcp,
-        TransportMode::WsH2,
+        TransportMode::XhttpH2,
         DEGRADED_LONG,
     );
     manager.test_apply_probe_outcome_for_test(1, probe_ok());
@@ -890,7 +882,7 @@ async fn carrier_degraded_failover_works_with_auto_failback() {
     manager.test_seed_mode_downgrade_with_episode_for_test(
         0,
         TransportKind::Tcp,
-        TransportMode::WsH2,
+        TransportMode::XhttpH2,
         DEGRADED_LONG,
     );
     manager.test_apply_probe_outcome_for_test(1, probe_ok());
@@ -936,7 +928,7 @@ async fn wire_transport_names_the_family_of_each_wire() {
     let mut uplink = dead_uplink("mixed", 1.0);
     let mut vless_leg = ss_fallback("vless-leg");
     vless_leg.transport = UplinkTransport::Vless;
-    vless_leg.vless_ws_url = Some(Url::parse("wss://dead.example.com/vless-leg/ws").unwrap());
+    vless_leg.vless_xhttp_url = Some(Url::parse("wss://dead.example.com/vless-leg/ws").unwrap());
     vless_leg.vless_id = Some([0x22; 16]);
     uplink.fallbacks = vec![vless_leg];
 
@@ -1063,16 +1055,16 @@ async fn active_latency_ignores_what_a_dial_cost() {
 #[tokio::test]
 async fn failover_order_prefers_same_host_isp_backup_before_cluster_neighbor_of_equal_weight() {
     let mut exit_a_msk = healthy_uplink("exit-a-msk", 1.0);
-    exit_a_msk.tcp_ws_url = Some(Url::parse("wss://exit-a.fleet.example/tcp").unwrap());
-    exit_a_msk.udp_ws_url = Some(Url::parse("wss://exit-a.fleet.example/udp").unwrap());
+    exit_a_msk.tcp_xhttp_url = Some(Url::parse("wss://exit-a.fleet.example/tcp").unwrap());
+    exit_a_msk.udp_xhttp_url = Some(Url::parse("wss://exit-a.fleet.example/udp").unwrap());
 
     let mut exit_b_msk = healthy_uplink("exit-b-msk", 1.0);
-    exit_b_msk.tcp_ws_url = Some(Url::parse("wss://exit-b.fleet.example/tcp").unwrap());
-    exit_b_msk.udp_ws_url = Some(Url::parse("wss://exit-b.fleet.example/udp").unwrap());
+    exit_b_msk.tcp_xhttp_url = Some(Url::parse("wss://exit-b.fleet.example/tcp").unwrap());
+    exit_b_msk.udp_xhttp_url = Some(Url::parse("wss://exit-b.fleet.example/udp").unwrap());
 
     let mut exit_a_bee = healthy_uplink("exit-a-bee", 1.0);
-    exit_a_bee.tcp_ws_url = Some(Url::parse("wss://exit-a.fleet.example/tcp").unwrap());
-    exit_a_bee.udp_ws_url = Some(Url::parse("wss://exit-a.fleet.example/udp").unwrap());
+    exit_a_bee.tcp_xhttp_url = Some(Url::parse("wss://exit-a.fleet.example/tcp").unwrap());
+    exit_a_bee.udp_xhttp_url = Some(Url::parse("wss://exit-a.fleet.example/udp").unwrap());
 
     let manager = UplinkManager::new_for_test(
         "main",
@@ -1099,12 +1091,12 @@ async fn failover_order_prefers_same_host_isp_backup_before_cluster_neighbor_of_
 #[tokio::test]
 async fn home_affinity_activates_on_failover_and_clears_on_operator_and_reselect_switches() {
     let mut exit_a = healthy_uplink("exit-a", 1.0);
-    exit_a.tcp_ws_url = Some(Url::parse("wss://exit-a.fleet.example/tcp").unwrap());
-    exit_a.udp_ws_url = Some(Url::parse("wss://exit-a.fleet.example/udp").unwrap());
+    exit_a.tcp_xhttp_url = Some(Url::parse("wss://exit-a.fleet.example/tcp").unwrap());
+    exit_a.udp_xhttp_url = Some(Url::parse("wss://exit-a.fleet.example/udp").unwrap());
 
     let mut exit_b = healthy_uplink("exit-b", 1.0);
-    exit_b.tcp_ws_url = Some(Url::parse("wss://exit-b.fleet.example/tcp").unwrap());
-    exit_b.udp_ws_url = Some(Url::parse("wss://exit-b.fleet.example/udp").unwrap());
+    exit_b.tcp_xhttp_url = Some(Url::parse("wss://exit-b.fleet.example/tcp").unwrap());
+    exit_b.udp_xhttp_url = Some(Url::parse("wss://exit-b.fleet.example/udp").unwrap());
 
     let mut lb = lb_global();
     lb.shared_resume = true;
@@ -1150,12 +1142,12 @@ async fn home_affinity_activates_on_failover_and_clears_on_operator_and_reselect
 async fn single_exit_ordered_candidates_distributes_across_hosts_despite_rtt_and_holds_sticky_without_hysteresis()
  {
     let mut exit_a = healthy_uplink("exit-a", 1.0);
-    exit_a.tcp_ws_url = Some(Url::parse("wss://exit-a.fleet.example/tcp").unwrap());
-    exit_a.udp_ws_url = Some(Url::parse("wss://exit-a.fleet.example/udp").unwrap());
+    exit_a.tcp_xhttp_url = Some(Url::parse("wss://exit-a.fleet.example/tcp").unwrap());
+    exit_a.udp_xhttp_url = Some(Url::parse("wss://exit-a.fleet.example/udp").unwrap());
 
     let mut exit_b = healthy_uplink("exit-b", 1.0);
-    exit_b.tcp_ws_url = Some(Url::parse("wss://exit-b.fleet.example/tcp").unwrap());
-    exit_b.udp_ws_url = Some(Url::parse("wss://exit-b.fleet.example/udp").unwrap());
+    exit_b.tcp_xhttp_url = Some(Url::parse("wss://exit-b.fleet.example/tcp").unwrap());
+    exit_b.udp_xhttp_url = Some(Url::parse("wss://exit-b.fleet.example/udp").unwrap());
 
     let mut lb = lb_global();
     lb.mode = LoadBalancingMode::ActiveActive;
@@ -1202,16 +1194,16 @@ async fn single_exit_ordered_candidates_distributes_across_hosts_despite_rtt_and
 #[tokio::test]
 async fn single_exit_cold_start_seeding_guard_and_stale_epoch_rejection() {
     let mut exit_a1 = healthy_uplink("exit-a-1", 2.0);
-    exit_a1.tcp_ws_url = Some(Url::parse("wss://exit-a.fleet.example/1/tcp").unwrap());
-    exit_a1.udp_ws_url = Some(Url::parse("wss://exit-a.fleet.example/1/udp").unwrap());
+    exit_a1.tcp_xhttp_url = Some(Url::parse("wss://exit-a.fleet.example/1/tcp").unwrap());
+    exit_a1.udp_xhttp_url = Some(Url::parse("wss://exit-a.fleet.example/1/udp").unwrap());
 
     let mut exit_a2 = healthy_uplink("exit-a-2", 1.0);
-    exit_a2.tcp_ws_url = Some(Url::parse("wss://exit-a.fleet.example/2/tcp").unwrap());
-    exit_a2.udp_ws_url = Some(Url::parse("wss://exit-a.fleet.example/2/udp").unwrap());
+    exit_a2.tcp_xhttp_url = Some(Url::parse("wss://exit-a.fleet.example/2/tcp").unwrap());
+    exit_a2.udp_xhttp_url = Some(Url::parse("wss://exit-a.fleet.example/2/udp").unwrap());
 
     let mut exit_b = healthy_uplink("exit-b", 1.0);
-    exit_b.tcp_ws_url = Some(Url::parse("wss://exit-b.fleet.example/tcp").unwrap());
-    exit_b.udp_ws_url = Some(Url::parse("wss://exit-b.fleet.example/udp").unwrap());
+    exit_b.tcp_xhttp_url = Some(Url::parse("wss://exit-b.fleet.example/tcp").unwrap());
+    exit_b.udp_xhttp_url = Some(Url::parse("wss://exit-b.fleet.example/udp").unwrap());
 
     let mut lb = lb_global();
     lb.mode = LoadBalancingMode::ActiveActive;
@@ -1258,12 +1250,12 @@ async fn single_exit_cold_start_seeding_guard_and_stale_epoch_rejection() {
 #[tokio::test]
 async fn single_exit_failover_has_no_auto_failback_when_old_exit_recovers() {
     let mut exit_a = healthy_uplink("exit-a", 2.0);
-    exit_a.tcp_ws_url = Some(Url::parse("wss://exit-a.fleet.example/tcp").unwrap());
-    exit_a.udp_ws_url = Some(Url::parse("wss://exit-a.fleet.example/udp").unwrap());
+    exit_a.tcp_xhttp_url = Some(Url::parse("wss://exit-a.fleet.example/tcp").unwrap());
+    exit_a.udp_xhttp_url = Some(Url::parse("wss://exit-a.fleet.example/udp").unwrap());
 
     let mut exit_b = healthy_uplink("exit-b", 1.0);
-    exit_b.tcp_ws_url = Some(Url::parse("wss://exit-b.fleet.example/tcp").unwrap());
-    exit_b.udp_ws_url = Some(Url::parse("wss://exit-b.fleet.example/udp").unwrap());
+    exit_b.tcp_xhttp_url = Some(Url::parse("wss://exit-b.fleet.example/tcp").unwrap());
+    exit_b.udp_xhttp_url = Some(Url::parse("wss://exit-b.fleet.example/udp").unwrap());
 
     let mut lb = lb_global();
     lb.mode = LoadBalancingMode::ActiveActive;
@@ -1292,12 +1284,12 @@ async fn single_exit_failover_has_no_auto_failback_when_old_exit_recovers() {
 #[tokio::test]
 async fn single_exit_manual_switch_changes_exit_host_and_clears_pinned_id() {
     let mut exit_a = healthy_uplink("exit-a", 2.0);
-    exit_a.tcp_ws_url = Some(Url::parse("wss://exit-a.fleet.example/tcp").unwrap());
-    exit_a.udp_ws_url = Some(Url::parse("wss://exit-a.fleet.example/udp").unwrap());
+    exit_a.tcp_xhttp_url = Some(Url::parse("wss://exit-a.fleet.example/tcp").unwrap());
+    exit_a.udp_xhttp_url = Some(Url::parse("wss://exit-a.fleet.example/udp").unwrap());
 
     let mut exit_b = healthy_uplink("exit-b", 1.0);
-    exit_b.tcp_ws_url = Some(Url::parse("wss://exit-b.fleet.example/tcp").unwrap());
-    exit_b.udp_ws_url = Some(Url::parse("wss://exit-b.fleet.example/udp").unwrap());
+    exit_b.tcp_xhttp_url = Some(Url::parse("wss://exit-b.fleet.example/tcp").unwrap());
+    exit_b.udp_xhttp_url = Some(Url::parse("wss://exit-b.fleet.example/udp").unwrap());
 
     let mut lb = lb_global();
     lb.mode = LoadBalancingMode::ActiveActive;
@@ -1346,7 +1338,7 @@ async fn active_active_weighted_shuffle_penalizes_downgraded_uplink() {
     .unwrap();
     manager.test_set_udp_health(0, true, 30).await;
     manager.test_set_udp_health(1, true, 30).await;
-    manager.test_seed_mode_downgrade_for_test(1, TransportKind::Udp, TransportMode::WsH2);
+    manager.test_seed_mode_downgrade_for_test(1, TransportKind::Udp, TransportMode::XhttpH2);
 
     let mut clean_picks = 0usize;
     for i in 0..200 {
@@ -1525,11 +1517,11 @@ async fn single_exit_cold_start_and_restored_state_prefer_allow_exit_uplink() {
     lb.single_exit = true;
 
     let mut garage = healthy_uplink("garage", 10.0);
-    garage.tcp_ws_url = Some(Url::parse("wss://garage.example.com/tcp").unwrap());
+    garage.tcp_xhttp_url = Some(Url::parse("wss://garage.example.com/tcp").unwrap());
     garage.allow_exit = false;
 
     let mut nuxt = healthy_uplink("nuxt", 1.0);
-    nuxt.tcp_ws_url = Some(Url::parse("wss://nuxt.example.com/tcp").unwrap());
+    nuxt.tcp_xhttp_url = Some(Url::parse("wss://nuxt.example.com/tcp").unwrap());
 
     // Cold start must pick `nuxt` even though `garage` has higher weight.
     let manager = UplinkManager::new_for_test(
@@ -1575,13 +1567,13 @@ async fn single_exit_soft_fallback_to_non_exit_and_automatic_failback_on_recover
     lb.single_exit = true;
 
     let mut nuxt = healthy_uplink("nuxt", 2.0);
-    nuxt.tcp_ws_url = Some(Url::parse("wss://nuxt.example.com/tcp").unwrap());
+    nuxt.tcp_xhttp_url = Some(Url::parse("wss://nuxt.example.com/tcp").unwrap());
 
     let mut nuxt2 = healthy_uplink("nuxt2", 1.0);
-    nuxt2.tcp_ws_url = Some(Url::parse("wss://nuxt2.example.com/tcp").unwrap());
+    nuxt2.tcp_xhttp_url = Some(Url::parse("wss://nuxt2.example.com/tcp").unwrap());
 
     let mut garage = healthy_uplink("garage", 5.0);
-    garage.tcp_ws_url = Some(Url::parse("wss://garage.example.com/tcp").unwrap());
+    garage.tcp_xhttp_url = Some(Url::parse("wss://garage.example.com/tcp").unwrap());
     garage.allow_exit = false;
 
     let manager =
@@ -1654,13 +1646,13 @@ async fn single_exit_non_exit_cannot_seed_affinity_while_preferred_exit_is_alive
     lb.single_exit = true;
 
     let mut nuxt = healthy_uplink("nuxt", 2.0);
-    nuxt.tcp_ws_url = Some(Url::parse("wss://nuxt.example.com/tcp").unwrap());
+    nuxt.tcp_xhttp_url = Some(Url::parse("wss://nuxt.example.com/tcp").unwrap());
 
     let mut nuxt2 = healthy_uplink("nuxt2", 1.0);
-    nuxt2.tcp_ws_url = Some(Url::parse("wss://nuxt2.example.com/tcp").unwrap());
+    nuxt2.tcp_xhttp_url = Some(Url::parse("wss://nuxt2.example.com/tcp").unwrap());
 
     let mut garage = healthy_uplink("garage", 1.0);
-    garage.tcp_ws_url = Some(Url::parse("wss://garage.example.com/tcp").unwrap());
+    garage.tcp_xhttp_url = Some(Url::parse("wss://garage.example.com/tcp").unwrap());
     garage.allow_exit = false;
 
     let manager =
@@ -1691,8 +1683,6 @@ async fn single_exit_non_exit_cannot_seed_affinity_while_preferred_exit_is_alive
 fn owf_uplink(name: &str, weight: f64, url: &str) -> UplinkConfig {
     let mut uplink = healthy_uplink(name, weight);
     uplink.transport = UplinkTransport::Owf;
-    uplink.tcp_ws_url = None;
-    uplink.udp_ws_url = None;
     uplink.owf_url = Some(Url::parse(url).unwrap());
     uplink.owf_mode = TransportMode::XhttpH3;
     uplink.owf_secret = Some(outline_wire::owf::OwfSecret::from_bytes([0x5a; 32]));
@@ -1716,10 +1706,8 @@ fn clear_tcp_mode(manager: &UplinkManager, index: usize) {
 fn owf_fallback_h1() -> FallbackTransport {
     FallbackTransport {
         transport: UplinkTransport::Owf,
-        tcp_ws_url: None,
         tcp_xhttp_url: None,
         tcp_mode: TransportMode::XhttpH1,
-        udp_ws_url: None,
         udp_xhttp_url: None,
         udp_mode: TransportMode::XhttpH1,
         owf_secret: Some(outline_wire::owf::OwfSecret::from_bytes([0x33; 32])),

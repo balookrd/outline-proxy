@@ -19,16 +19,12 @@ use crate::types::{TransportKind, UplinkManager};
 fn ss_fallback(tag: &str) -> FallbackTransport {
     FallbackTransport {
         transport: UplinkTransport::Ss,
-        tcp_ws_url: Some(Url::parse(&format!("wss://host.example.com/{tag}/tcp")).unwrap()),
-        tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH1,
-        udp_ws_url: Some(Url::parse(&format!("wss://host.example.com/{tag}/udp")).unwrap()),
-        udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH1,
-        vless_ws_url: None,
+        tcp_xhttp_url: Some(Url::parse(&format!("wss://host.example.com/{tag}/tcp")).unwrap()),
+        tcp_mode: TransportMode::XhttpH1,
+        udp_xhttp_url: Some(Url::parse(&format!("wss://host.example.com/{tag}/udp")).unwrap()),
+        udp_mode: TransportMode::XhttpH1,
         vless_xhttp_url: None,
-        vless_mode: TransportMode::WsH1,
-        ss_ws_url: None,
+        vless_mode: TransportMode::XhttpH1,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: None,
@@ -52,16 +48,12 @@ fn three_wire_uplink() -> UplinkConfig {
     UplinkConfig {
         name: "up".to_string(),
         transport: UplinkTransport::Ss,
-        tcp_ws_url: Some(Url::parse("wss://host.example.com/primary/tcp").unwrap()),
-        tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH1,
-        udp_ws_url: Some(Url::parse("wss://host.example.com/primary/udp").unwrap()),
-        udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH1,
-        vless_ws_url: None,
+        tcp_xhttp_url: Some(Url::parse("wss://host.example.com/primary/tcp").unwrap()),
+        tcp_mode: TransportMode::XhttpH1,
+        udp_xhttp_url: Some(Url::parse("wss://host.example.com/primary/udp").unwrap()),
+        udp_mode: TransportMode::XhttpH1,
         vless_xhttp_url: None,
-        vless_mode: TransportMode::WsH1,
-        ss_ws_url: None,
+        vless_mode: TransportMode::XhttpH1,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: None,
@@ -465,12 +457,12 @@ async fn reroll_clears_the_per_wire_carrier_caps_of_a_proven_uplink() {
     // whichever wire the next reroll lands on, and (unlike primary) nothing
     // but the TTL would otherwise clear it.
     let mut cfg = three_wire_uplink();
-    cfg.fallbacks[0].tcp_mode = TransportMode::WsH3;
+    cfg.fallbacks[0].tcp_mode = TransportMode::XhttpH3;
     cfg.carrier_downgrade = true; // this fixture opts out by default
     let mgr = UplinkManager::new_for_test("g", vec![cfg], probe(), lb(false)).unwrap();
 
-    mgr.note_silent_transport_fallback_for_wire(0, TransportKind::Tcp, 1, TransportMode::WsH3);
-    assert_eq!(mgr.effective_tcp_mode_for_wire(0, 1).await, TransportMode::WsH1);
+    mgr.note_silent_transport_fallback_for_wire(0, TransportKind::Tcp, 1, TransportMode::XhttpH3);
+    assert_eq!(mgr.effective_tcp_mode_for_wire(0, 1).await, TransportMode::XhttpH2);
 
     // Stamp proven delivery so the reroll takes its "healthy uplink" arm.
     mgr.mark_wire_data_proven(0, TransportKind::Tcp);
@@ -478,7 +470,7 @@ async fn reroll_clears_the_per_wire_carrier_caps_of_a_proven_uplink() {
 
     assert_eq!(
         mgr.effective_tcp_mode_for_wire(0, 1).await,
-        TransportMode::WsH3,
+        TransportMode::XhttpH3,
         "the reroll must clear the fallback wire's cap along with primary's",
     );
 }

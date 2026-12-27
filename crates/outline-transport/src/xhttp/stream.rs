@@ -223,6 +223,36 @@ impl XhttpStream {
             _driver: AbortOnDrop::new(tokio::spawn(async {})),
         }
     }
+
+    /// Test-only: an inert, never-closed carrier stream. Backed by an empty
+    /// channel pair whose far ends are leaked so both `is_healthy()` and
+    /// `poll_next` stay "alive but idle" — `poll_next` pends until a test
+    /// feeds a frame, exactly what the warm-standby pool's liveness peek
+    /// expects. Used by `outline-uplink`'s pool tests to seed a pool without
+    /// standing up an HTTP carrier.
+    #[cfg(any(test, feature = "test-helpers"))]
+    pub(crate) fn for_test() -> Self {
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        // Leak the inbound sender so the receiver never sees a closed channel
+        // (a dropped sender makes `next()` return `None`, which the liveness
+        // peek reads as "stale").
+        std::mem::forget(tx);
+        Self {
+            incoming: rx,
+            outgoing: crate::carrier_queue::BudgetedSink::for_test(),
+            closed: false,
+            active_submode: super::XhttpSubmode::PacketUp,
+            carrier_is_h3: false,
+            carrier_is_h2: false,
+            udp_records: false,
+            recv_records: UdpRecordStream::new(false),
+            loss_probe: None,
+            _quic_carrier: None,
+            #[cfg(feature = "h3")]
+            h3_datagram: None,
+            _driver: AbortOnDrop::new(tokio::spawn(async {})),
+        }
+    }
 }
 
 impl Stream for XhttpStream {

@@ -16,16 +16,12 @@ fn uplink() -> UplinkConfig {
     UplinkConfig {
         name: "primary".to_string(),
         transport: UplinkTransport::Ss,
-        tcp_ws_url: Some(Url::parse("wss://main.example.com/tcp").unwrap()),
-        tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH1,
-        udp_ws_url: Some(Url::parse("wss://main.example.com/udp").unwrap()),
-        udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH1,
-        vless_ws_url: None,
+        tcp_xhttp_url: Some(Url::parse("wss://main.example.com/tcp").unwrap()),
+        tcp_mode: TransportMode::XhttpH1,
+        udp_xhttp_url: Some(Url::parse("wss://main.example.com/udp").unwrap()),
+        udp_mode: TransportMode::XhttpH1,
         vless_xhttp_url: None,
-        vless_mode: TransportMode::WsH1,
-        ss_ws_url: None,
+        vless_mode: TransportMode::XhttpH1,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: None,
@@ -54,16 +50,12 @@ fn uplink() -> UplinkConfig {
 fn ss_fallback() -> crate::config::FallbackTransport {
     crate::config::FallbackTransport {
         transport: UplinkTransport::Ss,
-        tcp_ws_url: Some(Url::parse("wss://fb.example.com/tcp").unwrap()),
-        tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH1,
-        udp_ws_url: Some(Url::parse("wss://fb.example.com/udp").unwrap()),
-        udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH1,
-        vless_ws_url: None,
+        tcp_xhttp_url: Some(Url::parse("wss://fb.example.com/tcp").unwrap()),
+        tcp_mode: TransportMode::XhttpH1,
+        udp_xhttp_url: Some(Url::parse("wss://fb.example.com/udp").unwrap()),
+        udp_mode: TransportMode::XhttpH1,
         vless_xhttp_url: None,
-        vless_mode: TransportMode::WsH1,
-        ss_ws_url: None,
+        vless_mode: TransportMode::XhttpH1,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: None,
@@ -298,8 +290,6 @@ async fn snapshot_combined_ss_surfaces_ss_mode_not_split_default() {
     // mode fields showed the wrong carrier and, because configured then
     // differed from effective, lit a phantom downgrade flag on the dashboard.
     let mut u = uplink();
-    u.tcp_ws_url = None;
-    u.udp_ws_url = None;
     u.ss_xhttp_url = Some(Url::parse("https://cdn.example.com/ssc").unwrap());
     u.ss_mode = Some(TransportMode::XhttpH3);
     assert!(u.is_combined_ss());
@@ -409,12 +399,12 @@ async fn snapshot_caps_sticky_route_entries_but_keeps_counts_exact() {
 #[tokio::test(start_paused = true)]
 async fn snapshot_clears_mode_cap_once_the_downgrade_window_expires() {
     let manager = manager(false);
-    manager.test_seed_mode_downgrade_for_test(0, TransportKind::Tcp, TransportMode::WsH2);
+    manager.test_seed_mode_downgrade_for_test(0, TransportKind::Tcp, TransportMode::XhttpH2);
 
     let snap = manager.snapshot().await;
     assert_eq!(
         snap.uplinks[0].tcp_mode_capped_to.as_deref(),
-        Some("ws_h2"),
+        Some("xhttp_h2"),
         "an active window must publish its cap",
     );
     assert!(
@@ -504,16 +494,12 @@ async fn snapshot_clears_carrier_loss_once_staleness_expires() {
 async fn snapshot_reports_stream_one_for_xhttp_h2_h3_and_none_udp_for_owf() {
     let mut primary = uplink();
     primary.transport = UplinkTransport::Vless;
-    primary.tcp_ws_url = None;
-    primary.udp_ws_url = None;
     primary.vless_xhttp_url = Some(Url::parse("https://cdn.example.com/SECRET/xhttp").unwrap());
     primary.vless_mode = TransportMode::XhttpH3;
     primary.vless_id = Some([0x11; 16]);
 
     let mut owf_fb = ss_fallback();
     owf_fb.transport = UplinkTransport::Owf;
-    owf_fb.tcp_ws_url = None;
-    owf_fb.udp_ws_url = None;
     owf_fb.owf_url = Some(Url::parse("http://127.0.0.1:8080/owf").unwrap());
     owf_fb.owf_mode = TransportMode::XhttpH2;
     owf_fb.owf_secret = Some(outline_wire::owf::OwfSecret::from_bytes([0x5a; 32]));

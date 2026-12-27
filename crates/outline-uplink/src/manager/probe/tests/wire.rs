@@ -23,16 +23,12 @@ fn vless_xhttp_primary() -> UplinkConfig {
     UplinkConfig {
         name: "edge".to_string(),
         transport: UplinkTransport::Vless,
-        tcp_ws_url: None,
         tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH1,
-        udp_ws_url: None,
+        tcp_mode: TransportMode::XhttpH1,
         udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH1,
-        vless_ws_url: None,
+        udp_mode: TransportMode::XhttpH1,
         vless_xhttp_url: Some(url::Url::parse("https://cdn.example.com/SECRET/xhttp").unwrap()),
         vless_mode: TransportMode::XhttpH3,
-        ss_ws_url: None,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: None,
@@ -61,16 +57,12 @@ fn vless_xhttp_primary() -> UplinkConfig {
 fn ws_fallback() -> FallbackTransport {
     FallbackTransport {
         transport: UplinkTransport::Ss,
-        tcp_ws_url: Some(url::Url::parse("wss://ws.example.com/tcp").unwrap()),
-        tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH2,
-        udp_ws_url: Some(url::Url::parse("wss://ws.example.com/udp").unwrap()),
-        udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH1,
-        vless_ws_url: None,
+        tcp_xhttp_url: Some(url::Url::parse("wss://ws.example.com/tcp").unwrap()),
+        tcp_mode: TransportMode::XhttpH2,
+        udp_xhttp_url: Some(url::Url::parse("wss://ws.example.com/udp").unwrap()),
+        udp_mode: TransportMode::XhttpH1,
         vless_xhttp_url: None,
-        vless_mode: TransportMode::WsH1,
-        ss_ws_url: None,
+        vless_mode: TransportMode::XhttpH1,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: None,
@@ -92,16 +84,12 @@ fn ws_fallback() -> FallbackTransport {
 fn vless_fallback() -> FallbackTransport {
     FallbackTransport {
         transport: UplinkTransport::Vless,
-        tcp_ws_url: None,
         tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH1,
-        udp_ws_url: None,
+        tcp_mode: TransportMode::XhttpH1,
         udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH1,
-        vless_ws_url: Some(url::Url::parse("wss://vless.example.com/ws").unwrap()),
-        vless_xhttp_url: None,
-        vless_mode: TransportMode::WsH2,
-        ss_ws_url: None,
+        udp_mode: TransportMode::XhttpH1,
+        vless_xhttp_url: Some(url::Url::parse("wss://vless.example.com/ws").unwrap()),
+        vless_mode: TransportMode::XhttpH2,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: None,
@@ -142,8 +130,8 @@ fn wire_view_first_fallback_is_synthetic_uplink_with_fallback_fields() {
 
     let view = cfg.wire_view(1).expect("first fallback view exists");
     assert_eq!(view.transport, UplinkTransport::Ss);
-    assert_eq!(view.tcp_mode, TransportMode::WsH2);
-    assert_eq!(view.tcp_ws_url.as_ref().unwrap().as_str(), "wss://ws.example.com/tcp",);
+    assert_eq!(view.tcp_mode, TransportMode::XhttpH2);
+    assert_eq!(view.tcp_xhttp_url.as_ref().unwrap().as_str(), "wss://ws.example.com/tcp",);
     assert!(view.fallbacks.is_empty());
     // Identity fields inherited from parent for log/metric attribution.
     assert_eq!(view.name, "edge");
@@ -157,7 +145,7 @@ fn wire_view_second_fallback_walks_chain() {
 
     let view = cfg.wire_view(2).expect("second fallback view exists");
     assert_eq!(view.transport, UplinkTransport::Vless);
-    assert_eq!(view.vless_ws_url.as_ref().unwrap().as_str(), "wss://vless.example.com/ws");
+    assert_eq!(view.vless_xhttp_url.as_ref().unwrap().as_str(), "wss://vless.example.com/ws");
 }
 
 #[test]
@@ -297,7 +285,7 @@ fn probe_cfg_for_wire_probe() -> ProbeConfig {
 fn manager_with_h3_fallback(shuffle_wires: bool) -> UplinkManager {
     let mut cfg = vless_xhttp_primary();
     let mut fb = ws_fallback();
-    fb.tcp_mode = TransportMode::WsH3;
+    fb.tcp_mode = TransportMode::XhttpH3;
     cfg.fallbacks = vec![fb];
     cfg.shuffle_wires = shuffle_wires;
     UplinkManager::new_for_test("test", vec![cfg], probe_cfg_for_wire_probe(), lb_for_wire_probe())
@@ -312,7 +300,7 @@ async fn fallback_wire_carrier_failure_caps_that_wire() {
         TransportKind::Tcp,
         1,
         WireProbePlane {
-            dialed_mode: TransportMode::WsH3,
+            dialed_mode: TransportMode::XhttpH3,
             carrier_ok: false,
             site_ok: false,
             downgraded_from: None,
@@ -320,7 +308,7 @@ async fn fallback_wire_carrier_failure_caps_that_wire() {
     );
     assert_eq!(
         manager.effective_tcp_mode_for_wire(0, 1).await,
-        TransportMode::WsH1,
+        TransportMode::XhttpH2,
         "a fallback-wire carrier failure must walk that wire's carrier down",
     );
     assert_eq!(
@@ -342,7 +330,7 @@ async fn fallback_wire_dead_exit_leg_leaves_the_carrier_alone() {
         TransportKind::Tcp,
         1,
         WireProbePlane {
-            dialed_mode: TransportMode::WsH3,
+            dialed_mode: TransportMode::XhttpH3,
             carrier_ok: true,
             site_ok: false,
             downgraded_from: None,
@@ -350,7 +338,7 @@ async fn fallback_wire_dead_exit_leg_leaves_the_carrier_alone() {
     );
     assert_eq!(
         manager.effective_tcp_mode_for_wire(0, 1).await,
-        TransportMode::WsH3,
+        TransportMode::XhttpH3,
         "site-reachability failure must never drive the carrier cascade",
     );
 }
@@ -363,15 +351,15 @@ async fn fallback_wire_silent_downgrade_caps_the_requested_rank() {
         TransportKind::Tcp,
         1,
         WireProbePlane {
-            dialed_mode: TransportMode::WsH3,
+            dialed_mode: TransportMode::XhttpH3,
             carrier_ok: true,
             site_ok: true,
-            downgraded_from: Some(TransportMode::WsH3),
+            downgraded_from: Some(TransportMode::XhttpH3),
         },
     );
     assert_eq!(
         manager.effective_tcp_mode_for_wire(0, 1).await,
-        TransportMode::WsH1,
+        TransportMode::XhttpH2,
         "a silent fallback observed by the probe must cap the wire it happened on",
     );
 }
@@ -398,7 +386,6 @@ async fn fallback_wire_walk_up_needs_a_streak_then_reclaims_a_rank() {
     // min_failures = 2 so the streaks are observable rather than instant.
     let mut cfg = vless_xhttp_primary();
     let mut fb = vless_fallback();
-    fb.vless_ws_url = None;
     fb.vless_xhttp_url = Some(url::Url::parse("https://fb.example.com/SECRET/xhttp").unwrap());
     fb.vless_mode = TransportMode::XhttpH3;
     cfg.fallbacks = vec![fb];
@@ -449,14 +436,14 @@ async fn fallback_wire_dead_exit_leg_neither_descends_nor_walks_up() {
     // cascade in both directions: it is not evidence about the carrier.
     let manager = manager_with_h3_fallback(false);
     probe_cycle(&manager, false, false).await;
-    assert_eq!(manager.effective_tcp_mode_for_wire(0, 1).await, TransportMode::WsH1);
+    assert_eq!(manager.effective_tcp_mode_for_wire(0, 1).await, TransportMode::XhttpH2);
 
     for _ in 0..4 {
         probe_cycle(&manager, true, false).await;
     }
     assert_eq!(
         manager.effective_tcp_mode_for_wire(0, 1).await,
-        TransportMode::WsH1,
+        TransportMode::XhttpH2,
         "exit-leg failures must neither deepen the cap nor lift it",
     );
 }
@@ -472,7 +459,6 @@ async fn fallback_wire_probe_failures_rotate_off_the_wire_once_it_hits_its_floor
     // released, and active_wire sat on the broken wire forever.
     let mut cfg = vless_xhttp_primary();
     let mut fb = vless_fallback();
-    fb.vless_ws_url = None;
     fb.vless_xhttp_url = Some(url::Url::parse("https://fb.example.com/SECRET/xhttp").unwrap());
     fb.vless_mode = TransportMode::XhttpH3;
     cfg.fallbacks = vec![fb];
@@ -516,7 +502,7 @@ async fn fallback_wire_success_streak_resets_on_a_fresh_descent() {
     // min_failures = 2 so a single success is visible as "not yet enough".
     let mut cfg = vless_xhttp_primary();
     let mut fb = ws_fallback();
-    fb.tcp_mode = TransportMode::WsH3;
+    fb.tcp_mode = TransportMode::XhttpH3;
     cfg.fallbacks = vec![fb];
     let mut probe = probe_cfg_for_wire_probe();
     probe.min_failures = 2;
@@ -527,14 +513,14 @@ async fn fallback_wire_success_streak_resets_on_a_fresh_descent() {
     probe_cycle(&manager, true, true).await; // one success banked at ws_h2
     probe_cycle(&manager, false, false).await; // ws_h2 breaks again
     probe_cycle(&manager, false, false).await; // streak reaches min -> ws_h1
-    assert_eq!(manager.effective_tcp_mode_for_wire(0, 1).await, TransportMode::WsH1);
+    assert_eq!(manager.effective_tcp_mode_for_wire(0, 1).await, TransportMode::XhttpH1);
 
     // The success banked before the descent must not count toward walking
     // the *new* cap up: the descent invalidated its premise.
     probe_cycle(&manager, true, true).await;
     assert_eq!(
         manager.effective_tcp_mode_for_wire(0, 1).await,
-        TransportMode::WsH1,
+        TransportMode::XhttpH1,
         "a pre-descent success must not count toward walking the new cap up",
     );
 }

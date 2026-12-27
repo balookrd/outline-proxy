@@ -8,45 +8,8 @@ fn parse(uri: &str) -> VlessShareLink {
 }
 
 #[test]
-fn parses_ws_tls_h3_into_wss_url() {
-    let link = parse(&format!(
-        "vless://{UUID}@vless.example.com:443?type=ws&security=tls&path=%2Fsecret%2Fvless&alpn=h3&encryption=none#edge"
-    ));
-    assert_eq!(link.uuid, UUID);
-    assert_eq!(link.mode, TransportMode::WsH3);
-    assert_eq!(link.name.as_deref(), Some("edge"));
-    assert!(link.vless_xhttp_url.is_none());
-    let url = link.vless_ws_url.expect("ws url present");
-    assert_eq!(url.scheme(), "wss");
-    assert_eq!(url.host_str(), Some("vless.example.com"));
-    assert_eq!(url.port_or_known_default(), Some(443));
-    assert_eq!(url.path(), "/secret/vless");
-}
-
-#[test]
-fn ws_without_security_uses_plain_ws_scheme() {
-    let link = parse(&format!("vless://{UUID}@host:80?type=ws"));
-    let url = link.vless_ws_url.expect("ws url present");
-    assert_eq!(url.scheme(), "ws");
-    assert_eq!(link.mode, TransportMode::WsH1);
-}
-
-#[test]
-fn ws_alpn_h2_picks_ws_h2_mode() {
-    let link = parse(&format!("vless://{UUID}@host:443?type=ws&security=tls&alpn=h2"));
-    assert_eq!(link.mode, TransportMode::WsH2);
-}
-
-#[test]
-fn ws_alpn_first_token_wins_for_comma_lists() {
-    let link = parse(&format!("vless://{UUID}@host:443?type=ws&security=tls&alpn=h3%2Ch2"));
-    assert_eq!(link.mode, TransportMode::WsH3);
-}
-
-#[test]
 fn xhttp_default_mode_is_h2() {
     let link = parse(&format!("vless://{UUID}@host:443?type=xhttp&security=tls"));
-    assert!(link.vless_ws_url.is_none());
     let url = link.vless_xhttp_url.expect("xhttp url");
     assert_eq!(url.scheme(), "https");
     assert_eq!(link.mode, TransportMode::XhttpH2);
@@ -77,13 +40,10 @@ fn xhttp_alpn_h1_picks_xhttp_h1_mode() {
 
 #[test]
 fn xhttp_alpn_first_token_wins_for_comma_lists() {
-    // Mirrors `ws_alpn_first_token_wins_for_comma_lists` — pins the
-    // first-token-wins rule for the XHTTP carrier so an `alpn=h3,h2`
-    // URI emitted by `outline-server v1.4.x+` resolves to
+    // Pins the first-token-wins rule for the XHTTP carrier so an
+    // `alpn=h3,h2` URI emitted by `outline-server v1.4.x+` resolves to
     // `XhttpH3` (with the h3→h2 inline fallback on the dial path
-    // taking care of UDP-blocked clients). Both single-token shapes
-    // are already covered above; this test specifically guards the
-    // multi-token case.
+    // taking care of UDP-blocked clients).
     let link = parse(&format!("vless://{UUID}@host:443?type=xhttp&security=tls&alpn=h3%2Ch2"));
     assert_eq!(link.mode, TransportMode::XhttpH3);
 }
@@ -99,6 +59,17 @@ fn xhttp_submode_preserved_as_query_string() {
 }
 
 #[test]
+fn type_ws_is_rejected_with_xhttp_guidance() {
+    // The WebSocket carrier is gone; `type=ws` must fail with a hint to
+    // switch to `type=xhttp`.
+    let err = VlessShareLink::parse(&format!("vless://{UUID}@host:443?type=ws&security=tls"))
+        .unwrap_err();
+    let message = format!("{err:#}");
+    assert!(message.contains("type=ws"), "message must name the offending type: {message}");
+    assert!(message.contains("type=xhttp"), "message must hint at type=xhttp: {message}");
+}
+
+#[test]
 fn quic_type_is_rejected() {
     // Raw QUIC carrier support was removed; `type=quic` links must be rejected
     // with a hint toward the H3 carriers.
@@ -109,53 +80,54 @@ fn quic_type_is_rejected() {
 
 #[test]
 fn fragment_is_percent_decoded_into_name() {
-    let link = parse(&format!("vless://{UUID}@host:443?type=ws&security=tls#edge%20one"));
+    let link = parse(&format!("vless://{UUID}@host:443?type=xhttp&security=tls#edge%20one"));
     assert_eq!(link.name.as_deref(), Some("edge one"));
 }
 
 #[test]
 fn missing_uuid_is_rejected() {
-    let err = VlessShareLink::parse("vless://host:443?type=ws").unwrap_err();
+    let err = VlessShareLink::parse("vless://host:443?type=xhttp").unwrap_err();
     assert!(format!("{err:#}").contains("UUID"));
 }
 
 #[test]
 fn malformed_uuid_is_rejected() {
-    let err = VlessShareLink::parse("vless://not-a-uuid@host:443?type=ws").unwrap_err();
+    let err = VlessShareLink::parse("vless://not-a-uuid@host:443?type=xhttp").unwrap_err();
     assert!(format!("{err:#}").to_lowercase().contains("uuid"));
 }
 
 #[test]
 fn missing_port_is_rejected() {
-    let err = VlessShareLink::parse(&format!("vless://{UUID}@host?type=ws")).unwrap_err();
+    let err = VlessShareLink::parse(&format!("vless://{UUID}@host?type=xhttp")).unwrap_err();
     assert!(format!("{err:#}").contains(":port"));
 }
 
 #[test]
 fn non_none_encryption_is_rejected() {
-    let err =
-        VlessShareLink::parse(&format!("vless://{UUID}@host:443?type=ws&encryption=aes-128-gcm"))
-            .unwrap_err();
+    let err = VlessShareLink::parse(&format!(
+        "vless://{UUID}@host:443?type=xhttp&encryption=aes-128-gcm"
+    ))
+    .unwrap_err();
     assert!(format!("{err:#}").contains("encryption"));
 }
 
 #[test]
 fn xtls_flow_is_rejected() {
     let err =
-        VlessShareLink::parse(&format!("vless://{UUID}@host:443?type=ws&flow=xtls-rprx-vision"))
+        VlessShareLink::parse(&format!("vless://{UUID}@host:443?type=xhttp&flow=xtls-rprx-vision"))
             .unwrap_err();
     assert!(format!("{err:#}").contains("flow"));
 }
 
 #[test]
 fn empty_flow_is_accepted() {
-    parse(&format!("vless://{UUID}@host:443?type=ws&security=tls&flow="));
+    parse(&format!("vless://{UUID}@host:443?type=xhttp&security=tls&flow="));
 }
 
 #[test]
 fn divergent_sni_is_rejected() {
     let err = VlessShareLink::parse(&format!(
-        "vless://{UUID}@host:443?type=ws&security=tls&sni=other.example.com"
+        "vless://{UUID}@host:443?type=xhttp&security=tls&sni=other.example.com"
     ))
     .unwrap_err();
     assert!(format!("{err:#}").contains("sni"));
@@ -164,7 +136,7 @@ fn divergent_sni_is_rejected() {
 #[test]
 fn divergent_host_header_is_rejected() {
     let err = VlessShareLink::parse(&format!(
-        "vless://{UUID}@host:443?type=ws&security=tls&host=other.example.com"
+        "vless://{UUID}@host:443?type=xhttp&security=tls&host=other.example.com"
     ))
     .unwrap_err();
     assert!(format!("{err:#}").contains("host"));
@@ -172,7 +144,7 @@ fn divergent_host_header_is_rejected() {
 
 #[test]
 fn matching_sni_is_accepted() {
-    parse(&format!("vless://{UUID}@host:443?type=ws&security=tls&sni=host&host=host"));
+    parse(&format!("vless://{UUID}@host:443?type=xhttp&security=tls&sni=host&host=host"));
 }
 
 #[test]
@@ -189,37 +161,39 @@ fn unknown_type_is_rejected() {
 
 #[test]
 fn security_reality_is_rejected() {
-    let err = VlessShareLink::parse(&format!("vless://{UUID}@host:443?type=ws&security=reality"))
-        .unwrap_err();
+    let err =
+        VlessShareLink::parse(&format!("vless://{UUID}@host:443?type=xhttp&security=reality"))
+            .unwrap_err();
     assert!(format!("{err:#}").contains("reality is not supported"));
 }
 
 #[test]
 fn link_without_scheme_is_rejected() {
-    let err = VlessShareLink::parse(&format!("{UUID}@host:443?type=ws")).unwrap_err();
+    let err = VlessShareLink::parse(&format!("{UUID}@host:443?type=xhttp")).unwrap_err();
     assert!(format!("{err:#}").contains("vless://"));
 }
 
 #[test]
 fn percent_encoded_path_is_decoded_into_url_path() {
-    let link = parse(&format!("vless://{UUID}@host:443?type=ws&security=tls&path=%2Fa%2Fb%2Fc"));
-    assert_eq!(link.vless_ws_url.unwrap().path(), "/a/b/c");
+    let link = parse(&format!("vless://{UUID}@host:443?type=xhttp&security=tls&path=%2Fa%2Fb%2Fc"));
+    assert_eq!(link.vless_xhttp_url.unwrap().path(), "/a/b/c");
 }
 
 #[test]
 fn path_without_leading_slash_is_normalised() {
-    let link = parse(&format!("vless://{UUID}@host:443?type=ws&security=tls&path=secret%2Fvless"));
-    assert_eq!(link.vless_ws_url.unwrap().path(), "/secret/vless");
+    let link =
+        parse(&format!("vless://{UUID}@host:443?type=xhttp&security=tls&path=secret%2Fvless"));
+    assert_eq!(link.vless_xhttp_url.unwrap().path(), "/secret/vless");
 }
 
 #[test]
 fn path_falls_back_to_uri_path_when_query_missing() {
-    let link = parse(&format!("vless://{UUID}@host:443/legacy/path?type=ws&security=tls"));
-    assert_eq!(link.vless_ws_url.unwrap().path(), "/legacy/path");
+    let link = parse(&format!("vless://{UUID}@host:443/legacy/path?type=xhttp&security=tls"));
+    assert_eq!(link.vless_xhttp_url.unwrap().path(), "/legacy/path");
 }
 
 #[test]
 fn empty_fragment_does_not_become_name() {
-    let link = parse(&format!("vless://{UUID}@host:443?type=ws&security=tls#"));
+    let link = parse(&format!("vless://{UUID}@host:443?type=xhttp&security=tls#"));
     assert!(link.name.is_none());
 }

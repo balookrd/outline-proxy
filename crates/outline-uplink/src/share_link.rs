@@ -1,12 +1,11 @@
 //! Parser for VLESS share-link URIs (`vless://UUID@HOST:PORT?...#NAME`).
 //!
 //! Maps the standard Xray/V2Ray share-link format onto the internal VLESS
-//! uplink fields (`vless_id`, `vless_ws_url` / `vless_xhttp_url`,
-//! `vless_mode`). Only the parameters that have a one-to-one mapping in our
-//! current transport stack are honoured; the rest are accepted-with-warning
-//! (`fp`, `pbk`, `sid`, `spx`, `fragment`, `flow=""`) or rejected outright
-//! (non-`none` `encryption`, non-empty `flow`, unknown `type`, divergent
-//! `host`/`sni`).
+//! uplink fields (`vless_id`, `vless_xhttp_url`, `vless_mode`). Only the
+//! parameters that have a one-to-one mapping in our current transport stack
+//! are honoured; the rest are accepted-with-warning (`fp`, `pbk`, `sid`,
+//! `spx`, `fragment`, `flow=""`) or rejected outright (non-`none`
+//! `encryption`, non-empty `flow`, unknown `type`, divergent `host`/`sni`).
 //!
 //! Reference: <https://github.com/XTLS/Xray-core/discussions/716>.
 //!
@@ -16,10 +15,9 @@
 //! |----------------------------|--------------------------------------|
 //! | `UUID` userinfo            | `vless_id`                           |
 //! | `HOST:PORT` authority      | URL host:port                        |
-//! | `?type=ws`                 | `vless_mode = ws_*`, `vless_ws_url`  |
 //! | `?type=xhttp`              | `vless_mode = xhttp_*`, `vless_xhttp_url` |
-//! | `?security=tls`/`reality`  | URL scheme `wss`/`https`             |
-//! | `?security=none` (default) | URL scheme `ws`/`http`               |
+//! | `?security=tls`/`reality`  | URL scheme `https`                   |
+//! | `?security=none` (default) | URL scheme `http`                    |
 //! | `?path=...`                | URL path                             |
 //! | `?alpn=h3` / `h2` / `h1`   | picks the H1/H2/H3 mode variant      |
 //! | `?mode=packet-up`/`stream-one` | propagated as XHTTP URL `?mode=` |
@@ -42,9 +40,7 @@ pub struct VlessShareLink {
     /// — the loader runs it through `parse_uuid` again at startup).
     pub uuid: String,
     pub mode: TransportMode,
-    /// Set when `type` is `ws` or `quic`.
-    pub vless_ws_url: Option<Url>,
-    /// Set when `type` is `xhttp`.
+    /// The XHTTP dial URL (`type=xhttp`).
     pub vless_xhttp_url: Option<Url>,
 }
 
@@ -136,7 +132,7 @@ impl VlessShareLink {
             .unwrap_or_else(|| "none".to_string());
         let alpn = params.first("alpn").map(|s| s.to_ascii_lowercase());
 
-        let (mode, scheme, target) = pick_mode_and_scheme(&transport, &security, alpn.as_deref())?;
+        let (mode, scheme) = pick_mode_and_scheme(&transport, &security, alpn.as_deref())?;
 
         // Build the URL we hand to the loader. Path comes from `?path=`
         // (URL-decoded by `Url`), with the link's own path (rare but legal)
@@ -161,40 +157,24 @@ impl VlessShareLink {
         }
         // XHTTP submode is encoded via `?mode=` on the dial URL — see
         // docs/UPLINK-CONFIGURATIONS.md "Submode: packet-up vs stream-one".
-        if matches!(target, UrlTarget::Xhttp)
-            && let Some(submode) = params.first("mode")
-        {
+        if let Some(submode) = params.first("mode") {
             composed.query_pairs_mut().append_pair("mode", submode);
         }
-
-        let (vless_ws_url, vless_xhttp_url) = match target {
-            UrlTarget::Ws => (Some(composed), None),
-            UrlTarget::Xhttp => (None, Some(composed)),
-        };
 
         Ok(VlessShareLink {
             name,
             uuid,
             mode,
-            vless_ws_url,
-            vless_xhttp_url,
+            vless_xhttp_url: Some(composed),
         })
     }
-}
-
-#[derive(Clone, Copy)]
-enum UrlTarget {
-    /// Goes into `vless_ws_url` (WS modes).
-    Ws,
-    /// Goes into `vless_xhttp_url`.
-    Xhttp,
 }
 
 fn pick_mode_and_scheme(
     transport: &str,
     security: &str,
     alpn: Option<&str>,
-) -> Result<(TransportMode, &'static str, UrlTarget)> {
+) -> Result<(TransportMode, &'static str)> {
     let tls = match security {
         "none" | "" => false,
         "tls" => true,
@@ -205,16 +185,10 @@ fn pick_mode_and_scheme(
     };
 
     match transport {
-        "ws" => {
-            let mode = match first_alpn_token(alpn) {
-                Some("h3") => TransportMode::WsH3,
-                Some("h2") => TransportMode::WsH2,
-                Some("h1") | Some("http/1.1") | None => TransportMode::WsH1,
-                Some(other) => bail!("vless link alpn={other} is not supported for type=ws"),
-            };
-            let scheme = if tls { "wss" } else { "ws" };
-            Ok((mode, scheme, UrlTarget::Ws))
-        },
+        "ws" => bail!(
+            "vless link type=ws is not supported (the WebSocket carrier has been removed; \
+             use type=xhttp)"
+        ),
         "xhttp" => {
             let mode = match first_alpn_token(alpn) {
                 Some("h3") => TransportMode::XhttpH3,
@@ -223,15 +197,15 @@ fn pick_mode_and_scheme(
                 Some(other) => bail!("vless link alpn={other} is not supported for type=xhttp"),
             };
             let scheme = if tls { "https" } else { "http" };
-            Ok((mode, scheme, UrlTarget::Xhttp))
+            Ok((mode, scheme))
         },
         "quic" => bail!(
             "vless link type=quic is not supported (raw QUIC carrier support has been removed; \
-             use type=ws with alpn=h3 or type=xhttp with alpn=h3)"
+             use type=xhttp with alpn=h3)"
         ),
         "tcp" => bail!("vless link type=tcp is not supported (raw TCP carrier not implemented)"),
         "grpc" | "h2" => {
-            bail!("vless link type={transport} is not supported (only ws/xhttp)")
+            bail!("vless link type={transport} is not supported (only xhttp)")
         },
         other => bail!("vless link type={other} is not recognised"),
     }

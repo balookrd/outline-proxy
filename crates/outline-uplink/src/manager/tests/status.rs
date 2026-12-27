@@ -43,7 +43,7 @@ fn loaded_status(now: Instant) -> UplinkStatus {
         ..PerTransportStatus::default()
     };
     tcp.descent
-        .seed_window(now + Duration::from_secs(30), TransportMode::WsH2);
+        .seed_window(now + Duration::from_secs(30), TransportMode::XhttpH2);
 
     let udp = PerTransportStatus {
         healthy: Some(false),

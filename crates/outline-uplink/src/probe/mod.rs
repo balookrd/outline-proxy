@@ -34,7 +34,7 @@ use self::http::run_http_probe;
 use self::metrics::run_stage;
 use self::tcp_tunnel::run_tcp_tunnel_probe;
 use self::tls::run_tls_probe;
-use self::ws::run_ws_probe;
+use self::ws::run_carrier_probe;
 use super::manager::probe::outcome::ProbeOutcome;
 use super::manager::probe::warm_tcp::WarmTcpProbeSlot;
 use super::manager::probe::warm_udp::WarmUdpProbeSlot;
@@ -226,7 +226,7 @@ async fn run_tcp_probe(
                 };
             },
             Some(url) => {
-                let ws_attempt = run_ws_probe(
+                let carrier_attempt = run_carrier_probe(
                     cache,
                     group,
                     &uplink.name,
@@ -238,7 +238,9 @@ async fn run_tcp_probe(
                     Arc::clone(&dial_limit),
                     probe.timeout,
                 );
-                match run_stage(group, &uplink.name, "tcp", "ws", probe.timeout, ws_attempt).await {
+                match run_stage(group, &uplink.name, "tcp", "ws", probe.timeout, carrier_attempt)
+                    .await
+                {
                     Ok(marker) => {
                         downgraded_from = downgraded_from.or(marker);
                         (true, true)
@@ -458,7 +460,7 @@ async fn run_udp_probe(
                 };
             },
             Some(url) => {
-                let ws_attempt = run_ws_probe(
+                let carrier_attempt = run_carrier_probe(
                     cache,
                     group,
                     &uplink.name,
@@ -470,7 +472,9 @@ async fn run_udp_probe(
                     Arc::clone(&dial_limit),
                     probe.timeout,
                 );
-                match run_stage(group, &uplink.name, "udp", "ws", probe.timeout, ws_attempt).await {
+                match run_stage(group, &uplink.name, "udp", "ws", probe.timeout, carrier_attempt)
+                    .await
+                {
                     Ok(marker) => {
                         downgraded_from = downgraded_from.or(marker);
                         (true, true)

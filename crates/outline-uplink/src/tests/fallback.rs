@@ -14,16 +14,12 @@ pub(crate) fn vless_xhttp_primary() -> UplinkConfig {
     UplinkConfig {
         name: "edge".to_string(),
         transport: UplinkTransport::Vless,
-        tcp_ws_url: None,
         tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH1,
-        udp_ws_url: None,
+        tcp_mode: TransportMode::XhttpH1,
         udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH1,
-        vless_ws_url: None,
+        udp_mode: TransportMode::XhttpH1,
         vless_xhttp_url: Some(Url::parse("https://cdn.example.com/SECRET/xhttp").unwrap()),
         vless_mode: TransportMode::XhttpH3,
-        ss_ws_url: None,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: None,
@@ -56,16 +52,12 @@ fn ws_tcp_only_primary() -> UplinkConfig {
     UplinkConfig {
         name: "edge".to_string(),
         transport: UplinkTransport::Ss,
-        tcp_ws_url: Some(Url::parse("wss://ws.example.com/tcp").unwrap()),
-        tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH1,
-        udp_ws_url: None, // <-- no UDP on primary
+        tcp_xhttp_url: Some(Url::parse("wss://ws.example.com/tcp").unwrap()),
+        tcp_mode: TransportMode::XhttpH1,
         udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH1,
-        vless_ws_url: None,
+        udp_mode: TransportMode::XhttpH1,
         vless_xhttp_url: None,
-        vless_mode: TransportMode::WsH1,
-        ss_ws_url: None,
+        vless_mode: TransportMode::XhttpH1,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: None,
@@ -94,20 +86,16 @@ fn ws_tcp_only_primary() -> UplinkConfig {
 fn ws_fallback(udp: bool) -> FallbackTransport {
     FallbackTransport {
         transport: UplinkTransport::Ss,
-        tcp_ws_url: Some(Url::parse("wss://ws.example.com/tcp").unwrap()),
-        tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH2,
-        udp_ws_url: if udp {
+        tcp_xhttp_url: Some(Url::parse("wss://ws.example.com/tcp").unwrap()),
+        tcp_mode: TransportMode::XhttpH2,
+        udp_xhttp_url: if udp {
             Some(Url::parse("wss://ws.example.com/udp").unwrap())
         } else {
             None
         },
-        udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH1,
-        vless_ws_url: None,
+        udp_mode: TransportMode::XhttpH1,
         vless_xhttp_url: None,
-        vless_mode: TransportMode::WsH1,
-        ss_ws_url: None,
+        vless_mode: TransportMode::XhttpH1,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: None,
@@ -140,20 +128,16 @@ fn ws_floor_primary(udp: bool) -> UplinkConfig {
     UplinkConfig {
         name: "edge".to_string(),
         transport: UplinkTransport::Ss,
-        tcp_ws_url: Some(Url::parse("wss://floor.example.com/tcp").unwrap()),
-        tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH1,
-        udp_ws_url: if udp {
+        tcp_xhttp_url: Some(Url::parse("wss://floor.example.com/tcp").unwrap()),
+        tcp_mode: TransportMode::XhttpH1,
+        udp_xhttp_url: if udp {
             Some(Url::parse("wss://floor.example.com/udp").unwrap())
         } else {
             None
         },
-        udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH1,
-        vless_ws_url: None,
+        udp_mode: TransportMode::XhttpH1,
         vless_xhttp_url: None,
-        vless_mode: TransportMode::WsH1,
-        ss_ws_url: None,
+        vless_mode: TransportMode::XhttpH1,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: None,
@@ -188,20 +172,16 @@ fn ws_floor_primary(udp: bool) -> UplinkConfig {
 fn ws_alt_floor_fallback(udp: bool) -> FallbackTransport {
     FallbackTransport {
         transport: UplinkTransport::Ss,
-        tcp_ws_url: Some(Url::parse("wss://alt-floor.example.com/tcp").unwrap()),
-        tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH1,
-        udp_ws_url: if udp {
+        tcp_xhttp_url: Some(Url::parse("wss://alt-floor.example.com/tcp").unwrap()),
+        tcp_mode: TransportMode::XhttpH1,
+        udp_xhttp_url: if udp {
             Some(Url::parse("wss://alt-floor.example.com/udp").unwrap())
         } else {
             None
         },
-        udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH1,
-        vless_ws_url: None,
+        udp_mode: TransportMode::XhttpH1,
         vless_xhttp_url: None,
-        vless_mode: TransportMode::WsH1,
-        ss_ws_url: None,
+        vless_mode: TransportMode::XhttpH1,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: None,
@@ -226,20 +206,16 @@ fn ws_alt_floor_fallback(udp: bool) -> FallbackTransport {
 fn ws_floor_fallback(udp: bool) -> FallbackTransport {
     FallbackTransport {
         transport: UplinkTransport::Ss,
-        tcp_ws_url: Some(Url::parse("wss://floor.example.com/tcp").unwrap()),
-        tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH1,
-        udp_ws_url: if udp {
+        tcp_xhttp_url: Some(Url::parse("wss://floor.example.com/tcp").unwrap()),
+        tcp_mode: TransportMode::XhttpH1,
+        udp_xhttp_url: if udp {
             Some(Url::parse("wss://floor.example.com/udp").unwrap())
         } else {
             None
         },
-        udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH1,
-        vless_ws_url: None,
+        udp_mode: TransportMode::XhttpH1,
         vless_xhttp_url: None,
-        vless_mode: TransportMode::WsH1,
-        ss_ws_url: None,
+        vless_mode: TransportMode::XhttpH1,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: None,
@@ -263,7 +239,7 @@ fn ws_fallback_dial_url_picks_tcp_url_for_tcp() {
     let fb = ws_fallback(true);
     let url = fb.tcp_dial_url().unwrap();
     assert_eq!(url.as_str(), "wss://ws.example.com/tcp");
-    assert_eq!(fb.tcp_dial_mode(), TransportMode::WsH2);
+    assert_eq!(fb.tcp_dial_mode(), TransportMode::XhttpH2);
 }
 
 #[test]
@@ -271,7 +247,7 @@ fn ws_fallback_dial_url_picks_udp_url_for_udp() {
     let fb = ws_fallback(true);
     let url = fb.udp_dial_url().unwrap();
     assert_eq!(url.as_str(), "wss://ws.example.com/udp");
-    assert_eq!(fb.udp_dial_mode(), TransportMode::WsH1);
+    assert_eq!(fb.udp_dial_mode(), TransportMode::XhttpH1);
 }
 
 #[test]
@@ -285,9 +261,7 @@ fn vless_fallback_xhttp_mode_uses_xhttp_url() {
     let fb = FallbackTransport {
         transport: UplinkTransport::Vless,
         vless_xhttp_url: Some(Url::parse("https://cdn.example.com/x").unwrap()),
-        vless_ws_url: Some(Url::parse("wss://other.example.com/ws").unwrap()),
         vless_mode: TransportMode::XhttpH2,
-        ss_ws_url: None,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: None,
@@ -303,49 +277,23 @@ fn vless_fallback_xhttp_mode_uses_xhttp_url() {
     assert_eq!(url.as_str(), "https://cdn.example.com/x");
 }
 
-#[test]
-fn vless_fallback_ws_mode_uses_ws_url() {
-    let fb = FallbackTransport {
-        transport: UplinkTransport::Vless,
-        vless_xhttp_url: Some(Url::parse("https://cdn.example.com/x").unwrap()),
-        vless_ws_url: Some(Url::parse("wss://other.example.com/ws").unwrap()),
-        vless_mode: TransportMode::WsH2,
-        ss_ws_url: None,
-        ss_xhttp_url: None,
-        ss_mode: None,
-        owf_secret: None,
-        owf_url: None,
-        owf_mode: TransportMode::XhttpH3,
-        owf_cookie_name: String::new(),
-        vless_id: Some([1u8; 16]),
-        ..ws_fallback(false)
-    };
-    let url = fb.tcp_dial_url().unwrap();
-    assert_eq!(url.as_str(), "wss://other.example.com/ws");
-}
-
 // ── supports_udp_any ─────────────────────────────────────────────────────────
 
 #[test]
 fn supports_udp_any_returns_true_when_primary_supports_udp() {
-    let mut cfg = vless_xhttp_primary();
-    // VLESS-XHTTP TCP-style only (XHTTP doesn't carry UDP) — mark as ws-mode
-    // so primary supports UDP via the same URL.
-    cfg.vless_mode = TransportMode::WsH2;
-    cfg.vless_ws_url = Some(Url::parse("wss://primary.example.com/ws").unwrap());
-    cfg.vless_xhttp_url = None;
-    assert!(cfg.supports_udp(), "primary supports UDP via vless_ws_url");
+    // VLESS muxes TCP+UDP on one XHTTP path, so a VLESS primary with a
+    // dial URL supports UDP via the shared URL.
+    let cfg = vless_xhttp_primary();
+    assert!(cfg.supports_udp(), "primary supports UDP via vless_xhttp_url");
     assert!(cfg.supports_udp_any());
 }
 
 #[test]
 fn supports_udp_any_returns_true_when_only_fallback_supports_udp() {
-    // A Ws primary with no `udp_ws_url` is the canonical TCP-only
-    // primary (VLESS-XHTTP and VLESS-WS both flip `supports_udp` true
-    // via the shared dial URL because mux.cool tunnels UDP through the
-    // same session).
+    // An SS primary with no `udp_xhttp_url` is the canonical TCP-only
+    // primary.
     let primary_supports_udp = ws_tcp_only_primary().supports_udp();
-    assert!(!primary_supports_udp, "Ws primary without udp_ws_url is TCP-only");
+    assert!(!primary_supports_udp, "SS primary without udp_xhttp_url is TCP-only");
 
     let mut cfg = ws_tcp_only_primary();
     cfg.fallbacks = vec![ws_fallback(true)]; // UDP-capable fallback
@@ -367,9 +315,6 @@ fn supports_udp_any_false_when_neither_primary_nor_fallback_supports_udp() {
 #[test]
 fn supports_udp_any_unaffected_when_primary_already_supports_udp() {
     let mut cfg = vless_xhttp_primary();
-    cfg.vless_mode = TransportMode::WsH2;
-    cfg.vless_ws_url = Some(Url::parse("wss://primary.example.com/ws").unwrap());
-    cfg.vless_xhttp_url = None;
     cfg.fallbacks = vec![ws_floor_fallback(false)]; // TCP-only fallback
     assert!(cfg.supports_udp());
     assert!(
@@ -1643,247 +1588,6 @@ fn xhttp_recovery_streak_reset_when_cap_changes_via_descent() {
     );
 }
 
-/// Construct a fresh WS uplink configured at H3 — used by the
-/// WS-mirror tests that verify the symmetric hysteresis path
-/// (walk-up sticky, recovery streak, post-recovery grace) works
-/// for the WS family and not just XHTTP.
-fn ws_h3_primary() -> UplinkConfig {
-    UplinkConfig {
-        name: "ws-edge".to_string(),
-        transport: UplinkTransport::Ss,
-        tcp_ws_url: Some(Url::parse("wss://ws.example.com/tcp").unwrap()),
-        tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH3,
-        udp_ws_url: Some(Url::parse("wss://ws.example.com/udp").unwrap()),
-        udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH3,
-        vless_ws_url: None,
-        vless_xhttp_url: None,
-        vless_mode: TransportMode::WsH1,
-        ss_ws_url: None,
-        ss_xhttp_url: None,
-        ss_mode: None,
-        owf_secret: None,
-        owf_url: None,
-        owf_mode: TransportMode::XhttpH3,
-        owf_cookie_name: String::new(),
-        cipher: CipherKind::Chacha20IetfPoly1305,
-        password: "secret".to_string(),
-        weight: 1.0,
-        fwmark: None,
-        dscp: None,
-        disable_udp_gso: false,
-        ipv6_first: false,
-        ipv4_only: false,
-        vless_id: None,
-        fingerprint_profile: None,
-        fallbacks: Vec::new(),
-        shuffle_wires: false,
-        carrier_downgrade: true,
-        padding: None,
-        shuffle_timer: None,
-        allow_exit: true,
-    }
-}
-
-#[test]
-fn ws_walk_up_holds_at_one_below_configured() {
-    use crate::config::TransportMode;
-    use crate::manager::probe::outcome::ProbeOutcome;
-
-    // Mirrors `xhttp_walk_up_holds_at_one_below_configured` but
-    // exercises the WS family — proves walk-up's "stop one rank
-    // below configured, let recovery probe own the last hop"
-    // contract is transport-agnostic.
-    let manager = manager_with_uplink(ws_h3_primary(), 1);
-    manager.test_seed_mode_downgrade_for_test(0, TransportKind::Tcp, TransportMode::WsH2);
-
-    let make_ok = || ProbeOutcome {
-        tcp_ok: true,
-        tcp_carrier_ok: true,
-        udp_ok: true,
-        udp_carrier_ok: true,
-        udp_applicable: true,
-        tcp_latency: None,
-        udp_latency: None,
-        tcp_downgraded_from: None,
-        udp_downgraded_from: None,
-    };
-    let uplink = manager.uplinks()[0].clone();
-    let mut tcp_recovery = Vec::new();
-    let mut udp_recovery = Vec::new();
-    for _ in 0..5 {
-        let _ = manager.process_probe_ok(
-            0,
-            &uplink,
-            make_ok(),
-            TransportMode::WsH2,
-            TransportMode::WsH2,
-            &mut tcp_recovery,
-            &mut udp_recovery,
-        );
-        assert_eq!(
-            manager.read_status_for_test(0).tcp.descent.capped_to(),
-            Some(TransportMode::WsH2),
-            "WS walk-up holds at H2 (one rank below configured H3) — last hop is recovery's job",
-        );
-    }
-}
-
-#[test]
-fn ws_recovery_streak_requires_two_successes_to_clear_cap() {
-    use crate::config::TransportMode;
-
-    // Mirrors `xhttp_recovery_streak_requires_two_successes_to_clear_cap`.
-    let manager = manager_with_uplink(ws_h3_primary(), 2);
-    manager.test_seed_mode_downgrade_for_test(0, TransportKind::Tcp, TransportMode::WsH2);
-
-    // First recovery success — tentative, cap stays.
-    manager.note_recovery_probe_success(0, TransportKind::Tcp);
-    let s = manager.read_status_for_test(0);
-    assert_eq!(
-        s.tcp.descent.capped_to(),
-        Some(TransportMode::WsH2),
-        "WS first recovery success is tentative (streak threshold = 2)",
-    );
-    assert_eq!(s.tcp.descent.recovery_streak(), 1);
-
-    // Second consecutive recovery success clears the cap.
-    manager.note_recovery_probe_success(0, TransportKind::Tcp);
-    let s = manager.read_status_for_test(0);
-    assert!(
-        s.tcp.descent.capped_to().is_none(),
-        "WS second consecutive recovery success clears the cap",
-    );
-    assert_eq!(s.tcp.descent.recovery_streak(), 0);
-}
-
-#[test]
-fn ws_post_recovery_grace_absorbs_runtime_failure_after_recovery() {
-    use crate::config::TransportMode;
-
-    // Mirrors `xhttp_post_recovery_grace_absorbs_runtime_failure_after_recovery`.
-    let manager = manager_with_uplink(ws_h3_primary(), 2);
-    manager.test_seed_mode_downgrade_for_test(0, TransportKind::Tcp, TransportMode::WsH1);
-    manager.clear_mode_downgrade(0, TransportKind::Tcp);
-
-    // First two runtime failures inside grace are absorbed.
-    for i in 0..2 {
-        let err = anyhow::anyhow!("ws runtime fail ({})", i);
-        manager.note_advanced_mode_dial_failure(0, TransportKind::Tcp, &err);
-        assert!(
-            manager.read_status_for_test(0).tcp.descent.capped_to().is_none(),
-            "WS runtime failure #{} inside post-recovery grace must be absorbed",
-            i + 1,
-        );
-    }
-
-    // Third runtime failure releases the gate.
-    let err = anyhow::anyhow!("ws runtime fail (final)");
-    manager.note_advanced_mode_dial_failure(0, TransportKind::Tcp, &err);
-    assert_eq!(
-        manager.read_status_for_test(0).tcp.descent.capped_to(),
-        Some(TransportMode::WsH1),
-        "WS third runtime failure releases the grace gate (counter == min_failures)",
-    );
-}
-
-#[test]
-fn ws_chain_walks_full_h3_h2_h1_descent() {
-    use crate::config::TransportMode;
-    use crate::manager::probe::outcome::ProbeOutcome;
-
-    // WS uplink configured at H3, single TCP wire.
-    let cfg = UplinkConfig {
-        name: "ws-edge".to_string(),
-        transport: UplinkTransport::Ss,
-        tcp_ws_url: Some(Url::parse("wss://ws.example.com/tcp").unwrap()),
-        tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH3,
-        udp_ws_url: Some(Url::parse("wss://ws.example.com/udp").unwrap()),
-        udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH3,
-        vless_ws_url: None,
-        vless_xhttp_url: None,
-        vless_mode: TransportMode::WsH1,
-        ss_ws_url: None,
-        ss_xhttp_url: None,
-        ss_mode: None,
-        owf_secret: None,
-        owf_url: None,
-        owf_mode: TransportMode::XhttpH3,
-        owf_cookie_name: String::new(),
-        cipher: CipherKind::Chacha20IetfPoly1305,
-        password: "secret".to_string(),
-        weight: 1.0,
-        fwmark: None,
-        dscp: None,
-        disable_udp_gso: false,
-        ipv6_first: false,
-        ipv4_only: false,
-        vless_id: None,
-        fingerprint_profile: None,
-        fallbacks: Vec::new(),
-        shuffle_wires: false,
-        carrier_downgrade: true,
-        padding: None,
-        shuffle_timer: None,
-        allow_exit: true,
-    };
-    // min_failures=1 so each probe failure crosses both the
-    // in-window descent gate (`consecutive_failures < min_failures`)
-    // and triggers a cap step on the same cycle.
-    let manager = manager_with_uplink(cfg, 1);
-
-    let make_failed = || ProbeOutcome {
-        tcp_ok: false,
-        tcp_carrier_ok: false,
-        udp_ok: false,
-        udp_carrier_ok: false,
-        udp_applicable: true,
-        tcp_latency: None,
-        udp_latency: None,
-        tcp_downgraded_from: None,
-        udp_downgraded_from: None,
-    };
-    let uplink = manager.uplinks()[0].clone();
-    let mut tcp_recovery = Vec::new();
-    let mut udp_recovery = Vec::new();
-
-    // First probe cycle: effective = WsH3 (no cap yet), fails → cap=H1 (WsH3 → WsH1).
-    let _ = manager.process_probe_ok(
-        0,
-        &uplink,
-        make_failed(),
-        TransportMode::WsH3,
-        TransportMode::WsH3,
-        &mut tcp_recovery,
-        &mut udp_recovery,
-    );
-    assert_eq!(
-        manager.read_status_for_test(0).tcp.descent.capped_to(),
-        Some(TransportMode::WsH1),
-        "WS chain: first probe failure on configured H3 caps directly to H1",
-    );
-
-    // Second probe cycle: effective = WsH1, fails → cap stays H1
-    // (deepest rank in the family).
-    let _ = manager.process_probe_ok(
-        0,
-        &uplink,
-        make_failed(),
-        TransportMode::WsH1,
-        TransportMode::WsH1,
-        &mut tcp_recovery,
-        &mut udp_recovery,
-    );
-    assert_eq!(
-        manager.read_status_for_test(0).tcp.descent.capped_to(),
-        Some(TransportMode::WsH1),
-        "WS chain: H1 is the deepest rank; further failures don't move the cap",
-    );
-}
-
 #[test]
 fn xhttp_post_recovery_grace_renewed_by_probe_success_across_wide_gap() {
     use crate::config::TransportMode;
@@ -2479,17 +2183,22 @@ async fn fallback_wire_downgrade_caps_only_its_own_wire() {
     // we use a fallback configured for ws_h3 to verify wire 1 has its own
     // independent slot.
     let mut ws_fb = ws_fallback(false);
-    ws_fb.tcp_mode = TransportMode::WsH3;
+    ws_fb.tcp_mode = TransportMode::XhttpH3;
     cfg.fallbacks = vec![ws_fb];
     let manager = manager_with_uplink(cfg, 1);
 
-    // Open a downgrade on wire 1 (the fallback) by observing a WsH3 → WsH1
+    // Open a downgrade on wire 1 (the fallback) by observing a XhttpH3 → XhttpH2
     // silent fallback during a successful dial.
-    manager.note_silent_transport_fallback_for_wire(0, TransportKind::Tcp, 1, TransportMode::WsH3);
+    manager.note_silent_transport_fallback_for_wire(
+        0,
+        TransportKind::Tcp,
+        1,
+        TransportMode::XhttpH3,
+    );
 
-    // Wire 1's effective mode is now capped to WsH1.
+    // Wire 1's effective mode is now capped to XhttpH2.
     let wire1_mode = manager.effective_tcp_mode_for_wire(0, 1).await;
-    assert_eq!(wire1_mode, TransportMode::WsH1);
+    assert_eq!(wire1_mode, TransportMode::XhttpH2);
 
     // Wire 0 (primary) is unaffected — its slot was never touched.
     let wire0_mode = manager.effective_tcp_mode_for_wire(0, 0).await;
@@ -2511,16 +2220,21 @@ async fn fallback_wire_downgrade_honours_carrier_downgrade_opt_out() {
     // reports "at floor" so rotation goes straight wire → wire.
     let mut cfg = vless_xhttp_primary();
     let mut ws_fb = ws_fallback(false);
-    ws_fb.tcp_mode = TransportMode::WsH3;
+    ws_fb.tcp_mode = TransportMode::XhttpH3;
     cfg.fallbacks = vec![ws_fb];
     cfg.carrier_downgrade = false;
     let manager = manager_with_uplink(cfg, 1);
 
-    manager.note_silent_transport_fallback_for_wire(0, TransportKind::Tcp, 1, TransportMode::WsH3);
+    manager.note_silent_transport_fallback_for_wire(
+        0,
+        TransportKind::Tcp,
+        1,
+        TransportMode::XhttpH3,
+    );
 
     assert_eq!(
         manager.effective_tcp_mode_for_wire(0, 1).await,
-        TransportMode::WsH3,
+        TransportMode::XhttpH3,
         "carrier_downgrade = false must leave the fallback wire's cap uninstalled",
     );
 }
@@ -2541,7 +2255,7 @@ async fn primary_wire_downgrade_does_not_leak_into_fallback() {
     // doesn't reach it.
     assert_eq!(
         manager.effective_tcp_mode_for_wire(0, 1).await,
-        TransportMode::WsH2,
+        TransportMode::XhttpH2,
         "fallback wire reads its configured ws_h2 mode unchanged",
     );
 }
@@ -2648,16 +2362,12 @@ async fn fallback_wire_downgrade_is_monotonic_within_window() {
     // Fallback is also vless-xhttp at H3 so the family/rank checks pass.
     let mut vless_xhttp_fb = FallbackTransport {
         transport: UplinkTransport::Vless,
-        tcp_ws_url: None,
         tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH1,
-        udp_ws_url: None,
+        tcp_mode: TransportMode::XhttpH1,
         udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH1,
-        vless_ws_url: None,
+        udp_mode: TransportMode::XhttpH1,
         vless_xhttp_url: Some(Url::parse("https://other.example.com/xhttp").unwrap()),
         vless_mode: TransportMode::XhttpH3,
-        ss_ws_url: None,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: None,
@@ -2939,7 +2649,7 @@ async fn runtime_failure_on_active_fallback_wire_does_not_cap_primary() {
     // Fallback rides the WS family, so a cap landing in the wrong slot is
     // unambiguous: primary can only ever be capped to XhttpH2, wire 1 to WsH2.
     let mut ws_fb = ws_fallback(false);
-    ws_fb.tcp_mode = TransportMode::WsH3;
+    ws_fb.tcp_mode = TransportMode::XhttpH3;
     cfg.fallbacks = vec![ws_fb];
     let manager = manager_with_uplink(cfg, 1);
 
@@ -2969,8 +2679,8 @@ async fn runtime_failure_on_active_fallback_wire_does_not_cap_primary() {
 
     assert_eq!(
         manager.effective_tcp_mode_for_wire(0, 1).await,
-        TransportMode::WsH1,
-        "the failure belongs to wire 1's own carrier stack: ws_h3 -> ws_h1",
+        TransportMode::XhttpH2,
+        "the failure belongs to wire 1's own carrier stack: xhttp_h3 -> xhttp_h2",
     );
 }
 
@@ -2979,8 +2689,6 @@ async fn runtime_failures_rotate_off_a_fallback_wire_once_it_hits_its_carrier_fl
     let mut cfg = vless_xhttp_primary();
     let mut xhttp_fb = ws_fallback(false);
     xhttp_fb.transport = UplinkTransport::Vless;
-    xhttp_fb.tcp_ws_url = None;
-    xhttp_fb.udp_ws_url = None;
     xhttp_fb.vless_xhttp_url =
         Some(Url::parse("https://fb-xhttp.example.com/SECRET/xhttp").unwrap());
     xhttp_fb.vless_mode = TransportMode::XhttpH3;
@@ -3028,7 +2736,7 @@ async fn runtime_failures_rotate_off_a_fallback_wire_once_it_hits_its_carrier_fl
 async fn runtime_failure_on_fallback_wire_honours_carrier_downgrade_opt_out() {
     let mut cfg = vless_xhttp_primary();
     let mut ws_fb = ws_fallback(false);
-    ws_fb.tcp_mode = TransportMode::WsH3;
+    ws_fb.tcp_mode = TransportMode::XhttpH3;
     cfg.fallbacks = vec![ws_fb, ws_alt_floor_fallback(false)];
     cfg.shuffle_wires = true;
     cfg.carrier_downgrade = false; // operator collapsed the vertical cascade
@@ -3041,7 +2749,7 @@ async fn runtime_failure_on_fallback_wire_honours_carrier_downgrade_opt_out() {
 
     assert_eq!(
         manager.effective_tcp_mode_for_wire(0, 1).await,
-        TransportMode::WsH3,
+        TransportMode::XhttpH3,
         "carrier_downgrade = false must leave the fallback wire's cap uninstalled",
     );
     assert_eq!(
@@ -3055,7 +2763,7 @@ async fn runtime_failure_on_fallback_wire_honours_carrier_downgrade_opt_out() {
 async fn runtime_failure_on_fallback_wire_suppressed_for_try_again_close() {
     let mut cfg = vless_xhttp_primary();
     let mut ws_fb = ws_fallback(false);
-    ws_fb.tcp_mode = TransportMode::WsH3;
+    ws_fb.tcp_mode = TransportMode::XhttpH3;
     cfg.fallbacks = vec![ws_fb];
     let manager = manager_with_uplink(cfg, 1);
 
@@ -3071,7 +2779,7 @@ async fn runtime_failure_on_fallback_wire_suppressed_for_try_again_close() {
 
     assert_eq!(
         manager.effective_tcp_mode_for_wire(0, 1).await,
-        TransportMode::WsH3,
+        TransportMode::XhttpH3,
         "a 1013 try-again is a per-target upstream fault and must not cap the wire's carrier",
     );
 }
@@ -3764,8 +3472,8 @@ fn shuffle_wires_probe_advance_bumps_round_counter() {
         0,
         &uplink,
         anyhow::anyhow!("primary probe failed"),
-        TransportMode::WsH1,
-        TransportMode::WsH1,
+        TransportMode::XhttpH1,
+        TransportMode::XhttpH1,
     );
 
     let snap = manager.read_status_for_test(0);
@@ -3788,9 +3496,9 @@ fn shuffle_wires_probe_advance_bumps_round_counter() {
 async fn loss_downgrade_caps_all_h3_wires_and_ignores_h2_wires() {
     let mut cfg = vless_xhttp_primary();
     let mut fb_h3 = ws_alt_floor_fallback(true);
-    fb_h3.tcp_mode = TransportMode::WsH3;
+    fb_h3.tcp_mode = TransportMode::XhttpH3;
     let mut fb_h2 = ws_alt_floor_fallback(true);
-    fb_h2.tcp_mode = TransportMode::WsH2;
+    fb_h2.tcp_mode = TransportMode::XhttpH2;
     cfg.fallbacks = vec![fb_h3, fb_h2];
     let manager = manager_with_strict_global_uplink(cfg, 2);
 
@@ -3798,8 +3506,8 @@ async fn loss_downgrade_caps_all_h3_wires_and_ignores_h2_wires() {
     assert!(manager.downgrade_h3_wires_on_loss(0, TransportKind::Tcp, 0.12, now));
 
     assert_eq!(manager.effective_tcp_mode_for_wire(0, 0).await, TransportMode::XhttpH2);
-    assert_eq!(manager.effective_tcp_mode_for_wire(0, 1).await, TransportMode::WsH1);
-    assert_eq!(manager.effective_tcp_mode_for_wire(0, 2).await, TransportMode::WsH2);
+    assert_eq!(manager.effective_tcp_mode_for_wire(0, 1).await, TransportMode::XhttpH2);
+    assert_eq!(manager.effective_tcp_mode_for_wire(0, 2).await, TransportMode::XhttpH2);
 
     // Calling again while already capped to H2 must be a no-op (TCP loss must
     // never push XhttpH2 down to XhttpH1).
@@ -3831,7 +3539,7 @@ async fn loss_downgrade_respects_carrier_downgrade_opt_out() {
 async fn loss_downgrade_cap_survives_shuffle_reroll() {
     let mut cfg = vless_xhttp_primary();
     let mut fb_h3 = ws_alt_floor_fallback(true);
-    fb_h3.tcp_mode = TransportMode::WsH3;
+    fb_h3.tcp_mode = TransportMode::XhttpH3;
     cfg.fallbacks = vec![fb_h3];
     cfg.shuffle_wires = true;
     let manager = manager_with_strict_global_uplink(cfg, 2);
@@ -3848,7 +3556,7 @@ async fn loss_downgrade_cap_survives_shuffle_reroll() {
     );
     assert_eq!(
         manager.effective_tcp_mode_for_wire(0, 1).await,
-        TransportMode::WsH1,
-        "fallback H3→H1 loss cap must survive shuffle_timer reroll",
+        TransportMode::XhttpH2,
+        "fallback H3→H2 loss cap must survive shuffle_timer reroll",
     );
 }

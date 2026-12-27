@@ -120,16 +120,12 @@ fn uplink(name: &str) -> UplinkConfig {
     UplinkConfig {
         name: name.to_string(),
         transport: UplinkTransport::Ss,
-        tcp_ws_url: Some(Url::parse(&format!("wss://host.example.com/{name}/tcp")).unwrap()),
-        tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH1,
-        udp_ws_url: Some(Url::parse(&format!("wss://host.example.com/{name}/udp")).unwrap()),
-        udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH1,
-        vless_ws_url: None,
+        tcp_xhttp_url: Some(Url::parse(&format!("wss://host.example.com/{name}/tcp")).unwrap()),
+        tcp_mode: TransportMode::XhttpH1,
+        udp_xhttp_url: Some(Url::parse(&format!("wss://host.example.com/{name}/udp")).unwrap()),
+        udp_mode: TransportMode::XhttpH1,
         vless_xhttp_url: None,
-        vless_mode: TransportMode::WsH1,
-        ss_ws_url: None,
+        vless_mode: TransportMode::XhttpH1,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: None,
@@ -345,13 +341,13 @@ async fn sync_pick_returns_none_when_everything_is_down() {
 #[tokio::test]
 async fn single_exit_sync_pick_prefers_allow_exit_and_falls_back_when_all_unhealthy() {
     let mut nuxt = uplink("nuxt");
-    nuxt.tcp_ws_url = Some(Url::parse("wss://nuxt.example.com/tcp").unwrap());
+    nuxt.tcp_xhttp_url = Some(Url::parse("wss://nuxt.example.com/tcp").unwrap());
 
     let mut nuxt2 = uplink("nuxt2");
-    nuxt2.tcp_ws_url = Some(Url::parse("wss://nuxt2.example.com/tcp").unwrap());
+    nuxt2.tcp_xhttp_url = Some(Url::parse("wss://nuxt2.example.com/tcp").unwrap());
 
     let mut garage = uplink("garage");
-    garage.tcp_ws_url = Some(Url::parse("wss://garage.example.com/tcp").unwrap());
+    garage.tcp_xhttp_url = Some(Url::parse("wss://garage.example.com/tcp").unwrap());
     garage.weight = 100.0;
     garage.allow_exit = false;
 

@@ -233,13 +233,16 @@ impl<T: Send + 'static> BudgetedSink<T> {
     }
 
     /// Test-only: a sink with no live consumer, for tests that need to
-    /// construct a stream but never drive traffic through this half. Its
-    /// only caller today (`XhttpStream::for_loss_probe_test`) is exercised
-    /// from a Linux-gated test, so this is gated the same way to avoid a
-    /// dead-code warning on other dev platforms.
-    #[cfg(all(test, target_os = "linux"))]
+    /// construct a stream but never drive traffic through this half. The
+    /// outbound receiver is leaked so `is_closed()` stays `false` — a test
+    /// stream must look alive to the standby pool's liveness peek. Gated
+    /// behind `test` / `test-helpers` to avoid a dead-code warning in
+    /// production builds.
+    #[cfg(any(test, feature = "test-helpers"))]
     pub(crate) fn for_test() -> Self {
-        sink_channel().0
+        let (sink, rx) = sink_channel();
+        std::mem::forget(rx);
+        sink
     }
 }
 

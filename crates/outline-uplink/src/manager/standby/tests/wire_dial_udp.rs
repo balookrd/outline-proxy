@@ -5,12 +5,9 @@
 
 use std::time::Duration;
 
-use tokio::net::TcpListener;
-use tokio::sync::oneshot;
-use tokio_tungstenite::accept_async;
-use url::Url;
-
 use outline_transport::UdpSessionTransport;
+
+use crate::tests::xhttp_mock::{MockXhttpOpts, spawn_xhttp_mock};
 
 use super::{
     sample_manager_with_live_wire_two, sample_manager_with_vless_fallback, udp_candidate_for_test,
@@ -88,29 +85,15 @@ async fn a_wire_without_a_udp_path_is_rejected_by_index_not_by_family() {
 /// — its loss probe and its RTT sample — never to the parent's primary
 /// slot. Mirrors the TCP twin
 /// (`wire_dial_tcp::a_fallback_wire_dial_attributes_itself_to_wire_two_not_primary`):
-/// a live mock WebSocket server so the dial actually succeeds and the
+/// a live mock XHTTP server so the dial actually succeeds and the
 /// post-dial bookkeeping (`register_carrier_loss_probe`,
 /// `report_connection_latency_for_wire`) really runs, rather than bailing
-/// out at `connect_transport`'s `?` — a fixture where every wire points at a
-/// closed port can only prove "nothing got registered", which holds
-/// identically whether attribution is correct, wrong, or entirely missing.
+/// out at `connect_transport`'s `?`.
 #[tokio::test]
 async fn a_fallback_wire_udp_dial_attributes_itself_to_wire_two_not_primary() {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let (shutdown_tx, shutdown_rx) = oneshot::channel();
-    let server = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
-        if let Ok(ws) = accept_async(stream).await {
-            // Hold the accepted socket open so the dialed stream stays alive
-            // long enough for the test to inspect what got registered.
-            let _ = shutdown_rx.await;
-            drop(ws);
-        }
-    });
-    let wire2_url = Url::parse(&format!("ws://{addr}/udp")).unwrap();
+    let mock = spawn_xhttp_mock(MockXhttpOpts::default()).await;
 
-    let manager = sample_manager_with_live_wire_two(wire2_url).await;
+    let manager = sample_manager_with_live_wire_two(mock.url.clone()).await;
     let candidate = udp_candidate_for_test(&manager, 0).await;
 
     manager
@@ -147,9 +130,6 @@ async fn a_fallback_wire_udp_dial_attributes_itself_to_wire_two_not_primary() {
         "the sample must not land on primary's rtt_ewma slot"
     );
 
-    let _ = shutdown_tx.send(());
-    tokio::time::timeout(Duration::from_secs(5), server)
-        .await
-        .expect("mock server task must finish within the timeout")
-        .unwrap();
+    let _ = mock.shutdown.send(());
+    let _ = tokio::time::timeout(Duration::from_secs(5), mock.task).await;
 }

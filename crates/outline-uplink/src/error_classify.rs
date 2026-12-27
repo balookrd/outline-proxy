@@ -211,11 +211,10 @@ pub(crate) fn classify_runtime_failure_signature(error: &Error) -> &'static str 
     // Typed: high-level transport operation context.
     if let Some(op) = find_typed::<TransportOperation>(error) {
         return match op {
-            TransportOperation::WebSocketRead => "ws_read_failed",
-            TransportOperation::WebSocketSend => "ws_send_failed",
             TransportOperation::SocketShutdown => "socket_shutdown_failed",
             TransportOperation::Connect { .. } => "connect_failed",
             TransportOperation::DnsResolveNoAddresses { .. } => "dns_no_addresses",
+            _ => "transport_operation_failed",
         };
     }
     if find_typed::<OversizedUdpDatagram>(error).is_some() {

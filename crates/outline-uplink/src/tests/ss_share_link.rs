@@ -21,51 +21,8 @@ fn parse(uri: &str) -> SsShareLink {
 }
 
 #[test]
-fn parses_ws_tls_h3_into_wss_combined_url() {
-    let l = parse(&link("type=ws&security=tls&path=%2Fsecret%2Fss&alpn=h3#edge"));
-    assert_eq!(l.cipher, CipherKind::Chacha20IetfPoly1305);
-    assert_eq!(l.password, PASSWORD);
-    assert_eq!(l.mode, TransportMode::WsH3);
-    assert_eq!(l.name.as_deref(), Some("edge"));
-    assert!(l.ss_xhttp_url.is_none());
-    let url = l.ss_ws_url.expect("ws url present");
-    assert_eq!(url.scheme(), "wss");
-    assert_eq!(url.host_str(), Some("ss.example.com"));
-    assert_eq!(url.port_or_known_default(), Some(443));
-    assert_eq!(url.path(), "/secret/ss");
-}
-
-#[test]
-fn type_defaults_to_ws() {
-    let l = parse(&link("security=tls"));
-    assert!(l.ss_ws_url.is_some());
-    assert_eq!(l.mode, TransportMode::WsH1);
-}
-
-#[test]
-fn ws_without_security_uses_plain_ws_scheme() {
-    let l = parse(&format!("ss://{}@host:80?type=ws", userinfo(METHOD, PASSWORD)));
-    let url = l.ss_ws_url.expect("ws url present");
-    assert_eq!(url.scheme(), "ws");
-    assert_eq!(l.mode, TransportMode::WsH1);
-}
-
-#[test]
-fn ws_alpn_h2_picks_ws_h2_mode() {
-    let l = parse(&link("type=ws&security=tls&alpn=h2"));
-    assert_eq!(l.mode, TransportMode::WsH2);
-}
-
-#[test]
-fn ws_alpn_first_token_wins_for_comma_lists() {
-    let l = parse(&link("type=ws&security=tls&alpn=h3%2Ch2"));
-    assert_eq!(l.mode, TransportMode::WsH3);
-}
-
-#[test]
 fn xhttp_default_mode_is_h2() {
     let l = parse(&link("type=xhttp&security=tls"));
-    assert!(l.ss_ws_url.is_none());
     let url = l.ss_xhttp_url.expect("xhttp url");
     assert_eq!(url.scheme(), "https");
     assert_eq!(l.mode, TransportMode::XhttpH2);
@@ -96,8 +53,30 @@ fn xhttp_submode_preserved_as_query_string() {
 }
 
 #[test]
+fn type_ws_is_rejected_with_xhttp_guidance() {
+    // The WebSocket carrier is gone; `type=ws` must fail with a hint to
+    // switch to `type=xhttp`.
+    let err = SsShareLink::parse(&link("type=ws&security=tls")).unwrap_err();
+    let message = format!("{err:#}");
+    assert!(message.contains("type=ws"), "message must name the offending type: {message}");
+    assert!(message.contains("type=xhttp"), "message must hint at type=xhttp: {message}");
+}
+
+#[test]
+fn absent_type_is_rejected_with_xhttp_guidance() {
+    // `type` used to default to WS; without it the link must now fail with a
+    // hint to spell out `type=xhttp`.
+    let err = SsShareLink::parse(&link("security=tls")).unwrap_err();
+    let message = format!("{err:#}");
+    assert!(message.contains("type=xhttp"), "message must hint at type=xhttp: {message}");
+}
+
+#[test]
 fn aes_256_gcm_method_decodes() {
-    let l = parse(&format!("ss://{}@host:443?type=ws&security=tls", userinfo("aes-256-gcm", "pw")));
+    let l = parse(&format!(
+        "ss://{}@host:443?type=xhttp&security=tls",
+        userinfo("aes-256-gcm", "pw")
+    ));
     assert_eq!(l.cipher, CipherKind::Aes256Gcm);
     assert_eq!(l.password, "pw");
 }
@@ -105,7 +84,7 @@ fn aes_256_gcm_method_decodes() {
 #[test]
 fn ss2022_method_decodes() {
     let l = parse(&format!(
-        "ss://{}@host:443?type=ws&security=tls",
+        "ss://{}@host:443?type=xhttp&security=tls",
         userinfo("2022-blake3-aes-256-gcm", "AAAAAAAAAAAAAAAAAAAAAA==")
     ));
     assert_eq!(l.cipher, CipherKind::Aes256Gcm2022);
@@ -117,26 +96,26 @@ fn standard_base64_userinfo_is_accepted() {
     // payload there are no `+`/`/` chars here, so it round-trips either way.
     let standard =
         base64::engine::general_purpose::STANDARD_NO_PAD.encode(format!("{METHOD}:{PASSWORD}"));
-    let l = parse(&format!("ss://{standard}@host:443?type=ws&security=tls"));
+    let l = parse(&format!("ss://{standard}@host:443?type=xhttp&security=tls"));
     assert_eq!(l.cipher, CipherKind::Chacha20IetfPoly1305);
     assert_eq!(l.password, PASSWORD);
 }
 
 #[test]
 fn fragment_is_percent_decoded_into_name() {
-    let l = parse(&link("type=ws&security=tls#edge%20one"));
+    let l = parse(&link("type=xhttp&security=tls#edge%20one"));
     assert_eq!(l.name.as_deref(), Some("edge one"));
 }
 
 #[test]
 fn empty_fragment_does_not_become_name() {
-    let l = parse(&link("type=ws&security=tls#"));
+    let l = parse(&link("type=xhttp&security=tls#"));
     assert!(l.name.is_none());
 }
 
 #[test]
 fn missing_userinfo_is_rejected() {
-    let err = SsShareLink::parse("ss://host:443?type=ws").unwrap_err();
+    let err = SsShareLink::parse("ss://host:443?type=xhttp").unwrap_err();
     assert!(format!("{err:#}").contains("userinfo"));
 }
 
@@ -144,33 +123,34 @@ fn missing_userinfo_is_rejected() {
 fn plaintext_method_password_pair_is_rejected() {
     // Legacy `ss://method:password@host` (a `:` in authority) is not SIP002.
     let err =
-        SsShareLink::parse("ss://chacha20-ietf-poly1305:Secret0@host:443?type=ws").unwrap_err();
+        SsShareLink::parse("ss://chacha20-ietf-poly1305:Secret0@host:443?type=xhttp").unwrap_err();
     assert!(format!("{err:#}").to_lowercase().contains("base64"));
 }
 
 #[test]
 fn unsupported_method_is_rejected() {
-    let err = SsShareLink::parse(&format!("ss://{}@host:443?type=ws", userinfo("rc4-md5", "pw")))
-        .unwrap_err();
+    let err =
+        SsShareLink::parse(&format!("ss://{}@host:443?type=xhttp", userinfo("rc4-md5", "pw")))
+            .unwrap_err();
     assert!(format!("{err:#}").contains("cipher"));
 }
 
 #[test]
 fn invalid_base64_userinfo_is_rejected() {
-    let err = SsShareLink::parse("ss://!!!notbase64!!!@host:443?type=ws").unwrap_err();
+    let err = SsShareLink::parse("ss://!!!notbase64!!!@host:443?type=xhttp").unwrap_err();
     assert!(format!("{err:#}").to_lowercase().contains("base64"));
 }
 
 #[test]
 fn empty_password_is_rejected() {
-    let err =
-        SsShareLink::parse(&format!("ss://{}@host:443?type=ws", userinfo(METHOD, ""))).unwrap_err();
+    let err = SsShareLink::parse(&format!("ss://{}@host:443?type=xhttp", userinfo(METHOD, "")))
+        .unwrap_err();
     assert!(format!("{err:#}").contains("password"));
 }
 
 #[test]
 fn missing_port_is_rejected() {
-    let err = SsShareLink::parse(&format!("ss://{}@host?type=ws", userinfo(METHOD, PASSWORD)))
+    let err = SsShareLink::parse(&format!("ss://{}@host?type=xhttp", userinfo(METHOD, PASSWORD)))
         .unwrap_err();
     assert!(format!("{err:#}").contains(":port"));
 }
@@ -195,42 +175,43 @@ fn unknown_type_is_rejected() {
 
 #[test]
 fn security_reality_maps_to_tls_scheme() {
-    let l = parse(&link("type=ws&security=reality"));
-    assert_eq!(l.ss_ws_url.unwrap().scheme(), "wss");
+    let l = parse(&link("type=xhttp&security=reality"));
+    assert_eq!(l.ss_xhttp_url.unwrap().scheme(), "https");
 }
 
 #[test]
 fn divergent_sni_is_rejected() {
-    let err = SsShareLink::parse(&link("type=ws&security=tls&sni=other.example.com")).unwrap_err();
+    let err =
+        SsShareLink::parse(&link("type=xhttp&security=tls&sni=other.example.com")).unwrap_err();
     assert!(format!("{err:#}").contains("sni"));
 }
 
 #[test]
 fn matching_sni_is_accepted() {
     parse(&format!(
-        "ss://{}@host:443?type=ws&security=tls&sni=host&host=host",
+        "ss://{}@host:443?type=xhttp&security=tls&sni=host&host=host",
         userinfo(METHOD, PASSWORD)
     ));
 }
 
 #[test]
 fn link_without_scheme_is_rejected() {
-    let err = SsShareLink::parse(&format!("{}@host:443?type=ws", userinfo(METHOD, PASSWORD)))
+    let err = SsShareLink::parse(&format!("{}@host:443?type=xhttp", userinfo(METHOD, PASSWORD)))
         .unwrap_err();
     assert!(format!("{err:#}").contains("ss://"));
 }
 
 #[test]
 fn path_without_leading_slash_is_normalised() {
-    let l = parse(&link("type=ws&security=tls&path=secret%2Fss"));
-    assert_eq!(l.ss_ws_url.unwrap().path(), "/secret/ss");
+    let l = parse(&link("type=xhttp&security=tls&path=secret%2Fss"));
+    assert_eq!(l.ss_xhttp_url.unwrap().path(), "/secret/ss");
 }
 
 #[test]
 fn path_falls_back_to_uri_path_when_query_missing() {
     let l = parse(&format!(
-        "ss://{}@host:443/legacy/path?type=ws&security=tls",
+        "ss://{}@host:443/legacy/path?type=xhttp&security=tls",
         userinfo(METHOD, PASSWORD)
     ));
-    assert_eq!(l.ss_ws_url.unwrap().path(), "/legacy/path");
+    assert_eq!(l.ss_xhttp_url.unwrap().path(), "/legacy/path");
 }

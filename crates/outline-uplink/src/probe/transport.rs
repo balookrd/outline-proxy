@@ -101,10 +101,10 @@ async fn connect_probe_tcp_inner(
                 target: format!("{probe_label} websocket for uplink {}", uplink.name),
             })?;
             let downgraded_from = ws_stream.downgraded_from();
-            let shared_conn_info = ws_stream.shared_connection_info();
             // Capture the authoritative H3 flag before `split()` consumes the
             // stream; the read-idle watchdog gates on `diag.is_h3`.
             let is_h3 = ws_stream.is_h3();
+            let is_h2 = ws_stream.is_h2();
             let shape = ws_stream.shapes_client_start();
             let h2_uplink = ws_stream.caps_h2_uplink();
             let (ws_sink, ws_stream) = ws_stream.split();
@@ -123,8 +123,14 @@ async fn connect_probe_tcp_inner(
             let writer = writer.with_h2_uplink_cap(h2_uplink);
             let request_salt = writer.request_salt();
             let diag = outline_transport::WsReadDiag {
-                conn_id: shared_conn_info.map(|(id, _)| id),
-                mode: shared_conn_info.map(|(_, m)| m).unwrap_or("h1"),
+                conn_id: None,
+                mode: if is_h3 {
+                    "h3"
+                } else if is_h2 {
+                    "h2"
+                } else {
+                    "h1"
+                },
                 is_h3,
                 uplink: uplink.name.clone(),
                 target: target.to_string(),
@@ -155,15 +161,22 @@ async fn connect_probe_tcp_inner(
                 target: format!("{probe_label} vless transport for uplink {}", uplink.name),
             })?;
             let downgraded_from = ws_stream.downgraded_from();
-            let shared_conn_info = ws_stream.shared_connection_info();
+            let is_h3 = ws_stream.is_h3();
+            let is_h2 = ws_stream.is_h2();
             let uuid = uplink
                 .vless_id
                 .as_ref()
                 .ok_or_else(|| anyhow!("uplink {} missing vless_id", uplink.name))?;
             let diag = outline_transport::WsReadDiag {
-                conn_id: shared_conn_info.map(|(id, _)| id),
-                mode: shared_conn_info.map(|(_, m)| m).unwrap_or("h1"),
-                is_h3: ws_stream.is_h3(),
+                conn_id: None,
+                mode: if is_h3 {
+                    "h3"
+                } else if is_h2 {
+                    "h2"
+                } else {
+                    "h1"
+                },
+                is_h3,
                 uplink: uplink.name.clone(),
                 target: target.to_string(),
             };

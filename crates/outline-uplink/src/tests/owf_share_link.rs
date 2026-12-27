@@ -162,14 +162,14 @@ fn rejects_malformed_owf_links() {
 
     assert!(
         crate::SsShareLink::parse(
-            "SS://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpwYXNz@example.com:443?type=ws#Edge"
+            "SS://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpwYXNz@example.com:443?type=xhttp#Edge"
         )
         .is_ok(),
         "SS:// uppercase scheme must parse per RFC 3986"
     );
     assert!(
         crate::VlessShareLink::parse(
-            "VLESS://11111111-2222-3333-4444-555555555555@example.com:443?type=ws#Edge"
+            "VLESS://11111111-2222-3333-4444-555555555555@example.com:443?type=xhttp#Edge"
         )
         .is_ok(),
         "VLESS:// uppercase scheme must parse per RFC 3986"

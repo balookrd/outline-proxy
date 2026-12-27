@@ -12,16 +12,15 @@ fn context_on_result_preserves_typed_marker() {
     // `anyhow::Error::downcast_ref` (or `find_typed`), NOT via walking
     // the std `source()` chain.
     use anyhow::Context;
-    let tungstenite_like: Result<(), std::io::Error> =
-        Err(std::io::Error::other("tungstenite protocol error"));
-    let err = tungstenite_like
-        .context(TransportOperation::WebSocketRead)
+    let io_like: Result<(), std::io::Error> = Err(std::io::Error::other("carrier protocol error"));
+    let err = io_like
+        .context(TransportOperation::Connect { target: "to host".into() })
         .unwrap_err();
     assert!(
         find_typed::<TransportOperation>(&err).is_some(),
         "find_typed must locate typed context marker"
     );
-    assert_eq!(classify_runtime_failure_signature(&err), "ws_read_failed");
+    assert_eq!(classify_runtime_failure_signature(&err), "connect_failed");
 }
 
 #[test]
@@ -30,8 +29,9 @@ fn typed_transport_operation_classified_when_no_io_kind() {
     // shape produced by `.with_context(|| TransportOperation::…)` at real
     // call-sites, where the typed value becomes the error's root type and
     // the underlying library error becomes a `source()` layer).
-    let err = Error::new(TransportOperation::WebSocketRead).context("outer call frame");
-    assert_eq!(classify_runtime_failure_signature(&err), "ws_read_failed");
+    let err = Error::new(TransportOperation::Connect { target: "to host".into() })
+        .context("outer call frame");
+    assert_eq!(classify_runtime_failure_signature(&err), "connect_failed");
 
     let err = Error::new(TransportOperation::SocketShutdown).context("outer call frame");
     assert_eq!(classify_runtime_failure_signature(&err), "socket_shutdown_failed");
@@ -44,7 +44,8 @@ fn io_kind_wins_over_transport_operation_marker() {
     // over the operation marker (preserves the existing fallback
     // ordering established before the typed marker was added).
     let io_err = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
-    let err: Error = anyhow::Error::from(io_err).context(TransportOperation::WebSocketRead);
+    let err: Error = anyhow::Error::from(io_err)
+        .context(TransportOperation::Connect { target: "to host".into() });
     assert_eq!(classify_runtime_failure_signature(&err), "connection_reset");
 }
 

@@ -1,18 +1,18 @@
-//! Parser for Shadowsocks-over-WS/XHTTP share-link URIs
+//! Parser for Shadowsocks-over-XHTTP share-link URIs
 //! (`ss://BASE64(method:password)@HOST:PORT?...#NAME`).
 //!
 //! Mirrors [`crate::share_link::VlessShareLink`] for the SS transport: a single
 //! string expands into the internal **combined-path** SS uplink fields
-//! (`ss_ws_url` / `ss_xhttp_url`, `ss_mode`, plus the `method` / `password`
-//! credentials). Combined-path is the SS analogue of a VLESS share link — one
-//! URL carries both the TCP and UDP legs, with the server splitting them by a
-//! hidden session-id / token bit. The split `tcp_*` / `udp_*` two-path layout
-//! has no single-URL form and stays TOML-only.
+//! (`ss_xhttp_url`, `ss_mode`, plus the `method` / `password` credentials).
+//! Combined-path is the SS analogue of a VLESS share link — one URL carries
+//! both the TCP and UDP legs, with the server splitting them by a hidden
+//! session-id / token bit. The split `tcp_*` / `udp_*` two-path layout has no
+//! single-URL form and stays TOML-only.
 //!
 //! The userinfo follows SIP002: url-safe base64 of `method:password` (the
 //! format emitted by Outline / Shadowsocks clients). Only the parameters that
 //! have a one-to-one mapping in our transport stack are honoured; the rest are
-//! rejected outright (`type=quic`/`tcp`/`grpc`, divergent `host`/`sni`).
+//! rejected outright (`type=quic`/`tcp`/`grpc`/`ws`, divergent `host`/`sni`).
 //!
 //! Reference (SIP002): <https://shadowsocks.org/doc/sip002.html>.
 //!
@@ -22,10 +22,9 @@
 //! |----------------------------|-------------------------------------------|
 //! | `BASE64(method:password)`  | `method` + `password`                     |
 //! | `HOST:PORT` authority      | URL host:port                             |
-//! | `?type=ws` (default)       | `ss_mode = ws_*`, `ss_ws_url`             |
 //! | `?type=xhttp`              | `ss_mode = xhttp_*`, `ss_xhttp_url`       |
-//! | `?security=tls`/`reality`  | URL scheme `wss`/`https`                  |
-//! | `?security=none` (default) | URL scheme `ws`/`http`                     |
+//! | `?security=tls`/`reality`  | URL scheme `https`                        |
+//! | `?security=none` (default) | URL scheme `http`                         |
 //! | `?path=...`                | URL path                                  |
 //! | `?alpn=h3` / `h2` / `h1`   | picks the H1/H2/H3 mode variant           |
 //! | `?mode=packet-up`/`stream-one` | propagated as XHTTP URL `?mode=`      |
@@ -54,9 +53,7 @@ pub struct SsShareLink {
     pub password: String,
     /// Single combined-path carrier mode (both TCP and UDP legs ride it).
     pub mode: TransportMode,
-    /// Set when `type` is `ws` (default).
-    pub ss_ws_url: Option<Url>,
-    /// Set when `type` is `xhttp`.
+    /// The XHTTP dial URL (`type=xhttp`).
     pub ss_xhttp_url: Option<Url>,
 }
 
@@ -148,7 +145,7 @@ impl SsShareLink {
             .unwrap_or_else(|| "none".to_string());
         let alpn = params.first("alpn").map(|s| s.to_ascii_lowercase());
 
-        let (mode, scheme, target) = pick_mode_and_scheme(&transport, &security, alpn.as_deref())?;
+        let (mode, scheme) = pick_mode_and_scheme(&transport, &security, alpn.as_deref())?;
 
         // Build the dial URL handed to the loader. Path comes from `?path=`
         // (URL-decoded by `Url`), with the link's own path (rare but legal)
@@ -173,41 +170,25 @@ impl SsShareLink {
         }
         // XHTTP submode is encoded via `?mode=` on the dial URL — same rules as
         // the VLESS-XHTTP submode table.
-        if matches!(target, UrlTarget::Xhttp)
-            && let Some(submode) = params.first("mode")
-        {
+        if let Some(submode) = params.first("mode") {
             composed.query_pairs_mut().append_pair("mode", submode);
         }
-
-        let (ss_ws_url, ss_xhttp_url) = match target {
-            UrlTarget::Ws => (Some(composed), None),
-            UrlTarget::Xhttp => (None, Some(composed)),
-        };
 
         Ok(SsShareLink {
             name,
             cipher,
             password,
             mode,
-            ss_ws_url,
-            ss_xhttp_url,
+            ss_xhttp_url: Some(composed),
         })
     }
-}
-
-#[derive(Clone, Copy)]
-enum UrlTarget {
-    /// Goes into `ss_ws_url`.
-    Ws,
-    /// Goes into `ss_xhttp_url`.
-    Xhttp,
 }
 
 fn pick_mode_and_scheme(
     transport: &str,
     security: &str,
     alpn: Option<&str>,
-) -> Result<(TransportMode, &'static str, UrlTarget)> {
+) -> Result<(TransportMode, &'static str)> {
     let tls = match security {
         "none" | "" => false,
         "tls" | "reality" => true,
@@ -215,16 +196,12 @@ fn pick_mode_and_scheme(
     };
 
     match transport {
-        "ws" | "" => {
-            let mode = match first_alpn_token(alpn) {
-                Some("h3") => TransportMode::WsH3,
-                Some("h2") => TransportMode::WsH2,
-                Some("h1") | Some("http/1.1") | None => TransportMode::WsH1,
-                Some(other) => bail!("ss link alpn={other} is not supported for type=ws"),
-            };
-            let scheme = if tls { "wss" } else { "ws" };
-            Ok((mode, scheme, UrlTarget::Ws))
-        },
+        // `type=ws` and an absent `type` (which used to mean WS) are both
+        // rejected now that the WebSocket carrier is gone.
+        "ws" | "" => bail!(
+            "ss link type=ws is not supported (the WebSocket carrier has been removed; \
+             use type=xhttp)"
+        ),
         "xhttp" => {
             let mode = match first_alpn_token(alpn) {
                 Some("h3") => TransportMode::XhttpH3,
@@ -233,14 +210,14 @@ fn pick_mode_and_scheme(
                 Some(other) => bail!("ss link alpn={other} is not supported for type=xhttp"),
             };
             let scheme = if tls { "https" } else { "http" };
-            Ok((mode, scheme, UrlTarget::Xhttp))
+            Ok((mode, scheme))
         },
         "quic" => bail!(
             "ss link type=quic is not supported (raw QUIC carrier support has been removed; \
-             use type=ws or type=xhttp)"
+             use type=xhttp)"
         ),
         "tcp" => bail!("ss link type=tcp is not supported (raw TCP carrier not implemented)"),
-        other => bail!("ss link type={other} is not supported (only ws/xhttp)"),
+        other => bail!("ss link type={other} is not supported (only xhttp)"),
     }
 }
 

@@ -1,15 +1,14 @@
 //! Single source of truth for the per-uplink mode-downgrade window.
 //!
-//! The window is family-aware: it covers the WS chain (`H3` → `H2`,
-//! raw `QUIC` → `H2`) and the XHTTP chain (`XhttpH3` → `XhttpH2`,
-//! `XhttpH2` → `XhttpH1`). Four independent events can (re)set the
-//! slot's downgrade window: runtime traffic failure, probe transport
-//! failure, probe connect failure, and a recovery re-probe that failed
-//! to confirm recovery. All of them go through
+//! The window is family-aware: it covers the XHTTP chain (`XhttpH3` →
+//! `XhttpH2`, `XhttpH2` → `XhttpH1`). Four independent events can
+//! (re)set the slot's downgrade window: runtime traffic failure, probe
+//! transport failure, probe connect failure, and a recovery re-probe
+//! that failed to confirm recovery. All of them go through
 //! [`UplinkManager::extend_mode_downgrade`] so the guard conditions
-//! (Ws/Vless transport, downgrade-eligible mode), the "set or extend —
-//! never shorten" rule, and the "log once per window start" rule live
-//! in exactly one place.
+//! (Ss/Vless/Owf transport, downgrade-eligible mode), the "set or
+//! extend — never shorten" rule, and the "log once per window start"
+//! rule live in exactly one place.
 //!
 //! Multi-step downgrades (`XhttpH3` → `XhttpH2` → `XhttpH1`) converge
 //! over consecutive dials: each fallback observed by the dispatcher
@@ -54,7 +53,7 @@ use crate::config::{TransportMode, UplinkTransport};
 
 use super::super::types::{TransportKind, UplinkManager};
 use super::carrier_descent::{
-    family, is_carrier_floor_mode_for_transport, one_step_down_for_transport, rank,
+    is_carrier_floor_mode_for_transport, one_step_down_for_transport, rank,
 };
 use super::carrier_descent_state::{DescentDecision, DescentTrigger, WalkUpOutcome};
 
@@ -152,9 +151,7 @@ impl UplinkManager {
             },
             _ => configured_mode,
         };
-        if family(failed_mode) != family(configured_mode)
-            || rank(failed_mode) > rank(configured_mode)
-        {
+        if rank(failed_mode) > rank(configured_mode) {
             return;
         }
         // Map the failed carrier to the carrier the next dial should
@@ -166,28 +163,23 @@ impl UplinkManager {
             None => return,
         };
         // Sanity gate: cap must be a real downgrade relative to the
-        // configured mode and live in the same family. This catches
-        // two bogus shapes:
+        // configured mode. This catches a bogus shape:
         //
-        // * A `SilentTransportFallback(WsH3)` trigger fired against an
-        //   uplink configured at `WsH2` (or below) would otherwise
-        //   *raise* the effective mode from `WsH1` to `WsH2`.
-        // * A cross-family trigger (an `XhttpH3` failure note arriving
-        //   on a `WsH3`-configured uplink) would clamp the WS uplink
-        //   to an XHTTP carrier the dispatcher cannot dial.
+        // * A `SilentTransportFallback(XhttpH3)` trigger fired against an
+        //   uplink configured at `XhttpH2` (or below) would otherwise
+        //   *raise* the effective mode from `XhttpH1` to `XhttpH2`.
         //
-        // Both indicate a wiring bug somewhere upstream; the right
-        // response is to ignore the trigger rather than mis-park the
-        // uplink.
+        // A mis-wired above-configured trigger indicates a wiring bug
+        // somewhere upstream; the right response is to ignore the trigger
+        // rather than mis-park the uplink.
         //
         // Comparing against `configured_mode` (rather than `failed_mode`)
         // here is important: under multi-step downgrades the failed mode
         // may already be a previous cap (`xhttp_h2`), and the new cap
         // (`xhttp_h1`) ranks below configured (`xhttp_h3`) — so the
         // multi-step `xhttp_h3 → h2 → h1` walk is admitted, while a
-        // mis-wired cross-family or above-configured trigger is still
-        // rejected.
-        if family(new_cap) != family(configured_mode) || rank(new_cap) >= rank(configured_mode) {
+        // mis-wired above-configured trigger is still rejected.
+        if rank(new_cap) >= rank(configured_mode) {
             return;
         }
 
@@ -619,14 +611,11 @@ impl UplinkManager {
             // forever and pinning `wire_is_at_carrier_floor` below the floor.
             let failed_mode =
                 carried_mode.unwrap_or(slot.descent.active_cap(now).unwrap_or(configured_mode));
-            if family(failed_mode) != family(configured_mode)
-                || rank(failed_mode) > rank(configured_mode)
-            {
+            if rank(failed_mode) > rank(configured_mode) {
                 return None;
             }
             let new_cap = one_step_down_for_transport(fallback.transport, failed_mode)?;
-            if family(new_cap) != family(configured_mode) || rank(new_cap) >= rank(configured_mode)
-            {
+            if rank(new_cap) >= rank(configured_mode) {
                 return None;
             }
             let decision = slot.descent.apply_descent_trigger(DescentTrigger {
@@ -1081,12 +1070,12 @@ fn wire_capped_or_configured(
 /// Returns `true` when `mode` is a QUIC/HTTP3 carrier eligible for
 /// loss-driven H3→H2 downgrade.
 pub(crate) fn is_h3_mode(mode: TransportMode) -> bool {
-    matches!(mode, TransportMode::WsH3 | TransportMode::XhttpH3)
+    matches!(mode, TransportMode::XhttpH3)
 }
 
 impl UplinkManager {
     /// Downgrade all H3-configured wires of `(index, transport)` to H2
-    /// (`WsH3 → WsH2`, `XhttpH3 → XhttpH2`) when sustained QUIC packet loss
+    /// (`XhttpH3 → XhttpH2`) when sustained QUIC packet loss
     /// exceeds `loss_downgrade_ratio` for `loss_downgrade_duration`.
     ///
     /// Returns `true` when at least one H3 wire was capped, `false` when the
@@ -1251,11 +1240,11 @@ impl UplinkManager {
 /// primary cap on `status.<transport>`; wire ≥ 1 reads
 /// `fallback_mode_downgrades[wire - 1]`. Returns:
 ///
-/// * `true` when the wire's family is **not** Ws/XHTTP (Shadowsocks,
+/// * `true` when the wire's family is **not** XHTTP (Shadowsocks,
 ///   raw VLESS) — those carriers have no descent stack, so the gate
 ///   should never block wire-rotation on them;
 /// * `true` when the wire's effective mode is the floor of its family
-///   (`WsH1` or `XhttpH1`) — no further descent possible;
+///   (`XhttpH1`) — no further descent possible;
 /// * `false` otherwise.
 ///
 /// The wire's *configured* mode comes from the parent uplink's

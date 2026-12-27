@@ -22,7 +22,7 @@ impl<'a> StandbyCtx<'a> {
     /// keepalive rides on the transport's own keepalive interval so this is
     /// not wired up for UDP.
     pub(super) async fn keepalive(&self) {
-        use tokio_tungstenite::tungstenite::protocol::Message;
+        use outline_transport::CarrierFrame;
 
         if self.desired == 0 {
             return;
@@ -55,7 +55,7 @@ impl<'a> StandbyCtx<'a> {
             } else {
                 match timeout(
                     STANDBY_TCP_KEEPALIVE_SEND_TIMEOUT,
-                    ws.send(Message::Ping(vec![].into())),
+                    ws.send(CarrierFrame::Ping(vec![].into())),
                 )
                 .await
                 {
@@ -71,7 +71,7 @@ impl<'a> StandbyCtx<'a> {
                         Ok(Some(Err(error))) => {
                             Err(anyhow::Error::from(error).context("standby websocket error"))
                         },
-                        Ok(Some(Ok(Message::Close(frame)))) => Err(anyhow::Error::from(
+                        Ok(Some(Ok(CarrierFrame::Close(frame)))) => Err(anyhow::Error::from(
                             StandbyProbeExpected,
                         )
                         .context(format!("standby websocket closed by server: {:?}", frame))),

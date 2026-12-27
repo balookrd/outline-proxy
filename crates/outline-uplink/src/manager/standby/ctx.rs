@@ -185,7 +185,7 @@ impl UplinkManager {
 
 impl<'a> StandbyCtx<'a> {
     pub(super) fn mode_is_http1(&self) -> bool {
-        matches!(self.mode, TransportMode::WsH1)
+        matches!(self.mode, TransportMode::XhttpH1)
     }
 
     pub(super) fn group(&self) -> &str {
@@ -231,7 +231,7 @@ impl<'a> StandbyCtx<'a> {
         candidate_name: &str,
         wanted: u8,
     ) -> Option<TransportStream> {
-        use tokio_tungstenite::tungstenite::protocol::Message;
+        use outline_transport::CarrierFrame;
 
         // Asking for a wire the pool is not prewarming is not a staleness
         // problem: the pool belongs to the active wire, and this caller wants
@@ -320,7 +320,7 @@ impl<'a> StandbyCtx<'a> {
                     Err(_elapsed) => true, // would-block: socket still open
                     Ok(None) => false,
                     Ok(Some(Err(_))) => false,
-                    Ok(Some(Ok(Message::Close(_)))) => false,
+                    Ok(Some(Ok(CarrierFrame::Close(_)))) => false,
                     Ok(Some(Ok(_))) => true, // stray control/data frame, still usable
                 }
             };

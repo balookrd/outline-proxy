@@ -100,17 +100,13 @@ fn uplink_with_fallback(udp_capable: bool) -> UplinkConfig {
     UplinkConfig {
         name: "edge".to_string(),
         transport: UplinkTransport::Ss,
-        tcp_ws_url: None,
         tcp_xhttp_url: Some(url::Url::parse("https://edge.example.com:6443/x").unwrap()),
         tcp_mode: TransportMode::XhttpH3,
-        udp_ws_url: None,
         udp_xhttp_url: udp_capable
             .then(|| url::Url::parse("https://edge.example.com:6443/xu").unwrap()),
         udp_mode: TransportMode::XhttpH3,
-        vless_ws_url: None,
         vless_xhttp_url: None,
-        vless_mode: TransportMode::WsH1,
-        ss_ws_url: None,
+        vless_mode: TransportMode::XhttpH1,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: None,
@@ -129,17 +125,13 @@ fn uplink_with_fallback(udp_capable: bool) -> UplinkConfig {
         fingerprint_profile: None,
         fallbacks: vec![FallbackTransport {
             transport: UplinkTransport::Ss,
-            tcp_ws_url: Some(url::Url::parse("wss://edge.example.com:6443/ws").unwrap()),
-            tcp_xhttp_url: None,
-            tcp_mode: TransportMode::WsH3,
-            udp_ws_url: udp_capable
+            tcp_xhttp_url: Some(url::Url::parse("wss://edge.example.com:6443/ws").unwrap()),
+            tcp_mode: TransportMode::XhttpH3,
+            udp_xhttp_url: udp_capable
                 .then(|| url::Url::parse("wss://edge.example.com:6443/wsu").unwrap()),
-            udp_xhttp_url: None,
-            udp_mode: TransportMode::WsH3,
-            vless_ws_url: None,
+            udp_mode: TransportMode::XhttpH3,
             vless_xhttp_url: None,
-            vless_mode: TransportMode::WsH1,
-            ss_ws_url: None,
+            vless_mode: TransportMode::XhttpH1,
             ss_xhttp_url: None,
             ss_mode: None,
             owf_secret: None,
@@ -230,7 +222,7 @@ async fn condemnation_leaves_the_carrier_stack_alone() {
         TransportMode::XhttpH3,
         "the configured carrier must survive a host-level outage",
     );
-    assert_eq!(manager.effective_tcp_mode_for_wire(0, 1).await, TransportMode::WsH3);
+    assert_eq!(manager.effective_tcp_mode_for_wire(0, 1).await, TransportMode::XhttpH3);
 }
 
 #[tokio::test(start_paused = true)]

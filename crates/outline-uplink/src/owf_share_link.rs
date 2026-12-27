@@ -262,7 +262,6 @@ impl OwfShareLink {
                     TransportMode::XhttpH3 => Some("h3"),
                     TransportMode::XhttpH2 => Some("h2"),
                     TransportMode::XhttpH1 => Some("h1"),
-                    _ => None,
                 };
                 if let Some(token) = alpn {
                     pairs.append_pair("alpn", token);

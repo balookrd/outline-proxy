@@ -14,10 +14,9 @@ impl UplinkManager {
     /// fallback rank; this pass tests the rank operators originally
     /// asked for and lets the cap drop as soon as it answers.
     ///
-    /// Symmetric across both families:
-    /// * WS uplinks configured at `WsH3` test `WsH3`.
-    /// * VLESS uplinks configured at `XhttpH3` test `XhttpH3`; configured
-    ///   at `XhttpH2` test `XhttpH2`.
+    /// Symmetric across the XHTTP family:
+    /// * VLESS/SS/OWF uplinks configured at `XhttpH3` test `XhttpH3`;
+    ///   configured at `XhttpH2` test `XhttpH2`.
     ///
     /// On success the recovery is recorded via
     /// [`UplinkManager::note_recovery_probe_success`], which only
@@ -54,13 +53,11 @@ impl UplinkManager {
                     .acquire_owned()
                     .await
                     .expect("probe execution semaphore closed");
-                // Recovery dials the **configured** carrier on both
-                // sides — `WsH3` for WS uplinks configured at H3,
-                // `XhttpH3` / `XhttpH2` for VLESS uplinks configured
-                // at the matching XHTTP rank. We only inspect the
-                // outcome for the side that's actually recovering
-                // (`tcp_ok` for TCP, `udp_ok` for UDP) so the other
-                // side's result is cosmetic.
+                // Recovery dials the **configured** carrier — `XhttpH3` /
+                // `XhttpH2` for uplinks configured at the matching XHTTP
+                // rank. We only inspect the outcome for the side that's
+                // actually recovering (`tcp_ok` for TCP, `udp_ok` for UDP)
+                // so the other side's result is cosmetic.
                 let eff_tcp = uplink.tcp_dial_mode();
                 let eff_udp = uplink.udp_dial_mode();
                 // Recovery deliberately bypasses both warm slots: the

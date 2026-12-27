@@ -3,13 +3,10 @@ mod owf_share_link;
 mod resume;
 mod standby_refill;
 mod switch_intent;
+pub(crate) mod xhttp_mock;
 
 use anyhow::anyhow;
-use futures_util::StreamExt;
 use std::time::Duration;
-use tokio::net::TcpListener;
-use tokio::sync::{mpsc, oneshot};
-use tokio_tungstenite::{accept_async, tungstenite::protocol::Message};
 use url::Url;
 
 use crate::config::{
@@ -21,7 +18,6 @@ use crate::manager::status::{PenaltyState, PerTransportStatus, UplinkStatus};
 use crate::probe::build_http_probe_request;
 use crate::selection::{effective_latency, score_latency};
 use crate::types::{ActiveUplinksSnapshot, TransportKind, UplinkManager};
-use outline_transport::{DialNetworkOptions, TransportDialOptions, connect_transport};
 use tokio::time::Instant;
 
 pub(crate) fn lb() -> LoadBalancingConfig {
@@ -153,16 +149,12 @@ pub(crate) fn make_uplink(name: &str, url: &str) -> UplinkConfig {
     UplinkConfig {
         name: name.to_string(),
         transport: UplinkTransport::Ss,
-        tcp_ws_url: Some(Url::parse(url).unwrap()),
-        tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH1,
-        udp_ws_url: Some(Url::parse(&(url.to_string() + "/udp")).unwrap()),
-        udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH1,
-        vless_ws_url: None,
+        tcp_xhttp_url: Some(Url::parse(url).unwrap()),
+        tcp_mode: TransportMode::XhttpH1,
+        udp_xhttp_url: Some(Url::parse(&(url.to_string() + "/udp")).unwrap()),
+        udp_mode: TransportMode::XhttpH1,
         vless_xhttp_url: None,
-        vless_mode: TransportMode::WsH1,
-        ss_ws_url: None,
+        vless_mode: TransportMode::XhttpH1,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: None,
@@ -194,16 +186,12 @@ pub(crate) fn sample_uplink_config() -> UplinkConfig {
     UplinkConfig {
         name: "exit-a".to_string(),
         transport: UplinkTransport::Vless,
-        tcp_ws_url: None,
         tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH1,
-        udp_ws_url: None,
+        tcp_mode: TransportMode::XhttpH1,
         udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH1,
-        vless_ws_url: None,
+        udp_mode: TransportMode::XhttpH1,
         vless_xhttp_url: Some(Url::parse("https://example.test/x").unwrap()),
         vless_mode: TransportMode::XhttpH3,
-        ss_ws_url: None,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: None,
@@ -227,27 +215,6 @@ pub(crate) fn sample_uplink_config() -> UplinkConfig {
         shuffle_timer: None,
         allow_exit: true,
     }
-}
-
-async fn start_keepalive_observer() -> (
-    Url,
-    mpsc::UnboundedReceiver<Message>,
-    oneshot::Sender<()>,
-    tokio::task::JoinHandle<()>,
-) {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let (message_tx, message_rx) = mpsc::unbounded_channel();
-    let (shutdown_tx, shutdown_rx) = oneshot::channel();
-    let task = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
-        let mut ws = accept_async(stream).await.unwrap();
-        if let Some(Ok(message)) = ws.next().await {
-            message_tx.send(message).unwrap();
-        }
-        let _ = shutdown_rx.await;
-    });
-    (Url::parse(&format!("ws://{addr}/tcp")).unwrap(), message_rx, shutdown_tx, task)
 }
 
 async fn set_tcp_status(manager: &UplinkManager, index: usize, healthy: bool, rtt_ms: u64) {
@@ -1984,53 +1951,6 @@ async fn global_scope_avoids_oscillation_via_penalty_aware_fallback() {
     );
 }
 
-#[tokio::test]
-async fn standby_tcp_keepalive_sends_ping_and_preserves_pool_entry() {
-    let mut config = lb();
-    config.warm_standby_tcp = 1;
-    let (url, mut message_rx, shutdown_tx, observer_task) = start_keepalive_observer().await;
-    let manager = UplinkManager::new_for_test(
-        "test",
-        vec![make_uplink("primary", url.as_str())],
-        probe_disabled(),
-        config,
-    )
-    .unwrap();
-
-    let ws = connect_transport(
-        TransportDialOptions::new(manager.dns_cache(), &url, TransportMode::WsH1, "test_standby")
-            .with_network(DialNetworkOptions {
-                fwmark: None,
-                dscp: None,
-                disable_udp_gso: false,
-                ipv6_first: false,
-                ipv4_only: false,
-            }),
-    )
-    .await
-    .unwrap();
-    // `usize::MAX` capacity: this seeds a specific stream (connected to the
-    // keepalive observer) rather than staging generic pool depth, so the
-    // configured `desired` must not gate it.
-    manager.inner.standby_pools[0]
-        .tcp
-        .lock()
-        .await
-        .push_for_wire(0, usize::MAX, ws);
-
-    manager.run_tcp_standby_keepalive(0).await;
-
-    let message = tokio::time::timeout(Duration::from_secs(2), message_rx.recv())
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(matches!(message, Message::Ping(_)));
-    assert_eq!(manager.inner.standby_pools[0].tcp.len_hint(), 1);
-
-    let _ = shutdown_tx.send(());
-    observer_task.await.unwrap();
-}
-
 #[test]
 fn deduplicate_attempted_uplink_names_preserves_order_without_duplicates() {
     use crate::manager::deduplicate_attempted_uplink_names;
@@ -2069,16 +1989,12 @@ fn make_ws_uplink_with_modes(
     UplinkConfig {
         name: name.to_string(),
         transport: UplinkTransport::Ss,
-        tcp_ws_url: Some(Url::parse(url).unwrap()),
-        tcp_xhttp_url: None,
+        tcp_xhttp_url: Some(Url::parse(url).unwrap()),
         tcp_mode,
-        udp_ws_url: Some(Url::parse(&(url.to_string() + "/udp")).unwrap()),
-        udp_xhttp_url: None,
+        udp_xhttp_url: Some(Url::parse(&(url.to_string() + "/udp")).unwrap()),
         udp_mode,
-        vless_ws_url: None,
         vless_xhttp_url: None,
-        vless_mode: TransportMode::WsH1,
-        ss_ws_url: None,
+        vless_mode: TransportMode::XhttpH1,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: None,
@@ -2108,16 +2024,12 @@ fn make_vless_h3_uplink(name: &str, url: &str) -> UplinkConfig {
     UplinkConfig {
         name: name.to_string(),
         transport: UplinkTransport::Vless,
-        tcp_ws_url: None,
         tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH1,
-        udp_ws_url: None,
+        tcp_mode: TransportMode::XhttpH1,
         udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH1,
-        vless_ws_url: Some(Url::parse(url).unwrap()),
-        vless_xhttp_url: None,
-        vless_mode: TransportMode::WsH3,
-        ss_ws_url: None,
+        udp_mode: TransportMode::XhttpH1,
+        vless_xhttp_url: Some(Url::parse(url).unwrap()),
+        vless_mode: TransportMode::XhttpH3,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: None,
@@ -2151,16 +2063,12 @@ fn make_ss_over_ws_uplink(name: &str) -> UplinkConfig {
     UplinkConfig {
         name: name.to_string(),
         transport: UplinkTransport::Ss,
-        tcp_ws_url: Some(Url::parse("wss://ss.example.com/tcp").unwrap()),
-        tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH1,
-        udp_ws_url: Some(Url::parse("wss://ss.example.com/udp").unwrap()),
-        udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH1,
-        vless_ws_url: None,
+        tcp_xhttp_url: Some(Url::parse("wss://ss.example.com/tcp").unwrap()),
+        tcp_mode: TransportMode::XhttpH1,
+        udp_xhttp_url: Some(Url::parse("wss://ss.example.com/udp").unwrap()),
+        udp_mode: TransportMode::XhttpH1,
         vless_xhttp_url: None,
-        vless_mode: TransportMode::WsH1,
-        ss_ws_url: None,
+        vless_mode: TransportMode::XhttpH1,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: None,
@@ -2193,20 +2101,20 @@ async fn note_silent_transport_fallback_clamps_effective_tcp_mode_to_h2() {
         vec![make_ws_uplink_with_modes(
             "primary",
             "wss://primary.example.com/tcp",
-            TransportMode::WsH3,
-            TransportMode::WsH1,
+            TransportMode::XhttpH3,
+            TransportMode::XhttpH1,
         )],
         probe_disabled(),
         lb(),
     )
     .unwrap();
 
-    assert_eq!(manager.effective_tcp_mode(0).await, TransportMode::WsH3);
+    assert_eq!(manager.effective_tcp_mode(0).await, TransportMode::XhttpH3);
 
-    manager.note_silent_transport_fallback(0, TransportKind::Tcp, TransportMode::WsH3);
-    assert_eq!(manager.effective_tcp_mode(0).await, TransportMode::WsH1);
+    manager.note_silent_transport_fallback(0, TransportKind::Tcp, TransportMode::XhttpH3);
+    assert_eq!(manager.effective_tcp_mode(0).await, TransportMode::XhttpH2);
     // UDP polosa is independent — only TCP got the marker.
-    assert_eq!(manager.effective_udp_mode(0).await, TransportMode::WsH1);
+    assert_eq!(manager.effective_udp_mode(0).await, TransportMode::XhttpH1);
 }
 
 #[tokio::test]
@@ -2216,18 +2124,18 @@ async fn note_silent_transport_fallback_clamps_effective_udp_mode_to_h2() {
         vec![make_ws_uplink_with_modes(
             "primary",
             "wss://primary.example.com/tcp",
-            TransportMode::WsH1,
-            TransportMode::WsH3,
+            TransportMode::XhttpH1,
+            TransportMode::XhttpH3,
         )],
         probe_disabled(),
         lb(),
     )
     .unwrap();
 
-    manager.note_silent_transport_fallback(0, TransportKind::Udp, TransportMode::WsH3);
-    assert_eq!(manager.effective_udp_mode(0).await, TransportMode::WsH1);
+    manager.note_silent_transport_fallback(0, TransportKind::Udp, TransportMode::XhttpH3);
+    assert_eq!(manager.effective_udp_mode(0).await, TransportMode::XhttpH2);
     // TCP polosa is untouched.
-    assert_eq!(manager.effective_tcp_mode(0).await, TransportMode::WsH1);
+    assert_eq!(manager.effective_tcp_mode(0).await, TransportMode::XhttpH1);
 }
 
 #[tokio::test]
@@ -2243,15 +2151,15 @@ async fn note_silent_transport_fallback_works_for_vless_uplink() {
     )
     .unwrap();
 
-    assert_eq!(manager.effective_tcp_mode(0).await, TransportMode::WsH3);
-    assert_eq!(manager.effective_udp_mode(0).await, TransportMode::WsH3);
+    assert_eq!(manager.effective_tcp_mode(0).await, TransportMode::XhttpH3);
+    assert_eq!(manager.effective_udp_mode(0).await, TransportMode::XhttpH3);
 
-    manager.note_silent_transport_fallback(0, TransportKind::Tcp, TransportMode::WsH3);
-    assert_eq!(manager.effective_tcp_mode(0).await, TransportMode::WsH1);
-    assert_eq!(manager.effective_udp_mode(0).await, TransportMode::WsH3);
+    manager.note_silent_transport_fallback(0, TransportKind::Tcp, TransportMode::XhttpH3);
+    assert_eq!(manager.effective_tcp_mode(0).await, TransportMode::XhttpH2);
+    assert_eq!(manager.effective_udp_mode(0).await, TransportMode::XhttpH3);
 
-    manager.note_silent_transport_fallback(0, TransportKind::Udp, TransportMode::WsH3);
-    assert_eq!(manager.effective_udp_mode(0).await, TransportMode::WsH1);
+    manager.note_silent_transport_fallback(0, TransportKind::Udp, TransportMode::XhttpH3);
+    assert_eq!(manager.effective_udp_mode(0).await, TransportMode::XhttpH2);
 }
 
 #[tokio::test]
@@ -2264,18 +2172,18 @@ async fn note_silent_transport_fallback_is_noop_when_mode_is_not_advanced() {
         vec![make_ws_uplink_with_modes(
             "h2_only",
             "wss://h2.example.com/tcp",
-            TransportMode::WsH2,
-            TransportMode::WsH1,
+            TransportMode::XhttpH2,
+            TransportMode::XhttpH1,
         )],
         probe_disabled(),
         lb(),
     )
     .unwrap();
 
-    manager.note_silent_transport_fallback(0, TransportKind::Tcp, TransportMode::WsH3);
-    manager.note_silent_transport_fallback(0, TransportKind::Udp, TransportMode::WsH3);
-    assert_eq!(manager.effective_tcp_mode(0).await, TransportMode::WsH2);
-    assert_eq!(manager.effective_udp_mode(0).await, TransportMode::WsH1);
+    manager.note_silent_transport_fallback(0, TransportKind::Tcp, TransportMode::XhttpH3);
+    manager.note_silent_transport_fallback(0, TransportKind::Udp, TransportMode::XhttpH3);
+    assert_eq!(manager.effective_tcp_mode(0).await, TransportMode::XhttpH2);
+    assert_eq!(manager.effective_udp_mode(0).await, TransportMode::XhttpH1);
 }
 
 fn make_vless_xhttp_uplink_with_mode(
@@ -2286,16 +2194,12 @@ fn make_vless_xhttp_uplink_with_mode(
     UplinkConfig {
         name: name.to_string(),
         transport: UplinkTransport::Vless,
-        tcp_ws_url: None,
         tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH1,
-        udp_ws_url: None,
+        tcp_mode: TransportMode::XhttpH1,
         udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH1,
-        vless_ws_url: None,
+        udp_mode: TransportMode::XhttpH1,
         vless_xhttp_url: Some(Url::parse(url).unwrap()),
         vless_mode,
-        ss_ws_url: None,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: None,
@@ -2413,19 +2317,19 @@ async fn note_silent_transport_fallback_marker_expires_after_window() {
         vec![make_ws_uplink_with_modes(
             "primary",
             "wss://primary.example.com/tcp",
-            TransportMode::WsH3,
-            TransportMode::WsH1,
+            TransportMode::XhttpH3,
+            TransportMode::XhttpH1,
         )],
         probe_disabled(),
         config,
     )
     .unwrap();
 
-    manager.note_silent_transport_fallback(0, TransportKind::Tcp, TransportMode::WsH3);
-    assert_eq!(manager.effective_tcp_mode(0).await, TransportMode::WsH1);
+    manager.note_silent_transport_fallback(0, TransportKind::Tcp, TransportMode::XhttpH3);
+    assert_eq!(manager.effective_tcp_mode(0).await, TransportMode::XhttpH2);
 
     tokio::time::sleep(Duration::from_millis(80)).await;
-    assert_eq!(manager.effective_tcp_mode(0).await, TransportMode::WsH3);
+    assert_eq!(manager.effective_tcp_mode(0).await, TransportMode::XhttpH3);
 }
 
 #[tokio::test]
@@ -2438,16 +2342,12 @@ async fn note_udp_blocked_h3_fallback_caps_both_planes_and_same_fwmark_and_reset
     );
     u0.fallbacks.push(crate::config::FallbackTransport {
         transport: UplinkTransport::Ss,
-        tcp_ws_url: Some("wss://primary.example.com/fb".parse().unwrap()),
         tcp_xhttp_url: Some("https://primary.example.com/fb".parse().unwrap()),
         tcp_mode: TransportMode::XhttpH3,
-        udp_ws_url: Some("wss://primary.example.com/fb".parse().unwrap()),
         udp_xhttp_url: Some("https://primary.example.com/fb".parse().unwrap()),
         udp_mode: TransportMode::XhttpH3,
-        vless_ws_url: None,
         vless_xhttp_url: None,
         vless_mode: TransportMode::XhttpH3,
-        ss_ws_url: None,
         ss_xhttp_url: None,
         ss_mode: None,
         vless_id: None,
@@ -2778,16 +2678,12 @@ async fn stage_tcp_probe_streak(manager: &UplinkManager, index: usize, successes
 fn dead_fallback() -> FallbackTransport {
     FallbackTransport {
         transport: UplinkTransport::Ss,
-        tcp_ws_url: Some(Url::parse("wss://dead-standby.example.com/fallback/tcp").unwrap()),
-        tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH1,
-        udp_ws_url: None,
+        tcp_xhttp_url: Some(Url::parse("wss://dead-standby.example.com/fallback/tcp").unwrap()),
+        tcp_mode: TransportMode::XhttpH1,
         udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH1,
-        vless_ws_url: None,
+        udp_mode: TransportMode::XhttpH1,
         vless_xhttp_url: None,
-        vless_mode: TransportMode::WsH1,
-        ss_ws_url: None,
+        vless_mode: TransportMode::XhttpH1,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: None,

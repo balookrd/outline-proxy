@@ -119,7 +119,7 @@ impl<'a> StandbyCtx<'a> {
     /// evicted unconditionally (they each own a distinct TCP socket, so
     /// keeping them defeats pooling and accumulates FDs).
     pub(super) async fn validate(&self) {
-        use tokio_tungstenite::tungstenite::protocol::Message;
+        use outline_transport::CarrierFrame;
 
         if self.desired == 0 {
             return;
@@ -152,7 +152,7 @@ impl<'a> StandbyCtx<'a> {
             // connection. When Http1 is the explicitly configured mode,
             // skip eviction and let the standard timeout-peek decide
             // liveness instead.
-            if matches!(ws, TransportStream::Http1 { .. }) && !mode_is_http1 {
+            if !ws.is_h3() && !ws.is_h2() && !mode_is_http1 {
                 debug!(
                     uplink = %self.uplink.name,
                     transport = ?self.transport,
@@ -177,7 +177,7 @@ impl<'a> StandbyCtx<'a> {
                     Ok(Some(Err(e))) => {
                         Err(anyhow::Error::from(e).context("standby websocket error"))
                     },
-                    Ok(Some(Ok(Message::Close(frame)))) => {
+                    Ok(Some(Ok(CarrierFrame::Close(frame)))) => {
                         Err(anyhow::Error::from(StandbyProbeExpected)
                             .context(format!("standby websocket closed by server: {:?}", frame)))
                     },
@@ -426,7 +426,7 @@ impl<'a> StandbyCtx<'a> {
                     // out in that case. When Http1 is *explicitly*
                     // configured, pooling a single Http1 connection is the
                     // intended behavior.
-                    if matches!(ws, TransportStream::Http1 { .. }) && !mode_is_http1 {
+                    if !ws.is_h3() && !ws.is_h2() && !mode_is_http1 {
                         break;
                     }
 

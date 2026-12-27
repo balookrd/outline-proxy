@@ -11,16 +11,12 @@ fn ws_uplink(name: &str, tcp_url: &str, udp_url: &str) -> UplinkConfig {
     UplinkConfig {
         name: name.to_string(),
         transport: UplinkTransport::Ss,
-        tcp_ws_url: Some(Url::parse(tcp_url).unwrap()),
-        tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH1,
-        udp_ws_url: Some(Url::parse(udp_url).unwrap()),
-        udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH1,
-        vless_ws_url: None,
+        tcp_xhttp_url: Some(Url::parse(tcp_url).unwrap()),
+        tcp_mode: TransportMode::XhttpH1,
+        udp_xhttp_url: Some(Url::parse(udp_url).unwrap()),
+        udp_mode: TransportMode::XhttpH1,
         vless_xhttp_url: None,
-        vless_mode: TransportMode::WsH1,
-        ss_ws_url: None,
+        vless_mode: TransportMode::XhttpH1,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: None,
@@ -49,8 +45,6 @@ fn ws_uplink(name: &str, tcp_url: &str, udp_url: &str) -> UplinkConfig {
 fn vless_xhttp_uplink(name: &str, xhttp_url: &str) -> UplinkConfig {
     let mut u = ws_uplink(name, "wss://unused/tcp", "wss://unused/udp");
     u.transport = UplinkTransport::Vless;
-    u.tcp_ws_url = None;
-    u.udp_ws_url = None;
     u.vless_xhttp_url = Some(Url::parse(xhttp_url).unwrap());
     u.vless_mode = TransportMode::XhttpH3;
     u.vless_id = Some([0u8; 16]);
@@ -62,16 +56,12 @@ fn vless_xhttp_uplink(name: &str, xhttp_url: &str) -> UplinkConfig {
 fn vless_ws_fallback(host: &str) -> FallbackTransport {
     FallbackTransport {
         transport: UplinkTransport::Vless,
-        tcp_ws_url: None,
         tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH3,
-        udp_ws_url: None,
+        tcp_mode: TransportMode::XhttpH3,
         udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH3,
-        vless_ws_url: Some(Url::parse(&format!("wss://{host}/vless")).unwrap()),
-        vless_xhttp_url: None,
-        vless_mode: TransportMode::WsH3,
-        ss_ws_url: None,
+        udp_mode: TransportMode::XhttpH3,
+        vless_xhttp_url: Some(Url::parse(&format!("wss://{host}/vless")).unwrap()),
+        vless_mode: TransportMode::XhttpH3,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: None,

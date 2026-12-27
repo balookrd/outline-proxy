@@ -151,11 +151,10 @@ impl UplinkManager {
     /// Returns the effective TCP dial mode for `index`, falling back to
     /// the per-uplink mode-downgrade cap when the configured carrier
     /// has been marked broken by repeated runtime / dial errors. The
-    /// cap is family-aware: `WsH3` / `Quic` collapse to `WsH2`,
-    /// `XhttpH3` collapses to `XhttpH2`, `XhttpH2` to `XhttpH1`.
+    /// cap collapses `XhttpH3` to `XhttpH2`, `XhttpH2` to `XhttpH1`.
     /// A multi-step XHTTP downgrade converges over consecutive dials —
     /// the writer in [`extend_mode_downgrade`] lowers the cap one rank
-    /// per observed fallback. Applies to Ws and Vless transports;
+    /// per observed fallback. Applies to Ss, Vless and Owf transports;
     /// Shadowsocks always returns the configured mode unchanged.
     ///
     /// [`extend_mode_downgrade`]: crate::manager::mode_downgrade
@@ -1366,10 +1365,5 @@ impl UplinkManager {
 
     pub async fn run_standby_maintenance(&self) {
         self.refill_all_standby().await;
-    }
-
-    #[cfg(test)]
-    pub(crate) async fn run_tcp_standby_keepalive(&self, index: usize) {
-        self.keepalive_tcp_pool(index).await;
     }
 }

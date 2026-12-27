@@ -1,4 +1,4 @@
-//! Connectivity-only probe: WebSocket handshake. Verifies that the transport
+//! Connectivity-only probe: carrier handshake. Verifies that the transport
 //! layer can be established but does not exercise the tunnelled payload —
 //! data-path correctness is covered by the http / dns / tcp_tunnel sub-probes.
 
@@ -18,7 +18,7 @@ use outline_transport::{
 use crate::config::TransportMode;
 
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn run_ws_probe(
+pub(super) async fn run_carrier_probe(
     cache: &DnsCache,
     _group: &str,
     uplink_name: &str,
@@ -31,10 +31,8 @@ pub(super) async fn run_ws_probe(
     _pong_timeout: Duration,
 ) -> Result<Option<TransportMode>> {
     let _permit = dial_limit.acquire_owned().await.expect("probe dial semaphore closed");
-    // Verify WebSocket connectivity only — TCP connect + TLS + HTTP upgrade.
-    // Many servers do not respond to WebSocket ping control frames (they expect
-    // Shadowsocks data immediately), so we do not send a ping here.  The
-    // data-path is checked by the http / dns sub-probes that follow.
+    // Verify carrier connectivity only — TCP connect + TLS + HTTP upgrade.
+    // The data-path is checked by the http / dns sub-probes that follow.
     let mut ws_stream = connect_transport(
         TransportDialOptions::new(cache, url, mode, "probe_ws")
             .with_network(network)
@@ -42,7 +40,7 @@ pub(super) async fn run_ws_probe(
     )
     .await
     .with_context(|| TransportOperation::Connect {
-        target: format!("WebSocket probe to {url}"),
+        target: format!("carrier probe to {url}"),
     })?;
     let downgraded_from = ws_stream.downgraded_from();
 
@@ -51,7 +49,7 @@ pub(super) async fn run_ws_probe(
         transport,
         probe = "ws",
         url = %url,
-        "WebSocket probe connected, closing"
+        "carrier probe connected, closing"
     );
     if let Err(error) = ws_stream.close().await {
         debug!(
@@ -60,7 +58,7 @@ pub(super) async fn run_ws_probe(
             probe = "ws",
             url = %url,
             error = %error,
-            "probe websocket close returned error during teardown"
+            "probe carrier close returned error during teardown"
         );
     }
     Ok(downgraded_from)

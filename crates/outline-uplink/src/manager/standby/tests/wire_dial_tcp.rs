@@ -7,20 +7,16 @@
 
 use std::time::Duration;
 
-use tokio::net::TcpListener;
-use tokio::sync::oneshot;
-use tokio_tungstenite::accept_async;
-use url::Url;
+use crate::tests::xhttp_mock::{MockXhttpOpts, spawn_xhttp_mock};
 
 /// A dial on wire 2 must file every piece of attribution it produces under
 /// wire 2, never under the parent's primary slot.
 ///
-/// This stands up a live mock WebSocket server so the dial actually
-/// succeeds: `register_carrier_loss_probe` and
-/// `report_connection_latency_for_wire` both run past
-/// `connect_transport`'s `?`, so a fixture where every wire points at a
-/// closed port (dial always fails) can only ever prove "nothing got
-/// registered", which holds identically whether attribution is correct,
+/// This stands up a live mock XHTTP server so the dial actually succeeds:
+/// `register_carrier_loss_probe` and `report_connection_latency_for_wire`
+/// both run past `connect_transport`'s `?`, so a fixture where every wire
+/// points at a closed port (dial always fails) can only ever prove "nothing
+/// got registered", which holds identically whether attribution is correct,
 /// wrong, or entirely missing.
 ///
 /// The RTT-EWMA assertions run on every platform — that bookkeeping has no
@@ -31,21 +27,9 @@ use url::Url;
 /// piece gated to `target_os = "linux"` rather than the whole test.
 #[tokio::test]
 async fn a_fallback_wire_dial_attributes_itself_to_wire_two_not_primary() {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let (shutdown_tx, shutdown_rx) = oneshot::channel();
-    let server = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
-        if let Ok(ws) = accept_async(stream).await {
-            // Hold the accepted socket open so the dialed stream stays alive
-            // long enough for the test to inspect what got registered.
-            let _ = shutdown_rx.await;
-            drop(ws);
-        }
-    });
-    let wire2_url = Url::parse(&format!("ws://{addr}/tcp")).unwrap();
+    let mock = spawn_xhttp_mock(MockXhttpOpts::default()).await;
 
-    let manager = super::sample_manager_with_live_wire_two(wire2_url).await;
+    let manager = super::sample_manager_with_live_wire_two(mock.url.clone()).await;
     let candidate = manager.tcp_candidates_for_test(0).await;
 
     manager
@@ -82,11 +66,8 @@ async fn a_fallback_wire_dial_attributes_itself_to_wire_two_not_primary() {
         "the sample must not land on primary's rtt_ewma slot"
     );
 
-    let _ = shutdown_tx.send(());
-    tokio::time::timeout(Duration::from_secs(5), server)
-        .await
-        .expect("mock server task must finish within the timeout")
-        .unwrap();
+    let _ = mock.shutdown.send(());
+    let _ = tokio::time::timeout(Duration::from_secs(5), mock.task).await;
 }
 
 /// [`crate::manager::UplinkManager::connect_tcp_ws_redial_on_wire`] is the
@@ -98,19 +79,9 @@ async fn a_fallback_wire_dial_attributes_itself_to_wire_two_not_primary() {
 /// above.
 #[tokio::test]
 async fn a_wire_redial_dials_the_given_wire_not_primary() {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let (shutdown_tx, shutdown_rx) = oneshot::channel();
-    let server = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
-        if let Ok(ws) = accept_async(stream).await {
-            let _ = shutdown_rx.await;
-            drop(ws);
-        }
-    });
-    let wire2_url = Url::parse(&format!("ws://{addr}/tcp")).unwrap();
+    let mock = spawn_xhttp_mock(MockXhttpOpts::default()).await;
 
-    let manager = super::sample_manager_with_live_wire_two(wire2_url).await;
+    let manager = super::sample_manager_with_live_wire_two(mock.url.clone()).await;
     let candidate = manager.tcp_candidates_for_test(0).await;
 
     manager
@@ -140,9 +111,6 @@ async fn a_wire_redial_dials_the_given_wire_not_primary() {
         "the sample must not land on primary's rtt_ewma slot"
     );
 
-    let _ = shutdown_tx.send(());
-    tokio::time::timeout(Duration::from_secs(5), server)
-        .await
-        .expect("mock server task must finish within the timeout")
-        .unwrap();
+    let _ = mock.shutdown.send(());
+    let _ = tokio::time::timeout(Duration::from_secs(5), mock.task).await;
 }

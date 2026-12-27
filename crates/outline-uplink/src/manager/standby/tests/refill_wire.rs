@@ -110,9 +110,9 @@ async fn only_an_h3_ss_udp_refill_offers_h3_datagrams() {
     let manager = sample_manager_with_vless_primary_and_ss_fallback().await;
     manager.test_set_active_wire(0, TransportKind::Udp, 1);
     let mut ss_udp = manager.standby_ctx_for_test(0, TransportKind::Udp).await;
-    ss_udp.mode = TransportMode::WsH3;
+    ss_udp.mode = TransportMode::XhttpH3;
     assert!(ss_udp.pool_resume_options().udp_datagram_requested);
-    ss_udp.mode = TransportMode::WsH2;
+    ss_udp.mode = TransportMode::XhttpH2;
     assert!(!ss_udp.pool_resume_options().udp_datagram_requested);
     ss_udp.mode = TransportMode::XhttpH3;
     assert!(ss_udp.pool_resume_options().udp_datagram_requested);
@@ -121,12 +121,12 @@ async fn only_an_h3_ss_udp_refill_offers_h3_datagrams() {
 
     manager.test_set_active_wire(0, TransportKind::Udp, 0);
     let mut vless_udp = manager.standby_ctx_for_test(0, TransportKind::Udp).await;
-    vless_udp.mode = TransportMode::WsH3;
+    vless_udp.mode = TransportMode::XhttpH3;
     assert!(!vless_udp.pool_resume_options().udp_datagram_requested);
 
     manager.test_set_active_wire(0, TransportKind::Tcp, 1);
     let mut ss_tcp = manager.standby_ctx_for_test(0, TransportKind::Tcp).await;
-    ss_tcp.mode = TransportMode::WsH3;
+    ss_tcp.mode = TransportMode::XhttpH3;
     assert!(!ss_tcp.pool_resume_options().udp_datagram_requested);
 }
 

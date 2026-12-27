@@ -24,16 +24,12 @@ fn uplink(name: &str) -> UplinkConfig {
     UplinkConfig {
         name: name.to_string(),
         transport: UplinkTransport::Ss,
-        tcp_ws_url: Some(Url::parse(&format!("wss://host.example.com/{name}/tcp")).unwrap()),
-        tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH1,
-        udp_ws_url: Some(Url::parse(&format!("wss://host.example.com/{name}/udp")).unwrap()),
-        udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH1,
-        vless_ws_url: None,
+        tcp_xhttp_url: Some(Url::parse(&format!("wss://host.example.com/{name}/tcp")).unwrap()),
+        tcp_mode: TransportMode::XhttpH1,
+        udp_xhttp_url: Some(Url::parse(&format!("wss://host.example.com/{name}/udp")).unwrap()),
+        udp_mode: TransportMode::XhttpH1,
         vless_xhttp_url: None,
-        vless_mode: TransportMode::WsH1,
-        ss_ws_url: None,
+        vless_mode: TransportMode::XhttpH1,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: None,
@@ -59,12 +55,12 @@ fn uplink(name: &str) -> UplinkConfig {
     }
 }
 
-/// UDP-incapable single-wire uplink (no `udp_ws_url`, no fallback at all —
+/// UDP-incapable single-wire uplink (no `udp_xhttp_url`, no fallback at all —
 /// so `supports_udp_any()` is false): the fixture the missing
 /// `supports_transport_for_scope` filter regression needs, since every other
-/// fixture in this file carries `udp_ws_url`.
+/// fixture in this file carries a UDP URL.
 fn uplink_no_udp(name: &str) -> UplinkConfig {
-    UplinkConfig { udp_ws_url: None, ..uplink(name) }
+    UplinkConfig { udp_xhttp_url: None, ..uplink(name) }
 }
 
 fn probe() -> ProbeConfig {
@@ -594,18 +590,18 @@ async fn sync_startup_overrides_a_restored_active_uplink() {
 async fn single_exit_reselect_switches_away_from_current_exit_host_and_falls_back_when_no_other_host()
  {
     let mut a1 = uplink("a1");
-    a1.tcp_ws_url = Some(Url::parse("wss://host-a.example.com/1/tcp").unwrap());
-    a1.udp_ws_url = Some(Url::parse("wss://host-a.example.com/1/udp").unwrap());
+    a1.tcp_xhttp_url = Some(Url::parse("wss://host-a.example.com/1/tcp").unwrap());
+    a1.udp_xhttp_url = Some(Url::parse("wss://host-a.example.com/1/udp").unwrap());
     a1.weight = 2.0;
 
     let mut a2 = uplink("a2");
-    a2.tcp_ws_url = Some(Url::parse("wss://host-a.example.com/2/tcp").unwrap());
-    a2.udp_ws_url = Some(Url::parse("wss://host-a.example.com/2/udp").unwrap());
+    a2.tcp_xhttp_url = Some(Url::parse("wss://host-a.example.com/2/tcp").unwrap());
+    a2.udp_xhttp_url = Some(Url::parse("wss://host-a.example.com/2/udp").unwrap());
     a2.weight = 1.0;
 
     let mut b1 = uplink("b1");
-    b1.tcp_ws_url = Some(Url::parse("wss://host-b.example.com/tcp").unwrap());
-    b1.udp_ws_url = Some(Url::parse("wss://host-b.example.com/udp").unwrap());
+    b1.tcp_xhttp_url = Some(Url::parse("wss://host-b.example.com/tcp").unwrap());
+    b1.udp_xhttp_url = Some(Url::parse("wss://host-b.example.com/udp").unwrap());
     b1.weight = 1.0;
 
     let cfg = LoadBalancingConfig {
@@ -647,18 +643,18 @@ async fn single_exit_reselect_switches_away_from_current_exit_host_and_falls_bac
 async fn single_exit_reselect_excludes_non_exit_while_preferred_exit_is_healthy_and_falls_back_when_none()
  {
     let mut nuxt = uplink("nuxt");
-    nuxt.tcp_ws_url = Some(Url::parse("wss://nuxt.example.com/tcp").unwrap());
-    nuxt.udp_ws_url = Some(Url::parse("wss://nuxt.example.com/udp").unwrap());
+    nuxt.tcp_xhttp_url = Some(Url::parse("wss://nuxt.example.com/tcp").unwrap());
+    nuxt.udp_xhttp_url = Some(Url::parse("wss://nuxt.example.com/udp").unwrap());
     nuxt.weight = 1.0;
 
     let mut nuxt2 = uplink("nuxt2");
-    nuxt2.tcp_ws_url = Some(Url::parse("wss://nuxt2.example.com/tcp").unwrap());
-    nuxt2.udp_ws_url = Some(Url::parse("wss://nuxt2.example.com/udp").unwrap());
+    nuxt2.tcp_xhttp_url = Some(Url::parse("wss://nuxt2.example.com/tcp").unwrap());
+    nuxt2.udp_xhttp_url = Some(Url::parse("wss://nuxt2.example.com/udp").unwrap());
     nuxt2.weight = 1.0;
 
     let mut garage = uplink("garage");
-    garage.tcp_ws_url = Some(Url::parse("wss://garage.example.com/tcp").unwrap());
-    garage.udp_ws_url = Some(Url::parse("wss://garage.example.com/udp").unwrap());
+    garage.tcp_xhttp_url = Some(Url::parse("wss://garage.example.com/tcp").unwrap());
+    garage.udp_xhttp_url = Some(Url::parse("wss://garage.example.com/udp").unwrap());
     garage.weight = 10.0;
     garage.allow_exit = false;
 

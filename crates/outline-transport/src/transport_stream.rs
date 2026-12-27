@@ -155,6 +155,21 @@ impl TransportStream {
         }
     }
 
+    /// Test-only constructor: an inert, never-closed XHTTP carrier stream.
+    /// Used by `outline-uplink`'s warm-standby pool tests to seed a pool
+    /// without standing up an HTTP carrier.
+    #[cfg(any(test, feature = "test-helpers"))]
+    pub fn for_test() -> Self {
+        TransportStream::Xhttp {
+            inner: XhttpStream::for_test(),
+            issued_session_id: None,
+            downgraded_from: None,
+            downgraded_by_udp_block: false,
+            ack_prefix_advertised_by_server: false,
+            symmetric_replay_advertised_by_server: false,
+        }
+    }
+
     /// Returns the originally-requested `TransportMode` when this stream
     /// was produced by a transport-level fallback (clamp or inline retry),
     /// or `None` when the dial succeeded at the requested mode. Used by
@@ -192,6 +207,17 @@ impl TransportStream {
     pub fn is_h3(&self) -> bool {
         match self {
             TransportStream::Xhttp { inner, .. } => inner.carrier_is_h3(),
+        }
+    }
+
+    /// Whether the carrier underneath is HTTP/2 (`xhttp_h2`). Mirror of
+    /// [`Self::is_h3`], exposed so callers (the uplink warm-standby pool)
+    /// can tell an h2 carrier — which shares one multiplexed connection
+    /// per server — apart from an h1 carrier, which owns its own sockets
+    /// and should not be pooled.
+    pub fn is_h2(&self) -> bool {
+        match self {
+            TransportStream::Xhttp { inner, .. } => inner.carrier_is_h2(),
         }
     }
 

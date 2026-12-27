@@ -78,27 +78,15 @@ impl<'a> WireSpec<'a> {
     pub fn diagnostic_family(&self, plane: Plane, mode: TransportMode) -> Option<&'static str> {
         use TransportMode::*;
         Some(match (self.transport, plane, mode) {
-            (UplinkTransport::Ss, Plane::Tcp, WsH1) => "ss_ws_h1",
-            (UplinkTransport::Ss, Plane::Tcp, WsH2) => "ss_ws_h2",
-            (UplinkTransport::Ss, Plane::Tcp, WsH3) => "ss_ws_h3",
             (UplinkTransport::Ss, Plane::Tcp, XhttpH1) => "ss_xhttp_h1",
             (UplinkTransport::Ss, Plane::Tcp, XhttpH2) => "ss_xhttp_h2",
             (UplinkTransport::Ss, Plane::Tcp, XhttpH3) => "ss_xhttp_h3",
-            (UplinkTransport::Vless, Plane::Tcp, WsH1) => "vless_ws_h1",
-            (UplinkTransport::Vless, Plane::Tcp, WsH2) => "vless_ws_h2",
-            (UplinkTransport::Vless, Plane::Tcp, WsH3) => "vless_ws_h3",
             (UplinkTransport::Vless, Plane::Tcp, XhttpH1) => "vless_xhttp_h1",
             (UplinkTransport::Vless, Plane::Tcp, XhttpH2) => "vless_xhttp_h2",
             (UplinkTransport::Vless, Plane::Tcp, XhttpH3) => "vless_xhttp_h3",
-            (UplinkTransport::Ss, Plane::Udp, WsH1) => "ss_udp_ws_h1",
-            (UplinkTransport::Ss, Plane::Udp, WsH2) => "ss_udp_ws_h2",
-            (UplinkTransport::Ss, Plane::Udp, WsH3) => "ss_udp_ws_h3",
             (UplinkTransport::Ss, Plane::Udp, XhttpH1) => "ss_udp_xhttp_h1",
             (UplinkTransport::Ss, Plane::Udp, XhttpH2) => "ss_udp_xhttp_h2",
             (UplinkTransport::Ss, Plane::Udp, XhttpH3) => "ss_udp_xhttp_h3",
-            (UplinkTransport::Vless, Plane::Udp, WsH1) => "vless_udp_ws_h1",
-            (UplinkTransport::Vless, Plane::Udp, WsH2) => "vless_udp_ws_h2",
-            (UplinkTransport::Vless, Plane::Udp, WsH3) => "vless_udp_ws_h3",
             (UplinkTransport::Vless, Plane::Udp, XhttpH1) => "vless_udp_xhttp_h1",
             (UplinkTransport::Vless, Plane::Udp, XhttpH2) => "vless_udp_xhttp_h2",
             (UplinkTransport::Vless, Plane::Udp, XhttpH3) => "vless_udp_xhttp_h3",
@@ -206,7 +194,8 @@ impl<'a> WireSpec<'a> {
         self.tcp_url.is_some()
     }
 
-    /// Whether this wire's family can be dialed by the WS-family dial paths.
+    /// Whether this wire's family is the byte-stream XHTTP carrier family
+    /// (`Ss` / `Vless`, as opposed to `Owf`).
     pub fn is_ws_family(&self) -> bool {
         matches!(self.transport, UplinkTransport::Ss | UplinkTransport::Vless)
     }

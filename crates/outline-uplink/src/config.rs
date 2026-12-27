@@ -21,17 +21,13 @@ mod tests;
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum UplinkTransport {
-    /// Shadowsocks-over-WebSocket. Canonical config value is `"ss"`, with
-    /// `"shadowsocks"` accepted as an equal alias. `"ws"` / `"websocket"`
-    /// are accepted as **deprecated** aliases (this transport used to be
-    /// spelled `ws` before the direct-socket Shadowsocks uplink was
-    /// removed and the name freed up) and will be dropped in a future
-    /// release.
+    /// Shadowsocks over XHTTP. Canonical config value is `"ss"`, with
+    /// `"shadowsocks"` accepted as an equal alias.
     #[default]
-    #[serde(rename = "ss", alias = "shadowsocks", alias = "ws", alias = "websocket")]
+    #[serde(rename = "ss", alias = "shadowsocks")]
     Ss,
-    /// VLESS over WebSocket (iteration 1: TCP + UDP, no Mux, no flow/xtls,
-    /// TLS supplied by the WS URL scheme `wss://` going through rustls).
+    /// VLESS over XHTTP (TCP + UDP, no Mux, no flow/xtls, TLS supplied by
+    /// the URL scheme `https://` going through rustls).
     Vless,
     /// OWF (Obfuscated Wire Framing) over HTTP/3 or HTTP/2.
     Owf,
@@ -42,8 +38,7 @@ impl std::str::FromStr for UplinkTransport {
 
     fn from_str(s: &str) -> Result<Self> {
         match s {
-            // `ws` / `websocket` are deprecated aliases for `ss`.
-            "ss" | "shadowsocks" | "ws" | "websocket" => Ok(Self::Ss),
+            "ss" | "shadowsocks" => Ok(Self::Ss),
             "vless" => Ok(Self::Vless),
             "owf" => Ok(Self::Owf),
             _ => anyhow::bail!("unsupported uplink transport: {s}"),
@@ -98,26 +93,22 @@ pub struct UplinkGroupConfig {
 #[derive(Debug, Clone)]
 pub struct FallbackTransport {
     pub transport: UplinkTransport,
-    pub tcp_ws_url: Option<Url>,
-    /// `transport = "ss"` only. Base URL for SS-over-XHTTP; selected
-    /// instead of `tcp_ws_url` when `tcp_mode` is an XHTTP variant.
+    /// `transport = "ss"` only. Base URL for SS-over-XHTTP; the dial URL
+    /// for the TCP leg when `tcp_mode` is an XHTTP variant.
     pub tcp_xhttp_url: Option<Url>,
     pub tcp_mode: TransportMode,
-    pub udp_ws_url: Option<Url>,
-    /// `transport = "ss"` only. Base URL for SS-UDP-over-XHTTP; selected
-    /// instead of `udp_ws_url` when `udp_mode` is an XHTTP variant.
+    /// `transport = "ss"` only. Base URL for SS-UDP-over-XHTTP; the dial
+    /// URL for the UDP leg when `udp_mode` is an XHTTP variant.
     pub udp_xhttp_url: Option<Url>,
     pub udp_mode: TransportMode,
-    pub vless_ws_url: Option<Url>,
     pub vless_xhttp_url: Option<Url>,
     pub vless_mode: TransportMode,
     /// `transport = "ss"` only. Combined-path mode: ONE URL carries both the
     /// TCP and UDP legs (instead of the split `tcp_*` / `udp_*` fields), with
     /// the server telling them apart by a hidden discriminator in the
-    /// session-id / WS token. `ss_xhttp_url` selects the XHTTP carrier,
-    /// `ss_ws_url` the WS carrier; `ss_mode` is the single carrier mode used
-    /// for both legs. When set, these take precedence over the split fields.
-    pub ss_ws_url: Option<Url>,
+    /// session-id token. `ss_xhttp_url` selects the XHTTP carrier;
+    /// `ss_mode` is the single carrier mode used for both legs. When set,
+    /// these take precedence over the split fields.
     pub ss_xhttp_url: Option<Url>,
     pub ss_mode: Option<TransportMode>,
     pub vless_id: Option<[u8; 16]>,
@@ -129,7 +120,7 @@ pub struct FallbackTransport {
     pub password: String,
     pub fwmark: Option<u32>,
     pub dscp: Option<u8>,
-    /// Keep this wire's QUIC (`ws_h3` / `xhttp_h3`) sockets off UDP GSO. For
+    /// Keep this wire's QUIC (`xhttp_h3`) sockets off UDP GSO. For
     /// egress devices that reject segmented sends (no TX checksum offload,
     /// e.g. a VLAN on some NICs), typically paired with an `fwmark` route.
     pub disable_udp_gso: bool,
@@ -151,8 +142,7 @@ impl FallbackTransport {
             UplinkTransport::Vless => self.vless_dial_url(),
             UplinkTransport::Owf => self.owf_url.as_ref(),
             UplinkTransport::Ss if self.is_combined_ss() => self.combined_ss_url(),
-            UplinkTransport::Ss if self.tcp_mode.is_xhttp() => self.tcp_xhttp_url.as_ref(),
-            UplinkTransport::Ss => self.tcp_ws_url.as_ref(),
+            UplinkTransport::Ss => self.tcp_xhttp_url.as_ref(),
         }
     }
 
@@ -161,26 +151,22 @@ impl FallbackTransport {
             UplinkTransport::Vless => self.vless_dial_url(),
             UplinkTransport::Owf => self.owf_url.as_ref(),
             UplinkTransport::Ss if self.is_combined_ss() => self.combined_ss_url(),
-            UplinkTransport::Ss if self.udp_mode.is_xhttp() => self.udp_xhttp_url.as_ref(),
-            UplinkTransport::Ss => self.udp_ws_url.as_ref(),
+            UplinkTransport::Ss => self.udp_xhttp_url.as_ref(),
         }
     }
 
     /// True when this SS fallback shares one URL for its TCP and UDP legs
     /// (combined-path mode): both dial the same endpoint and the server
-    /// tells them apart via the hidden discriminator in the session-id / WS
+    /// tells them apart via the hidden discriminator in the session-id
     /// token, instead of the default split across distinct paths. Always
     /// false for VLESS, which muxes TCP+UDP on one path natively.
     pub fn is_combined_ss(&self) -> bool {
-        matches!(self.transport, UplinkTransport::Ss)
-            && (self.ss_xhttp_url.is_some() || self.ss_ws_url.is_some())
+        matches!(self.transport, UplinkTransport::Ss) && self.ss_xhttp_url.is_some()
     }
 
-    /// The single combined-path URL — `ss_xhttp_url` (XHTTP carrier) or
-    /// `ss_ws_url` (WS carrier); they are mutually exclusive, validated at
-    /// config load. Both TCP and UDP legs dial this URL.
+    /// The single combined-path URL. Both TCP and UDP legs dial this URL.
     fn combined_ss_url(&self) -> Option<&Url> {
-        self.ss_xhttp_url.as_ref().or(self.ss_ws_url.as_ref())
+        self.ss_xhttp_url.as_ref()
     }
 
     /// The combined-path discriminator for the given leg, or `None` when
@@ -191,12 +177,7 @@ impl FallbackTransport {
     }
 
     fn vless_dial_url(&self) -> Option<&Url> {
-        match self.vless_mode {
-            TransportMode::XhttpH1 | TransportMode::XhttpH2 | TransportMode::XhttpH3 => {
-                self.vless_xhttp_url.as_ref()
-            },
-            _ => self.vless_ws_url.as_ref(),
-        }
+        self.vless_xhttp_url.as_ref()
     }
 
     pub fn tcp_dial_mode(&self) -> TransportMode {
@@ -224,42 +205,28 @@ impl FallbackTransport {
 pub struct UplinkConfig {
     pub name: String,
     pub transport: UplinkTransport,
-    /// `transport = "ss"` only. None for vless. Used when `tcp_mode` is
-    /// a WS variant; for XHTTP variants `tcp_xhttp_url` is dialed instead.
-    pub tcp_ws_url: Option<Url>,
     /// `transport = "ss"` only. Base URL for SS-over-XHTTP packet-up /
-    /// stream-one; selected instead of `tcp_ws_url` when `tcp_mode` is
-    /// `XhttpH1` / `XhttpH2` / `XhttpH3`. Session id is appended at dial
-    /// time, exactly like `vless_xhttp_url`.
+    /// stream-one. Session id is appended at dial time, exactly like
+    /// `vless_xhttp_url`.
     pub tcp_xhttp_url: Option<Url>,
     /// `transport = "ss"` only. Meaningless for vless.
     pub tcp_mode: TransportMode,
-    /// `transport = "ss"` only. None for vless. Used when `udp_mode` is
-    /// a WS variant; for XHTTP variants `udp_xhttp_url` is dialed instead.
-    pub udp_ws_url: Option<Url>,
-    /// `transport = "ss"` only. Base URL for SS-UDP-over-XHTTP; selected
-    /// instead of `udp_ws_url` when `udp_mode` is `XhttpH1` / `XhttpH2` /
-    /// `XhttpH3`. Session id is appended at dial time.
+    /// `transport = "ss"` only. Base URL for SS-UDP-over-XHTTP; session id
+    /// is appended at dial time.
     pub udp_xhttp_url: Option<Url>,
     /// `transport = "ss"` only. Meaningless for vless.
     pub udp_mode: TransportMode,
-    /// `transport = "vless"` only. Single WS URL serving both TCP
-    /// and UDP — required when `vless_mode` is one of the WS or QUIC
-    /// variants.
-    pub vless_ws_url: Option<Url>,
-    /// `transport = "vless"` only. Base URL for XHTTP packet-up;
-    /// session id is appended at dial time. Required when
-    /// `vless_mode` is `XhttpH1` / `XhttpH2` / `XhttpH3`.
+    /// `transport = "vless"` only. Base URL for XHTTP packet-up; session id
+    /// is appended at dial time.
     pub vless_xhttp_url: Option<Url>,
     /// `transport = "vless"` only.
     pub vless_mode: TransportMode,
     /// `transport = "ss"` only. Combined-path mode: ONE URL carries both the
     /// TCP and UDP legs (instead of the split `tcp_*` / `udp_*` fields), with
     /// the server telling them apart by a hidden discriminator in the
-    /// session-id / WS token. `ss_xhttp_url` selects the XHTTP carrier,
-    /// `ss_ws_url` the WS carrier; `ss_mode` is the single carrier mode used
-    /// for both legs. When set, these take precedence over the split fields.
-    pub ss_ws_url: Option<Url>,
+    /// session-id token. `ss_xhttp_url` selects the XHTTP carrier;
+    /// `ss_mode` is the single carrier mode used for both legs. When set,
+    /// these take precedence over the split fields.
     pub ss_xhttp_url: Option<Url>,
     pub ss_mode: Option<TransportMode>,
     /// Present when `transport = "owf"`. 32-byte OWF shared secret.
@@ -275,7 +242,7 @@ pub struct UplinkConfig {
     pub weight: f64,
     pub fwmark: Option<u32>,
     pub dscp: Option<u8>,
-    /// Keep this wire's QUIC (`ws_h3` / `xhttp_h3`) sockets off UDP GSO. For
+    /// Keep this wire's QUIC (`xhttp_h3`) sockets off UDP GSO. For
     /// egress devices that reject segmented sends (no TX checksum offload,
     /// e.g. a VLAN on some NICs), typically paired with an `fwmark` route.
     pub disable_udp_gso: bool,
@@ -374,47 +341,42 @@ impl UplinkConfig {
         self.supports_udp() || self.fallbacks.iter().any(|fb| fb.supports_udp())
     }
 
-    /// URL to dial for TCP-style sessions. For VLESS this is either
-    /// `vless_ws_url` or `vless_xhttp_url` depending on `vless_mode`;
-    /// for WS this is `tcp_ws_url`.
+    /// URL to dial for TCP-style sessions. For VLESS this is
+    /// `vless_xhttp_url`; for SS this is `tcp_xhttp_url` (or the combined
+    /// SS URL).
     pub fn tcp_dial_url(&self) -> Option<&Url> {
         match self.transport {
             UplinkTransport::Vless => self.vless_dial_url(),
             UplinkTransport::Owf => self.owf_url.as_ref(),
             UplinkTransport::Ss if self.is_combined_ss() => self.combined_ss_url(),
-            UplinkTransport::Ss if self.tcp_mode.is_xhttp() => self.tcp_xhttp_url.as_ref(),
-            UplinkTransport::Ss => self.tcp_ws_url.as_ref(),
+            UplinkTransport::Ss => self.tcp_xhttp_url.as_ref(),
         }
     }
 
     /// URL to dial for UDP-style sessions. VLESS UDP rides the same
     /// session as TCP (mux.cool / XUDP), so this collapses to the
-    /// same URL as `tcp_dial_url`. WS uses the dedicated `udp_ws_url`.
+    /// same URL as `tcp_dial_url`.
     pub fn udp_dial_url(&self) -> Option<&Url> {
         match self.transport {
             UplinkTransport::Vless => self.vless_dial_url(),
             UplinkTransport::Owf => self.owf_url.as_ref(),
             UplinkTransport::Ss if self.is_combined_ss() => self.combined_ss_url(),
-            UplinkTransport::Ss if self.udp_mode.is_xhttp() => self.udp_xhttp_url.as_ref(),
-            UplinkTransport::Ss => self.udp_ws_url.as_ref(),
+            UplinkTransport::Ss => self.udp_xhttp_url.as_ref(),
         }
     }
 
     /// True when this SS uplink shares one URL for its TCP and UDP legs
     /// (combined-path mode): both dial the same endpoint and the server
-    /// tells them apart via the hidden discriminator in the session-id / WS
+    /// tells them apart via the hidden discriminator in the session-id
     /// token, instead of the default split across distinct paths. Always
     /// false for VLESS, which muxes TCP+UDP on one path natively.
     pub fn is_combined_ss(&self) -> bool {
-        matches!(self.transport, UplinkTransport::Ss)
-            && (self.ss_xhttp_url.is_some() || self.ss_ws_url.is_some())
+        matches!(self.transport, UplinkTransport::Ss) && self.ss_xhttp_url.is_some()
     }
 
-    /// The single combined-path URL — `ss_xhttp_url` (XHTTP carrier) or
-    /// `ss_ws_url` (WS carrier); they are mutually exclusive, validated at
-    /// config load. Both TCP and UDP legs dial this URL.
+    /// The single combined-path URL. Both TCP and UDP legs dial this URL.
     fn combined_ss_url(&self) -> Option<&Url> {
-        self.ss_xhttp_url.as_ref().or(self.ss_ws_url.as_ref())
+        self.ss_xhttp_url.as_ref()
     }
 
     /// The combined-path discriminator for the given leg, or `None` when
@@ -424,19 +386,12 @@ impl UplinkConfig {
         self.is_combined_ss().then_some(leg)
     }
 
-    /// Picks the right VLESS dial URL based on the configured mode.
-    /// Centralised here so callers do not duplicate the WS-vs-XHTTP
-    /// branch each time the dial target is needed.
+    /// The VLESS dial URL.
     fn vless_dial_url(&self) -> Option<&Url> {
-        match self.vless_mode {
-            TransportMode::XhttpH1 | TransportMode::XhttpH2 | TransportMode::XhttpH3 => {
-                self.vless_xhttp_url.as_ref()
-            },
-            _ => self.vless_ws_url.as_ref(),
-        }
+        self.vless_xhttp_url.as_ref()
     }
 
-    /// WS transport mode for TCP-style sessions, abstracting the
+    /// Transport mode for TCP-style sessions, abstracting the
     /// per-transport mode field.
     pub fn tcp_dial_mode(&self) -> TransportMode {
         match self.transport {
@@ -447,7 +402,7 @@ impl UplinkConfig {
         }
     }
 
-    /// WS transport mode for UDP-style sessions, abstracting the
+    /// Transport mode for UDP-style sessions, abstracting the
     /// per-transport mode field.
     pub fn udp_dial_mode(&self) -> TransportMode {
         match self.transport {
@@ -481,16 +436,12 @@ impl UplinkConfig {
         Some(UplinkConfig {
             name: self.name.clone(),
             transport: fb.transport,
-            tcp_ws_url: fb.tcp_ws_url.clone(),
             tcp_xhttp_url: fb.tcp_xhttp_url.clone(),
             tcp_mode: fb.tcp_mode,
-            udp_ws_url: fb.udp_ws_url.clone(),
             udp_xhttp_url: fb.udp_xhttp_url.clone(),
             udp_mode: fb.udp_mode,
-            vless_ws_url: fb.vless_ws_url.clone(),
             vless_xhttp_url: fb.vless_xhttp_url.clone(),
             vless_mode: fb.vless_mode,
-            ss_ws_url: fb.ss_ws_url.clone(),
             ss_xhttp_url: fb.ss_xhttp_url.clone(),
             ss_mode: fb.ss_mode,
             owf_secret: fb.owf_secret.clone(),
