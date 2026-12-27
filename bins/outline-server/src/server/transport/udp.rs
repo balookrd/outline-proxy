@@ -76,7 +76,7 @@ pub(in crate::server) struct UdpServerCtx {
     /// the set of active NAT keys on disconnect and re-attach them
     /// to a resuming stream.
     pub(in crate::server) orphan_registry: Arc<OrphanRegistry>,
-    /// Per-session bounded mpsc capacity for the NAT-reader → WS-writer
+    /// Per-session bounded mpsc capacity for the NAT-reader → writer
     /// fan-in. Resolved from `tuning.ws_data_channel_capacity` so the
     /// same knob governs both TCP and UDP relay backpressure.
     pub(in crate::server) ws_data_channel_capacity: usize,
@@ -84,7 +84,7 @@ pub(in crate::server) struct UdpServerCtx {
     pub(in crate::server) outbound_filter: Arc<super::super::outbound_filter::OutboundFilter>,
 }
 
-/// Per-path state for a single UDP WebSocket session.
+/// Per-path state for a single UDP session.
 pub(in crate::server) struct UdpRouteCtx {
     pub(in crate::server) users: Arc<[UserKey]>,
     pub(in crate::server) protocol: Protocol,
@@ -1238,7 +1238,7 @@ async fn ingest_udp_binary(
         return Ok(());
     }
     // Reserve a slot against the process-wide cap so that fan-out across
-    // WebSocket sessions cannot blow up the total in-flight task count. Drop the
+    // UDP sessions cannot blow up the total in-flight task count. Drop the
     // datagram with a distinct label when the global ceiling is reached.
     let global_permit = match server
         .relay_semaphore

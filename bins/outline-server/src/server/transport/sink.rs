@@ -5,7 +5,7 @@
 //! protocol by *when* the close arrives: the VLESS parser bails on the
 //! 18th byte (`InvalidVersion` / unknown UUID), the SS-AEAD path stalls
 //! until enough bytes for an AEAD block arrive (and otherwise sits on the
-//! 30 s handshake timeout), and a benign WebSocket endpoint usually just
+//! 30 s handshake timeout), and a benign HTTP endpoint usually just
 //! drops the connection. The sink helpers below unify those response
 //! shapes by holding the stream open after a rejection and silently
 //! consuming further bytes from the peer until a handshake-equivalent
@@ -51,7 +51,7 @@ fn sink_timeout() -> Duration {
 
 /// Drain inbound frames from `reader` to /dev/null until the
 /// handshake-equivalent timeout fires, the peer hangs up, or the byte
-/// cap trips. The caller is expected to send a `Close` frame and tear
+/// cap trips. The caller is expected to send a close and tear
 /// down its outbound channels *after* this returns — the sink itself
 /// only consumes inbound traffic.
 pub(super) async fn sink_session<T: SessionSocket>(reader: &mut T::Reader) {

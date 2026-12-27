@@ -79,19 +79,19 @@ pub(in crate::server) struct WsTcpServerCtx {
     /// and adds no overhead to the TCP path.
     pub(in crate::server) orphan_registry: Arc<OrphanRegistry>,
     /// Per-session bounded mpsc capacity for the upstream-reader →
-    /// WS-writer fan-in. Resolved from `tuning.ws_data_channel_capacity`
+    /// writer fan-in. Resolved from `tuning.ws_data_channel_capacity`
     /// so deployments can trade memory for video throughput headroom
     /// without code changes.
     pub(in crate::server) ws_data_channel_capacity: usize,
     /// Outbound SSRF filter.
     pub(in crate::server) outbound_filter: Arc<super::super::outbound_filter::OutboundFilter>,
     /// Process-wide anti-replay filter for Shadowsocks TCP handshakes. Shared
-    /// across every carrier (WS / H3 / XHTTP) so a handshake captured on one is
+    /// across every carrier (H3 / XHTTP) so a handshake captured on one is
     /// rejected when replayed on any of them.
     pub(in crate::server) salt_replay_store: Arc<SaltReplayStore>,
 }
 
-/// Per-path state for a single TCP WebSocket session.
+/// Per-path state for a single TCP session.
 pub(in crate::server) struct WsTcpRouteCtx {
     pub(in crate::server) users: Arc<[UserKey]>,
     pub(in crate::server) protocol: Protocol,

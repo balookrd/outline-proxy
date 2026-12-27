@@ -1144,7 +1144,7 @@ Use `debug` only while troubleshooting: it logs every WebSocket connection lifec
 - No generation of client access keys in the binary (see [Client config generation](#client-config-generation))
 - No SIP003 plugin negotiation
 - UDP NAT entries are shared across reconnects of one user, not across users or target addresses
-- On WebSocket, one encrypted Shadowsocks UDP packet travels per binary frame
+- On XHTTP, one encrypted Shadowsocks UDP packet travels per uplink POST body (length-prefixed as a UDP record on SS-UDP); on OWF, UDP uses its own per-datagram record framing
 
 ## Running tests
 
