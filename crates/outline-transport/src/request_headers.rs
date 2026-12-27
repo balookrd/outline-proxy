@@ -1,31 +1,24 @@
-//! Browser request headers of the carriers, per request kind and HTTP version.
+//! Browser request headers of the XHTTP carrier, per request kind and HTTP version.
 //!
-//! A carrier request is one of three things a page really makes: `xhttp`'s
-//! downlink GET is a `fetch()` GET, its uplink POST a `fetch()` POST, and the
-//! `ws_*` carriers open a WebSocket (HTTP/1.1 upgrade, or an extended CONNECT
-//! on h2 / h3). Chrome and Firefox send a different header set, order and
-//! values for each kind, and a different one again on HTTP/1.1 than on h2.
-//! [`browser_headers`] lays out the profile browser's headers for the
-//! request the carrier actually makes, with the carrier's own protocol
-//! headers (`Host`, `Content-Length`, `Sec-WebSocket-Key`) at the position
+//! A carrier request is one of two things a page really makes: `xhttp`'s
+//! downlink GET is a `fetch()` GET, its uplink POST a `fetch()` POST. Chrome and
+//! Firefox send a different header set, order and values for each kind, and a
+//! different one again on HTTP/1.1 than on h2. [`browser_headers`] lays out the
+//! profile browser's headers for the request the carrier actually makes, with
+//! the carrier's own protocol headers (`Host`, `Content-Length`) at the position
 //! the browser puts them; the carrier's custom headers (`X-Outline-*`,
 //! `X-Xhttp-Fin`) are appended by the caller afterwards, the way a page's
 //! custom headers trail the browser's own.
 //!
 //! Measured against Chrome 156 and Firefox 159 (2026-10-30) and Safari 27.0.1
-//! (2026-10-31) on macOS, same-origin requests (page served by the same
-//! server):
+//! (2026-10-31) on macOS, same-origin requests (page served by the same server):
 //!
 //! * Chromium (Chrome, Edge), Firefox and Safari follow their measured tables
 //!   exactly, h1 and h2 separately. Safari's fetch GET and POST differ in
-//!   order, so it has a table per request kind; Safari 27 opens a WebSocket
-//!   over h2 as an RFC 8441 extended CONNECT.
+//!   order, so it has a table per request kind.
 //! * **HTTP/3** (Chrome 156, Firefox 159 measured): Chromium sends exactly the
 //!   h2 headers, so it uses the h2 table. Firefox's fetch is the h2 set minus
-//!   `te: trailers` plus `alt-used: <authority>` right before
-//!   `sec-fetch-dest` (an `alt-used` on port 443 written without the port is
-//!   an assumption). Firefox's WebSocket did not go over h3 (kept on the h2
-//!   table), and Safari's h3 is not measured (assumed to be its h2 tables).
+//!   `te: trailers` plus `alt-used: <authority>` right before `sec-fetch-dest`.
 //! * No profile ([`crate::fingerprint_profile::Strategy::None`]): no browser
 //!   headers at all, only the protocol headers the request needs.
 //!
@@ -35,19 +28,9 @@
 //!   Chrome, Firefox and Safari on h1, h2 and h3 alike
 //!   (`text/plain;charset=UTF-8` appears only for a string body).
 //! * `Referer` is the site root (`<origin>/`): the carrier has no page path.
-//! * `Sec-WebSocket-Extensions` offers `permessage-deflate` like the
-//!   browsers, but this client does not implement it, so it relies on the
-//!   server never accepting it. That holds by code, not by build features
-//!   (cargo feature unification turns `sockudo-ws`'s default
-//!   `permessage-deflate` on in workspace builds): the h3 upgrade answers
-//!   with `build_extended_connect_response(_, None)` (no extensions), the
-//!   server's `sockudo-ws` `Config` keeps the default
-//!   `compression: Compression::Disabled`, and axum's `WebSocketUpgrade`
-//!   never echoes the header. A handshake response that does accept an
-//!   extension is rejected by the client rather than misread.
-//! * HTTP/1.1 header case is the browser's ([`h1_wire_name`]): `ws_h1`
-//!   writes the request bytes itself, and `xhttp_h1` hands hyper a per-name
-//!   case map through the patched hyper API (`crate::hyper_vendored`).
+//! * HTTP/1.1 header case is the browser's ([`h1_wire_name`]): `xhttp_h1`
+//!   hands hyper a per-name case map through the patched hyper API
+//!   (`crate::hyper_vendored`).
 
 use std::borrow::Cow;
 
@@ -62,8 +45,6 @@ pub(crate) enum RequestKind {
     FetchGet,
     /// `fetch(url, { method: 'POST', body })` — xhttp's uplink / stream-one POST.
     FetchPost,
-    /// `new WebSocket(url)` — the `ws_*` carriers.
-    WebSocket,
 }
 
 /// HTTP version the request goes out on.
@@ -87,8 +68,6 @@ pub(crate) struct CarrierSlots {
     /// emitted only when a browser profile is set, at the browser's
     /// position; otherwise hyper appends its own on h2, as before.
     pub(crate) content_length: Option<HeaderValue>,
-    /// `Sec-WebSocket-Key` of an HTTP/1.1 upgrade.
-    pub(crate) websocket_key: Option<HeaderValue>,
     /// `Cookie` header (for OWF authentication; omitted when `None`).
     pub(crate) cookie: Option<HeaderValue>,
 }
@@ -98,7 +77,6 @@ pub(crate) struct CarrierSlots {
 enum Field {
     Host,
     Connection,
-    Upgrade,
     ContentLength,
     Cookie,
     SecChUa,
@@ -116,11 +94,6 @@ enum Field {
     Priority,
     Te,
     AltUsed,
-    Pragma,
-    CacheControl,
-    SecWebSocketVersion,
-    SecWebSocketKey,
-    SecWebSocketExtensions,
 }
 
 use Field as F;
@@ -166,34 +139,6 @@ const CHROMIUM_FETCH_H2: &[Field] = &[
     F::AcceptLanguage,
     F::Cookie,
     F::Priority,
-];
-
-/// Chrome's WebSocket requests carry no client hints, no `Sec-Fetch-*` and
-/// no `Accept`.
-const CHROMIUM_WS_H1: &[Field] = &[
-    F::Host,
-    F::Connection,
-    F::Pragma,
-    F::CacheControl,
-    F::UserAgent,
-    F::Upgrade,
-    F::Origin,
-    F::SecWebSocketVersion,
-    F::AcceptEncoding,
-    F::AcceptLanguage,
-    F::SecWebSocketKey,
-    F::SecWebSocketExtensions,
-];
-
-const CHROMIUM_WS_H2: &[Field] = &[
-    F::Pragma,
-    F::CacheControl,
-    F::UserAgent,
-    F::Origin,
-    F::SecWebSocketVersion,
-    F::AcceptEncoding,
-    F::AcceptLanguage,
-    F::SecWebSocketExtensions,
 ];
 
 // ── Firefox 162 ───────────────────────────────────────────────────────────────
@@ -247,40 +192,6 @@ const FIREFOX_FETCH_H3: &[Field] = &[
     F::SecFetchDest,
     F::SecFetchMode,
     F::SecFetchSite,
-];
-
-const FIREFOX_WS_H1: &[Field] = &[
-    F::Host,
-    F::UserAgent,
-    F::Accept,
-    F::AcceptLanguage,
-    F::AcceptEncoding,
-    F::SecWebSocketVersion,
-    F::Origin,
-    F::SecWebSocketExtensions,
-    F::SecWebSocketKey,
-    F::Connection,
-    F::SecFetchDest,
-    F::SecFetchMode,
-    F::SecFetchSite,
-    F::Pragma,
-    F::CacheControl,
-    F::Upgrade,
-];
-
-const FIREFOX_WS_H2: &[Field] = &[
-    F::UserAgent,
-    F::Accept,
-    F::AcceptLanguage,
-    F::AcceptEncoding,
-    F::SecWebSocketVersion,
-    F::Origin,
-    F::SecWebSocketExtensions,
-    F::SecFetchDest,
-    F::SecFetchMode,
-    F::SecFetchSite,
-    F::Pragma,
-    F::CacheControl,
 ];
 
 // ── Safari 27.0.1 (2026-10-31) ────────────────────────────────────────────────
@@ -347,83 +258,33 @@ const SAFARI_FETCH_POST_H2: &[Field] = &[
     F::Cookie,
 ];
 
-const SAFARI_WS_H1: &[Field] = &[
-    F::Host,
-    F::Origin,
-    F::Pragma,
-    F::SecFetchSite,
-    F::SecWebSocketVersion,
-    F::SecFetchMode,
-    F::UserAgent,
-    F::SecWebSocketExtensions,
-    F::CacheControl,
-    F::SecFetchDest,
-    F::Accept,
-    F::AcceptLanguage,
-    F::Priority,
-    F::AcceptEncoding,
-    F::SecWebSocketKey,
-    F::Connection,
-    F::Upgrade,
-];
-
-const SAFARI_WS_H2: &[Field] = &[
-    F::Origin,
-    F::Pragma,
-    F::SecFetchSite,
-    F::SecWebSocketVersion,
-    F::SecFetchMode,
-    F::UserAgent,
-    F::SecWebSocketExtensions,
-    F::CacheControl,
-    F::SecFetchDest,
-    F::Accept,
-    F::AcceptLanguage,
-    F::Priority,
-    F::AcceptEncoding,
-];
-
 // ── No profile: protocol headers only ─────────────────────────────────────────
 
 const BARE_FETCH_H1: &[Field] = &[F::Host, F::ContentLength, F::Cookie];
 const BARE_FETCH_H2: &[Field] = &[F::Cookie];
-const BARE_WS_H1: &[Field] =
-    &[F::Host, F::Connection, F::Upgrade, F::SecWebSocketVersion, F::SecWebSocketKey, F::Cookie];
-const BARE_WS_H2: &[Field] = &[F::SecWebSocketVersion, F::Cookie];
 
 fn table(
     family: Option<TlsFingerprint>,
     kind: RequestKind,
     version: HttpVersion,
 ) -> &'static [Field] {
-    let ws = kind == RequestKind::WebSocket;
     let h1 = version == HttpVersion::H1;
-    match (family, ws, h1) {
-        (Some(TlsFingerprint::Chromium), false, true) => CHROMIUM_FETCH_H1,
-        (Some(TlsFingerprint::Chromium), false, false) => CHROMIUM_FETCH_H2,
-        (Some(TlsFingerprint::Chromium), true, true) => CHROMIUM_WS_H1,
-        (Some(TlsFingerprint::Chromium), true, false) => CHROMIUM_WS_H2,
-        (Some(TlsFingerprint::Firefox), false, true) => FIREFOX_FETCH_H1,
-        (Some(TlsFingerprint::Firefox), false, false) if version == HttpVersion::H3 => {
-            FIREFOX_FETCH_H3
-        },
-        (Some(TlsFingerprint::Firefox), false, false) => FIREFOX_FETCH_H2,
-        (Some(TlsFingerprint::Firefox), true, true) => FIREFOX_WS_H1,
-        (Some(TlsFingerprint::Firefox), true, false) => FIREFOX_WS_H2,
-        (Some(TlsFingerprint::Safari), false, true) => match kind {
+    match (family, h1) {
+        (Some(TlsFingerprint::Chromium), true) => CHROMIUM_FETCH_H1,
+        (Some(TlsFingerprint::Chromium), false) => CHROMIUM_FETCH_H2,
+        (Some(TlsFingerprint::Firefox), true) => FIREFOX_FETCH_H1,
+        (Some(TlsFingerprint::Firefox), false) if version == HttpVersion::H3 => FIREFOX_FETCH_H3,
+        (Some(TlsFingerprint::Firefox), false) => FIREFOX_FETCH_H2,
+        (Some(TlsFingerprint::Safari), true) => match kind {
             RequestKind::FetchPost => SAFARI_FETCH_POST_H1,
-            _ => SAFARI_FETCH_GET_H1,
+            RequestKind::FetchGet => SAFARI_FETCH_GET_H1,
         },
-        (Some(TlsFingerprint::Safari), false, false) => match kind {
+        (Some(TlsFingerprint::Safari), false) => match kind {
             RequestKind::FetchPost => SAFARI_FETCH_POST_H2,
-            _ => SAFARI_FETCH_GET_H2,
+            RequestKind::FetchGet => SAFARI_FETCH_GET_H2,
         },
-        (Some(TlsFingerprint::Safari), true, true) => SAFARI_WS_H1,
-        (Some(TlsFingerprint::Safari), true, false) => SAFARI_WS_H2,
-        (None, false, true) => BARE_FETCH_H1,
-        (None, false, false) => BARE_FETCH_H2,
-        (None, true, true) => BARE_WS_H1,
-        (None, true, false) => BARE_WS_H2,
+        (None, true) => BARE_FETCH_H1,
+        (None, false) => BARE_FETCH_H2,
     }
 }
 
@@ -433,20 +294,6 @@ fn table(
 pub(crate) fn web_origin(secure: bool, authority: &str) -> String {
     let scheme = if secure { "https" } else { "http" };
     format!("{scheme}://{authority}")
-}
-
-/// [`web_origin`] of a request URI (`https://host:443/path` →
-/// `https://host`). `ws`/`wss` map to `http`/`https`. `None` when the URI
-/// has no authority.
-pub(crate) fn web_origin_of_uri(uri: &http::Uri) -> Option<String> {
-    let authority = uri.authority()?;
-    let secure = matches!(uri.scheme_str(), Some("https" | "wss"));
-    let default_port = if secure { 443 } else { 80 };
-    let authority = match authority.port_u16() {
-        Some(port) if port != default_port => format!("{}:{port}", authority.host()),
-        _ => authority.host().to_owned(),
-    };
-    Some(web_origin(secure, &authority))
 }
 
 /// Append to `headers` the request headers `profile`'s browser sends for a
@@ -481,14 +328,12 @@ fn field_value(
     origin: &str,
     slots: &CarrierSlots,
 ) -> Option<(HeaderName, HeaderValue)> {
-    let ws = kind == RequestKind::WebSocket;
     let family = profile.map(|p| p.tls);
     let st = HeaderValue::from_static;
     let pair = |name: HeaderName, value: HeaderValue| Some((name, value));
     match field {
         F::Host => pair(header::HOST, slots.host.clone()?),
-        F::Connection => pair(header::CONNECTION, st(if ws { "Upgrade" } else { "keep-alive" })),
-        F::Upgrade => pair(header::UPGRADE, st("websocket")),
+        F::Connection => pair(header::CONNECTION, st("keep-alive")),
         F::ContentLength => {
             if kind != RequestKind::FetchPost {
                 return None;
@@ -511,27 +356,10 @@ fn field_value(
             }
             pair(header::ORIGIN, HeaderValue::try_from(origin).ok()?)
         },
-        F::Referer => {
-            if ws {
-                return None;
-            }
-            pair(header::REFERER, HeaderValue::try_from(format!("{origin}/")).ok()?)
-        },
+        F::Referer => pair(header::REFERER, HeaderValue::try_from(format!("{origin}/")).ok()?),
         F::SecFetchSite => pair(HeaderName::from_static("sec-fetch-site"), st("same-origin")),
-        F::SecFetchMode => pair(
-            HeaderName::from_static("sec-fetch-mode"),
-            st(if ws { "websocket" } else { "cors" }),
-        ),
-        F::SecFetchDest => {
-            // Firefox sends `empty` for a WebSocket too; Safari sends
-            // `websocket` (measured).
-            let dest = if ws && family == Some(TlsFingerprint::Safari) {
-                "websocket"
-            } else {
-                "empty"
-            };
-            pair(HeaderName::from_static("sec-fetch-dest"), st(dest))
-        },
+        F::SecFetchMode => pair(HeaderName::from_static("sec-fetch-mode"), st("cors")),
+        F::SecFetchDest => pair(HeaderName::from_static("sec-fetch-dest"), st("empty")),
         F::AcceptEncoding => pair(header::ACCEPT_ENCODING, st(profile?.accept_encoding)),
         F::AcceptLanguage => pair(header::ACCEPT_LANGUAGE, st(profile?.accept_language)),
         F::Priority => {
@@ -547,18 +375,6 @@ fn field_value(
             let authority = origin.split_once("://").map_or(origin, |(_, rest)| rest);
             pair(HeaderName::from_static("alt-used"), HeaderValue::try_from(authority).ok()?)
         },
-        F::Pragma => pair(header::PRAGMA, st("no-cache")),
-        F::CacheControl => pair(header::CACHE_CONTROL, st("no-cache")),
-        F::SecWebSocketVersion => pair(header::SEC_WEBSOCKET_VERSION, st("13")),
-        F::SecWebSocketKey => pair(header::SEC_WEBSOCKET_KEY, slots.websocket_key.clone()?),
-        F::SecWebSocketExtensions => {
-            let value = match family? {
-                TlsFingerprint::Chromium => "permessage-deflate; client_max_window_bits",
-                TlsFingerprint::Firefox => "permessage-deflate",
-                TlsFingerprint::Safari => "permessage-deflate",
-            };
-            pair(header::SEC_WEBSOCKET_EXTENSIONS, st(value))
-        },
     }
 }
 
@@ -571,25 +387,18 @@ pub(crate) fn h1_browser_case(profile: Option<&Profile>) -> bool {
 }
 
 /// The name of `name` as `profile`'s browser writes it on HTTP/1.1 — for
-/// `ws_h1`, which writes the request bytes itself, and `xhttp_h1`'s hyper case
-/// map (`crate::hyper_vendored`).
+/// `xhttp_h1`'s hyper case map (`crate::hyper_vendored`).
 ///
 /// * Chromium: client hints (`sec-ch-ua*`) lowercase, every other name in
 ///   its canonical case (`User-Agent`, `Sec-WebSocket-Key`, `X-Outline-Resume`).
 /// * Firefox, Safari: canonical case throughout.
-/// * No profile: the case tungstenite used to write (`Host`,
-///   `Connection`, `Upgrade`, `Sec-WebSocket-Version`, `Sec-WebSocket-Key`,
-///   `Origin`, `Sec-WebSocket-Protocol`; everything else lowercase).
+/// * No profile: the historical lowercase spelling.
 pub(crate) fn h1_wire_name<'a>(name: &'a HeaderName, profile: Option<&Profile>) -> Cow<'a, str> {
     let lower = name.as_str();
     if !h1_browser_case(profile) {
         return match lower {
             "host" => Cow::Borrowed("Host"),
             "connection" => Cow::Borrowed("Connection"),
-            "upgrade" => Cow::Borrowed("Upgrade"),
-            "sec-websocket-version" => Cow::Borrowed("Sec-WebSocket-Version"),
-            "sec-websocket-key" => Cow::Borrowed("Sec-WebSocket-Key"),
-            "sec-websocket-protocol" => Cow::Borrowed("Sec-WebSocket-Protocol"),
             "origin" => Cow::Borrowed("Origin"),
             _ => Cow::Borrowed(lower),
         };
@@ -619,29 +428,6 @@ fn canonical_case(lower: &str) -> String {
             out.push_str(chars.as_str());
         }
     }
-    out
-}
-
-/// Serialise an HTTP/1.1 request head: request line, then `headers` in map
-/// order, each name in [`h1_wire_name`] case.
-pub(crate) fn encode_h1_request_head(
-    method: &str,
-    path_and_query: &str,
-    headers: &HeaderMap,
-    profile: Option<&Profile>,
-) -> Vec<u8> {
-    let mut out = Vec::with_capacity(1024);
-    out.extend_from_slice(method.as_bytes());
-    out.push(b' ');
-    out.extend_from_slice(path_and_query.as_bytes());
-    out.extend_from_slice(b" HTTP/1.1\r\n");
-    for (name, value) in headers {
-        out.extend_from_slice(h1_wire_name(name, profile).as_bytes());
-        out.extend_from_slice(b": ");
-        out.extend_from_slice(value.as_bytes());
-        out.extend_from_slice(b"\r\n");
-    }
-    out.extend_from_slice(b"\r\n");
     out
 }
 

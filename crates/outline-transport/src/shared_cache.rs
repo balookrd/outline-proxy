@@ -7,35 +7,13 @@
 //! sections.
 
 use std::collections::HashMap;
-use std::future::Future;
 use std::hash::Hash;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
-use anyhow::Result;
 use tokio::sync::RwLock;
-use tracing::{debug, error, info};
-
-// ── Error classification ──────────────────────────────────────────────────────
-
-/// Classify a connection-close error by substring match against `table`.
-/// Returns the first matching category (table order), or `fallback`.
-///
-/// The caller is responsible for any normalization (e.g. H2 lowercases `err`
-/// once before calling; H3 matches mixed case directly).
-pub(crate) fn classify_by_substrings(
-    err: &str,
-    table: &[(&[&str], &'static str)],
-    fallback: &'static str,
-) -> &'static str {
-    for (needles, category) in table {
-        if needles.iter().any(|n| err.contains(n)) {
-            return category;
-        }
-    }
-    fallback
-}
+use tracing::{error, info};
 
 // ── Connection-lifecycle logging ──────────────────────────────────────────────
 
@@ -43,29 +21,6 @@ pub(crate) fn classify_by_substrings(
 /// driver task never observed a protocol close because its `AbortOnDrop`
 /// cancelled it first.
 pub(crate) const CONN_CLASS_LOCAL_DROP: &str = "local_drop";
-
-/// Verbosity of the open/close pair a connection emits on
-/// `outline_transport::conn_life`.
-///
-/// A cached (shared) carrier is what an operator reasons about — how long it
-/// lived, how many streams rode it, how it died — so it logs at `info`. A probe
-/// connection is one-shot (dialled, measured, dropped) and outnumbers real
-/// carriers by orders of magnitude — 34 515 opens in 48 h on one production
-/// node — so it logs the very same pair at `debug`: the lifecycle stays fully
-/// traceable when debug is on, without burying the carriers that matter.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ConnLifeLevel {
-    Shared,
-    Probe,
-}
-
-impl ConnLifeLevel {
-    /// A dial that carries no cache key never enters the shared-connection
-    /// registry — that is exactly the probe path in `shared_dial`.
-    pub(crate) fn for_cached(is_cached: bool) -> Self {
-        if is_cached { Self::Shared } else { Self::Probe }
-    }
-}
 
 /// One connection's `conn_life` identity plus the "already logged" latch.
 ///
@@ -79,9 +34,8 @@ pub(crate) struct ConnLife {
     id: u64,
     peer: String,
     mode: &'static str,
-    level: ConnLifeLevel,
     opened_at: Instant,
-    /// Monotonic count of WS streams opened on this connection, shared with the
+    /// Monotonic count of streams opened on this connection, shared with the
     /// connection itself so the close line reports the final total.
     streams_opened: Arc<AtomicU64>,
     closed: AtomicBool,
@@ -94,24 +48,16 @@ impl ConnLife {
         id: u64,
         peer: String,
         mode: &'static str,
-        level: ConnLifeLevel,
         streams_opened: Arc<AtomicU64>,
     ) -> Arc<Self> {
-        match level {
-            ConnLifeLevel::Shared => info!(
-                target: "outline_transport::conn_life",
-                id, peer = %peer, mode, "{mode} connection opened"
-            ),
-            ConnLifeLevel::Probe => debug!(
-                target: "outline_transport::conn_life",
-                id, peer = %peer, mode, "{mode} connection opened"
-            ),
-        }
+        info!(
+            target: "outline_transport::conn_life",
+            id, peer = %peer, mode, "{mode} connection opened"
+        );
         Arc::new(Self {
             id,
             peer,
             mode,
-            level,
             opened_at: Instant::now(),
             streams_opened,
             closed: AtomicBool::new(false),
@@ -138,36 +84,25 @@ impl ConnLife {
         let (id, peer, mode) = (self.id, self.peer.as_str(), self.mode);
         let age_secs = self.opened_at.elapsed().as_secs();
         let streams = self.streams_opened.load(Ordering::Relaxed);
-        // The level is a runtime choice but `tracing` needs a static callsite,
-        // so the three shapes are expanded once per level rather than branched
-        // inside a single macro call.
-        macro_rules! emit {
-            ($level:ident) => {
-                match error_text {
-                    None => $level!(
-                        target: "outline_transport::conn_life",
-                        id, peer, mode, age_secs, streams, class,
-                        "{mode} connection closed"
-                    ),
-                    Some(err) if is_expected => $level!(
-                        target: "outline_transport::conn_life",
-                        id, peer, mode, age_secs, streams, class, error = %err,
-                        "{mode} connection closed"
-                    ),
-                    Some(err) => {
-                        $level!(
-                            target: "outline_transport::conn_life",
-                            id, peer, mode, age_secs, streams, class, error = %err,
-                            "{mode} connection closed with error"
-                        );
-                        error!("{mode} connection error: {err}");
-                    },
-                }
-            };
-        }
-        match self.level {
-            ConnLifeLevel::Shared => emit!(info),
-            ConnLifeLevel::Probe => emit!(debug),
+        match error_text {
+            None => info!(
+                target: "outline_transport::conn_life",
+                id, peer, mode, age_secs, streams, class,
+                "{mode} connection closed"
+            ),
+            Some(err) if is_expected => info!(
+                target: "outline_transport::conn_life",
+                id, peer, mode, age_secs, streams, class, error = %err,
+                "{mode} connection closed"
+            ),
+            Some(err) => {
+                info!(
+                    target: "outline_transport::conn_life",
+                    id, peer, mode, age_secs, streams, class, error = %err,
+                    "{mode} connection closed with error"
+                );
+                error!("{mode} connection error: {err}");
+            },
         }
         true
     }
@@ -286,15 +221,6 @@ impl<K: Eq + Hash + Clone> ConnectLocks<K> {
         let mut map = self.0.lock();
         map.retain(|k, lock| Arc::strong_count(lock) > 1 || live.contains_key(k));
     }
-}
-
-// ── should_reuse ──────────────────────────────────────────────────────────────
-
-/// Returns `true` if `source` should reuse a shared connection rather than
-/// opening a fresh one.  Probe sources always open fresh connections so their
-/// measurements reflect the cost of a cold path.
-pub(crate) fn should_reuse_connection(source: &'static str) -> bool {
-    !source.starts_with("probe_")
 }
 
 // ── SharedConnectionRegistry ──────────────────────────────────────────────────
@@ -592,63 +518,6 @@ pub(crate) fn carriers_to_reap(
     let keep = usize::from(min_keep).saturating_sub(busy + young_idle);
     let reap = eligible.len().saturating_sub(keep);
     eligible.iter().take(reap).map(|c| c.slot).collect()
-}
-
-// ── with_reuse ────────────────────────────────────────────────────────────────
-
-/// Skeleton for the "reuse-or-dial" connect path used by both H2 and H3.
-///
-/// The flow is identical for both transports:
-///   1. Fast path: look up a cached connection and try `open_existing` on it.
-///      Success returns immediately; failure invalidates the cache entry.
-///   2. Take the per-key connect lock so concurrent reconnect attempts share
-///      the result rather than each starting their own handshake.
-///   3. Re-check the cache under the lock — another waiter may have raced
-///      ahead and established a fresh connection.
-///   4. Call `dial` to do whatever transport-specific work is needed (DNS
-///      resolution, address-list iteration, TLS, h2/h3 handshake) and produce
-///      both the new shared connection and the first stream opened on it.
-///   5. Insert the new connection into the cache and return the stream.
-///
-/// `open_existing` is responsible for protocol-specific logging and metric
-/// emission; `dial` is responsible for the DNS / handshake / metric handling
-/// of the cold path.  Anything that returns `Err` from `open_existing` is
-/// treated as a sick connection — the entry is invalidated and we fall through
-/// to the dial path.
-pub(crate) async fn with_reuse<K, V, T, OFut, DFut>(
-    registry: &SharedConnectionRegistry<K, V>,
-    key: K,
-    open_existing: impl Fn(Arc<V>) -> OFut,
-    dial: impl FnOnce() -> DFut,
-) -> Result<T>
-where
-    K: Eq + Hash + Clone,
-    V: CachedEntry,
-    OFut: Future<Output = Result<T>>,
-    DFut: Future<Output = Result<(Arc<V>, T)>>,
-{
-    if let Some(shared) = registry.cached(&key).await {
-        let id = shared.conn_id();
-        match open_existing(shared).await {
-            Ok(stream) => return Ok(stream),
-            Err(_) => registry.invalidate_if_current(&key, id).await,
-        }
-    }
-
-    let connect_lock = registry.connect_lock(&key);
-    let _connect_guard = connect_lock.lock().await;
-
-    if let Some(shared) = registry.cached(&key).await {
-        let id = shared.conn_id();
-        match open_existing(shared).await {
-            Ok(stream) => return Ok(stream),
-            Err(_) => registry.invalidate_if_current(&key, id).await,
-        }
-    }
-
-    let (shared, stream) = dial().await?;
-    registry.insert(key, shared).await;
-    Ok(stream)
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────

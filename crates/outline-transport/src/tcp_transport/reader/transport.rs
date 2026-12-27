@@ -1,5 +1,6 @@
 use crate::TransportOperation;
 use crate::TransportStream;
+use crate::carrier_frame::{CLOSE_CODE_TRY_AGAIN, CarrierFrame};
 use crate::{TryAgain, WsClosed};
 use anyhow::{Context, Result, bail};
 use bytes::BytesMut;
@@ -11,7 +12,6 @@ use tokio::io::AsyncReadExt;
 use tokio::net::tcp::OwnedReadHalf;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
-use tokio_tungstenite::tungstenite::protocol::{Message, frame::coding::CloseCode};
 use tracing::debug;
 
 pub(super) type WsStream = SplitStream<TransportStream>;
@@ -78,7 +78,7 @@ pub struct WsReadDiag {
 #[doc(hidden)]
 pub struct WsReadTransport {
     pub(super) stream: WsStream,
-    pub(super) ctrl_tx: mpsc::Sender<Message>,
+    pub(super) ctrl_tx: mpsc::Sender<CarrierFrame>,
     pub(super) buffer: BytesMut,
     pub(super) diag: WsReadDiag,
     /// `Some` when carrier padding is on: each inbound binary frame is run
@@ -190,7 +190,7 @@ impl ReadTransport for WsReadTransport {
             };
 
             match next {
-                Message::Binary(bytes) => {
+                CarrierFrame::Binary(bytes) => {
                     // Padding on: strip the framing, append recovered SS bytes.
                     // A cover frame (real_len = 0) yields nothing and is dropped
                     // here transparently; it may also carry an out-of-band
@@ -211,15 +211,17 @@ impl ReadTransport for WsReadTransport {
                         self.fire_throttle(sig);
                     }
                 },
-                Message::Close(frame) => {
+                CarrierFrame::Close(frame) => {
                     // RFC 6455 code 1013 "Try Again Later" means the server
                     // could not reach the upstream target but the request
                     // itself is valid.  Treat it the same as a TCP RST:
                     // closed_cleanly stays false so the proxy layer retries
                     // on the same or a different uplink.  All other close
                     // codes are normal terminations (closed_cleanly = true).
-                    let try_again =
-                        frame.as_ref().map(|f| f.code == CloseCode::Again).unwrap_or(false);
+                    let try_again = frame
+                        .as_ref()
+                        .map(|f| f.code == CLOSE_CODE_TRY_AGAIN)
+                        .unwrap_or(false);
                     if !try_again {
                         *closed_cleanly = true;
                     }
@@ -236,12 +238,11 @@ impl ReadTransport for WsReadTransport {
                     }
                     return Err(anyhow::Error::from(WsClosed));
                 },
-                Message::Ping(payload) => {
-                    let _ = self.ctrl_tx.try_send(Message::Pong(payload));
+                CarrierFrame::Ping(payload) => {
+                    let _ = self.ctrl_tx.try_send(CarrierFrame::Pong(payload));
                 },
-                Message::Pong(_) => {},
-                Message::Text(_) => bail!("unexpected text websocket frame"),
-                Message::Frame(_) => {},
+                CarrierFrame::Pong(_) => {},
+                CarrierFrame::Text(_) => bail!("unexpected text websocket frame"),
             }
         }
 

@@ -29,7 +29,7 @@ use crate::h3::{
     record_datagram_drop,
 };
 use crate::shared_cache::{
-    CachedEntry, CarrierIdleState, ConnLife, ConnLifeGuard, ConnLifeLevel, ConnectionKey,
+    CachedEntry, CarrierIdleState, ConnLife, ConnLifeGuard, ConnectionKey,
     SharedConnectionRegistry, carriers_to_reap,
 };
 
@@ -446,7 +446,6 @@ impl H3SessionPool {
             id,
             server_addr.to_string(),
             self.policy.conn_life_mode,
-            ConnLifeLevel::Shared,
             Arc::clone(&sessions_opened),
         );
         let conn_life_driver = Arc::clone(&conn_life);

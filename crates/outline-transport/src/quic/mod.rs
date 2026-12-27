@@ -41,10 +41,3 @@ pub use tls_config::{
 
 /// ALPN identifier for HTTP/3 (used by the `crate::h3` module).
 pub const ALPN_H3: &[u8] = b"h3";
-
-#[cfg(all(test, feature = "h3"))]
-pub(crate) use crate::shared_cache::{
-    POOLED_CARRIER_MAX_AGE_MAX as H3_CARRIER_MAX_AGE_MAX,
-    POOLED_CARRIER_MAX_AGE_MIN as H3_CARRIER_MAX_AGE_MIN,
-    sample_pooled_carrier_max_age as sample_h3_carrier_max_age,
-};

@@ -16,7 +16,7 @@ quic = [
     "dep:quinn-proto",
     "dep:once_cell",
 ]
-h3 = ["quic", "dep:h3", "dep:h3-quinn", "dep:sockudo-ws", "sockudo-ws/http3", "outline-wire/h3-datagram"]
+h3 = ["quic", "dep:h3", "dep:h3-quinn", "outline-wire/h3-datagram"]
 metrics = ["outline-metrics/prometheus", "hyper/server"]
 # Exposes `install_test_tls_root` so cross-repo integration tests
 # (notably `outline-server/tests`) can pin a self-signed root for an
@@ -46,9 +46,6 @@ http = { workspace = true }
 http-body-util = { workspace = true }
 hyper = { workspace = true, features = ["client", "http1", "http2"] }
 hyper-util = { workspace = true, features = ["tokio"] }
-# Parses the `ws_h1` upgrade response head (`ws_h1.rs`), whose request we write
-# ourselves in the browser's header order; already in the graph via tungstenite.
-httparse = "1.10"
 # Used only by the fingerprint-profile module to call `gethostname(2)`
 # on Unix — that's the only stable cross-restart seed we have on Linux
 # / macOS, since `$HOSTNAME` is a shell-internal variable and is NOT
@@ -75,11 +72,9 @@ rustls = { workspace = true, features = ["aws_lc_rs", "std"] }
 serde = { workspace = true, features = ["derive"] }
 shadowsocks-crypto = { path = "../shadowsocks-crypto" }
 socks5-proto = { path = "../socks5-proto" }
-sockudo-ws = { path = "../../vendor/sockudo-ws", package = "sockudo-ws", default-features = false, features = ["rustls-webpki-roots", "aws_lc_rs", "fastrand"], optional = true }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
 tokio-util = { version = "0.7", default-features = false }
-tokio-tungstenite = { workspace = true, features = ["rustls-tls-webpki-roots"] }
 # X.509 `notAfter` parsing for the optional `cert-check` feature. DER-only
 # (no PEM/std bloat); kept out of slim builds by the feature gate.
 x509-cert = { version = "0.2", default-features = false, optional = true }

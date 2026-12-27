@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use crate::carrier_frame::CarrierFrame as Message;
 use bytes::Bytes;
 use h3::client::SendRequest;
 use h3::quic::{
@@ -25,7 +26,6 @@ use h3::quic::{
     StreamId, WriteBuf,
 };
 use http::HeaderMap;
-use tokio_tungstenite::tungstenite::protocol::Message;
 
 use super::{POST_TIMEOUT, driver_loop_h3, driver_loop_h3_stream_one, post_one_bounded};
 use crate::xhttp::{XhttpTarget, inbound_channel, outbound_channel};

@@ -39,12 +39,11 @@ use tokio::{
     net::TcpListener,
     task::JoinHandle,
 };
-use tungstenite::protocol::Message;
 use url::Url;
 
 use outline_transport::{
-    DnsCache as ClientDnsCache, TargetAddr, TransportMode, TransportStream, UpstreamTransportGuard,
-    vless::vless_tcp_pair_from_ws,
+    CarrierFrame as Message, DnsCache as ClientDnsCache, TargetAddr, TransportMode,
+    TransportStream, UpstreamTransportGuard, vless::vless_tcp_pair_from_ws,
 };
 
 use super::super::nat::NatTable;

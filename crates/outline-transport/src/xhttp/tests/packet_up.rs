@@ -13,6 +13,7 @@ use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::carrier_frame::CarrierFrame as Message;
 use anyhow::Result;
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
@@ -25,7 +26,6 @@ use hyper_util::rt::{TokioExecutor, TokioIo};
 use parking_lot::Mutex;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
-use tokio_tungstenite::tungstenite::Message;
 use url::Url;
 
 use crate::DnsCache;
@@ -278,7 +278,7 @@ async fn xhttp_client_stream_one_round_trip_through_mock_server() -> Result<()> 
 
 async fn read_binary<S>(stream: &mut S) -> Result<Bytes>
 where
-    S: StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
+    S: StreamExt<Item = Result<Message, crate::carrier_frame::CarrierError>> + Unpin,
 {
     loop {
         let next = tokio::time::timeout(Duration::from_secs(5), stream.next())

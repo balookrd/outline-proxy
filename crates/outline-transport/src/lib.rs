@@ -1,15 +1,15 @@
 //! Transport connectors for outline-client.
 //!
-//! Provides outbound connection primitives over WebSocket (HTTP/1 upgrade),
-//! HTTP/2, HTTP/3 (QUIC), and direct TCP/UDP, plus shared DNS resolution with
-//! an in-process cache.  All transports carry Shadowsocks-encrypted streams
-//! to the configured uplink server.
+//! Provides outbound connection primitives over XHTTP (HTTP/1.1, HTTP/2,
+//! HTTP/3/QUIC) and direct TCP/UDP, plus shared DNS resolution with an
+//! in-process cache.  All transports carry Shadowsocks-encrypted streams to the
+//! configured uplink server.
 
 use std::fmt;
 use std::sync::Arc;
 
 /// Callback invoked when the peer delivers an out-of-band carrier control
-/// signal (recognised by the padding decoder) on a WS frame source. Kept as a
+/// signal (recognised by the padding decoder) on a frame source. Kept as a
 /// plain `Fn` so the lower transport crate stays free of any dependency on the
 /// uplink manager: the dispatch layer constructs it with the manager + uplink
 /// index captured, and it spawns the actual (async) reaction itself.
@@ -33,7 +33,7 @@ impl fmt::Display for DownstreamThrottle {
 
 impl std::error::Error for DownstreamThrottle {}
 
-/// Typed marker placed in an `anyhow` error chain whenever a WebSocket
+/// Typed marker placed in an `anyhow` error chain whenever a carrier
 /// connection closes cleanly (Close frame or EOF from the peer). Classifiers
 /// can match this via `error.chain().any(|e| e.downcast_ref::<WsClosed>().is_some())`
 /// instead of pattern-matching on the formatted string.
@@ -49,15 +49,12 @@ impl fmt::Display for WsClosed {
 impl std::error::Error for WsClosed {}
 
 /// Typed marker placed in an `anyhow` error chain when the upstream closed the
-/// stream with WebSocket code 1013 "Try Again Later" (RFC 6455 / RFC 9220).
-/// This is the server telling the client it could not reach the *upstream
-/// target* for this request — a per-destination signal, NOT evidence the
-/// uplink/tunnel itself is unhealthy. Classifiers match it via
+/// stream with close code 1013 "Try Again Later". This is the server telling
+/// the client it could not reach the *upstream target* for this request — a
+/// per-destination signal, NOT evidence the uplink/tunnel itself is unhealthy.
+/// Classifiers match it via
 /// `error.chain().any(|e| e.downcast_ref::<TryAgain>().is_some())` so a routine
-/// per-target retry does not stamp an uplink-level cooldown. Carried alongside
-/// [`WsClosed`] on the tokio-tungstenite path; the vendored sockudo-ws (HTTP/3)
-/// path surfaces 1013 only as the string "Invalid close code: 1013", which the
-/// classifier matches separately.
+/// per-target retry does not stamp an uplink-level cooldown.
 #[derive(Debug)]
 pub struct TryAgain;
 
@@ -379,6 +376,7 @@ pub use resumption::{
     global_resume_cache,
 };
 
+mod carrier_frame;
 mod carrier_loss;
 pub mod carrier_padding;
 mod carrier_queue;
@@ -398,9 +396,8 @@ pub mod downlink_replay;
 mod error_classify;
 pub mod fingerprint_profile;
 pub mod frame_io;
-mod frame_io_ws;
+mod frame_io_stream;
 mod guards;
-mod h2;
 mod h2_profile;
 #[cfg(feature = "h3")]
 pub(crate) mod h3;
@@ -411,12 +408,12 @@ mod hyper_vendored;
 pub mod quic;
 pub mod resumption;
 mod shared_cache;
-mod shared_dial;
 mod tcp_tls_profile;
 mod tcp_transport;
 mod tls;
 mod tls_hello;
 mod tls_vendored;
+mod transport_stream;
 mod udp_transport;
 /// Client-side uplink replay ring — the client→server half of session
 /// resumption. Lives here, next to [`downlink_replay`], so every ingress
@@ -428,10 +425,6 @@ pub mod vless;
 mod mode_health;
 pub mod owf;
 mod request_headers;
-mod url_utils;
-mod ws_h1;
-mod ws_mode_cache;
-mod ws_stream;
 mod ws_writer;
 mod ws_writer_diag;
 mod xhttp;
@@ -444,7 +437,6 @@ use std::net::SocketAddr;
 
 pub use guards::AbortOnDrop;
 pub(crate) use guards::TransportConnectGuard;
-pub(crate) use ws_stream::SharedConnectionHealth;
 
 pub use outline_net::SocketMark;
 
@@ -552,7 +544,12 @@ pub use socks5_proto::TargetAddr;
 // constructors — re-exporting it spares callers from depending on
 // the `shadowsocks-crypto` workspace crate directly.
 pub use shadowsocks_crypto::CipherKind;
-pub use ws_stream::TransportStream;
+pub use transport_stream::TransportStream;
+
+// Neutral carrier frame / error vocabulary shared with the TCP/UDP/VLESS
+// readers and writers, and surfaced to callers that drive `TransportStream`
+// directly.
+pub use carrier_frame::{CLOSE_CODE_TRY_AGAIN, CarrierClose, CarrierError, CarrierFrame};
 
 // TCP transport primitives. `TcpReader` / `TcpWriter` are the unified enums
 // TUN and the proxy plumb through; the `TcpShadowsocks*` helpers construct
@@ -570,8 +567,7 @@ pub use error_classify::{
 };
 
 // HTTP/2 tuning: called once during startup from the main binary.
-pub use h2::init_h2_keepalive;
-pub use h2_profile::init_h2_window_sizes;
+pub use h2_profile::{init_h2_keepalive, init_h2_window_sizes};
 
 // QUIC tuning: called once during startup from the main binary.
 #[cfg(feature = "h3")]
@@ -583,24 +579,21 @@ pub use quic::{
 };
 
 // Per-host downgrade cache TTL: called once during startup from the
-// main binary, fed from the `mode_downgrade_secs` config knob. All
-// three caches (WS h-version, XHTTP h-version, XHTTP submode) share
-// the same knob — every axis decays on the same cadence, but the
-// slots are independent so a `record_failure` on one axis cannot
-// clobber the cap on another.
+// main binary, fed from the `mode_downgrade_secs` config knob. Both caches
+// (XHTTP h-version, XHTTP submode) share the same knob — every axis decays on
+// the same cadence, but the slots are independent so a `record_failure` on one
+// axis cannot clobber the cap on another.
 pub fn init_downgrade_ttl(ttl: std::time::Duration) {
-    ws_mode_cache::init_downgrade_ttl(ttl);
     xhttp_mode_cache::init_downgrade_ttl(ttl);
     xhttp_submode_cache::init_downgrade_ttl(ttl);
 }
 
 /// Enable / configure liveness-weighted carrier-family selection — the
-/// `WsH3 → H2 → H1` and `XhttpH3 → H2 → H1` *start-rank* choice. Called once at
-/// startup from the client bootstrap, fed from the `health_weighted_selection`
-/// and `health_weight_floor` config knobs plus the shared `failure_penalty`
-/// half-life. When `enabled` is `false` the WS / XHTTP caches keep their legacy
-/// binary-cap behaviour. Both caches read one shared config, so a single call
-/// governs both families. First call wins.
+/// `XhttpH3 → H2 → H1` *start-rank* choice. Called once at startup from the
+/// client bootstrap, fed from the `health_weighted_selection` and
+/// `health_weight_floor` config knobs plus the shared `failure_penalty`
+/// half-life. When `enabled` is `false` the cache keeps its legacy
+/// binary-cap behaviour. First call wins.
 pub fn init_health_weighting(
     enabled: bool,
     floor: f64,
@@ -644,69 +637,18 @@ pub use carrier_padding::{
 // `UpstreamTransportGuard` to every connection it hands out.
 pub use guards::{UplinkConnectionBinding, UpstreamTransportGuard};
 
-/// Cap on the size of a single inbound WebSocket message, applied on every
-/// client carrier (HTTP/1, HTTP/2, HTTP/3).
-///
-/// Without it, tokio-tungstenite's default 64 MiB `max_message_size` (and
-/// sockudo-ws's identical default on the H3 carrier) let a broken or hostile
-/// upstream declare — and have the WS layer buffer — a single message far
-/// larger than any legitimate frame; the datagram downlink then parks up to a
-/// slot's worth of them. 1 MiB sits comfortably above the Shadowsocks / VLESS
-/// frame ceiling: the writers coalesce at most `FRAME_SOFT_CAP` (256 KiB) per
-/// message and a datagram is at most 65 KiB, so the cap never clips a real
-/// frame while cutting the ceiling 64×. Mirrors the server's
-/// `WS_MAX_MESSAGE_SIZE`, which already clamps every upgrade it accepts, and
-/// the peer is our own upstream, so no legitimate frame ever approaches it.
-pub(crate) const WS_MAX_MESSAGE_SIZE: usize = 1024 * 1024;
-
-/// tokio-tungstenite `WebSocketConfig` for the client WS dials that ride
-/// tungstenite directly (HTTP/1 and HTTP/2), capping inbound message and frame
-/// size to [`WS_MAX_MESSAGE_SIZE`]. The H3 carrier applies the equivalent cap
-/// on the sockudo-ws `Config` in `h3::vendored::client_ws_stream`. tungstenite
-/// rejects a frame whose declared length exceeds the cap at header-parse time,
-/// before its payload is read into a buffer, so an oversized message is refused
-/// rather than allocated whole.
-///
-/// The buffer sizes are set here for the same reason: every tunnelled flow
-/// dials its own carrier, so tungstenite's defaults are paid once per flow, not
-/// once per process.
-pub(crate) fn ws_client_config() -> tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
-    tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
-        .max_message_size(Some(WS_MAX_MESSAGE_SIZE))
-        .max_frame_size(Some(WS_MAX_MESSAGE_SIZE))
-        // tungstenite reserves `read_buffer_size` eagerly per session (128 KiB
-        // by default) and grows the write buffer to another 128 KiB on top.
-        // 32 KiB still takes a typical frame in one read, and the size is a
-        // starting capacity rather than a ceiling, so a larger message grows
-        // the buffer on demand — only the eager reserve shrinks.
-        .read_buffer_size(32 * 1024)
-        // Mirrors the server's `write_buffer_size(0)` in
-        // `bins/outline-server/src/server/transport/mod.rs`: the SS/VLESS
-        // writers already coalesce up to `FRAME_SOFT_CAP` before handing a
-        // frame over, so buffering the coalesced frame a second time buys
-        // nothing and costs residency. `max_write_buffer_size` stays at the
-        // tungstenite default: capping it would turn a congested carrier from
-        // "buffer grows" into `WriteBufferFull` and a torn session, and
-        // `carrier_queue` already applies backpressure upstream.
-        .write_buffer_size(0)
-}
-
-/// Sweep H2 (and H3 when enabled) shared-connection caches, removing entries
-/// whose underlying connection is no longer open.  Should be called
-/// periodically (e.g. every 15 s from the warm-standby maintenance loop) to
-/// prevent dead entries from accumulating when a cache key is never looked up
-/// again (DNS rotation, server IP change, etc.).
+/// Sweep the shared-connection caches, removing entries whose underlying
+/// connection is no longer open.  Should be called periodically (e.g. every
+/// 15 s from the warm-standby maintenance loop) to prevent dead entries from
+/// accumulating when a cache key is never looked up again (DNS rotation, server
+/// IP change, etc.).
 pub async fn gc_shared_connections() {
-    h2::gc_shared_h2_connections().await;
     owf::h2_pool::gc().await;
     owf::h1::gc_semaphores();
-    #[cfg(feature = "h3")]
-    crate::h3::gc_shared_h3_connections().await;
     #[cfg(feature = "h3")]
     crate::xhttp::h3_pool::gc().await;
     #[cfg(feature = "h3")]
     crate::owf::h3_pool::gc().await;
-    ws_mode_cache::gc().await;
     xhttp_mode_cache::gc().await;
     xhttp_submode_cache::gc().await;
 }
@@ -719,15 +661,11 @@ pub async fn gc_shared_connections() {
 /// and so an H3 downgrade learned on a UDP-blocking Wi-Fi does not stick after
 /// returning to a network that allows UDP.
 pub async fn handle_network_change() {
-    h2::clear_shared_h2_connections().await;
     owf::h2_pool::clear().await;
-    #[cfg(feature = "h3")]
-    crate::h3::clear_shared_h3_connections().await;
     #[cfg(feature = "h3")]
     crate::xhttp::h3_pool::clear().await;
     #[cfg(feature = "h3")]
     crate::owf::h3_pool::clear().await;
-    ws_mode_cache::clear().await;
     xhttp_mode_cache::clear().await;
     xhttp_submode_cache::clear().await;
 }

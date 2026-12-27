@@ -1,8 +1,7 @@
-//! Liveness-weighted carrier-family selection shared by the WS and XHTTP
-//! per-host mode caches.
+//! Liveness-weighted carrier-family selection for the XHTTP per-host mode cache.
 //!
-//! The legacy caches ([`crate::ws_mode_cache`] / [`crate::xhttp_mode_cache`])
-//! enforce a binary per-host downgrade *cap*: once a higher carrier (H3) fails,
+//! The legacy cache ([`crate::xhttp_mode_cache`])
+//! enforces a binary per-host downgrade *cap*: once a higher carrier (H3) fails,
 //! every dial is clamped to a lower one (H2/H1) for a TTL. This module adds the
 //! opt-in (default-on in production via [`crate::init_health_weighting`])
 //! weighted alternative: each rank of a family carries a decaying penalty, and
@@ -106,8 +105,8 @@ pub(crate) fn weighting() -> WeightingParams {
 }
 
 /// Initialise the weighting config. First call wins; later calls are ignored
-/// (mirrors [`crate::ws_mode_cache::init_downgrade_ttl`]). `floor` is clamped to
-/// `[0, 1]`.
+/// (mirrors [`crate::xhttp_mode_cache::init_downgrade_ttl`]). `floor` is clamped
+/// to `[0, 1]`.
 pub(crate) fn init(enabled: bool, floor: f64, halflife: Duration, scale: Duration) {
     let _ = WEIGHTING.set(WeightingParams {
         enabled,

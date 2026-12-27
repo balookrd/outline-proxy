@@ -15,13 +15,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use crate::carrier_frame::CarrierFrame as Message;
 use anyhow::{Context, Result, anyhow, bail};
 use bytes::{Buf, Bytes};
 use h3::client::SendRequest;
 use http::{HeaderMap, Method, Request, Version};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
-use tokio_tungstenite::tungstenite::protocol::Message;
 use tracing::{debug, warn};
 use url::Url;
 
@@ -521,7 +521,6 @@ async fn driver_loop_h3<T, S>(
                 continue;
             },
             Message::Close(_) => break,
-            _ => continue,
         };
         // Claim the seq only once the window admits it — see the h2 sibling.
         let seq = next_seq.load(Ordering::Relaxed);
@@ -694,7 +693,6 @@ async fn driver_loop_h3_stream_one<T, S>(
                 continue;
             },
             Message::Close(_) => break,
-            _ => continue,
         }
     }
     if send_failed {

@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use crate::carrier_frame::CarrierFrame as Message;
 use anyhow::{Context as _, Result, anyhow, bail};
 use bytes::Bytes;
 use http::{HeaderMap, Method, Request, Version};
@@ -23,7 +24,6 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
-use tokio_tungstenite::tungstenite::protocol::Message;
 use tracing::{debug, warn};
 use url::Url;
 
@@ -432,12 +432,12 @@ where
     let mut builder = http2::Builder::new(TokioExecutor::new());
     builder
         .timer(TokioTimer::new())
-        .keep_alive_interval(Some(crate::jittered(crate::h2::h2_keepalive_interval())))
-        .keep_alive_timeout(crate::h2::h2_keepalive_timeout());
+        .keep_alive_interval(Some(crate::jittered(crate::h2_profile::h2_keepalive_interval())))
+        .keep_alive_timeout(crate::h2_profile::h2_keepalive_timeout());
     // SETTINGS of the dial's browser family (the dial fingerprint scope is
     // still active here, as for the TLS config); windows are the carrier's
     // defaults with the operator's `[h2]` windows on top.
-    crate::h2_profile::apply_dial_h2_shape(&mut builder, crate::h2_profile::H2Carrier::Xhttp);
+    crate::h2_profile::apply_dial_h2_shape(&mut builder);
     let (send_request, conn) = builder.handshake(io).await.context("xhttp h2 handshake failed")?;
     Ok((send_request, conn, loss_probe))
 }
@@ -545,7 +545,6 @@ async fn driver_loop_h2(
                 continue;
             },
             Message::Close(_) => break,
-            _ => continue,
         };
         // Claim the seq only once the window admits it: an abort while waiting
         // must leave `next_seq` at the last POST actually sent, or the FIN would

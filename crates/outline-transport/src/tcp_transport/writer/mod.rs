@@ -12,7 +12,6 @@ use shadowsocks_crypto::{AeadCipher, CipherKind, SHADOWSOCKS_TAG_LEN, StreamNonc
 use socks5_proto::TargetAddr;
 use std::sync::Arc;
 use tokio::sync::mpsc;
-use tokio_tungstenite::tungstenite::protocol::Message;
 use tracing::debug;
 
 use ss2022::{Ss2022TcpWriterState, build_ss2022_request_header};
@@ -47,7 +46,7 @@ impl TcpShadowsocksWriter<WsWriteTransport> {
         lifetime: Arc<UpstreamTransportGuard>,
         shape: bool,
         hold_header: bool,
-    ) -> Result<(Self, mpsc::Sender<Message>)> {
+    ) -> Result<(Self, mpsc::Sender<crate::carrier_frame::CarrierFrame>)> {
         let mut salt = [0u8; 32];
         rand::rng().fill_bytes(&mut salt[..cipher.salt_len()]);
 

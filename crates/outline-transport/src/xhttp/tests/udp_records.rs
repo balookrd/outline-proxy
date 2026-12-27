@@ -5,10 +5,10 @@
 //! boundaries and assert the stream still yields exactly the datagrams the
 //! server framed.
 
+use crate::carrier_frame::CarrierFrame as Message;
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use outline_wire::udp_records::encode_record_into;
-use tokio_tungstenite::tungstenite::protocol::Message;
 
 use crate::guards::AbortOnDrop;
 use crate::xhttp::{XhttpStream, XhttpSubmode, inbound_channel, outbound_channel};

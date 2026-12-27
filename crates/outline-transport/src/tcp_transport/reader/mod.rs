@@ -22,7 +22,6 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::tcp::OwnedReadHalf;
 use tokio::sync::mpsc;
-use tokio_tungstenite::tungstenite::protocol::Message;
 use zeroize::Zeroizing;
 
 use ss2022::{Ss2022TcpReaderState, parse_ss2022_response_header};
@@ -97,7 +96,7 @@ impl TcpShadowsocksReader<WsReadTransport> {
         cipher: CipherKind,
         master_key: &[u8],
         lifetime: Arc<UpstreamTransportGuard>,
-        ctrl_tx: mpsc::Sender<Message>,
+        ctrl_tx: mpsc::Sender<crate::carrier_frame::CarrierFrame>,
     ) -> Self {
         let mut mk = Zeroizing::new([0u8; 32]);
         mk[..master_key.len()].copy_from_slice(master_key);

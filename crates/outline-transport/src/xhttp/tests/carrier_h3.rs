@@ -7,8 +7,8 @@
 //! session (e.g. an idle push socket) then tripped the 300s reaper and
 //! capped the carrier to h2 even though H3 was healthy.
 
+use crate::TransportStream;
 use crate::guards::AbortOnDrop;
-use crate::ws_stream::TransportStream;
 use crate::xhttp::{XhttpStream, XhttpSubmode, inbound_channel, outbound_channel};
 
 fn dummy_xhttp_stream(carrier_is_h3: bool) -> XhttpStream {

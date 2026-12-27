@@ -1,13 +1,7 @@
 //! Per-host downgrade memory for the XHTTP transport-mode fallback
 //! chain (`xhttp_h3 → xhttp_h2 → xhttp_h1`).
 //!
-//! Sibling of [`crate::ws_mode_cache`] — the WS cache covers the
-//! `WsH3 → WsH2 → WsH1` chain, this one covers XHTTP. They are kept
-//! separate so a `record_failure` on one chain does not clobber the
-//! cap of the other when several uplinks share the same `(host, port)`
-//! but use different transports.
-//!
-//! Like the WS cache, two strategies share this store, selected once at startup
+//! Two strategies share this store, selected once at startup
 //! by [`crate::init_health_weighting`]: the legacy binary downgrade cap, and the
 //! default-on liveness weighting (decaying per-rank penalties; see
 //! [`crate::mode_health`]) that picks the start rank probabilistically so a
@@ -28,18 +22,17 @@ use crate::config::TransportMode;
 use crate::mode_health::{self, ModePenalty};
 
 /// Default TTL applied when [`init_downgrade_ttl`] has not been
-/// called. Matches `ws_mode_cache::DEFAULT_DOWNGRADE_TTL` and the
-/// `LoadBalancingConfig::mode_downgrade_duration` default in
-/// `outline-uplink`, so a binary that never wires startup config
-/// behaves consistently across both caches and the per-uplink
+/// called. Matches the `LoadBalancingConfig::mode_downgrade_duration`
+/// default in `outline-uplink`, so a binary that never wires startup
+/// config behaves consistently across the caches and the per-uplink
 /// soft-window.
 const DEFAULT_DOWNGRADE_TTL: Duration = Duration::from_secs(60);
 
 /// Process-wide TTL for the per-host XHTTP downgrade cache. Set once
-/// at startup from [`init_downgrade_ttl`] (shared knob with the WS
-/// cache); subsequent set attempts are silently ignored. The two
-/// caches use independent `OnceLock`s so a future caller could pass
-/// asymmetric TTLs without re-plumbing the API.
+/// at startup from [`init_downgrade_ttl`] (shared knob with the submode
+/// cache); subsequent set attempts are silently ignored. The two caches
+/// use independent `OnceLock`s so a future caller could pass asymmetric
+/// TTLs without re-plumbing the API.
 static DOWNGRADE_TTL: OnceLock<Duration> = OnceLock::new();
 
 fn downgrade_ttl() -> Duration {
@@ -47,11 +40,11 @@ fn downgrade_ttl() -> Duration {
 }
 
 /// Initialise [`downgrade_ttl`]. First call wins; subsequent calls
-/// are silently ignored. The bootstrap path passes the same value
-/// it hands to [`crate::ws_mode_cache::init_downgrade_ttl`] — the
+/// are silently ignored. The bootstrap path passes the same value it
+/// hands to [`crate::xhttp_submode_cache::init_downgrade_ttl`] — the
 /// two caches are conceptually one knob, just stored in independent
-/// per-family slots so one chain's `record_failure` cannot clobber
-/// the other's cap.
+/// per-axis slots so one axis's `record_failure` cannot clobber the
+/// other's cap.
 pub fn init_downgrade_ttl(ttl: Duration) {
     let _ = DOWNGRADE_TTL.set(ttl);
 }
@@ -75,14 +68,6 @@ struct Entry {
     expires_at: Instant,
 }
 
-/// True if `mode` belongs to the XHTTP family this cache governs.
-/// Used by [`effective_mode`] / [`record_failure`] to early-return
-/// for non-XHTTP modes — the call sites are uniform across the
-/// dispatcher, so a non-XHTTP request transparently falls through.
-fn is_xhttp(mode: TransportMode) -> bool {
-    matches!(mode, TransportMode::XhttpH1 | TransportMode::XhttpH2 | TransportMode::XhttpH3)
-}
-
 /// Rank inside the XHTTP family. Lower = more downgraded. Used to
 /// enforce the "max-mode is a ceiling" semantics of the cache: if
 /// the cached cap ranks below the requested mode, clamp; otherwise
@@ -93,11 +78,6 @@ fn rank(mode: TransportMode) -> u8 {
         TransportMode::XhttpH1 => 0,
         TransportMode::XhttpH2 => 1,
         TransportMode::XhttpH3 => 2,
-        // Non-XHTTP modes never enter this cache, but `rank` is also
-        // called inside `record_success` against a mode that *might*
-        // be non-XHTTP (defensive). Topmost rank ensures a cross-family
-        // success cannot accidentally clear an XHTTP cap.
-        _ => u8::MAX,
     }
 }
 
@@ -166,9 +146,6 @@ async fn effective_mode_for_mark_inner(
     requested: TransportMode,
     params: mode_health::WeightingParams,
 ) -> TransportMode {
-    if !is_xhttp(requested) {
-        return requested;
-    }
     if !params.enabled {
         return effective_mode_legacy_for_mark(ns, url, mark, requested).await;
     }
@@ -264,7 +241,7 @@ pub(crate) async fn record_failure_for_mark(
         return record_failure_legacy_for_mark(ns, url, mark, failed).await;
     }
     let r = rank(failed);
-    // Only H2 / H3 failures matter: H1 is the floor rank, non-XHTTP rank > 2.
+    // Only H2 / H3 failures matter: H1 is the floor rank.
     if !(1..=2).contains(&r) {
         return;
     }
@@ -299,9 +276,6 @@ pub(crate) async fn record_success_for_mark(
     mark: crate::SocketMark,
     succeeded: TransportMode,
 ) {
-    if !is_xhttp(succeeded) {
-        return;
-    }
     let params = mode_health::weighting();
     if !params.enabled {
         return record_success_legacy_for_mark(ns, url, mark, succeeded).await;
@@ -351,7 +325,7 @@ async fn record_failure_legacy_for_mark(
     let new_max = match failed {
         TransportMode::XhttpH3 => TransportMode::XhttpH2,
         TransportMode::XhttpH2 => TransportMode::XhttpH1,
-        _ => return,
+        TransportMode::XhttpH1 => return,
     };
     let Some(key) = host_key_with_mark(ns, url, mark) else { return };
     let now = Instant::now();

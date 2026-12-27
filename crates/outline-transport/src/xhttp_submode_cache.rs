@@ -29,7 +29,7 @@ use url::Url;
 use crate::xhttp::XhttpSubmode;
 
 /// Default TTL applied when [`init_downgrade_ttl`] has not been called.
-/// Matches the sibling caches (`ws_mode_cache`, `xhttp_mode_cache`) and
+/// Matches the sibling cache (`xhttp_mode_cache`) and
 /// the per-uplink soft-window so a binary that never wires startup
 /// config behaves consistently across all three.
 const DEFAULT_DOWNGRADE_TTL: Duration = Duration::from_secs(60);
@@ -47,8 +47,7 @@ fn downgrade_ttl() -> Duration {
 
 /// Initialise [`downgrade_ttl`]. First call wins; subsequent calls are
 /// silently ignored. The bootstrap path passes the same value it hands
-/// to [`crate::xhttp_mode_cache::init_downgrade_ttl`] and
-/// [`crate::ws_mode_cache::init_downgrade_ttl`] — the three caches are
+/// to [`crate::xhttp_mode_cache::init_downgrade_ttl`] — the two caches are
 /// conceptually one knob, just stored in independent per-axis slots so
 /// failures on one axis cannot clobber the deadline on another.
 pub fn init_downgrade_ttl(ttl: Duration) {

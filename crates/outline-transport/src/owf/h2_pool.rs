@@ -21,7 +21,7 @@ use crate::AbortOnDrop;
 use crate::dial_timeouts::fresh_connect_timeout;
 use crate::fingerprint_profile::TlsFingerprint;
 use crate::shared_cache::{
-    CachedEntry, CarrierIdleState, ConnLife, ConnLifeGuard, ConnLifeLevel, ConnectionKey,
+    CachedEntry, CarrierIdleState, ConnLife, ConnLifeGuard, ConnectionKey,
     SharedConnectionRegistry, carriers_to_reap, choose_slot,
 };
 use crate::xhttp::h2::h2_handshake_conn;
@@ -322,13 +322,7 @@ async fn dial(
     let closed_flag = Arc::clone(&closed);
     let sessions_opened = Arc::new(AtomicU64::new(0));
     let mode = if use_tls { "owf_h2s" } else { "owf_h2c" };
-    let conn_life = ConnLife::open(
-        id,
-        server_addr.to_string(),
-        mode,
-        ConnLifeLevel::Shared,
-        Arc::clone(&sessions_opened),
-    );
+    let conn_life = ConnLife::open(id, server_addr.to_string(), mode, Arc::clone(&sessions_opened));
     let conn_life_driver = Arc::clone(&conn_life);
     let driver_task = AbortOnDrop::new(tokio::spawn(async move {
         let res = conn.await;

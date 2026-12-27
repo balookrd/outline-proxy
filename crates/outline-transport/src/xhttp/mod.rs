@@ -27,7 +27,8 @@
 //!   recorded error. We do not attempt cross-session retry — that
 //!   belongs at the uplink-manager layer.
 
-use anyhow::{Result, bail};
+use crate::carrier_frame::{CarrierError as WsError, CarrierFrame as Message};
+use anyhow::Result;
 use bytes::Bytes;
 use futures_util::future::BoxFuture;
 use http::{HeaderMap, HeaderValue};
@@ -39,7 +40,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
-use tokio_tungstenite::tungstenite::{Error as WsError, protocol::Message};
 use url::Url;
 
 use crate::carrier_queue::{self, BudgetedSender, BudgetedSink, Queued};
@@ -418,9 +418,8 @@ pub(crate) async fn connect_xhttp(
         },
         #[cfg(not(feature = "h3"))]
         TransportMode::XhttpH3 => {
-            bail!("xhttp_h3 requires the `h3` feature at build time");
+            anyhow::bail!("xhttp_h3 requires the `h3` feature at build time");
         },
-        other => bail!("connect_xhttp called with non-xhttp mode {other}"),
     }
 }
 
@@ -515,7 +514,6 @@ pub(super) fn build_post_template(
     let slots = crate::request_headers::CarrierSlots {
         host,
         content_length: Some(HeaderValue::from(0_usize)),
-        websocket_key: None,
         ..Default::default()
     };
     let mut headers = HeaderMap::new();

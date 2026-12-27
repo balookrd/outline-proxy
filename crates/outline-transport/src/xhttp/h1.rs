@@ -25,6 +25,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::carrier_frame::CarrierFrame as Message;
 use anyhow::{Context, Result, anyhow, bail};
 use http::{HeaderMap, HeaderValue, Method, Request, Version};
 use http_body_util::BodyExt;
@@ -34,7 +35,6 @@ use rustls::pki_types::ServerName;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
-use tokio_tungstenite::tungstenite::protocol::Message;
 use tracing::{debug, warn};
 use url::Url;
 
@@ -370,7 +370,6 @@ async fn driver_loop_h1(
                 continue;
             },
             Message::Close(_) => break,
-            _ => continue,
         };
         let seq = next_seq.fetch_add(1, Ordering::Relaxed);
         let mut send = up_send.lock().await;

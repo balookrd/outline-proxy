@@ -1,18 +1,10 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 
-use super::{CONN_CLASS_LOCAL_DROP, ConnLife, ConnLifeGuard, ConnLifeLevel};
+use super::{CONN_CLASS_LOCAL_DROP, ConnLife, ConnLifeGuard};
 
-fn life(level: ConnLifeLevel) -> Arc<ConnLife> {
-    ConnLife::open(1, "198.51.100.1:443".to_string(), "h3", level, Arc::new(AtomicU64::new(0)))
-}
-
-/// A shared (cached) carrier logs its pair at info; a probe connection — one
-/// dial per measurement, tens of thousands a day — logs the same pair at debug.
-#[test]
-fn probe_dials_are_distinguished_from_cached_carriers() {
-    assert_eq!(ConnLifeLevel::for_cached(true), ConnLifeLevel::Shared);
-    assert_eq!(ConnLifeLevel::for_cached(false), ConnLifeLevel::Probe);
+fn life() -> Arc<ConnLife> {
+    ConnLife::open(1, "198.51.100.1:443".to_string(), "h3", Arc::new(AtomicU64::new(0)))
 }
 
 /// The defect this guards: the driver task that reports a protocol-level close
@@ -22,7 +14,7 @@ fn probe_dials_are_distinguished_from_cached_carriers() {
 /// line, classified as a local drop.
 #[test]
 fn dropping_a_connection_emits_the_missing_close() {
-    let life = life(ConnLifeLevel::Shared);
+    let life = life();
     drop(ConnLifeGuard::new(Arc::clone(&life)));
 
     // The guard already closed it, so a driver task waking up afterwards adds
@@ -35,7 +27,7 @@ fn dropping_a_connection_emits_the_missing_close() {
 /// the same connection.
 #[test]
 fn a_driver_reported_close_is_not_repeated_on_drop() {
-    let life = life(ConnLifeLevel::Shared);
+    let life = life();
     assert!(life.close(Some("Timeout"), "timeout", true));
 
     let guard = ConnLifeGuard::new(Arc::clone(&life));

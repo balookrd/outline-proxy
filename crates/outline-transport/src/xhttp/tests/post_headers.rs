@@ -103,7 +103,6 @@ fn post_templates_follow_the_browser_fetch_post() {
                         &CarrierSlots {
                             host: h1v.then(|| http::HeaderValue::from_static("example.test:8443")),
                             content_length: Some(http::HeaderValue::from_static("4")),
-                            websocket_key: None,
                             ..Default::default()
                         },
                     ),
@@ -356,7 +355,6 @@ async fn xhttp_h1_post_is_the_browser_fetch_post() {
                     &CarrierSlots {
                         host: Some(http::HeaderValue::from_static("example.test:8443")),
                         content_length: Some(http::HeaderValue::from_static("4")),
-                        websocket_key: None,
                         ..Default::default()
                     },
                 ),

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, anyhow};
 use http::{HeaderMap, HeaderValue};
 use socks5_proto::TargetAddr;
 use url::Url;
@@ -203,7 +203,6 @@ async fn connect_owf_with_kind(
                     }
                     (c, TransportMode::XhttpH1)
                 },
-                other => bail!("unsupported transport mode for OWF: {other}"),
             };
             connected.downgraded_from = (actual_mode != requested_mode).then_some(requested_mode);
             Ok(connected)

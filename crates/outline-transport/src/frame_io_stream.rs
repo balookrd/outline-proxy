@@ -1,19 +1,18 @@
-//! WebSocket implementations of [`FrameSink`] / [`FrameSource`] /
+//! Frame-stream implementations of [`FrameSink`] / [`FrameSource`] /
 //! [`DatagramChannel`].
 //!
 //! Construction is paired so the source can route inbound `Ping` payloads
-//! back through the sink's writer task as `Pong` replies (the WS spec
-//! requires same-payload echo). Three entry points:
+//! back through the sink's writer task as `Pong` replies. Entry points:
 //!
 //!   * [`from_ws_frames`] — byte-chunk pipe (VLESS TCP).
 //!   * [`from_ws_datagrams`] — packet pipe (VLESS UDP, SS UDP).
 //!
-//! The writer task drains a `(ctrl, data)` mpsc pair into the WS sink with
-//! `biased` select on ctrl for Pong-priority scheduling. Once the data
-//! channel is closed (sender dropped) the writer issues a clean Close
-//! frame and exits. The reader task is implicit — we keep the
-//! `SplitStream` inline in the source so `recv_frame` is just a
-//! `stream.next()` poll, with timeout / Ping / Close handling baked in.
+//! The writer task drains a `(ctrl, data)` mpsc pair into the carrier sink
+//! with `biased` select on ctrl for Pong-priority scheduling. Once the data
+//! channel is closed (sender dropped) the writer issues a clean Close frame
+//! and exits. The reader task is implicit — we keep the `SplitStream` inline
+//! in the source so `recv_frame` is just a `stream.next()` poll, with timeout
+//! / Ping / Close handling baked in.
 
 use std::time::Duration;
 
@@ -27,9 +26,9 @@ use outline_wire::padding::PaddingDecoder;
 use outline_wire::padding_frames::OutboundFramer;
 use tokio::sync::{Mutex, mpsc, watch};
 use tokio::time::timeout;
-use tokio_tungstenite::tungstenite::protocol::{Message, frame::coding::CloseCode};
 use tracing::debug;
 
+use crate::carrier_frame::{CLOSE_CODE_TRY_AGAIN, CarrierFrame};
 use crate::carrier_padding;
 use crate::carrier_queue::BudgetedSender;
 use crate::ws_writer::{WsWriterOptions, spawn_ws_writer};
@@ -98,12 +97,12 @@ async fn await_writer_exit(exit: &watch::Receiver<bool>) {
     let _ = timeout(WS_CLOSE_FLUSH_TIMEOUT, exit.changed()).await;
 }
 
-fn spawn_keepalive(ctrl_tx: mpsc::Sender<Message>, interval: Duration) -> AbortOnDrop {
+fn spawn_keepalive(ctrl_tx: mpsc::Sender<CarrierFrame>, interval: Duration) -> AbortOnDrop {
     AbortOnDrop::new(tokio::spawn(async move {
         let mut ticker = JitteredTicker::new(interval);
         loop {
             ticker.tick().await;
-            if ctrl_tx.send(Message::Ping(vec![].into())).await.is_err() {
+            if ctrl_tx.send(CarrierFrame::Ping(vec![].into())).await.is_err() {
                 break;
             }
         }
@@ -113,9 +112,9 @@ fn spawn_keepalive(ctrl_tx: mpsc::Sender<Message>, interval: Duration) -> AbortO
 // ── Frame (byte-chunk) pipe ────────────────────────────────────────────────
 
 /// WebSocket [`FrameSink`]. Wraps each `send_frame` payload in a single
-/// `Message::Binary` so VLESS request-header / chunk boundaries survive.
+/// `CarrierFrame::Binary` so VLESS request-header / chunk boundaries survive.
 pub struct WsFrameSink {
-    data_tx: Option<BudgetedSender<Message>>,
+    data_tx: Option<BudgetedSender<CarrierFrame>>,
     _writer_task: AbortOnDrop,
     /// Fires once the writer task has stopped. `close()` waits on it so the
     /// Close frame is on the wire before the caller drops this sink and
@@ -137,7 +136,7 @@ impl FrameSink for WsFrameSink {
         let frames = self.framer.frame(data, &mut rand::rng());
         for payload in frames {
             let bytes = payload.len();
-            tx.send(Message::Binary(payload), bytes)
+            tx.send(CarrierFrame::Binary(payload), bytes)
                 .await
                 .context(TransportOperation::WebSocketSend)?;
         }
@@ -160,7 +159,7 @@ impl FrameSink for WsFrameSink {
 /// fails reads idle longer than `idle_timeout`.
 pub struct WsFrameSource {
     stream: SplitStream<TransportStream>,
-    ctrl_tx: mpsc::Sender<Message>,
+    ctrl_tx: mpsc::Sender<CarrierFrame>,
     idle_timeout: Option<Duration>,
     closed_cleanly: bool,
     diag_uplink: String,
@@ -224,7 +223,7 @@ impl FrameSource for WsFrameSource {
                 Some(Err(e)) => return Err(e).context(TransportOperation::WebSocketRead),
             };
             match msg {
-                Message::Binary(bytes) => match self.padding.as_mut() {
+                CarrierFrame::Binary(bytes) => match self.padding.as_mut() {
                     // Padding on: strip the framing, recover the VLESS bytes.
                     // A cover frame (real_len = 0) yields nothing — keep
                     // reading rather than surfacing an empty chunk to the
@@ -248,9 +247,11 @@ impl FrameSource for WsFrameSource {
                     },
                     None => return Ok(Some(bytes)),
                 },
-                Message::Close(frame) => {
-                    let try_again =
-                        frame.as_ref().map(|f| f.code == CloseCode::Again).unwrap_or(false);
+                CarrierFrame::Close(frame) => {
+                    let try_again = frame
+                        .as_ref()
+                        .map(|f| f.code == CLOSE_CODE_TRY_AGAIN)
+                        .unwrap_or(false);
                     if !try_again {
                         self.closed_cleanly = true;
                     }
@@ -267,11 +268,11 @@ impl FrameSource for WsFrameSource {
                     }
                     return Err(anyhow::Error::from(WsClosed));
                 },
-                Message::Ping(payload) => {
-                    let _ = self.ctrl_tx.try_send(Message::Pong(payload));
+                CarrierFrame::Ping(payload) => {
+                    let _ = self.ctrl_tx.try_send(CarrierFrame::Pong(payload));
                 },
-                Message::Pong(_) | Message::Frame(_) => {},
-                Message::Text(_) => bail!("unexpected text websocket frame"),
+                CarrierFrame::Pong(_) => {},
+                CarrierFrame::Text(_) => bail!("unexpected text websocket frame"),
             }
         }
     }
@@ -348,11 +349,11 @@ pub fn from_ws_frames(
 
 // ── Datagram pipe ──────────────────────────────────────────────────────────
 
-/// WebSocket [`DatagramChannel`]. Each datagram is one `Message::Binary`.
+/// WebSocket [`DatagramChannel`]. Each datagram is one `CarrierFrame::Binary`.
 /// Reads run in a background task draining into a bounded mpsc so the
 /// receive side is `&self`-safe and can be polled from any task.
 pub struct WsDatagramChannel {
-    data_tx: BudgetedSender<Message>,
+    data_tx: BudgetedSender<CarrierFrame>,
     downlink_rx: Mutex<mpsc::Receiver<Result<Bytes>>>,
     _writer_task: AbortOnDrop,
     /// Fires once the writer task has stopped. `close()` waits on it so the
@@ -368,7 +369,7 @@ impl DatagramChannel for WsDatagramChannel {
     async fn send_datagram(&self, data: Bytes) -> Result<()> {
         let bytes = data.len();
         self.data_tx
-            .send(Message::Binary(data), bytes)
+            .send(CarrierFrame::Binary(data), bytes)
             .await
             .context(TransportOperation::WebSocketSend)
     }
@@ -397,7 +398,7 @@ impl DatagramChannel for WsDatagramChannel {
 
     async fn close(&self) {
         // Unbudgeted: a Close must propagate even when the data queue is full.
-        let _ = self.data_tx.send_control(Message::Close(None)).await;
+        let _ = self.data_tx.send_control(CarrierFrame::Close(None)).await;
         // Queuing the frame is not sending it. Callers close a carrier and drop
         // it immediately after (uplink repoint, session teardown), and the drop
         // aborts the writer — so without this wait the peer sees no Close at
@@ -410,7 +411,7 @@ impl DatagramChannel for WsDatagramChannel {
 
 /// Build a [`WsDatagramChannel`] from a WS stream. Spawns the writer task
 /// (ctrl-priority biased select on Pings) and a reader task that forwards
-/// each `Message::Binary` payload as a single datagram.
+/// each `CarrierFrame::Binary` payload as a single datagram.
 ///
 /// `idle_timeout` of `Some(d)` tears the session down if no inbound frame
 /// (Binary, Ping, Pong, Close) arrives within `d` — silently-dead servers
@@ -470,20 +471,20 @@ pub fn from_ws_datagrams(
                 },
             };
             match msg {
-                Message::Binary(bytes) => {
+                CarrierFrame::Binary(bytes) => {
                     if downlink_tx.send(Ok(bytes)).await.is_err() {
                         return;
                     }
                 },
-                Message::Close(_) => {
+                CarrierFrame::Close(_) => {
                     let _ = downlink_tx.send(Err(anyhow::Error::from(WsClosed))).await;
                     return;
                 },
-                Message::Ping(payload) => {
-                    let _ = reader_ctrl_tx.try_send(Message::Pong(payload));
+                CarrierFrame::Ping(payload) => {
+                    let _ = reader_ctrl_tx.try_send(CarrierFrame::Pong(payload));
                 },
-                Message::Pong(_) | Message::Frame(_) => {},
-                Message::Text(_) => {
+                CarrierFrame::Pong(_) => {},
+                CarrierFrame::Text(_) => {
                     let _ = downlink_tx
                         .send(Err(anyhow!("unexpected text websocket frame")))
                         .await;
@@ -503,5 +504,5 @@ pub fn from_ws_datagrams(
 }
 
 #[cfg(test)]
-#[path = "tests/frame_io_ws.rs"]
+#[path = "tests/frame_io_stream.rs"]
 mod tests;

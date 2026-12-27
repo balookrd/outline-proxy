@@ -13,8 +13,8 @@ async fn h2_l4_connect_error_skips_h1_and_tags_endpoint_unreachable() {
     drop(listener);
 
     let cache = DnsCache::new(DEFAULT_DNS_CACHE_TTL);
-    let url = Url::parse(&format!("wss://127.0.0.1:{port}/ws")).expect("valid url");
-    let opts = TransportDialOptions::new(&cache, &url, TransportMode::WsH2, "test");
+    let url = Url::parse(&format!("https://127.0.0.1:{port}/xh")).expect("valid url");
+    let opts = TransportDialOptions::new(&cache, &url, TransportMode::XhttpH2, "test");
 
     let start = std::time::Instant::now();
     let err = connect_transport(opts).await.err().expect("closed port must fail");

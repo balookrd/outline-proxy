@@ -141,13 +141,7 @@ pub(crate) fn reused_h3_open_floor() -> Duration {
     scaled.clamp(MIN_REUSED_H3_OPEN_FLOOR, MAX_REUSED_H3_OPEN_FLOOR)
 }
 
-/// Bound for issuing a CONNECT/upgrade request on an already-established H2
-/// connection and reading its response.
-pub(crate) fn open_stream_timeout() -> Duration {
-    fresh_connect_timeout()
-}
-
-/// The H3 flavour of [`open_stream_timeout`].
+/// The H3 flavour of the stream-open bound.
 #[cfg_attr(not(feature = "h3"), allow(dead_code))]
 pub(crate) fn h3_open_stream_timeout() -> Duration {
     h3_stream_from(fresh_connect_timeout())

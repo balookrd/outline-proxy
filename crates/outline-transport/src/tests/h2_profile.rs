@@ -21,7 +21,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 
-use super::{H2Carrier, H2Shape, OperatorWindows, apply_h2_shape, carrier_windows, h2_shape};
+use super::{H2Shape, OperatorWindows, apply_h2_shape, carrier_windows, h2_shape};
 use crate::dial_plan::DialResumeOptions;
 use crate::fingerprint_profile::{PROFILES, Profile, TlsFingerprint};
 use crate::resumption::SessionId;
@@ -66,8 +66,7 @@ fn shape_values_follow_the_measured_browsers() {
 
 #[test]
 fn carrier_windows_are_the_pre_series_defaults() {
-    assert_eq!(carrier_windows(H2Carrier::Ws), (8_388_608, 33_554_432));
-    assert_eq!(carrier_windows(H2Carrier::Xhttp), (2_097_152, 5_242_880));
+    assert_eq!(carrier_windows(), (2_097_152, 5_242_880));
 }
 
 // ── capture harness ───────────────────────────────────────────────────────────
@@ -126,16 +125,11 @@ where
     B: hyper::body::Body<Data = Bytes> + Send + Unpin + 'static,
     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
 {
-    exchange_on(H2Carrier::Ws, shape, operator, request).await
+    exchange_on(shape, operator, request).await
 }
 
-/// [`exchange`] for a given carrier (selects the default windows).
-async fn exchange_on<B>(
-    carrier: H2Carrier,
-    shape: &H2Shape,
-    operator: OperatorWindows,
-    request: Request<B>,
-) -> Exchange
+/// [`exchange`] over the XHTTP carrier's default windows.
+async fn exchange_on<B>(shape: &H2Shape, operator: OperatorWindows, request: Request<B>) -> Exchange
 where
     B: hyper::body::Body<Data = Bytes> + Send + Unpin + 'static,
     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
@@ -156,7 +150,7 @@ where
     });
 
     let mut builder = http2::Builder::new(TokioExecutor::new());
-    apply_h2_shape(&mut builder, shape, carrier, operator);
+    apply_h2_shape(&mut builder, shape, operator);
     let (mut send, conn) = builder
         .handshake::<_, B>(TokioIo::new(Tee { inner: client_io, log: Arc::clone(&log) }))
         .await
@@ -235,9 +229,9 @@ async fn chromium_preface_matches_chrome_except_windows() {
         let ex = exchange(&h2_shape(fp), (None, None), simple_get()).await;
         let (settings, wu) = preface_shape(&ex.client_bytes);
         // Chrome: `1:65536, 2:0, 4:6291456, 6:262144`, WU 15663105. Ours keeps
-        // the ws_h2 windows (8 MiB stream, 32 MiB connection).
-        assert_eq!(settings, vec![(1, 65_536), (2, 0), (4, 8_388_608), (6, 262_144)], "{fp:?}");
-        assert_eq!(wu, Some(33_554_432 - SPEC_CONNECTION_WINDOW), "{fp:?}");
+        // the xhttp_h2 windows (2 MiB stream, 5 MiB connection).
+        assert_eq!(settings, vec![(1, 65_536), (2, 0), (4, 2_097_152), (6, 262_144)], "{fp:?}");
+        assert_eq!(wu, Some(5_242_880 - SPEC_CONNECTION_WINDOW), "{fp:?}");
     }
 }
 
@@ -247,8 +241,8 @@ async fn firefox_preface_matches_firefox_except_known_gaps() {
     let (settings, wu) = preface_shape(&ex.client_bytes);
     // Firefox: `1:65536, 2:0, 4:131072, 5:16384`. Known gaps: the windows are
     // the carrier's (see `h2_shape`), and hyper always sends `6` (16384).
-    assert_eq!(settings, vec![(1, 65_536), (2, 0), (4, 8_388_608), (5, 16_384), (6, 16_384)]);
-    assert_eq!(wu, Some(33_554_432 - SPEC_CONNECTION_WINDOW));
+    assert_eq!(settings, vec![(1, 65_536), (2, 0), (4, 2_097_152), (5, 16_384), (6, 16_384)]);
+    assert_eq!(wu, Some(5_242_880 - SPEC_CONNECTION_WINDOW));
 }
 
 #[tokio::test]
@@ -258,8 +252,8 @@ async fn safari_preface_matches_urlsession_except_known_gaps() {
     // URLSession: `2:0, 4:4194304, 3:100, 9:1`. Known gaps: h2 writes ids in
     // numeric order (3 before 4), cannot send 9, hyper always sends 6, and the
     // windows are the carrier's.
-    assert_eq!(settings, vec![(2, 0), (3, 100), (4, 8_388_608), (6, 16_384)]);
-    assert_eq!(wu, Some(33_554_432 - SPEC_CONNECTION_WINDOW));
+    assert_eq!(settings, vec![(2, 0), (3, 100), (4, 2_097_152), (6, 16_384)]);
+    assert_eq!(wu, Some(5_242_880 - SPEC_CONNECTION_WINDOW));
 }
 
 #[tokio::test]
@@ -270,7 +264,7 @@ async fn xhttp_windows_are_hypers_former_defaults_for_every_family() {
         Some(TlsFingerprint::Firefox),
         Some(TlsFingerprint::Safari),
     ] {
-        let ex = exchange_on(H2Carrier::Xhttp, &h2_shape(fp), (None, None), simple_get()).await;
+        let ex = exchange_on(&h2_shape(fp), (None, None), simple_get()).await;
         let (settings, wu) = preface_shape(&ex.client_bytes);
         assert!(settings.contains(&(4, 2_097_152)), "{fp:?}: {settings:?}");
         assert_eq!(wu, Some(5_177_345), "{fp:?}");
@@ -287,7 +281,7 @@ async fn operator_windows_override_the_profile() {
         Some(TlsFingerprint::Safari),
     ] {
         let shape = h2_shape(fp);
-        let (ws_stream, ws_connection) = carrier_windows(H2Carrier::Ws);
+        let (ws_stream, ws_connection) = carrier_windows();
         let ex = exchange(&shape, (Some(1_000_000), Some(3_000_000)), simple_get()).await;
         let (settings, wu) = preface_shape(&ex.client_bytes);
         assert!(settings.contains(&(4, 1_000_000)), "{fp:?}: {settings:?}");
@@ -376,33 +370,6 @@ fn is_measured(profile: Option<&Profile>) -> bool {
 }
 
 #[tokio::test]
-async fn ws_h2_connect_sends_the_browser_websocket_request() {
-    use crate::request_headers::RequestKind;
-    for profile in profile_cases() {
-        let request = crate::h2::build_websocket_connect_request(
-            "https://example.test:8443/ws",
-            &resume(),
-            profile,
-        )
-        .unwrap();
-        let fp = profile.map(|p| p.tls);
-        let ex = exchange(&h2_shape(fp), (None, None), request).await;
-
-        let mut expected = match profile {
-            Some(p) if is_measured(profile) => {
-                measured_browser_headers(p, MeasuredKind::WebSocket, false)
-            },
-            _ => unmeasured_browser_headers(profile, RequestKind::WebSocket),
-        };
-        if profile.is_none() {
-            assert_eq!(expected, [("sec-websocket-version".to_owned(), "13".to_owned())]);
-        }
-        expected.extend(resume_headers(false));
-        assert_eq!(ex.server_headers, expected, "profile={:?}", profile.map(|p| p.name));
-    }
-}
-
-#[tokio::test]
 async fn xhttp_h2_session_requests_send_the_browser_fetch_request() {
     use crate::request_headers::{HttpVersion, RequestKind};
     for profile in profile_cases() {
@@ -447,7 +414,7 @@ async fn xhttp_h2_session_requests_send_the_browser_fetch_request() {
             )
             .unwrap();
             let fp = profile.map(|p| p.tls);
-            let ex = exchange_on(H2Carrier::Xhttp, &h2_shape(fp), (None, None), request).await;
+            let ex = exchange_on(&h2_shape(fp), (None, None), request).await;
 
             let mut expected = match profile {
                 Some(p) if is_measured(profile) => measured_browser_headers(p, measured, false)
@@ -487,7 +454,7 @@ async fn xhttp_h2_packet_up_post_sends_the_browser_fetch_post() {
             .unwrap();
         *request.headers_mut() = headers;
         let fp = profile.map(|p| p.tls);
-        let ex = exchange_on(H2Carrier::Xhttp, &h2_shape(fp), (None, None), request).await;
+        let ex = exchange_on(&h2_shape(fp), (None, None), request).await;
 
         let mut expected = match profile {
             Some(p) if is_measured(profile) => {
@@ -585,7 +552,7 @@ async fn download_rates(
 
     let shape = h2_shape(Some(TlsFingerprint::Firefox));
     let mut builder = http2::Builder::new(TokioExecutor::new());
-    apply_h2_shape(&mut builder, &shape, H2Carrier::Ws, (Some(stream_window), Some(conn_window)));
+    apply_h2_shape(&mut builder, &shape, (Some(stream_window), Some(conn_window)));
     let tcp = TcpStream::connect(proxy_addr).await.unwrap();
     let (mut send, conn) = builder.handshake::<_, Empty<Bytes>>(TokioIo::new(tcp)).await.unwrap();
     let driver = tokio::spawn(conn);
@@ -638,26 +605,5 @@ async fn firefox_stream_window_throughput() {
             let rate = download_rate(window, conn_window, rtt, total).await;
             println!("rtt={rtt_ms}ms stream_window={window} -> {rate:.2} MB/s ({total} B)");
         }
-    }
-}
-
-/// Multiplex measurement behind the carrier-default windows in `h2_shape`
-/// (`cargo test --release -p outline-transport --lib ws_h2_multiplex_throughput
-/// -- --ignored --nocapture`): 4 concurrent downloads over ONE connection at
-/// 300 ms RTT, the Chromium windows (stream 6291456 / connection 15728640)
-/// against the previous ws_h2 defaults (8388608 / 33554432).
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "throughput measurement, run by hand"]
-async fn ws_h2_multiplex_throughput() {
-    let rtt = Duration::from_millis(300);
-    for (name, stream, conn) in
-        [("new chromium", 6_291_456u32, 15_728_640u32), ("old ws_h2", 8_388_608, 33_554_432)]
-    {
-        let (aggregate, per_flow) = download_rates(stream, conn, rtt, 48 << 20, 4).await;
-        let per_flow: Vec<String> = per_flow.iter().map(|r| format!("{r:.2}")).collect();
-        println!(
-            "{name}: stream={stream} conn={conn} rtt=300ms flows=4 -> aggregate {aggregate:.2} MB/s, per flow [{}] MB/s",
-            per_flow.join(", ")
-        );
     }
 }

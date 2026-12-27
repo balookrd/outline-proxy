@@ -1,4 +1,4 @@
-//! Browser-shaped HTTP/2 surface of the TCP carriers (`ws_h2`, `xhttp_h2`).
+//! Browser-shaped HTTP/2 surface of the TCP carriers (`xhttp_h2`).
 //!
 //! A passive observer of an h2 connection (after TLS termination, or a DPI
 //! that fingerprints the cleartext-equivalent shape, the "Akamai" h2
@@ -29,14 +29,13 @@
 //!   request stream is 1 (Firefox opens with 3);
 //! * SETTINGS_INITIAL_WINDOW_SIZE (4) and the connection WINDOW_UPDATE are
 //!   deliberately NOT browser values: they are the per-carrier defaults
-//!   ([`carrier_windows`], the pre-series values: `ws_h2` 8 MiB / 32 MiB,
-//!   `xhttp_h2` 2 MiB / 5 MiB, hyper's former defaults). h2 windows are visible
-//!   only to the TLS terminator (our server), not to an on-path DPI, and the
-//!   browser windows halve `ws_h2` multiplex throughput at 300 ms RTT (see
-//!   [`h2_shape`]);
+//!   ([`carrier_windows`], the pre-series `xhttp_h2` 2 MiB / 5 MiB values).
+//!   h2 windows are visible only to the TLS terminator (our server), not to an
+//!   on-path DPI;
 //! * windows an operator sets in `[h2]` override the carrier defaults.
 
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use hyper::client::conn::http2;
 
@@ -60,23 +59,13 @@ pub(crate) struct H2Shape {
     pub(crate) max_concurrent_streams: Option<u32>,
 }
 
-/// HTTP/2 carrier a connection is built for; selects the default windows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum H2Carrier {
-    Ws,
-    Xhttp,
-}
-
-/// `(initial stream window, connection window)` of a carrier, for every
-/// browser family. These are the values the carriers advertised before the
-/// browser shaping (`ws_h2` 8 MiB / 32 MiB; `xhttp_h2` hyper's 2 MiB / 5 MiB;
-/// the connection WINDOW_UPDATE is the window minus 65535). Deliberately NOT
-/// the browsers' windows — see [`h2_shape`].
-pub(crate) const fn carrier_windows(carrier: H2Carrier) -> (u32, u32) {
-    match carrier {
-        H2Carrier::Ws => (8_388_608, 33_554_432),
-        H2Carrier::Xhttp => (2_097_152, 5_242_880),
-    }
+/// `(initial stream window, connection window)` of the XHTTP carrier, for
+/// every browser family. These are the values the carrier advertised before
+/// the browser shaping (`xhttp_h2` hyper's 2 MiB / 5 MiB; the connection
+/// WINDOW_UPDATE is the window minus 65535). Deliberately NOT the browsers'
+/// windows — see [`h2_shape`].
+pub(crate) const fn carrier_windows() -> (u32, u32) {
+    (2_097_152, 5_242_880)
 }
 
 /// HTTP/2 shape for the browser family `fp` (`None` ⇒ Chromium, the same
@@ -98,21 +87,7 @@ pub(crate) const fn carrier_windows(carrier: H2Carrier) -> (u32, u32) {
 /// Windows are NOT browser-shaped (owner decision): SETTINGS_INITIAL_WINDOW_SIZE
 /// (4) and the connection WINDOW_UPDATE come from [`carrier_windows`]. They are
 /// visible only to the TLS terminator (our server on the fleet), not to an
-/// on-path DPI, and browser windows cost throughput. Measured 2026-10-30
-/// (ignored `ws_h2_multiplex_throughput` test: hyper h2 server → delay proxy at
-/// 300 ms RTT → client, 4 concurrent 48 MiB downloads over ONE connection,
-/// release build, 3 runs):
-///
-/// | windows (stream / connection)        | aggregate MB/s | per flow MB/s |
-/// |--------------------------------------|----------------|---------------|
-/// | Chromium 6291456 / 15728640          | 36.0 - 40.7    | 9.0 - 10.2    |
-/// | ws_h2 default 8388608 / 33554432     | 71.5 - 72.2    | 17.9 - 18.1   |
-///
-/// The 15 MiB browser connection window (~52 MB/s at 300 ms) halves multiplex
-/// throughput. A bare Firefox 128 KiB stream window is far worse (single
-/// stream, `firefox_stream_window_throughput`: 2.0 vs 79-81 MB/s at 50 ms), and
-/// Firefox's real per-stream WINDOW_UPDATE to ~12.5 MiB cannot be sent by
-/// hyper, so no browser stream window is used.
+/// on-path DPI, and browser windows cost throughput.
 pub(crate) fn h2_shape(fp: Option<TlsFingerprint>) -> H2Shape {
     match fp.unwrap_or(TlsFingerprint::Chromium) {
         TlsFingerprint::Chromium => H2Shape {
@@ -141,17 +116,16 @@ pub(crate) fn h2_shape(fp: Option<TlsFingerprint>) -> H2Shape {
 /// carrier defaults.
 pub(crate) type OperatorWindows = (Option<u32>, Option<u32>);
 
-/// Configure `builder` with `shape` and the `carrier`'s default windows,
+/// Configure `builder` with `shape` and the carrier's default windows,
 /// letting the operator's `[h2]` windows win. Also pins `adaptive_window(false)`
 /// (hyper's default, made explicit): with BDP probing on, hyper would
 /// advertise the RFC 65535 windows instead of the configured ones.
 pub(crate) fn apply_h2_shape<E: Clone>(
     builder: &mut http2::Builder<E>,
     shape: &H2Shape,
-    carrier: H2Carrier,
     operator: OperatorWindows,
 ) {
-    let (default_stream, default_connection) = carrier_windows(carrier);
+    let (default_stream, default_connection) = carrier_windows();
     let (stream, connection) = operator;
     builder
         .adaptive_window(false)
@@ -172,9 +146,9 @@ static H2_OPERATOR_STREAM_WINDOW: OnceLock<Option<u32>> = OnceLock::new();
 static H2_OPERATOR_CONNECTION_WINDOW: OnceLock<Option<u32>> = OnceLock::new();
 
 /// Wire the `[h2]` window overrides from config. `None` keeps the value of
-/// the carrier's default ([`carrier_windows`]); `Some` overrides it on every
-/// HTTP/2 carrier (`ws_h2` and `xhttp_h2`). First call wins; must run before
-/// the first outbound h2 connection.
+/// the carrier's default ([`carrier_windows`]); `Some` overrides it on the
+/// HTTP/2 carrier (`xhttp_h2`). First call wins; must run before the first
+/// outbound h2 connection.
 pub fn init_h2_window_sizes(stream: Option<u32>, connection: Option<u32>) {
     H2_OPERATOR_STREAM_WINDOW.get_or_init(|| stream);
     H2_OPERATOR_CONNECTION_WINDOW.get_or_init(|| connection);
@@ -191,9 +165,29 @@ pub(crate) fn operator_windows() -> OperatorWindows {
 /// Configure a fresh client `builder` for the current dial: the shape of the
 /// dial-scoped browser family, the carrier's default windows and the
 /// operator's `[h2]` windows.
-pub(crate) fn apply_dial_h2_shape<E: Clone>(builder: &mut http2::Builder<E>, carrier: H2Carrier) {
+pub(crate) fn apply_dial_h2_shape<E: Clone>(builder: &mut http2::Builder<E>) {
     let shape = h2_shape(crate::fingerprint_profile::current_dial_fingerprint());
-    apply_h2_shape(builder, &shape, carrier, operator_windows());
+    apply_h2_shape(builder, &shape, operator_windows());
+}
+
+// ── Keepalive ─────────────────────────────────────────────────────────────────
+
+static H2_KEEPALIVE_INTERVAL: OnceLock<Duration> = OnceLock::new();
+static H2_KEEPALIVE_TIMEOUT: OnceLock<Duration> = OnceLock::new();
+
+/// Initialise H2 keepalive interval and timeout from config. Must be called before
+/// the first outbound H2 connection is opened.
+pub fn init_h2_keepalive(interval: Duration, timeout: Duration) {
+    H2_KEEPALIVE_INTERVAL.get_or_init(|| interval);
+    H2_KEEPALIVE_TIMEOUT.get_or_init(|| timeout);
+}
+
+pub(crate) fn h2_keepalive_interval() -> Duration {
+    *H2_KEEPALIVE_INTERVAL.get_or_init(|| Duration::from_secs(10))
+}
+
+pub(crate) fn h2_keepalive_timeout() -> Duration {
+    *H2_KEEPALIVE_TIMEOUT.get_or_init(|| Duration::from_secs(10))
 }
 
 #[cfg(test)]

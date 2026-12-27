@@ -118,11 +118,11 @@ async fn send_chunks_matches_a_single_send_chunk_over_the_concatenation() {
 
 // ── SS2022 header hold (`write_frame_held`) ─────────────────────────────────
 
+use crate::carrier_frame::{CarrierError as WsError, CarrierFrame as Message};
 use crate::tcp_transport::writer::transport::SS2022_HEADER_HOLD;
 use std::pin::Pin;
 use std::task::{Context as TaskContext, Poll};
 use std::time::Duration;
-use tokio_tungstenite::tungstenite::error::Error as WsError;
 
 /// Sink that records every message handed to it, plus a `Close(None)` marker
 /// when the writer task closes it.

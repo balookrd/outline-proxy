@@ -308,16 +308,13 @@ async fn read_packet_payload_failures_classify_as_payload_integrity() {
     );
 }
 
-/// SS-UDP offers UDP over HTTP/3 datagrams on `ws_h3` dials only (xhttp is a
-/// separate step); every other carrier keeps the plain stream.
+/// SS-UDP offers UDP over HTTP/3 datagrams on `xhttp_h3` dials only; every
+/// other carrier keeps the plain stream.
 #[test]
 fn only_h3_ss_udp_dials_offer_h3_datagrams() {
     use crate::config::TransportMode;
-    assert!(super::udp_datagram_requested(TransportMode::WsH3));
     assert!(super::udp_datagram_requested(TransportMode::XhttpH3));
-    for mode in
-        [TransportMode::WsH1, TransportMode::WsH2, TransportMode::XhttpH1, TransportMode::XhttpH2]
-    {
+    for mode in [TransportMode::XhttpH1, TransportMode::XhttpH2] {
         assert!(!super::udp_datagram_requested(mode), "{mode:?}");
     }
 }

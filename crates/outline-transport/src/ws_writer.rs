@@ -1,18 +1,17 @@
 //! Shared WebSocket writer task for `outline-transport`.
 //!
-//! Used by both `frame_io_ws` (VLESS byte-chunk and datagram pipes) and
+//! Used by both `frame_io_stream` (VLESS byte-chunk and datagram pipes) and
 //! `tcp_transport::writer::transport` (SS-over-WS / SS-over-XHTTP).
 
 use std::pin::Pin;
 use std::time::Duration;
 
+use crate::carrier_frame::{CarrierError as WsError, CarrierFrame as Message};
 use futures_util::{Sink, SinkExt};
 use outline_net::time::CoverTimer;
 use outline_wire::padding_frames::CoverParams;
 use tokio::sync::{mpsc, watch};
 use tokio::time::{Sleep, sleep};
-use tokio_tungstenite::tungstenite::Error as WsError;
-use tokio_tungstenite::tungstenite::protocol::Message;
 
 use crate::AbortOnDrop;
 use crate::carrier_queue::{self, BudgetedSender};
@@ -238,10 +237,9 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::task::{Context, Poll};
 
+    use crate::carrier_frame::{CarrierError as WsError, CarrierFrame as Message};
     use futures_util::Sink;
     use tokio::time::Duration;
-    use tokio_tungstenite::tungstenite::Error as WsError;
-    use tokio_tungstenite::tungstenite::protocol::Message;
 
     use super::{WsWriterOptions, spawn_ws_writer};
     use crate::ws_writer_diag::WRITER_SS;

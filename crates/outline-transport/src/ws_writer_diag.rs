@@ -1,7 +1,7 @@
 //! Shared diagnostics for the WebSocket writer tasks.
 //!
 //! Both WS writer tasks — `tcp_transport::writer::transport` (SS-over-WS) and
-//! `frame_io_ws` (VLESS byte-chunk and datagram pipes) — terminate as soon as a
+//! `frame_io_stream` (VLESS byte-chunk and datagram pipes) — terminate as soon as a
 //! sink write fails. The overwhelming majority of those failures are not faults
 //! at all: the carrier was already gone (peer closed it, our own `close()` ran
 //! first, the H3 stream ended) and the queued frame simply had nowhere to go.
@@ -17,8 +17,7 @@
 
 use std::io;
 
-use tokio_tungstenite::tungstenite::error::ProtocolError;
-use tokio_tungstenite::tungstenite::{Error as WsError, protocol::Message};
+use crate::carrier_frame::{CarrierError as WsError, CarrierFrame as Message};
 use tracing::{debug, warn};
 
 use crate::error_classify::contains_any;
@@ -94,11 +93,12 @@ pub(crate) fn classify_send_failure(error: &WsError) -> WriterStop {
 fn is_expected_ws_close(error: &WsError) -> bool {
     match error {
         // Both are closes by definition: the first is the normal end of the
-        // WebSocket close handshake, the second is a write racing it.
-        WsError::ConnectionClosed | WsError::AlreadyClosed => true,
-        WsError::Protocol(ProtocolError::SendAfterClosing) => true,
+        // close handshake, the second is a write racing it.
+        WsError::Closed | WsError::SendAfterClosing => true,
         WsError::Io(e) => is_expected_io_close(e),
-        other => contains_any(&other.to_string().to_ascii_lowercase(), EXPECTED_WS_CLOSE_STRINGS),
+        WsError::Other(other) => {
+            contains_any(&other.to_ascii_lowercase(), EXPECTED_WS_CLOSE_STRINGS)
+        },
     }
 }
 

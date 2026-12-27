@@ -6,12 +6,12 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
+use crate::carrier_frame::{CarrierError as WsError, CarrierFrame as Message};
 use bytes::Bytes;
 use futures_util::{Sink, Stream};
 use outline_wire::udp_records::{UdpRecordStream, encode_record};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
-use tokio_tungstenite::tungstenite::{Error as WsError, protocol::Message};
 use tracing::warn;
 
 use crate::carrier_queue::BudgetedSink;

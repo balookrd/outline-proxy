@@ -1,4 +1,5 @@
 use crate::TransportOperation;
+use crate::carrier_frame::{CarrierError as WsError, CarrierFrame as Message};
 use crate::carrier_padding;
 use crate::carrier_queue::BudgetedSender;
 use crate::ws_writer::{WsWriterOptions, spawn_ws_writer};
@@ -11,8 +12,6 @@ use outline_wire::padding_frames::{OutboundFramer, frame_message};
 use tokio::io::AsyncWriteExt;
 use tokio::net::tcp::OwnedWriteHalf;
 use tokio::sync::mpsc;
-use tokio_tungstenite::tungstenite::error::Error as WsError;
-use tokio_tungstenite::tungstenite::protocol::Message;
 
 /// How long the writer holds the SS2022 request header waiting for the first
 /// data message, so both leave in one WS message instead of a lone 130-141 B

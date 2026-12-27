@@ -18,7 +18,7 @@ use crate::{
     config::TransportMode,
     connect_transport,
     frame_io::{DatagramGate, PacketSource},
-    frame_io_ws::carrier_liveness,
+    frame_io_stream::carrier_liveness,
     resumption::SessionId,
     udp_datagram_requested,
 };
@@ -111,13 +111,9 @@ impl VlessUdpTransport {
         #[cfg(feature = "h3")]
         let datagram = ws_stream.take_h3_datagram();
         #[cfg(feature = "h3")]
-        let datagram_transport = if ws_stream.xhttp_active_submode().is_some() {
-            "xhttp_h3"
-        } else {
-            "ws_h3"
-        };
+        let datagram_transport = "xhttp_h3";
         let chan: Arc<dyn crate::frame_io::DatagramChannel> =
-            Arc::new(crate::frame_io_ws::from_ws_datagrams(ws_stream, idle_timeout, keepalive));
+            Arc::new(crate::frame_io_stream::from_ws_datagrams(ws_stream, idle_timeout, keepalive));
         // Gated: datagrams go out only once `read_packet` has parsed the
         // response header (see `DatagramGate`).
         #[cfg(feature = "h3")]
@@ -234,7 +230,7 @@ impl VlessUdpTransport {
     ///   carried `X-Outline-Session`.
     /// - `downgraded_from` is `Some(requested_mode)` iff the underlying
     ///   `connect_transport` produced a stream at a lower mode
-    ///   than requested (clamp via `ws_mode_cache` or inline H3→H2/H1
+    ///   than requested (clamp via the per-host mode cache or inline H3→H2/H1
     ///   fallback). The `VlessUdpSessionMux` reports this through its
     ///   `on_downgrade` hook so the uplink-manager mirrors the downgrade
     ///   into its per-uplink `mode_downgrade_until` window.

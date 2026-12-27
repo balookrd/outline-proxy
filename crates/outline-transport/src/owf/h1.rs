@@ -573,7 +573,6 @@ async fn connect_owf_h1_inner(
             host: Some(host_hdr),
             content_length: Some(HeaderValue::from(0_usize)),
             cookie: Some(cookie_header),
-            ..Default::default()
         };
         let mut base_post_headers = HeaderMap::new();
         browser_headers(

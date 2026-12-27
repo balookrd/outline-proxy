@@ -13,9 +13,9 @@
 
 use std::time::Duration;
 
+use crate::carrier_frame::CarrierFrame as Message;
 use bytes::Bytes;
 use futures_util::SinkExt;
-use tokio_tungstenite::tungstenite::protocol::Message;
 
 use crate::carrier_queue::{CARRIER_QUEUE_BYTES, CARRIER_QUEUE_SLOTS, FRAME_SOFT_CAP};
 use crate::guards::AbortOnDrop;

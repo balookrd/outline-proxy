@@ -12,18 +12,6 @@ use serde::Deserialize;
 #[serde(rename_all = "snake_case")]
 #[derive(Default)]
 pub enum TransportMode {
-    /// WebSocket over HTTP/1.1 (RFC 6455). Aliases `http1` and `h1`
-    /// remain accepted for backward compatibility with configs
-    /// written before the rename.
-    #[default]
-    #[serde(alias = "http1", alias = "h1")]
-    WsH1,
-    /// WebSocket over HTTP/2 (RFC 8441). Alias `h2` for compat.
-    #[serde(alias = "h2")]
-    WsH2,
-    /// WebSocket over HTTP/3 (RFC 9220). Alias `h3` for compat.
-    #[serde(alias = "h3")]
-    WsH3,
     /// VLESS over XHTTP packet-up, carried on HTTP/1.1. Last-resort
     /// fallback when both `xhttp_h3` and `xhttp_h2` are blocked: the
     /// downlink GET stays on a long-lived keep-alive TCP+TLS socket
@@ -32,10 +20,10 @@ pub enum TransportMode {
     /// against concurrent POSTs on a single connection. Throughput is
     /// strictly worse than h2/h3, but the wire shape is otherwise
     /// identical so the same `xhttp_path_vless` listener serves it.
+    #[default]
     XhttpH1,
     /// VLESS over XHTTP packet-up, carried on HTTP/2. Pairs with the
-    /// server's `xhttp_path_vless` listener. Useful behind CDNs that
-    /// block WebSocket upgrades.
+    /// server's `xhttp_path_vless` listener.
     XhttpH2,
     /// VLESS over XHTTP packet-up, carried on HTTP/3. Same as
     /// `xhttp_h2` but on the QUIC endpoint.
@@ -72,10 +60,6 @@ impl std::str::FromStr for TransportMode {
 
     fn from_str(s: &str) -> Result<Self> {
         match s {
-            "ws_h1" | "http1" | "h1" => Ok(Self::WsH1),
-            "ws_h2" | "h2" => Ok(Self::WsH2),
-            "ws_h3" | "h3" => Ok(Self::WsH3),
-            "quic" => bail!("raw QUIC uplink support has been removed; use ws_h3 or xhttp_h3"),
             "xhttp_h1" => Ok(Self::XhttpH1),
             "xhttp_h2" => Ok(Self::XhttpH2),
             "xhttp_h3" => Ok(Self::XhttpH3),
@@ -143,9 +127,6 @@ impl<'de> Deserialize<'de> for ServerAddr {
 impl fmt::Display for TransportMode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let value = match self {
-            Self::WsH1 => "ws_h1",
-            Self::WsH2 => "ws_h2",
-            Self::WsH3 => "ws_h3",
             Self::XhttpH1 => "xhttp_h1",
             Self::XhttpH2 => "xhttp_h2",
             Self::XhttpH3 => "xhttp_h3",

@@ -1,10 +1,7 @@
 //! Unit tests for the per-host XHTTP downgrade cache.
 //!
-//! Sibling of the in-line `ws_mode_cache` tests in
-//! `crates/outline-transport/src/tests/mod.rs` — same shape, scoped
-//! to the XHTTP family. Each test parses a unique URL so the
-//! process-global cache map cannot bleed state across concurrent
-//! tests sharing a `host:port`.
+//! Each test parses a unique URL so the process-global cache map
+//! cannot bleed state across concurrent tests sharing a `host:port`.
 
 use url::Url;
 
@@ -65,29 +62,6 @@ async fn multi_step_failure_converges_downward_and_never_raises() {
 }
 
 #[tokio::test]
-async fn record_failure_outside_xhttp_family_is_noop() {
-    let url: Url = "https://wrong-family.test:443/xhttp".parse().unwrap();
-    record_failure(&url, TransportMode::WsH3).await;
-    record_failure(&url, TransportMode::WsH2).await;
-    record_failure(&url, TransportMode::WsH1).await;
-    assert_eq!(
-        effective_mode(&url, TransportMode::XhttpH3).await,
-        TransportMode::XhttpH3,
-        "WS failures must not seed the XHTTP cache",
-    );
-}
-
-#[tokio::test]
-async fn effective_mode_passes_through_non_xhttp_requests() {
-    // Even if the cache has an XHTTP cap entry, a non-XHTTP request
-    // must pass through unchanged — the cache is single-family.
-    let url: Url = "https://passthrough.test:443/xhttp".parse().unwrap();
-    record_failure(&url, TransportMode::XhttpH3).await;
-    assert_eq!(effective_mode(&url, TransportMode::WsH3).await, TransportMode::WsH3,);
-    assert_eq!(effective_mode(&url, TransportMode::WsH1).await, TransportMode::WsH1,);
-}
-
-#[tokio::test]
 async fn record_success_clears_cap_when_succeeded_meets_or_exceeds_cap() {
     let url: Url = "https://success-clears.test:443/xhttp".parse().unwrap();
     record_failure(&url, TransportMode::XhttpH3).await;
@@ -111,21 +85,6 @@ async fn record_success_keeps_cap_when_succeeded_is_below_cap() {
         effective_mode(&url, TransportMode::XhttpH3).await,
         TransportMode::XhttpH2,
         "an h1 success must not clear an h2 cap",
-    );
-}
-
-#[tokio::test]
-async fn record_success_outside_xhttp_family_is_noop() {
-    // A WS-family success on the same host must not clear an XHTTP
-    // cap — the chains are independent and prove nothing about each
-    // other's reachability.
-    let url: Url = "https://success-cross-family.test:443/xhttp".parse().unwrap();
-    record_failure(&url, TransportMode::XhttpH3).await;
-    record_success(&url, TransportMode::WsH3).await;
-    assert_eq!(
-        effective_mode(&url, TransportMode::XhttpH3).await,
-        TransportMode::XhttpH2,
-        "a WS success must leave the XHTTP cap intact",
     );
 }
 

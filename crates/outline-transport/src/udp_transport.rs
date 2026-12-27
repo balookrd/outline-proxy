@@ -17,7 +17,7 @@ use zeroize::Zeroizing;
 use crate::carrier_padding::{self, CarrierPadding};
 use crate::config::TransportMode;
 use crate::frame_io::DatagramChannel;
-use crate::frame_io_ws::{carrier_liveness, from_ws_datagrams};
+use crate::frame_io_stream::{carrier_liveness, from_ws_datagrams};
 use shadowsocks_crypto::CipherKind;
 use shadowsocks_crypto::{
     SHADOWSOCKS_MAX_PAYLOAD, decrypt_udp_packet, decrypt_udp_packet_2022, encrypt_udp_packet,
@@ -182,11 +182,11 @@ pub fn is_dropped_oversized_udp_error(error: &anyhow::Error) -> bool {
 }
 
 /// Whether an SS-UDP dial of `mode` offers UDP over HTTP/3 datagrams. Only the
-/// HTTP/3 carriers (`ws_h3`, `xhttp_h3`) do; the carrier itself still drops the
-/// offer when its connection cannot carry datagrams, and every h2 / h1
-/// fallback ignores it.
+/// HTTP/3 carrier (`xhttp_h3`) does; the carrier itself still drops the offer
+/// when its connection cannot carry datagrams, and every h2 / h1 fallback
+/// ignores it.
 pub fn udp_datagram_requested(mode: TransportMode) -> bool {
-    matches!(mode, TransportMode::WsH3 | TransportMode::XhttpH3)
+    matches!(mode, TransportMode::XhttpH3)
 }
 
 impl UdpWsTransport {
@@ -214,11 +214,7 @@ impl UdpWsTransport {
         #[cfg(feature = "h3")]
         let datagram = ws_stream.take_h3_datagram();
         #[cfg(feature = "h3")]
-        let datagram_transport = if ws_stream.xhttp_active_submode().is_some() {
-            "xhttp_h3"
-        } else {
-            "ws_h3"
-        };
+        let datagram_transport = "xhttp_h3";
         let channel: Arc<dyn DatagramChannel> =
             Arc::new(from_ws_datagrams(ws_stream, idle_timeout, keepalive));
         #[cfg(feature = "h3")]
@@ -392,7 +388,7 @@ impl UdpWsTransport {
     ///   carried `X-Outline-Session`.
     /// - `downgraded_from` is `Some(requested_mode)` iff the underlying
     ///   `connect_transport` produced a stream at a lower mode
-    ///   than requested (clamp via `ws_mode_cache` or inline H3→H2/H1
+    ///   than requested (clamp via the per-host mode cache or inline H3→H2/H1
     ///   fallback). The uplink-manager caller mirrors this into its
     ///   per-uplink `mode_downgrade_until` window so routing/metrics see a
     ///   consistent state.
