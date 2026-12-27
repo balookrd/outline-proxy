@@ -1408,11 +1408,11 @@ pub(in crate::server::transport) async fn run_udp_relay<T: SessionSocket>(
         response_sender: &response_sender,
     };
 
-    // Mirror `tcp.rs`'s non-H3 keepalive + pong-deadline reaping so a silently
-    // abandoned HTTP/1 or HTTP/2 UDP WebSocket (e.g. a client that dropped its
+    // Mirror `tcp.rs`'s keepalive + pong-deadline reaping so a silently
+    // abandoned HTTP/1 or HTTP/2 UDP session (e.g. a client that dropped its
     // transport while a duplicated fd kept FIN from going out) cannot pin this
-    // session open indefinitely. Disabled on H3 (`!T::is_h3()`) where QUIC
-    // owns liveness and a server Ping risks H3_INTERNAL_ERROR.
+    // session open indefinitely. On the XHTTP carrier the keepalive tick is a
+    // server-side session `touch()`; on H3 QUIC owns liveness.
     let ping_interval = keepalive_interval();
     let pong_deadline = ping_interval * KEEPALIVE_DEADLINE_MULTIPLIER;
     let mut keepalive = JitteredTicker::new(ping_interval);

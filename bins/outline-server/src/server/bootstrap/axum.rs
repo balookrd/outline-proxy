@@ -496,7 +496,7 @@ static TEST_TLS_HANDSHAKE_TIMEOUT_MS: AtomicU64 = AtomicU64::new(0);
 
 /// Acquire-and-set guard for the pre-auth-timeout override. Locks a single
 /// process-wide mutex so listener tests do not race on the atomic, and
-/// clears the override on drop. Mirrors `transport::sink::TestTimeoutOverride`.
+/// clears the override on drop.
 #[cfg(test)]
 pub(in crate::server) struct TestTlsHandshakeTimeout {
     _lock: std::sync::MutexGuard<'static, ()>,

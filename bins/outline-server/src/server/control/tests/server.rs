@@ -203,6 +203,38 @@ async fn control_router_rejects_oversized_body_with_413() {
     assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
 }
 
+/// Pinning the control-plane rejection contract for the removed WebSocket
+/// endpoint kinds: a PATCH body naming `kind = "ws_ss"` (and the other removed
+/// kinds) fails axum's `Json` extraction with a data error, which axum 0.8.9
+/// surfaces as `422 UNPROCESSABLE_ENTITY` — not a silent drop and not a 400.
+#[tokio::test]
+async fn config_route_rejects_removed_ws_endpoint_kinds_with_422() {
+    use tower::ServiceExt;
+
+    let router = build_control_router(test_control_state());
+    for kind in ["ws_ss", "ws_ss_tcp", "ws_ss_udp", "ws_vless"] {
+        let body = serde_json::json!({ "endpoints": [{ "path": "/x", "kind": kind }] });
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri("/control/config")
+                    .header(AUTHORIZATION, "Bearer test-token")
+                    .header("content-type", "application/json")
+                    .body(Body::from(serde_json::to_vec(&body).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "PATCH with removed endpoint kind {kind:?} must be rejected with 422"
+        );
+    }
+}
+
 #[tokio::test]
 async fn topology_route_requires_bearer_and_returns_an_empty_snapshot() {
     use tower::ServiceExt;

@@ -49,7 +49,7 @@ fn sink_timeout() -> Duration {
     Duration::from_secs(SS_TCP_HANDSHAKE_TIMEOUT_SECS)
 }
 
-/// Drain WebSocket frames from `reader` to /dev/null until the
+/// Drain inbound frames from `reader` to /dev/null until the
 /// handshake-equivalent timeout fires, the peer hangs up, or the byte
 /// cap trips. The caller is expected to send a `Close` frame and tear
 /// down its outbound channels *after* this returns — the sink itself

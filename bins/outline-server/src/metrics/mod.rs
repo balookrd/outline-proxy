@@ -211,7 +211,7 @@ impl Metrics {
         });
     }
 
-    /// Observes the current depth of the upstream→ws-writer mpsc
+    /// Observes the current depth of the upstream→writer mpsc
     /// channel. Sampled at every `tx.send` call-site so a reader that
     /// stalls behind the WS-writer shows up as a saturated histogram
     /// rather than as opaque throughput loss. `used` is

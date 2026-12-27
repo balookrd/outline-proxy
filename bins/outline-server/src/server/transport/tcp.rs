@@ -428,18 +428,16 @@ pub(in crate::server::transport) async fn run_tcp_relay<T: SessionSocket>(
     // request guaranteed to miss. Mirrors `loop_result` on the SS-UDP path.
     let mut carrier_error: Option<anyhow::Error> = None;
 
-    // Periodic WebSocket Ping sent from server to client.
+    // Periodic keepalive tick on the relay loop.
     //
-    // The client's WsReadTransport has a WS_READ_IDLE_TIMEOUT (currently 300 s)
-    // that fires when no WS frame has been received.  On a healthy session where
-    // the remote target is slow to respond (e.g. a long model-inference step),
-    // that timer would fire and abort an otherwise live connection.
-    //
-    // Sending a Ping every TCP_KEEPALIVE_INTERVAL_SECS seconds keeps
-    // the client's timer reset for as long as the session is alive, regardless
-    // of how long the remote target takes.  The client's WsReadTransport already
-    // handles incoming Pings: it queues a Pong response and loops — every Ping
-    // frame also resets the idle timeout.
+    // The client's read-idle watchdog (300 s on outline-client) fires when no
+    // downlink frame has been received. On a healthy session whose remote target
+    // is slow to respond (e.g. a long model-inference step), that timer would
+    // abort an otherwise live connection. On the XHTTP carrier this tick is a
+    // server-side session `touch()` (no wire frame): it resets the registry
+    // idle-eviction clock, not the client's — the client's own carrier keepalive
+    // (h2/h3 PING) keeps its read watchdog alive. Every TCP_KEEPALIVE_INTERVAL_SECS
+    // the tick also drives the pong-deadline reap below.
     let ping_interval = keepalive_interval();
     let pong_deadline = ping_interval * KEEPALIVE_DEADLINE_MULTIPLIER;
     let mut keepalive = JitteredTicker::new(ping_interval);

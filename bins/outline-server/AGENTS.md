@@ -14,11 +14,11 @@
 ## Кратко о проекте
 
 `outline-server` — production-ориентированный Rust-сервер data plane для
-Shadowsocks AEAD и VLESS поверх WebSocket, XHTTP и HTTP/3. Это не
+Shadowsocks AEAD и VLESS поверх XHTTP и HTTP/3 (а также OWF). Это не
 реализация Outline management API.
 
 Крейт использует Rust edition 2024, Tokio, axum, hyper, quinn/h3, rustls,
-Prometheus metrics и локально пропатченные копии `h3` и `sockudo-ws`.
+Prometheus metrics и локально пропатченные копии `h3` и `h3-quinn`/`quinn-proto`.
 
 Важные пути:
 
@@ -29,7 +29,7 @@ Prometheus metrics и локально пропатченные копии `h3` 
   profiles. Access-key generation вынесена во внешние утилиты (вне бинаря).
 - `src/server/`: listeners, runtime services, routing, shutdown, fallbacks,
   session resumption, control server и transport handlers.
-- `src/server/transport/`: WebSocket, XHTTP, VLESS transport, fallback,
+- `src/server/transport/`: XHTTP, VLESS, OWF transport, fallback,
   SNI fallback и proxy-protocol plumbing.
 - `src/server/shadowsocks/`: plain Shadowsocks TCP/UDP listeners.
 - `src/crypto/`: Shadowsocks AEAD stream/UDP primitives и логика
@@ -49,8 +49,8 @@ Prometheus metrics и локально пропатченные копии `h3` 
   `nat/table.rs`) ходят через `OutboundIpv6::source_for(dest, now)`; стартовая
   проба намеренно остаётся на `random_addr()`.
 - `src/metrics/`: Prometheus metrics и render/export behavior.
-- `vendor/h3` и `vendor/sockudo-ws`: пропатченные крейты, подключенные через
-  `[patch.crates-io]`; не считай их одноразовым generated code.
+- `vendor/h3`, `vendor/h3-quinn`, `vendor/quinn-proto`: пропатченные крейты,
+  подключенные через `[patch.crates-io]`; не считай их одноразовым generated code.
 
 ## Рабочие правила
 
@@ -130,10 +130,10 @@ Prometheus metrics и локально пропатченные копии `h3` 
   или перепривязать эндпоинт в рантайме — только управлять пользователями на
   уже известных путях (см. `config::endpoint`, `config/loader.rs`).
   Пользователи при этом path-independent: `[[users]]` не хранит путей вовсе —
-  пользователь с `password` работает на **каждом** эндпоинте с kind из
-  SS-семейства (`ws_ss`/`ws_ss_tcp`/`ws_ss_udp`/`xhttp_ss`/`xhttp_ss_tcp`/
-  `xhttp_ss_udp`), пользователь с `vless_id` — на каждом эндпоинте с kind из
-  VLESS-семейства (`ws_vless`/`xhttp_vless`), а пользователь с `owf_secret` —
+  пользователь с `password` работает на **каждом** эндпоинте с kind из
+  SS-семейства (`xhttp_ss`/`xhttp_ss_tcp`/`xhttp_ss_udp`), пользователь с
+  `vless_id` — на каждом эндпоинте с kind из VLESS-семейства (`xhttp_vless`),
+  а пользователь с `owf_secret` —
   на эндпоинтах `kind = "owf"`; одна запись может держать все ключи сразу
   и работать на всех семействах. Padding — атрибут эндпоинта
   (`padded: bool`), а не отдельный список путей: `[padding]` в файле
@@ -181,14 +181,16 @@ Prometheus metrics и локально пропатченные копии `h3` 
 - В нейминге избегай слишком общих новых `tcp.rs`, `udp.rs`, `mod.rs`-свалок и
   методов вроде `load`/`setup`/`handle`, если сущность имеет более точный смысл.
   Для transport code называй протокол и носитель явно, например
-  `ss_ws_tcp`, `vless_tcp`, `xhttp_handlers`, `h3_dispatch`.
+  `ss_xhttp_tcp`, `vless_xhttp`, `xhttp_handlers`, `h3_dispatch`.
 
 ## Протокольные заметки
 
-- TCP over WebSocket переносит непрерывный Shadowsocks AEAD stream. Границы
-  WebSocket frames игнорируются.
-- UDP over WebSocket переносит ровно один encrypted Shadowsocks UDP packet на
-  каждый binary WebSocket frame.
+- XHTTP переносит непрерывный байтовый поток поверх пары long-lived GET
+  (downlink) + коротких POST (uplink); границы HTTP-body chunks игнорируются.
+  SS-over-XHTTP несёт непрерывный Shadowsocks AEAD stream.
+- UDP over XHTTP переносит ровно один encrypted Shadowsocks UDP packet на
+  каждый uplink POST body (с UDP-record framing на SS-UDP пути); на H3 —
+  RFC 9297 datagram.
 - VLESS сам по себе не шифруется. Для публичных deployments нужен TLS на h1/h2
   или QUIC encryption на h3 paths.
 - HTTP/3 на QUIC-endpoint выбирается через ALPN `h3`; raw-QUIC ALPN
@@ -199,30 +201,21 @@ Prometheus metrics и локально пропатченные копии `h3` 
 - Session resumption и NAT behavior stateful. Сохраняй bounded queues, idle
   timeouts, replay windows и cancellation/shutdown semantics, если задача явно
   не меняет их.
-- UDP-over-WebSocket keepalive, H3-safe: НЕ слать server→client WS `Ping` на
-  H3-carrier. Безусловная запись Ping на h3-стрим гонится с teardown'ом при
-  `shuffle_timer`-реролле и эскалирует до connection-level `H3_INTERNAL_ERROR`,
-  рвущего все мультиплексированные стримы на QUIC-соединении (см. откат в
-  истории `run_udp_relay`). Для входящего WebSocket Ping H3 split-reader
-  ставит в очередь ответный Pong и передаёт кадр реле для метрики. Pong уходит
-  на провод при следующем `send`/`flush` writer'а.
-  Поэтому `run_ws_writer` периодически зовёт `WsSocket::flush`
-  (`WS_CONTROL_FLUSH_INTERVAL_SECS`), доставляя застрявший Pong на тихом канале
-  без серверного Ping. `WsSocket::flush` обязан оставаться no-op там, где Pong
-  доходит иначе (axum h1/h2 — реактивный Pong через `outbound_ctrl_tx`; XHTTP —
-  out-of-band `touch()`). Не подменяй этот механизм server-originated Ping или
-  Pong-по-таймеру на H3. То же относится к TCP-over-WS и VLESS-over-WS
-  (`run_tcp_relay` / `run_vless_relay`): их keepalive-тик (Ping +
-  pong-deadline reaping) огорожен `if !T::is_h3()`. Живость на H3 держит
-  QUIC keep-alive / idle-timeout. Реле учитывает полученные WebSocket Ping/Pong
-  в метрике, а ответный Pong отправляет только writer через прежний flush.
+- Keepalive и pong-deadline: реле (`run_tcp_relay` / `run_vless_relay` /
+  `run_udp_relay`) держит периодический keepalive-тик (`keepalive_interval()`),
+  который на XHTTP-носителе — серверный `touch()` сессии (без wire-фрейма),
+  плюс pong-deadline reaping для молчаливых сессий. На H3-носителе живость
+  держит QUIC keep-alive / idle-timeout, и серверный Ping не пишется — реле
+  лишь учитывает полученные кадры в метрике. Не подменяй этот механизм
+  server-originated Ping или Pong-по-таймеру на H3.
 
 ## Vendored patches
 
 Сборки используют локальные крейты:
 
 - `vendor/h3`
-- `vendor/sockudo-ws`
+- `vendor/h3-quinn`, `vendor/quinn-proto`, `vendor/quinn-udp`, `vendor/rustls`,
+  `vendor/hyper`
 
 Корневые `PATCHES.md` / `PATCHES.ru.md` (единый источник истины по всему
 workspace) объясняют, чем эти копии отличаются от upstream. Если меняешь
@@ -230,7 +223,7 @@ workspace) объясняют, чем эти копии отличаются о�
 patch documentation/artifacts в том же изменении.
 
 Не поднимай upstream versions и не удаляй `[patch.crates-io]` без явной причины:
-HTTP/3 WebSocket path зависит от этих патчей.
+HTTP/3 (XHTTP/OWF) path зависит от этих патчей.
 
 Прямые обращения к vendored API в production-коде сервера идут только через
 модуль-гейт `src/server/h3/vendored.rs` (CI это проверяет; тесты —

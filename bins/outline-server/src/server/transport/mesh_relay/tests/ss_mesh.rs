@@ -5,7 +5,8 @@
 //! pair, parks an SS TCP session on the home, and drives an SS-over-XHTTP
 //! relay on the edge whose upstream is taken over the mesh — proving that the
 //! cluster resume path still splices the parked upstream end-to-end now that
-//! the only carrier is XHTTP.
+//! the only carrier is XHTTP. (VLESS mesh splice/resume is covered at the unit
+//! level in `mesh_relay/tests/mod.rs` and `transport/tests/tcp.rs`.)
 
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr};
