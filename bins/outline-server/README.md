@@ -7,7 +7,7 @@
 
 # outline-server
 
-`outline-server` is a Shadowsocks and VLESS relay written in Rust, modelled on `outline-ss-server`. It accepts Shadowsocks AEAD or VLESS traffic carried over WebSocket or XHTTP and relays it to arbitrary TCP and UDP destinations. It has multiple users, per-user cipher and `fwmark`, Prometheus metrics and a runtime user-management API; it does not include the Outline management plane.
+`outline-server` is a Shadowsocks and VLESS relay written in Rust, modelled on `outline-ss-server`. It accepts Shadowsocks AEAD or VLESS traffic over XHTTP and relays it to arbitrary TCP and UDP destinations. It also supports OWF. It has multiple users, per-user cipher and `fwmark`, Prometheus metrics and a runtime user-management API; it does not include the Outline management plane.
 
 Configuration examples use demonstrative stand-in hostnames and domains (RFC 2606 / RFC 5737, such as `fleet.example`). Replace them with your actual deployment endpoints.
 
@@ -17,14 +17,11 @@ This document describes the server binary: transports, the configuration file, t
 
 ## Protocols and transports
 
-- WebSocket over HTTP/1.1
-- WebSocket over HTTP/2 via RFC 8441 Extended CONNECT (disabled by default in the built-in H2 `SETTINGS` to match stock Caddy; `ws_h3` falls back directly to `ws_h1`)
-- WebSocket over HTTP/3 via RFC 9220 Extended CONNECT
-- Shadowsocks AEAD (including SS-2022) over WebSocket, TCP and UDP
-- VLESS over WebSocket: TCP, UDP, and mux.cool with XUDP per-packet addressing (accepted by xray, Happ and Hiddify)
-- VLESS over XHTTP, both `packet-up` (long-lived GET plus sequenced POSTs) and `stream-one` (one full-duplex POST; default on H2/H3 unless `?mode=packet-up` is set), selected per session by `?mode=` in the request URL, with `X-Padding` and SSE-style response headers. Use it behind CDNs that block WebSocket upgrades (accepted by xray, sing-box and Hiddify)
+- Shadowsocks AEAD (including SS-2022) over XHTTP for TCP and UDP
+- VLESS over XHTTP: TCP, UDP, and mux.cool with XUDP per-packet addressing (accepted by xray, Happ and Hiddify)
+- XHTTP supports `packet-up` (long-lived GET plus sequenced POSTs) and `stream-one` (one full-duplex POST; default on H2/H3 unless `?mode=packet-up` is set), selected per session by `?mode=` in the request URL, with `X-Padding` and SSE-style response headers
 - OWF (Outline Wire Format): `[[endpoint]] kind = "owf"` for TCP and multi-target UDP (RFC 9297 `H3 DATAGRAM` + stream `0x06 UDP` fallback) over the `owf_h3 ↔ owf_h2 ↔ owf_h1` ladder (`stream-one` on H3/H2, `packet-up` on H1), with cookie-based auth (`owf_secret`, `cookie_name`), always-on `0..=256` B padding and `EarlyShaper` on H2/H1 server-to-client responses, built-in `OPEN` / `OPEN_OK` cross-transport TCP & UDP `Resume` (with live-session preemption, `DownlinkRing ≥ 64 KiB`, and bounded `32`-packet / `64 KiB` parked UDP buffering), and cluster `shared_resume` / `home_affinity` (`MeshProtocol::Owf`, `FLAG_OWF = 0x40`)
-- Cross-transport session resumption across WebSocket, XHTTP (`X-Outline-*` + `"ORSM"`/`"ORDR"`), and OWF (native `OPEN` / `OPEN_OK`), including carrier switches and cluster `mesh_relay` (`9443/udp`)
+- Cross-transport session resumption across XHTTP (`X-Outline-*` + `"ORSM"`/`"ORDR"`) and OWF (native `OPEN` / `OPEN_OK`), including carrier switches and cluster `mesh_relay` (`9443/udp`)
 - Multiple users with independent Shadowsocks passwords and/or VLESS UUIDs
 - Per-user cipher selection
 - Shared carrier endpoints (`[[endpoint]]`): a user works on every endpoint matching its kind
@@ -38,27 +35,23 @@ This document describes the server binary: transports, the configuration file, t
 
 | Area | Status | Notes |
 | --- | --- | --- |
-| Shadowsocks AEAD TCP | Supported | Stream mode over WebSocket binary frames |
-| Shadowsocks AEAD UDP | Supported | One UDP packet per WebSocket binary frame |
+| Shadowsocks AEAD TCP | Supported | Stream mode over XHTTP |
+| Shadowsocks AEAD UDP | Supported | Length-prefixed records over XHTTP; H3 DATAGRAM when negotiated |
 | Ciphers | Supported | `aes-128-gcm`, `aes-256-gcm`, `chacha20-ietf-poly1305`, `2022-blake3-aes-128-gcm`, `2022-blake3-aes-256-gcm`, `2022-blake3-chacha20-poly1305` |
 | Multi-user | Supported | The user is identified by which key decrypts the first chunk |
 | Per-user cipher | Supported | A user's `method` overrides `[shadowsocks].method` |
 | Carrier endpoints | Supported | Global `[[endpoint]]` list (`path`, `kind`, `padded`, `cookie_name`); every user works on every endpoint of its kind |
 | Per-user `fwmark` | Supported | Linux only, `SO_MARK` needs `CAP_NET_ADMIN` |
-| HTTP/1.1 WebSocket | Supported | Plain `ws://` or `wss://` |
-| HTTP/2 WebSocket | Supported | RFC 8441 Extended CONNECT |
-| HTTP/3 WebSocket | Supported | RFC 9220 Extended CONNECT |
 | Built-in TLS for h1/h2 | Supported | Optional, on the main TCP listener |
 | Built-in QUIC/TLS for h3 | Supported | Optional, on `[server.h3].listen` (may reuse the `[server].listen` port over UDP); ALPN list is configurable |
 | IPv6 | Supported | Listeners and upstream resolution |
 | Prometheus metrics | Supported | Separate listener, low-cardinality labels |
 | Grafana dashboard | Supported | Prometheus metrics on `:9090/metrics` (dashboards maintained externally) |
-| Outline dynamic access keys | External | Client configs are generated by `access-keys/`, not by this binary; see [Client config generation](#client-config-generation) |
-| VLESS over WebSocket | Supported | TCP, UDP, mux.cool with XUDP per-packet addressing, up to 8 concurrent sub-connections per session; over HTTP/1.1, HTTP/2 and HTTP/3 |
+| Client config generation | External | Share links and client configs are generated by `access-keys/`, not by this binary; see [Client config generation](#client-config-generation) |
 | VLESS over XHTTP packet-up | Supported | Long-lived GET plus sequenced POSTs on one HTTP/2 (or HTTP/3) connection; a reorder buffer accepts out-of-order POSTs; the downlink ring survives a GET dropped mid-flight (CDNs cut long requests at about 100 s); `X-Padding` and SSE-style headers (`text/event-stream`, `Cache-Control: no-store`, `X-Accel-Buffering: no`) |
 | VLESS over XHTTP stream-one | Supported | One bidirectional request: request body is the uplink, response body is the downlink. Default on H2/H3 (or selected by `?mode=stream-one`) on the same base path. Requires h2 or h3 (h1 returns 505); on h3 the bidi stream is split with `RequestStream::split` and each half runs in its own task |
 | OWF | Supported | `[[endpoint]] kind = "owf"` across `owf_h3 ↔ owf_h2 ↔ owf_h1` (`stream-one` on H3/H2, `packet-up` on H1): TCP and multi-target UDP (`H3 DATAGRAM` + `0x06 UDP` stream fallback), cookie auth (`cookie_name`, default `"sid"`, per-user `owf_secret`), always-on `0..=256` B padding, `EarlyShaper`, native `OPEN` / `OPEN_OK` TCP & UDP `Resume` (with live-session preemption, `DownlinkRing ≥ 64 KiB`, and bounded `32`-packet / `64 KiB` parked UDP buffer), and cluster `shared_resume` / `home_affinity` (`MeshProtocol::Owf`) |
-| Cross-transport session resumption | Supported | WebSocket / XHTTP use `X-Outline-Session` / `X-Outline-Resume` (`"ORSM"` / `"ORDR"`), while OWF embeds `Resume` directly in `OPEN` / `OPEN_OK`; both preserve upstream state across carrier switches (`h3 ↔ h2 ↔ h1`) and cluster `mesh_relay` |
+| Cross-transport session resumption | Supported | XHTTP uses `X-Outline-Session` / `X-Outline-Resume` (`"ORSM"` / `"ORDR"`), while OWF embeds `Resume` directly in `OPEN` / `OPEN_OK`; both preserve upstream state across carrier switches (`h3 ↔ h2 ↔ h1`) and cluster `mesh_relay` |
 | HTTP fallback (camouflage) | Supported | Reverse-proxies unmatched HTTP/1.1 and HTTP/2 requests (and HTTP/3 with `apply_to_h3`) to a backend (haproxy, nginx, caddy) instead of returning Caddy's empty 200 OK. Optional HAProxy PROXY protocol v1/v2 header passes the client IP to the backend |
 | SNI fallback (L4 camouflage) | Supported | Peeks the ClientHello on the TLS listener and splices connections with a foreign SNI (raw TCP, including the captured ClientHello) to a backend that holds its own certificate. nginx-style wildcards in `match_sni`; without PROXY protocol v1/v2 the backend sees `127.0.0.1` as the peer |
 | VLESS REALITY / XTLS / Vision | Not supported | Out of scope |
@@ -71,19 +64,12 @@ Architecture documentation: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ```mermaid
 flowchart LR
-    SS["Outline / Shadowsocks Client"] --> H1["HTTP/1.1 WS"]
-    SS --> H2["HTTP/2 WS (RFC 8441)"]
-    SS --> H3["HTTP/3 WS (RFC 9220)"]
+    SS["Shadowsocks Client"] --> XH["XHTTP (h1 / h2 / h3)"]
 
-    VL["VLESS Client (Happ / v2rayNG / Hiddify)"] --> H1
-    VL --> H2
-    VL --> H3
-    VL --> XH["XHTTP packet-up (h2/h3)"]
+    VL["VLESS Client (Happ / v2rayNG / Hiddify)"] --> XH
     XH --> S
 
-    H1 --> S["outline-server"]
-    H2 --> S
-    H3 --> S
+    OWF["OWF Client"] --> S
 
     S --> ROUTER["Per-path router"]
     ROUTER --> SSAUTH["Shadowsocks AEAD user detection"]
@@ -103,7 +89,7 @@ flowchart LR
 
 ## Repository layout
 
-- [src/server/](src/server): transport listeners, WebSocket upgrade handling, TCP and UDP relay, control API
+- [src/server/](src/server): XHTTP and OWF handlers, TCP and UDP relay, control API
 - [src/crypto/](src/crypto): Shadowsocks AEAD stream and UDP packet encryption/decryption
 - [src/config/](src/config): loading configuration from CLI flags, environment and TOML
 - [src/metrics/](src/metrics): Prometheus exporter and metric families
@@ -116,10 +102,9 @@ flowchart LR
 - [PATCHES.md](PATCHES.md): pointer to the monorepo-wide inventory of patches to vendored crates
 
 `outline_ss_client_last_keepalive_seconds{user}` records the Unix timestamp of
-the last WebSocket Ping/Pong or empty Shadowsocks 2022 record received on an
-authenticated session. The metric uses the same user label as traffic
-accounting. TCP keepalive, HTTP/2 PING and QUIC PING are connection-level
-signals and carry no session user.
+the last empty Shadowsocks 2022 record received on an authenticated session.
+The metric uses the same user label as traffic accounting. TCP keepalive,
+HTTP/2 PING and QUIC PING are connection-level signals and carry no session user.
 
 `outline_ss_client_open_sessions{user,app_protocol}` reports the number of open
 authenticated OWF and VLESS/XHTTP streams. It includes idle sessions and
@@ -130,31 +115,31 @@ requires no heartbeat traffic from the client.
 
 ### TCP
 
-The TCP endpoint carries a standard Shadowsocks AEAD stream over WebSocket binary frames:
+The TCP endpoint carries a standard Shadowsocks AEAD stream over XHTTP:
 
-1. The client opens a WebSocket connection on a `ws_ss_tcp` (or combined `ws_ss`) endpoint.
-2. The client sends the encrypted Shadowsocks stream in binary frames.
+1. The client opens an XHTTP session on an `xhttp_ss_tcp` (or combined `xhttp_ss`) endpoint.
+2. The client sends the encrypted Shadowsocks stream in the XHTTP uplink.
 3. The server buffers and decrypts the stream until the target address is complete.
 4. The server connects to the target and relays bytes in both directions.
 
-WebSocket frame boundaries are ignored; the encrypted stream may be split across frames at any byte.
+XHTTP body-chunk boundaries are ignored; the encrypted stream is read as a byte stream.
 
 ### UDP
 
-The UDP endpoint expects exactly one Shadowsocks AEAD UDP packet per WebSocket binary frame:
+The UDP endpoint carries Shadowsocks AEAD UDP packets as length-prefixed XHTTP records:
 
-1. The client opens a WebSocket connection on a `ws_ss_udp` (or combined `ws_ss`) endpoint.
-2. Each binary frame contains one encrypted UDP packet.
+1. The client opens an XHTTP session on an `xhttp_ss_udp` (or combined `xhttp_ss`) endpoint.
+2. Each record contains one encrypted UDP packet.
 3. The server decrypts the packet, extracts the target address and forwards the datagram.
-4. Each upstream response is returned as its own encrypted WebSocket binary frame.
+4. Each upstream response is returned in its own record.
 
-Each incoming datagram is handled by its own relay task, at most 256 concurrent tasks per WebSocket connection (`UDP_MAX_CONCURRENT_RELAY_TASKS` in `src/server/constants.rs`). A datagram that arrives when the limit is reached is dropped and logged at `warn`.
+Each incoming datagram is handled by its own relay task, subject to the process-wide UDP relay task cap (`tuning.udp_max_concurrent_relay_tasks`). A datagram that arrives when the limit is reached is dropped and logged at `warn`.
 
-UDP NAT table: the server keeps one UDP socket per `(user_id, fwmark, target_addr)`, shared by all WebSocket sessions of that user. As a result:
+UDP NAT table: the server keeps one UDP socket per `(user_id, fwmark, target_addr)`, shared by all sessions of that user. As a result:
 
 - The upstream source port does not change for the lifetime of the NAT entry, so stateful UDP protocols (QUIC, DTLS, some game and VoIP protocols) keep their association.
-- Upstream packets that arrive between client datagrams (server pushes, QUIC stream continuations) are delivered to the currently active WebSocket session.
-- After a WebSocket reconnect the existing upstream socket is reused, so the upstream side sees no new association.
+- Upstream packets that arrive between client datagrams are delivered to the currently active XHTTP session.
+- After an XHTTP reconnect the existing upstream socket is reused, so the upstream side sees no new association.
 
 An entry is evicted after `tuning.udp_nat_idle_timeout_secs` without outbound traffic (300 s on the default `large` profile). The eviction task runs every 60 s.
 
@@ -165,11 +150,11 @@ Every carrier path the server exposes is one entry in a single global list, `[[e
 ```toml
 [[endpoint]]
 path = "/tcp"
-kind = "ws_ss_tcp"
+kind = "xhttp_ss_tcp"
 
 [[endpoint]]
 path = "/pss"
-kind = "ws_ss"
+kind = "xhttp_ss"
 padded = true
 ```
 
@@ -180,31 +165,27 @@ Each entry is `{ path, kind, padded, cookie_name }`:
 
 | `kind` | Carrier | What it carries |
 | --- | --- | --- |
-| `ws_ss` | WebSocket | Combined Shadowsocks: one path, both TCP and UDP legs |
-| `ws_ss_tcp` | WebSocket | Split Shadowsocks: TCP leg only |
-| `ws_ss_udp` | WebSocket | Split Shadowsocks: UDP leg only |
-| `ws_vless` | WebSocket | VLESS: TCP, UDP and mux.cool, multiplexed on one path |
 | `xhttp_ss` | XHTTP | Combined Shadowsocks: one base path, both legs |
 | `xhttp_ss_tcp` | XHTTP | Split Shadowsocks: TCP leg only |
 | `xhttp_ss_udp` | XHTTP | Split Shadowsocks: UDP leg only |
 | `xhttp_vless` | XHTTP | VLESS: TCP, UDP and mux.cool, multiplexed on one base path |
 | `owf` | OWF (`owf_h3 ↔ owf_h2 ↔ owf_h1`) | TCP and multi-target UDP (`H3 DATAGRAM` / `0x06 UDP`) with cookie auth (`owf_secret`), always-on `0..=256` B padding, `EarlyShaper`, native `OPEN` / `OPEN_OK` TCP & UDP `Resume`, and cluster `shared_resume` / `home_affinity` |
 
-  `ws_*` endpoints are served on the main TCP listener (HTTP/1.1, HTTP/2) and, when configured, on HTTP/3 (`[server.h3].listen`). `xhttp_*` and `owf` endpoints are served over HTTP/1.1 (`packet-up` on `<base>/{id}` + `<base>/{id}/{seq}`), HTTP/2 and HTTP/3 (`stream-one`). The HTTP version depends on the listener the client dials, not on the endpoint.
+  XHTTP and OWF endpoints are served over HTTP/1.1 (`packet-up` on `<base>/{id}` + `<base>/{id}/{seq}`), HTTP/2 and HTTP/3 (`stream-one`). The HTTP version depends on the listener the client dials, not on the endpoint.
 - `padded`: optional, default `false` (alias `padding`). Wraps every chunk on this endpoint in a padding frame; see [Carrier padding](#carrier-padding). (For `kind = "owf"`, `0..=256` B padding and `EarlyShaper` are always active.)
 - `cookie_name`: optional for `kind = "owf"`, default `"sid"` (must be a valid RFC 6265 token and not collide with the reserved root auth cookie). Ignored/disallowed on non-OWF endpoints.
 
-Endpoints replace the old per-category fields `ws_path_tcp` / `ws_path_udp` / `ws_path_ss` / `ws_path_vless` / `xhttp_path_*` and the per-user path overrides next to them; see [User model](#user-model) for what a user carries now. The list is read only at startup, like the H3 path registry (see [Control plane](#control-plane)): the control API manages users on configured endpoints but cannot add, remove or repath an endpoint. A new endpoint needs a restart.
+The endpoint list is read only at startup, like the H3 path registry (see [Control plane](#control-plane)): the control API manages users on configured endpoints but cannot add, remove or repath an endpoint. A new endpoint needs a restart.
 
 ## Carrier padding
 
-Optional application-layer padding on the WebSocket and XHTTP carriers against classifiers that correlate TLS record sizes with the proxied payload ("proxy-inside-TLS", TLS-in-TLS). Each Shadowsocks chunk on a padded endpoint is wrapped in a `real_len | pad_len | real | pad` frame before it reaches the outer TLS record layer, so the encrypted record size no longer follows the Shadowsocks payload size. The idea is the same as AnyTLS padding, implemented inside the existing carriers instead of a second proxy protocol.
+Optional application-layer padding on XHTTP against classifiers that correlate TLS record sizes with the proxied payload ("proxy-inside-TLS", TLS-in-TLS). Each Shadowsocks chunk on a padded endpoint is wrapped in a `real_len | pad_len | real | pad` frame before it reaches the outer TLS record layer, so the encrypted record size no longer follows the Shadowsocks payload size. The idea is the same as AnyTLS padding, implemented inside the existing carrier instead of a second proxy protocol.
 
-- Per endpoint. Padding is an attribute of the endpoint (`[[endpoint]] padded = true`). Other endpoints keep the plain Shadowsocks-over-WS / XHTTP wire, so third-party clients (Happ, Outline, xray, sing-box) on unpadded endpoints are not affected.
+- Per endpoint. Padding is an attribute of the endpoint (`[[endpoint]] padded = true`). Other endpoints keep the plain XHTTP wire, so third-party clients (Happ, xray, sing-box) on unpadded endpoints are not affected.
 - Set in config on both ends, not negotiated. There is no capability bit on the wire: `outline-client` must enable `[padding]` too, otherwise its plain frames are fed into the padding decoder and the session fails. Off by default; no padding frames reach the wire until both ends enable it (early-session shaping on h1/h2 does not need padding, see [`docs/PADDING.md`](../../docs/PADDING.md)).
 - Cover traffic. With `cover = true` the downlink sends pad-only frames (at least 16 bytes of pad when `max_bytes >= 16`) on an idle connection at a random interval between `cover_jitter_min_ms` and `cover_jitter_max_ms` (defaults 250 and 1500 ms), scaled by `cover_backoff_percent` (default 150, `100` = flat), bounded by `cover_window_secs` (default 10 s, `0` = unlimited) and `cover_max_frames` (default 4, `0` = unlimited) until the next real write wakes the timer.
 
-Applies to SS and VLESS over WebSocket (h1/h2/h3) and over XHTTP. UDP is padded per datagram on every WS carrier, for SS-UDP (split: set `padded = true` on its endpoint; combined: on the shared endpoint) and VLESS-UDP. On `[[endpoint]] kind = "owf"`, built-in `0..=256` B TLV padding and `EarlyShaper` are always active (even without a `[padding]` section, and explicit `padded = false` is rejected at load); if `[padding]` has `max_bytes > 0`, it bounds the OWF padding range while keeping `[padding]` independent for legacy endpoints. Full reference: [`docs/PADDING.md`](../../docs/PADDING.md); the `[padding]` block in [config.toml](config.toml) lists the parameters.
+Applies to SS and VLESS over XHTTP. SS-UDP is padded per record; set `padded = true` on both split endpoints or on the combined endpoint. On `[[endpoint]] kind = "owf"`, built-in `0..=256` B TLV padding and `EarlyShaper` are always active (even without a `[padding]` section, and explicit `padded = false` is rejected at load); if `[padding]` has `max_bytes > 0`, it bounds the OWF padding range while keeping `[padding]` independent for XHTTP endpoints. Full reference: [`docs/PADDING.md`](../../docs/PADDING.md); the `[padding]` block in [config.toml](config.toml) lists the parameters.
 
 ## User model
 
@@ -217,7 +198,7 @@ Applies to SS and VLESS over WebSocket (h1/h2/h3) and over XHTTP. UDP is padded 
 - `enabled`
 - `aliases` (source IP → accounting alias map)
 
-A user with `password` works on every `ws_ss` / `ws_ss_tcp` / `ws_ss_udp` / `xhttp_ss` / `xhttp_ss_tcp` / `xhttp_ss_udp` endpoint on the server; a user with `vless_id` works on every `ws_vless` / `xhttp_vless` endpoint. One user may hold both fields and use both protocol families. A user without `method` uses `[shadowsocks].method`.
+A user with `password` works on every `xhttp_ss` / `xhttp_ss_tcp` / `xhttp_ss_udp` endpoint on the server; a user with `vless_id` works on every `xhttp_vless` endpoint. One user may hold both fields and use both protocol families. A user without `method` uses `[shadowsocks].method`.
 
 Possible setups:
 
@@ -272,10 +253,10 @@ Keys are given as `[table].key`. CLI flags and environment variables for the key
 | `[server.h3].listen` | none | QUIC listener address for HTTP/3. HTTP/3 is off unless this is set |
 | `[server.h3].cert_path` / `[server.h3].key_path` | inherited from `[server]` | Default certificate for the QUIC listener |
 | `[[server.h3.certs]]` | inherited from `[[server.certs]]` | SNI-selected certificates for the QUIC listener, same shape as `[[server.certs]]`. An explicit empty `certs = []` disables inheritance |
-| `[server.h3].alpn` | `["h3"]` | ALPN protocols advertised on the QUIC endpoint. Only `"h3"` (HTTP/3 and WebSocket over HTTP/3) is supported; an empty list is rejected |
+| `[server.h3].alpn` | `["h3"]` | ALPN advertised on the QUIC endpoint. Only `"h3"` is supported; an empty list is rejected |
 | `[server.h3].initial_mtu` | unset (start at 1400) | Largest QUIC datagram the server starts with, as a UDP payload size (path MTU minus 28 for IPv4, 48 for IPv6). Range 1200–1452. Set it only on a host whose path is below 1500: unset, the server starts at 1400, the kernel rejects each datagram with `EMSGSIZE`, and quinn falls back to the 1200-byte QUIC minimum instead of the largest size that fits, losing about 12% of every packet plus retries on each handshake. A pinned host does not probe above the pinned value |
 | `[server.h3].mtu_first_probe` | unset | First path MTU discovery probe, as a UDP payload size (1200–1452). Set it when the clients' paths are known to carry that size: discovery confirms it with one probe instead of the 1426 → 1439 → 1445 → 1452 ladder. A path that does not carry it costs one rejected size before the regular search, so do not set 1452 where clients sit behind a narrower tunnel (for example 1448). A confirmed first probe caps every connection at that value, so do not set it below the real path MTU either: 1448 on a 1452 path caps all connections at 1448. Without a pinned `initial_mtu` the start is 1400, so values of 1400 or less have no effect. Ignored when `initial_mtu` is set |
-| `[server.h3].udp_datagrams` | `true` | Agree to UDP over HTTP/3 datagrams (RFC 9297) on `ws_h3` / `xhttp_h3`. The client offers them with the request header `x-outline-udp-datagram: 1`; the server echoes it only when this is on and the connection has a datagram size. `false` keeps UDP on the stream, and the server then announces no datagram support (no `max_datagram_frame_size`, SETTINGS `H3_DATAGRAM=0`). Read at startup; a change needs a restart. See [UDP over HTTP/3 datagrams](#udp-over-http3-datagrams) |
+| `[server.h3].udp_datagrams` | `true` | Agree to UDP over HTTP/3 datagrams (RFC 9297) on XHTTP H3 sessions. The client offers them with the request header `x-outline-udp-datagram: 1`; the server echoes it only when this is on and the connection has a datagram size. `false` keeps UDP on the stream, and the server then announces no datagram support (no `max_datagram_frame_size`, SETTINGS `H3_DATAGRAM=0`). Read at startup; a change needs a restart. See [UDP over HTTP/3 datagrams](#udp-over-http3-datagrams) |
 | `[metrics].listen` | none | Prometheus listener. No metrics listener without it |
 | `[metrics].path` | `/metrics` | Prometheus endpoint path |
 | `[outbound].prefer_ipv4` | `false` | Prefer IPv4 for upstream DNS resolution and connects. Set when the host's IPv6 path is broken |
@@ -293,7 +274,7 @@ Keys are given as `[table].key`. CLI flags and environment variables for the key
 | `tuning.udp_nat_idle_timeout_secs` | `120` / `240` / `300` | How long a UDP NAT entry lives after the last outbound datagram. Must be > 0 |
 | `tuning.udp_nat_max_entries` | `4096` / `16384` / `65536` | Process-wide cap on live UDP NAT entries (one per `(user, fwmark, target)`). Each entry holds an upstream socket and a reader task until idle eviction, so the cap bounds the descriptors and tasks an authenticated client can create by sending to many destinations. At the cap, datagrams to new targets are dropped and counted in `outline_ss_udp_nat_capacity_dropped_total`; live entries are not evicted by this path. `0` disables the cap |
 | `tuning.udp_nat_max_entries_per_user` | `1024` / `2048` / `4096` | Per-user cap on live UDP NAT entries, on top of `udp_nat_max_entries`. Without it one user sending to many destinations can fill the whole table and block other users from opening new targets until idle eviction. A user at its cap has datagrams to new targets dropped (also counted in `outline_ss_udp_nat_capacity_dropped_total`); its live entries keep working, and a slot frees when one of them is evicted. `0` disables the cap |
-| `tuning.udp_max_concurrent_relay_tasks` | `1024` / `2048` / `4096` | Process-wide cap on in-flight UDP relay tasks across all WebSocket sessions. `0` disables the cap |
+| `tuning.udp_max_concurrent_relay_tasks` | `1024` / `2048` / `4096` | Process-wide cap on in-flight UDP relay tasks. `0` disables the cap |
 | `tuning.udp_replay_max_sessions` | `16384` / `65536` / `262144` | Caps each of the two anti-replay maps separately: SS-2022 session windows and legacy request salts. At the cap a new `client_session_id` (SS-2022) or salt (legacy) is dropped, which bounds memory against a client that rotates them. `0` disables both caps and the legacy salt filter |
 | `tuning.udp_replay_max_sessions_per_user` | `4096` / `8192` / `16384` | Per-user cap on replay-store entries (SS-2022 windows and legacy salts combined), on top of `udp_replay_max_sessions`. Without it one user sending unique session ids or salts can fill the global cap, after which other users' new sessions are dropped. With it, a user at its cap drops only its own new sessions (counted with `reason="max_sessions_per_user"` in `outline_ss_udp_replay_store_full_dropped_total`). An SS-2022 client uses one or a few `client_session_id`s; legacy UDP creates a new salt per datagram, so raise or disable (`0`) the cap on high-throughput legacy deployments |
 | `tuning.tcp_handshake_replay_max_salts` | `16384` / `65536` / `262144` | Recently seen Shadowsocks TCP handshake salts kept for anti-replay. A captured handshake re-sent verbatim derives the same session key and decrypts again, so the salt is remembered and a repeat is rejected. Entries expire after `udp_nat_idle_timeout_secs`. At the cap a new salt is not recorded and the handshake is allowed (fail-open), counted in `outline_ss_tcp_handshake_replay_store_full_total`. `0` disables the filter |
@@ -301,12 +282,12 @@ Keys are given as `[table].key`. CLI flags and environment variables for the key
 | `tuning.xhttp_max_sessions_per_ip` | `0` (off) on every profile | Per-source-IP cap on live XHTTP sessions, on top of `xhttp_max_sessions`. At the cap a request that would create a new session gets HTTP 503 (`reason="max_sessions_per_ip"`); a live id is still served. The key is the transport peer address, which behind a CDN or reverse proxy is the edge IP shared by all its clients: keep it `0` behind a CDN and set it only where clients connect directly |
 | `tuning.xhttp_max_concurrent_relay_tasks` | `1024` / `2048` / `4096` | Process-wide cap on in-flight XHTTP relay tasks. At the cap the session-creating request gets HTTP 503 and no task is spawned (`reason="max_relay_tasks"`). `0` disables the cap |
 | `tuning.dns_cache_max_entries` | `16384` / `65536` / `262144` | Cap on upstream DNS cache entries; at `262144` the worst case is about 30–40 MiB (about 120 bytes plus the resolved addresses per entry). The key is `(port, prefer_ipv4_upstream, host)` with the host taken from the client, so without a cap a client resolving unique names grows the cache for TTL plus the one-hour stale-fallback window, reclaimed only by the 5-minute sweep. At the cap, inserts evict by approximate LRU, expired entries first. `0` disables the cap |
-| `tuning.ws_data_channel_capacity` | `16` / `64` / `128` | Per-session channel capacity, in chunks, between the upstream reader and the WebSocket writer (TCP relay) or the NAT reader and the WebSocket writer (UDP relay). Too low: a short writer stall back-pressures the upstream read, visible as video buffer underruns. Too high: worst-case per-session memory grows (`capacity × 16 KiB` for TCP). Must be > 0 |
+| `tuning.ws_data_channel_capacity` | `16` / `64` / `128` | Legacy-named key for the per-session frame-relay queue capacity, in chunks, between upstream/NAT readers and XHTTP/OWF writers. Too low: a short writer stall back-pressures the upstream read. Too high: worst-case per-session memory grows (`capacity × 16 KiB` for TCP). Must be > 0 |
 | `tuning.h2_*` / `tuning.h3_*` | per profile | H2/H3 flow-control windows, stream limits, H3 write buffer and backpressure limit, H3 UDP socket buffers; see `TuningProfile` in [src/config/tuning.rs](src/config/tuning.rs) and [QUIC limits](#quic-limits) |
 | `[[endpoint]]` | none | Carrier endpoints: `path` (unique across all endpoints), `kind` (including `"owf"`, see [Endpoint model](#endpoint-model)), `padded` (bool, default `false`, alias `padding`; always `true` for `"owf"`), `cookie_name` (optional RFC 6265 token for `"owf"`, default `"sid"`, `"auth_attempts"` forbidden). Endpoints (add/edit/remove) can be written to `config.toml` through `PATCH /control/config` and take effect after a restart; runtime routers only serve the endpoints loaded at startup, see [Control plane](#control-plane) |
 | `[http_root].auth` | `false` | HTTP Basic auth on `/` (OpenConnect-style); after 3 failed passwords (cookie + in-memory per-IP rate limiter) the server returns `403` for 5 minutes. Unmatched paths return `200 OK` (Caddy emptyHandler) or fallback |
 | `[http_root].realm` | `Authorization required` | Text shown in the password prompt for `/` |
-| `[access_keys]` | optional | Subscription/key generation metadata (`public_host`, `public_scheme`, `url_base`, `file_extension`, `print`, `write_dir`, `nodes`). Editable at runtime via `GET`/`PATCH /control/config` without restarting (`requires_restart = false`) and read by `access-keys/` (or when invoked through `[control].access_keys_generator`). See [Client config generation](#client-config-generation) |
+| `[access_keys]` | optional | Share-link and subscription metadata (`public_host`, `public_scheme`, `url_base`, `write_dir`, `nodes`). Editable at runtime via `GET`/`PATCH /control/config` without restarting (`requires_restart = false`) and read by `access-keys/` (or when invoked through `[control].access_keys_generator`). See [Client config generation](#client-config-generation) |
 | `[shadowsocks].method` | `chacha20-ietf-poly1305` | Default Shadowsocks cipher |
 | `[[users]]` `password` | none | Shadowsocks password |
 | `[[users]]` `vless_id` | none | VLESS UUID; must be unique across users |
@@ -364,12 +345,12 @@ mobile = ["10.0.0.0/8", "2001:db8::/48"]
 - Value: one CIDR/IP string or a list. A bare address is a host route (`/32` or `/128`). Overlapping subnets are allowed; the longest prefix wins.
 - Uniqueness: alias names must not collide with any user `id` or another alias. Each becomes a separate `user="…"` time series, and a collision would merge accounting. Such a config is rejected at startup and by the control API.
 - Cardinality: each alias adds one label value to the per-user metric families.
-- Coverage: applied where the server sees the client IP: SS over WS/XHTTP TCP and all VLESS carriers (WS/XHTTP/H3). SS-UDP over WebSocket uses the base `id` because the relay layer does not carry the peer address.
+- Coverage: applied where the server sees the client IP: SS and VLESS over XHTTP. SS-UDP uses the base `id` because its relay layer does not carry the peer address.
 - CDN: the source IP is the directly connected peer. Behind a CDN or L4 proxy that is the proxy's IP, so aliases only work on direct connections. The server does not read inbound PROXY protocol or `X-Forwarded-For`.
 
 ### VLESS over XHTTP
 
-Behind a CDN that blocks WebSocket upgrades, add an `xhttp_vless` endpoint next to (or instead of) a `ws_vless` one. The server registers `<path>/{id}` for every `xhttp_vless` endpoint; `{id}` is an opaque per-session token chosen by the client. Any user with a `vless_id` works on both carriers.
+The server registers `<path>/{id}` for every `xhttp_vless` endpoint; `{id}` is an opaque per-session token chosen by the client. Any user with a `vless_id` works on every configured VLESS endpoint.
 
 ```toml
 [server]
@@ -377,12 +358,6 @@ listen = "0.0.0.0:443"
 cert_path = "/etc/letsencrypt/live/example/fullchain.pem"
 key_path  = "/etc/letsencrypt/live/example/privkey.pem"
 
-# Optional: keep the WS endpoint for clients on direct connections.
-[[endpoint]]
-path = "/vless"
-kind = "ws_vless"
-
-# Required for XHTTP.
 [[endpoint]]
 path = "/xh"
 kind = "xhttp_vless"
@@ -399,46 +374,11 @@ One `xhttp_vless` endpoint serves both XHTTP modes; the client picks the mode pe
 | `packet-up` (default) | `https://example.com/xh/<id>` | `GET <id>` is the long-lived downlink; short `POST <id>` requests with `X-Xhttp-Seq: N` carry the uplink. A reorder buffer accepts out-of-order POSTs. The downlink ring survives a GET dropped mid-flight (CDN cut-off at about 100 s): the next GET on the same `<id>` resumes from the unread position. |
 | `stream-one` | `https://example.com/xh/<id>?mode=stream-one` | One bidirectional `POST <id>?mode=stream-one`: request body is the uplink, response body is the downlink. Requires h2 or h3 (h1 returns 505). On h3 the bidi QUIC stream is split into send and receive halves, each in its own task. |
 
-Cross-transport session resumption is off by default; enable it with `[session_resumption].enabled = true`. On WebSocket and XHTTP it works via `X-Outline-Session` / `X-Outline-Resume` headers (a client whose h3 dial failed can fall back to h2/h1 with the same token, and the server re-attaches the parked upstream instead of opening a new connection to the target). On OWF (`kind = "owf"`) the full `owf_h3 ↔ owf_h2 ↔ owf_h1` ladder uses built-in `OPEN` / `OPEN_OK` resumption fields (without `x-outline-*` headers or `"ORSM"` / `"ORDR"` frames) for both TCP (with `DownlinkRing ≥ 64 KiB`) and multi-target UDP (bounded `32`-packet / `64 KiB` parked collector), including live-session preemption on fast migration, strict `(owner, ParkShape)` isolation in `OrphanRegistry`, and cluster `mesh_relay` (`MeshProtocol::Owf`, `FLAG_OWF = 0x40`, `HAS_HOME_AFFINITY` with `1.2 s` fallback).
+Cross-transport session resumption is off by default; enable it with `[session_resumption].enabled = true`. On XHTTP it works via `X-Outline-Session` / `X-Outline-Resume` headers (a client whose h3 dial failed can fall back to h2/h1 with the same token, and the server re-attaches the parked upstream instead of opening a new connection to the target). On OWF (`kind = "owf"`) the full `owf_h3 ↔ owf_h2 ↔ owf_h1` ladder uses built-in `OPEN` / `OPEN_OK` resumption fields (without `x-outline-*` headers or `"ORSM"` / `"ORDR"` frames) for both TCP (with `DownlinkRing ≥ 64 KiB`) and multi-target UDP (bounded `32`-packet / `64 KiB` parked collector), including live-session preemption on fast migration, strict `(owner, ParkShape)` isolation in `OrphanRegistry`, and cluster `mesh_relay` (`MeshProtocol::Owf`, `FLAG_OWF = 0x40`, `HAS_HOME_AFFINITY` with `1.2 s` fallback).
 
 A byte-stream session also resumes across proxy protocols: a session parked over Shadowsocks re-attaches to a VLESS carrier of the same `[[users]]` entry, and the reverse. That entry holds both `password` and `vless_id`, and both legs park under its `id`. This keeps sessions alive on a client whose uplink rotates its active wire across a mixed SS/VLESS set. The framing the resuming stream sends to its client is built from that stream's own authenticated user, so nothing of the parked protocol carries over; crossings are counted in `outline_ss_orphan_resume_cross_protocol_total{parked,resumed}`. Datagram and mux parks stay within their protocol because they hold framing state the other protocol cannot express. Full rules, and what the owner check guarantees when it is the only identity signal on that path: [`docs/SESSION-RESUMPTION.md`](docs/SESSION-RESUMPTION.md).
 
 Once an `xhttp_vless` endpoint is configured, the `access-keys/` generator writes two `vless://...?type=xhttp&path=...` URIs for every VLESS user, one with `mode=packet-up` and one with `mode=stream-one`, into that user's `<user>.json` subscription and `<user>.txt`. xray, sing-box, Hiddify, v2rayNG and Shadowrocket accept both URIs, so the user can pick the mode that passes on their network. See [Client config generation](#client-config-generation).
-
-### VLESS over WebSocket/TLS
-
-The VLESS inbound accepts VLESS over WebSocket on the main HTTP/1.1 or HTTP/2 listener and, when configured, on the HTTP/3 listener (`[server.h3].listen`). Use TLS (`[server].cert_path` / `[server].key_path`) on public deployments: VLESS only authenticates the UUID and does not encrypt. Supported commands: TCP CONNECT, UDP (length-prefixed datagrams), and mux.cool with XUDP per-packet addressing (xray-style multiplexing, up to 8 concurrent sub-connections per session; the XUDP `GlobalID` is parsed but not reused across reconnects). REALITY, XTLS, Vision, flow, fallback and sniffing are not implemented.
-
-```toml
-[server]
-listen = "0.0.0.0:443"
-cert_path = "/etc/letsencrypt/live/example/fullchain.pem"
-key_path  = "/etc/letsencrypt/live/example/privkey.pem"
-
-[[endpoint]]
-path = "/tcp"
-kind = "ws_ss_tcp"
-
-[[endpoint]]
-path = "/udp"
-kind = "ws_ss_udp"
-
-[[endpoint]]
-path = "/vless"
-kind = "ws_vless"
-
-[[users]]
-id = "alice"
-vless_id = "550e8400-e29b-41d4-a716-446655440000"
-```
-
-Example client URI for Happ, v2rayNG or Hiddify:
-
-```text
-vless://550e8400-e29b-41d4-a716-446655440000@example.com:443?type=ws&security=tls&path=%2Fvless&encryption=none#example:alice
-```
-
-Put VLESS and Shadowsocks on separate `[[endpoint]]` entries, one per kind. A `[[users]]` entry may combine `password` (Shadowsocks) and `vless_id` (VLESS), or carry only `vless_id`; either way it works on every endpoint of its kind(s).
 
 ### Control plane
 
@@ -547,9 +487,9 @@ Users given this way replace the `[[users]]` list from the file. Per-user `metho
 
 ## Deployment modes
 
-### 1. Plain WebSocket
+### 1. XHTTP without built-in TLS
 
-For testing or trusted private networks:
+For tests or trusted private networks:
 
 ```toml
 [server]
@@ -557,11 +497,11 @@ listen = "0.0.0.0:3000"
 
 [[endpoint]]
 path = "/tcp"
-kind = "ws_ss_tcp"
+kind = "xhttp_ss_tcp"
 
 [[endpoint]]
 path = "/udp"
-kind = "ws_ss_udp"
+kind = "xhttp_ss_udp"
 
 [shadowsocks]
 method = "chacha20-ietf-poly1305"
@@ -577,14 +517,14 @@ key_path  = "/etc/outline-server/tls/privkey.pem"
 
 [[endpoint]]
 path = "/tcp"
-kind = "ws_ss_tcp"
+kind = "xhttp_ss_tcp"
 
 [[endpoint]]
 path = "/udp"
-kind = "ws_ss_udp"
+kind = "xhttp_ss_udp"
 ```
 
-This serves `wss://` on the main TCP listener, with RFC 8441 on the same socket.
+This serves XHTTP over TLS on the main TCP listener.
 
 To serve several domains on one listener, add cert/key pairs in `[[server.certs]]`. The `cert_path` / `key_path` pair above is returned when the SNI matches no array entry or the client sent no SNI:
 
@@ -629,7 +569,7 @@ HTTP/3 always uses TLS and needs the UDP port reachable from clients.
 
 ### 4. HTTP fallback to an external web server (camouflage)
 
-Without a fallback, the server answers `404 Not Found` to every request that does not hit a WebSocket / XHTTP / metrics path, which lets a probe tell the listener from an ordinary web server. With `[http_fallback]`, such requests are reverse-proxied to a backend (haproxy, nginx, caddy), so `curl https://your-host/` or a TLS scanner sees whatever the backend serves.
+Without a fallback, the server answers `404 Not Found` to every request that does not match an XHTTP or OWF endpoint or the `/` auth root, which lets a probe tell the listener from an ordinary web server. With `[http_fallback]`, such requests are reverse-proxied to a backend (haproxy, nginx, caddy), so `curl https://your-host/` or a TLS scanner sees whatever the backend serves.
 
 ```toml
 [http_fallback]
@@ -646,7 +586,7 @@ backend = "http://127.0.0.1:8080"   # only http:// in MVP
 
 What is proxied:
 
-- Every request that does not match a WebSocket / XHTTP / metrics / control route. Priority: WebSocket and XHTTP routes first, then `[http_root].auth` on `/` if enabled, then the fallback.
+- Every request that does not match an XHTTP / OWF endpoint or `[http_root].auth` on `/`. Endpoints take priority, then the auth root, then the fallback.
 - Hop-by-hop headers (`Connection`, `Keep-Alive`, `TE`, `Trailers`, `Transfer-Encoding`, `Upgrade`, `Proxy-*`) are removed in both directions, including any header named in `Connection:`. Bodies are streamed in both directions.
 - `Host` is rewritten to the backend authority, as nginx does with `proxy_set_header Host $proxy_host;`.
 - `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host` are added or set according to the switches above. `X-Forwarded-Proto` reflects whether the inbound listener terminated TLS.
@@ -659,7 +599,7 @@ PROXY protocol:
 HTTP/3 (`apply_to_h3`):
 
 - By default the fallback covers only the TCP listener (`apply_to_h1 = true`). `apply_to_h3 = true` applies the same reverse proxy to the HTTP/3 listener and requires `[server.h3]`. The two switches are independent; with both on, one backend answers probes on 443/TCP and 443/UDP.
-- Every HTTP/3 request that is not an XHTTP base path, a WS-over-h3 CONNECT or the `/` auth challenge goes to the same `backend`, with the same `backend_proto`, hop-by-hop removal and `X-Forwarded-*` handling as on TCP. `[http_root].auth` on `/` takes priority over the fallback, as on TCP.
+- Every HTTP/3 request that is not an XHTTP or OWF endpoint or the `/` auth challenge goes to the same `backend`, with the same `backend_proto`, hop-by-hop removal and `X-Forwarded-*` handling as on TCP. `[http_root].auth` on `/` takes priority over the fallback, as on TCP.
 - `X-Forwarded-Proto` is always `https` on this path: QUIC is always encrypted.
 - The request body is buffered in full before forwarding, up to 256 KiB (`MAX_FALLBACK_BODY_BYTES`, same as the XHTTP POST cap); a larger body gets `413 Payload Too Large`. The response body is streamed back over QUIC chunk by chunk, so a large file or an SSE feed is not held in memory. Trailers are relayed both ways when `backend_proto` supports them.
 - PROXY protocol on this path is always v2 with `Transport=DGRAM`, so the backend sees the origin was UDP/QUIC. `proxy_protocol = "v1"` together with `apply_to_h3 = true` is rejected at config load: v1 has no UDP form. Use `"v2"` or disable PROXY protocol.
@@ -746,7 +686,7 @@ Dispatch:
 2. Exact table: every exact entry from `match_sni` and from each `[[sni_fallback.backends]].match_sni` is indexed in one `HashMap` at startup. The SNI is looked up there first. Local entries are inserted before backend entries, so an SNI claimed by both stays local; among backends the declaration order wins.
 3. Wildcard scan: on a miss, wildcards (`*.foo.bar`, case-insensitive, one label to the left) are checked in priority order: local first, then backends in declaration order. The first match decides.
 4. Catch-all: on a miss in both, the catch-all backend is used (the single-backend `backend = "..."` form is always a catch-all; in multi-backend mode it is the entry without `match_sni`). Without a catch-all the connection is dropped with a `WARN` line. SNI-less connections follow `allow_no_sni`: `true` → local, `false` → catch-all.
-5. Local route: the captured bytes are replayed into our TLS terminator through a `PrependStream` wrapper; certificate selection, `[http_fallback]`, WebSocket and XHTTP then work as on a non-spliced connection. Backend route: open a new TCP connection, optionally write a HAProxy PROXY protocol header, write the captured ClientHello, then `tokio::io::copy_bidirectional` until either side closes.
+5. Local route: the captured bytes are replayed into our TLS terminator through a `PrependStream` wrapper; certificate selection, `[http_fallback]` and XHTTP then work as on a non-spliced connection. Backend route: open a new TCP connection, optionally write a HAProxy PROXY protocol header, write the captured ClientHello, then `tokio::io::copy_bidirectional` until either side closes.
 
 Use PROXY protocol on this layer: the bytes are forwarded as raw TCP, so without it the backend sees `127.0.0.1` as the peer of every spliced connection, and its logs, ACLs and rate limits cannot tell clients apart. As with `[http_fallback]`, the destination address in the header is the listener's bind address (UNKNOWN / UNSPEC for `0.0.0.0` / `[::]`).
 
@@ -814,9 +754,9 @@ How it works:
 
 This binary does not contain an inline link generator. Generation lives in
 `access-keys/` (a stdlib Python package) that reads the same
-`config.toml` and writes up to four files per user into the directory the node
-serves: `<user>.conf` (Outline YAML), `<user>.json` (Xray-JSON subscription —
-kept on `VLESS` for `Happ` / `Xray`), `<user>.toml` (`outline-client` Android
+`config.toml` and writes up to three files per user into the directory the node
+serves: `<user>.json` (Xray-JSON subscription for VLESS/XHTTP clients such as
+`Happ` / `Xray`), `<user>.toml` (`outline-client` Android
 config, placing `owf://` first when `owf_secret` and `kind = "owf"` are
 configured and computing `[padding] enabled` from legacy non-OWF wires only)
 and `<user>.txt` (all URLs of that user, including `owf://`, one per line).
@@ -825,15 +765,12 @@ See [`access-keys/README.md`](../../access-keys/README.md) and the
 [OWF rollout runbook](../../docs/OWF-ROLLOUT.md).
 
 The `[access_keys]` section stays in `config.toml` (`public_host`,
-`public_scheme`, `url_base`, `file_extension`, `write_dir`, and `nodes`). It can
+`public_scheme`, `url_base`, `write_dir`, and `nodes`). It can
 be updated live via `PATCH /control/config` without restarting the server. When
 `[control].access_keys_generator` is configured, `outline-server` invokes
 `access-keys/generate_keys.py` directly via `tokio::process::Command`
 (never through `/bin/sh`) for `POST /control/access-keys/regenerate` and
-`GET /control/users/{id}/access-keys`. The legacy `--print-access-keys`,
-`--write-access-keys-dir`, `--public-host`, `--public-scheme`,
-`--access-key-url-base` and `--access-key-file-extension` CLI flags and the old
-`GET /control/users/{id}/access-urls` endpoint remain removed.
+`GET /control/users/{id}/access-keys`.
 
 ## Observability
 
@@ -862,13 +799,9 @@ scrape_configs:
 
 Exported metrics:
 
-- WebSocket upgrades and disconnects by transport and HTTP protocol
 - Per-client authenticated session counters
 - Per-client `last seen` timestamps
 - Per-client `client_active` / `client_up` gauges derived from `tuning.client_active_ttl_secs`
-- Active WebSocket sessions
-- WebSocket session duration
-- Encrypted WebSocket frame and byte counters
 - Per-user TCP authenticated session counts
 - Per-user TCP upstream connect success/error counts and latency
 - Active outbound TCP connections
@@ -896,7 +829,6 @@ Import your Grafana dashboard for `:9090/metrics`. Recommended panels:
 - active sessions and active TCP upstreams
 - TCP connect error ratio
 - UDP timeout and error ratio
-- WebSocket upgrade and disconnect rates
 - per-client session rates and last seen
 - currently active clients derived from the TTL
 - aggregate per-client traffic across TCP and UDP
@@ -908,7 +840,7 @@ Import your Grafana dashboard for `:9090/metrics`. Recommended panels:
 
 ## UDP over HTTP/3 datagrams
 
-On `ws_h3` and `xhttp_h3` the server can carry client UDP (Shadowsocks / SS2022 and VLESS) in HTTP/3 DATAGRAM frames (RFC 9297) bound to the request stream, falling back to the stream per packet.
+On `xhttp_h3` the server can carry client UDP (Shadowsocks / SS2022 and VLESS) in HTTP/3 DATAGRAM frames (RFC 9297) bound to the request stream, falling back to the stream per packet.
 
 ```toml
 [server.h3]
@@ -923,7 +855,7 @@ On `ws_h3` and `xhttp_h3` the server can carry client UDP (Shadowsocks / SS2022 
 - Padding. The writer holds back cover frames while datagrams flow; cover is never sent as a datagram.
 - Rollout. Deploy servers before clients so datagrams are used; either order works. Roll back with `udp_datagrams = false` (here or in the client's `[quic]`) and a restart of that service; no rebuild is needed.
 
-Metrics: `outline_ss_udp_h3_datagrams_total{direction,transport,proto}` (`up` received, `down` handed to QUIC; `transport` is the carrier, `ws_h3` / `xhttp_h3`), `outline_ss_udp_h3_datagram_fallback_total{direction,transport,proto,reason}` (packets sent over the stream on an agreed session; `reason` for `down`: `too_large`, `send_failed`, `unarmed` (VLESS before the client's first uplink datagram); for `up`: `stream`), `outline_ss_udp_h3_datagram_dropped_total{reason}` (`unknown_stream`, `closed_stream` (the stream closed less than 10 s ago), `malformed`, `queue_full` (a burst overflowed the stream's receive queue), `queue_stalled` (it overflowed while its consumer had not read for 50 ms)) and `outline_ss_udp_h3_datagram_sessions_total{transport,state}` (`negotiated` / `declined`). During a rollout watch `sessions_total{state="negotiated"}` per node. OWF per-device telemetry also exports `outline_ss_device_payload_bytes_total{user,device,direction}` and `outline_ss_user_active_devices{user}`.
+Metrics: `outline_ss_udp_h3_datagrams_total{direction,transport,proto}` (`up` received, `down` handed to QUIC; `transport` is `xhttp_h3`), `outline_ss_udp_h3_datagram_fallback_total{direction,transport,proto,reason}` (packets sent over the stream on an agreed session; `reason` for `down`: `too_large`, `send_failed`, `unarmed` (VLESS before the client's first uplink datagram); for `up`: `stream`), `outline_ss_udp_h3_datagram_dropped_total{reason}` (`unknown_stream`, `closed_stream` (the stream closed less than 10 s ago), `malformed`, `queue_full` (a burst overflowed the stream's receive queue), `queue_stalled` (it overflowed while its consumer had not read for 50 ms)) and `outline_ss_udp_h3_datagram_sessions_total{transport,state}` (`negotiated` / `declined`). During a rollout watch `sessions_total{state="negotiated"}` per node. OWF per-device telemetry also exports `outline_ss_device_payload_bytes_total{user,device,direction}` and `outline_ss_user_active_devices{user}`.
 
 For account-level OWF incident reports, `outline_ss_owf_user_session_close_total{carrier,cause,user,transport}` counts authenticated sessions closed with `silent_eof` or `protocol_error`. The `user` label is the configured account ID and `transport` is `tcp` or `udp` (also on `outline_ss_owf_session_close_total` and the broken-session histograms). The aggregate `outline_ss_owf_session_close_total` still counts all closure causes. An authenticated client `OwfFrame::Reset` (`Reset(Abort)` from a local TUN UDP flow close, TCP local close, or a pre-`OPEN` cancellation) is recorded as `cause="client_reset"` on both TCP and UDP relays, is not counted as `carrier_broken`/`silent_eof`, and does not populate the broken-session histograms.
 
@@ -959,7 +891,7 @@ The server's behavior on TCP (HTTP/1.1 and HTTP/2) and HTTP/3 matches the Caddy 
   `HTTP/1.0 400 Bad Request\r\n\r\nClient sent an HTTP request to an HTTPS server.\n`
   followed by connection close (metric `outline_ss_tls_handshake_failed_total{reason="http_on_https"}`).
 - **Default response for unmatched routes**: when `[http_fallback]` is omitted, the server returns an empty `200 OK` with `Content-Length: 0` (Caddy's `emptyHandler`), avoiding 404 prober signals.
-- **HTTP/2 SETTINGS parameters**: `MAX_CONCURRENT_STREAMS = 250`, `MAX_FRAME_SIZE = 1048576` (1 MiB), `MAX_HEADER_LIST_SIZE = 16704` (16 KiB + 320), `SETTINGS_ENABLE_CONNECT_PROTOCOL` (RFC 8441) is omitted to match stock Caddy, and server keep-alive PINGs are disabled (Go default).
+- **HTTP/2 SETTINGS parameters**: `MAX_CONCURRENT_STREAMS = 250`, `MAX_FRAME_SIZE = 1048576` (1 MiB), `MAX_HEADER_LIST_SIZE = 16704` (16 KiB + 320), and server keep-alive PINGs are disabled (Go default).
 
 ## HTTP/3 UDP socket buffers
 
@@ -1000,8 +932,8 @@ Values marked `tuning.*` depend on the profile and are given as `small` / `mediu
 | UDP socket buffer (send and receive) | 4 / 8 / 32 MiB | `tuning.h3_udp_socket_buffer_bytes` | Kernel buffer for packet bursts; a smaller kernel cap causes drops under load |
 | QUIC stream receive window | 1 / 4 / 16 MiB | `tuning.h3_stream_window_bytes` | Per-stream throughput ceiling at high RTT |
 | QUIC connection receive window | 4 / 16 / 64 MiB | `tuning.h3_connection_window_bytes` | Per-connection throughput ceiling |
-| WebSocket-over-H3 write buffer | 128 / 256 / 512 KiB | `tuning.h3_write_buffer_bytes` | Batches outbound data into fewer writes |
-| WebSocket-over-H3 backpressure limit | 1 / 4 / 16 MiB | `tuning.h3_max_backpressure_bytes` | Buffered data above which a slow client's connection is dropped |
+| HTTP/3 write buffer | 128 / 256 / 512 KiB | `tuning.h3_write_buffer_bytes` | Batches outbound data into fewer writes |
+| HTTP/3 backpressure limit | 1 / 4 / 16 MiB | `tuning.h3_max_backpressure_bytes` | Buffered data above which a slow client's connection is dropped |
 | Max UDP payload size | 1452 bytes | `H3_MAX_UDP_PAYLOAD_SIZE` | Largest payload on a 1500-byte path (1500 − 48 for IPv6 UDP); leaves room for HTTP/3 datagrams of a nested QUIC. The starting MTU is 1400 (`H3_DEFAULT_INITIAL_MTU`) |
 | H3 datagram buffers (send and receive) | 1 MiB | `H3_DATAGRAM_BUFFER_BYTES` | UDP over HTTP/3 datagrams, per connection |
 | QUIC keep-alive interval | 10 s | `H3_QUIC_PING_INTERVAL_SECS` | Keeps NAT and firewall mappings alive |
@@ -1117,17 +1049,17 @@ Logs go through `tracing`. The unit sets:
 RUST_LOG=outline_server=info,tower_http=info
 ```
 
-Use `debug` only while troubleshooting: it logs every WebSocket connection lifecycle event.
+Use `debug` only while troubleshooting: it logs transport connection lifecycle events.
 
 ### Security notes
 
-- Use `wss://` unless the network is a trusted private one.
+- Use TLS on public deployments.
 - Do not expose `[metrics].listen` publicly without your own access control.
 - HTTP/3 needs the UDP port reachable from clients.
 - `fwmark` works only on Linux and needs `CAP_NET_ADMIN` or root.
 - Every `[[endpoint]]` path must be unique; a duplicate fails startup validation.
 - Shadowsocks-2022 UDP traffic passes a sliding-window anti-replay filter keyed on the session ID; duplicate `packet_id`s are dropped and counted in `outline_ss_udp_replay_dropped_total`. The store holds at most `tuning.udp_replay_max_sessions` sessions; packets with new session IDs beyond that are dropped and counted in `outline_ss_udp_replay_store_full_dropped_total`, which bounds memory against a client that rotates session IDs. On top of the global cap, `tuning.udp_replay_max_sessions_per_user` limits the entries of one authenticated user, so one user cannot fill the store and push out other users' sessions; drops carry a `reason` label (`max_sessions` for the global cap, `max_sessions_per_user` for a user at its cap).
-- Shadowsocks TCP handshakes pass a request-salt anti-replay filter. A captured handshake (`salt || AEAD(header) || …`) re-sent verbatim derives the same session key and decrypts again: for SS-2022 the ±30 s timestamp window still passes, and legacy AEAD has no timestamp. Authentication alone therefore does not stop a replayed request. The server remembers request salts across all carriers (WebSocket, HTTP/3, XHTTP) and rejects a repeat before dialling any upstream, counted in `outline_ss_tcp_handshake_replay_dropped_total`. The store holds at most `tuning.tcp_handshake_replay_max_salts` salts with a TTL of `udp_nat_idle_timeout_secs`; when full it lets the handshake through and counts `outline_ss_tcp_handshake_replay_store_full_total`. The filter matters most on plaintext SS ingress; behind a TLS carrier the outer TLS layer already rejects replayed records.
+- Shadowsocks TCP handshakes pass a request-salt anti-replay filter. A captured handshake (`salt || AEAD(header) || …`) re-sent verbatim derives the same session key and decrypts again: for SS-2022 the ±30 s timestamp window still passes, and legacy AEAD has no timestamp. Authentication alone therefore does not stop a replayed request. The server remembers request salts across XHTTP and OWF sessions and rejects a repeat before dialling any upstream, counted in `outline_ss_tcp_handshake_replay_dropped_total`. The store holds at most `tuning.tcp_handshake_replay_max_salts` salts with a TTL of `udp_nat_idle_timeout_secs`; when full it lets the handshake through and counts `outline_ss_tcp_handshake_replay_store_full_total`. The filter matters most on plaintext SS ingress; behind a TLS carrier the outer TLS layer already rejects replayed records.
 - Legacy (pre-2022) UDP has no packet counter or timestamp, so it is de-duplicated by request salt in a second bounded set with the same cap, eviction and counters. Without a timestamp, protection covers only the salts still in memory: once a salt is evicted, the same datagram is accepted again. Full replay protection requires a `2022-*` cipher; move UDP users to SS-2022 where replay matters.
 - The root HTTP auth compares passwords in constant time.
 
@@ -1159,8 +1091,8 @@ The tests cover, among other things:
 - Shadowsocks stream encryption and UDP packet encryption
 - user identification with mixed per-user ciphers
 - IPv6 TCP and UDP relay
-- HTTP/2 RFC 8441 WebSocket upgrade
-- HTTP/3 RFC 9220 WebSocket upgrade
+- XHTTP over HTTP/1.1, HTTP/2 and HTTP/3
+- OWF over HTTP/1.1, HTTP/2 and HTTP/3
 
 The CI gate for the whole workspace is described in the root [AGENTS.md](../../AGENTS.md).
 

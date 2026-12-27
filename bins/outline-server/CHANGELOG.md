@@ -8,6 +8,10 @@ This changelog covers the git release tags `v1.0.0` through `1.9.0` (the monorep
 
 ## Unreleased
 
+### Changed
+
+- Removed the WebSocket transport and its endpoint kinds. Shadowsocks and VLESS endpoints now use XHTTP; historical metric names remain unchanged.
+
 ### Added
 
 - **Live server topology (`GET /control/topology`).** Added a bounded, bearer-protected snapshot of active OWF, VLESS and Shadowsocks sessions grouped by user, protocol, inbound carrier and traffic type (`tcp`, `udp`, `mux`). The registry follows live authenticated relays, excludes parked NAT entries and reports VLESS MUX separately. Inbound carrier sampling adds RTT and quality (QUIC outbound packet loss, Linux TCP retransmits via `TCP_INFO`), invalidates the socket descriptor when its owner drops, and follows the current XHTTP downlink anchor. Snapshots expose no client addresses, keys, UUIDs or session identifiers and are capped at 8192 sessions with `truncated` marking partial data.

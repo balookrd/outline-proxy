@@ -60,13 +60,13 @@ stand_down() {
 }
 
 start_pair() {
-  local mode="${1:-ss-ws}"
+  local mode="${1:-ss-xhttp}"
   local old_srv="${2:-}"
   local old_cli="${3:-}"
   local client_cfg="$SCRIPT_DIR/configs/client-${mode}.toml"
 
   if [ ! -f "$client_cfg" ]; then
-    echo "Unknown mode '$mode' (expected ss-ws or vless-xhttp)" >&2
+    echo "Unknown mode '$mode' (expected ss-xhttp or vless-xhttp)" >&2
     exit 1
   fi
 
@@ -118,7 +118,7 @@ run_smoke() {
 }
 
 cmd_up() {
-  local mode="ss-ws" old_srv="" old_cli=""
+  local mode="ss-xhttp" old_srv="" old_cli=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --mode) mode="$2"; shift 2 ;;
@@ -150,19 +150,19 @@ cmd_test() {
 
   trap stand_down EXIT
 
-  start_pair "ss-ws" "" ""
-  run_smoke "new-new-ss-ws"
+  start_pair "ss-xhttp" "" ""
+  run_smoke "new-new-ss-xhttp"
 
   start_pair "vless-xhttp" "" ""
   run_smoke "new-new-vless-xhttp"
 
   if [ -n "$old_srv" ]; then
-    start_pair "ss-ws" "$old_srv" ""
-    run_smoke "old-srv-new-cli-ss-ws"
+    start_pair "ss-xhttp" "$old_srv" ""
+    run_smoke "old-srv-new-cli-ss-xhttp"
   fi
   if [ -n "$old_cli" ]; then
-    start_pair "ss-ws" "" "$old_cli"
-    run_smoke "new-srv-old-cli-ss-ws"
+    start_pair "ss-xhttp" "" "$old_cli"
+    run_smoke "new-srv-old-cli-ss-xhttp"
   fi
 
   echo "ALL DOCKER STAND SMOKE TESTS PASSED"
@@ -181,10 +181,10 @@ Usage: $0 <command> [options]
 
 Commands:
   build                                 Build release musl binaries for ${TARGET}
-  up [--mode ss-ws|vless-xhttp]         Start echo + server + client in Docker
+  up [--mode ss-xhttp|vless-xhttp]      Start echo + server + client in Docker
      [--old-server IMG] [--old-client IMG]
   smoke [LABEL]                         Run TCP + UDP + metrics smoke test against running stand
-  test [--skip-build]                   Build, run ss-ws & vless-xhttp smoke tests (and optional compat matrix), then clean up
+  test [--skip-build]                   Build, run SS/XHTTP & VLESS/XHTTP smoke tests (and optional compat matrix), then clean up
        [--old-server IMG] [--old-client IMG]
   logs                                  Print server & client logs
   down                                  Stop and remove stand containers & network

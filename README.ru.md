@@ -8,13 +8,12 @@
 # outline-proxy
 
 `outline-proxy` — Cargo workspace (монорепозиторий) с Outline-совместимым
-прокси на базе Shadowsocks AEAD, VLESS и OWF поверх WebSocket / XHTTP / HTTP/3.
+прокси на базе Shadowsocks AEAD, VLESS и OWF поверх XHTTP / HTTP/3.
 В нём сервер, клиент, агрегирующий dashboard-UI, Android-VPN-клиент, клиент для
 строки меню macOS и клиент для трея Windows.
 
 - [`outline-server`](bins/outline-server/) — серверный data plane.
-  Принимает Shadowsocks AEAD и VLESS поверх WebSocket (HTTP/1.1,
-  RFC 8441 H2, RFC 9220 H3) и XHTTP, а также OWF поверх HTTP/XHTTP (`owf_h3`,
+  Принимает Shadowsocks AEAD и VLESS поверх XHTTP, а также OWF поверх HTTP/XHTTP (`owf_h3`,
   `owf_h2`, `owf_h1`), и релеит на произвольные TCP/UDP-назначения. У каждого
   пользователя свои `method`, `fwmark`, флаг `enabled` и IP-`aliases`; сервер
   отдаёт Prometheus-метрики, умеет встроенные TLS- и QUIC/H3-listener'ы и
@@ -52,41 +51,31 @@
 внутри — и носитель (carrier) — как он доставляется. Клиент и сервер
 договариваются об одной паре на каждый uplink.
 
-| Payload \ Носитель | WebSocket (h1/h2/h3) | XHTTP (h1/h2/h3) | OWF (h1/h2/h3) |
-|---|:---:|:---:|:---:|
-| Shadowsocks (AEAD / SS2022) | да | да | — |
-| VLESS | да | да | — |
-| OWF (TCP и multi-target UDP) | — | — | да |
+| Payload \ Носитель | XHTTP (h1/h2/h3) | OWF (h1/h2/h3) |
+|---|:---:|:---:|
+| Shadowsocks (AEAD / SS2022) | да | — |
+| VLESS | да | — |
+| OWF (TCP и multi-target UDP) | — | да |
 
 XHTTP — протокол `packet-up` / `stream-one`. VLESS ходит по нему для TCP + UDP
 на одном пути; Shadowsocks — на forward-пути (client→server) и для TCP, и для
 UDP. По умолчанию TCP и UDP идут через раздельные серверные эндпоинты
-(`[[endpoint]] kind = "xhttp_ss_tcp"` / `"xhttp_ss_udp"`, то же разделение, что
-`ws_ss_tcp` / `ws_ss_udp` у WebSocket). Опционально их можно свести на один
+(`[[endpoint]] kind = "xhttp_ss_tcp"` / `"xhttp_ss_udp"`). Опционально их можно свести на один
 общий эндпоинт (серверный `kind = "xhttp_ss"`, клиентские `ss_xhttp_url` +
 `ss_mode`); тогда разделение TCP/UDP несёт скрытый дискриминатор в session id, и
-цензор видит один эндпоинт вместо двух. У WebSocket есть тот же combined-вариант
-(серверный `kind = "ws_ss"`, клиентский `ss_ws_url`). Все остальные ячейки
-поддерживаются в обе стороны.
+цензор видит один эндпоинт вместо двух.
 
 Клиент выбирает пару `transport` + `mode` на каждый uplink:
 
 | `transport` | режим | допустимые значения `*_mode` | поле URL для dial |
 |---|---|---|---|
-| `ss` (алиас `shadowsocks`; deprecated `ws` / `websocket`) | split | `ws_h1` · `ws_h2` · `ws_h3` · `xhttp_h1` · `xhttp_h2` · `xhttp_h3` | `tcp_ws_url` / `udp_ws_url` (ws) · `tcp_xhttp_url` / `udp_xhttp_url` (xhttp) |
-| `ss` | combined | `ws_h1` · `ws_h2` · `ws_h3` · `xhttp_h1` · `xhttp_h2` · `xhttp_h3` | `ss_ws_url` или `ss_xhttp_url` + `ss_mode` |
-| `vless` | — | `ws_h1` · `ws_h2` · `ws_h3` · `xhttp_h1` · `xhttp_h2` · `xhttp_h3` | `vless_ws_url` (ws) · `vless_xhttp_url` (xhttp) |
+| `ss` (алиас `shadowsocks`) | split | `xhttp_h1` · `xhttp_h2` · `xhttp_h3` | `tcp_xhttp_url` / `udp_xhttp_url` |
+| `ss` | combined | `xhttp_h1` · `xhttp_h2` · `xhttp_h3` | `ss_xhttp_url` + `ss_mode` |
+| `vless` | — | `xhttp_h1` · `xhttp_h2` · `xhttp_h3` | `vless_xhttp_url` |
 | `owf` | TCP и UDP | `xhttp_h3` · `xhttp_h2` · `xhttp_h1` (`owf_mode`) | `owf_url` + `owf_secret` (+ опц. `owf_cookie_name`) |
-
-Алиасы режимов: `h1` / `http1` → `ws_h1`, `h2` → `ws_h2`, `h3` → `ws_h3`.
 
 ### Носители
 
-- WebSocket h1 / h2 / h3: RFC 6455, RFC 8441 (H2 Extended CONNECT), RFC 9220
-  (H3 Extended CONNECT). Несёт оба payload'а. Примечание: серверный H2
-  `SETTINGS` выровнен со штатным Caddy и не объявляет
-  `SETTINGS_ENABLE_CONNECT_PROTOCOL` (без RFC 8441 на встроенном слушателе),
-  поэтому при отказе QUIC `ws_h3` спускается напрямую на `ws_h1`.
 - У XHTTP два sub-режима: `packet-up` (каждый пакет — отдельный запрос, работает
   на h1 / h2 / h3) и `stream-one` (один двунаправленный POST; нужен
   мультиплекс, поэтому на h1 клиент всегда выбирает `packet-up`, а прямой
@@ -113,22 +102,18 @@ UDP. По умолчанию TCP и UDP идут через раздельные
   выкатки и отката описан в [runbook'е раскатки OWF](docs/OWF-ROLLOUT.ru.md).
 
 Автоматический fallback работает per-uplink, в том числе посреди сессии:
-WebSocket спускается `ws_h3 → ws_h1` (и явный `ws_h2 → ws_h1`), XHTTP —
-`xhttp_h3 → xhttp_h2 → xhttp_h1`, OWF — `owf_h3 → owf_h2 → owf_h1`.
+XHTTP спускается `xhttp_h3 → xhttp_h2 → xhttp_h1`, OWF —
+`owf_h3 → owf_h2 → owf_h1`.
 
-### Совместимость с Outline
+### Share-ссылки
 
-Shadowsocks поверх WebSocket — путь, на котором говорят приложения Outline.
-Генератор ключей [`access-keys`](access-keys/) выдаёт пользователю
-Outline-ключ доступа (`$type: websocket`, TCP + UDP), если на сервере есть пара
-раздельных эндпоинтов `ws_ss_tcp` / `ws_ss_udp`. Shadowsocks поверх XHTTP
-работает только со встроенным клиентом `outline-client`, Outline-ключа для
-него нет; вместо этого на каждый combined-эндпоинт (`ws_ss` / `xhttp_ss`)
-генератор выдаёт share-link `ss://…` (SIP002 userinfo) для этого клиента.
-VLESS-эндпоинты (`ws_vless` / `xhttp_vless`) получают share-link `vless://…`,
-а эндпоинты OWF (`kind = "owf"`) — share-link `owf://…`
+Генератор ключей [`access-keys`](access-keys/) выдаёт share-ссылки для
+combined XHTTP-эндпоинтов: `ss://…?type=xhttp` для Shadowsocks и
+`vless://…?type=xhttp` для VLESS. Эндпоинты OWF (`kind = "owf"`) получают
+share-ссылку `owf://…`
 (`owf://<base64url(owf_secret)>@host:port/path?sni=...&fp=chrome`) для
-пользователей с `owf_secret`.
+пользователей с `owf_secret`. Для раздельных SS-эндпоинтов нельзя создать одну
+share-ссылку.
 
 ## Структура
 
@@ -142,7 +127,7 @@ outline-proxy/
 ├── macos/                 # клиент для строки меню macOS (Swift/AppKit)
 ├── windows/               # Windows GUI-клиент (Tauri v2 + Svelte 5) + README/CHANGELOG
 ├── crates/                # общие крейты (wire-протокол, transport, uplink, tun, crypto, routing, …)
-├── vendor/                # пропатченные h3, sockudo-ws, quinn-proto, rustls, hyper (одна копия, на уровне workspace)
+├── vendor/                # пропатченные h3, quinn-proto, rustls, hyper (одна копия, на уровне workspace)
 ├── .cargo/config.toml     # cross-build алиасы (server-* / client-* / ui-*)
 ├── .github/workflows/     # CI: lint/test-гейт, единый release / tag пайплайн, nightly по компонентам
 ├── AGENTS.md              # правила для контрибьюторов + монорепо-инварианты
@@ -179,7 +164,7 @@ PMTUD и TUN GSO.
 ```bash
 # весь workspace
 cargo build --release
-cargo test --workspace --exclude sockudo-ws --exclude outline-windows
+cargo test --workspace --exclude outline-windows
 
 # один бинарь
 cargo build --release -p outline-server
@@ -191,12 +176,9 @@ cargo client-release-musl-aarch64
 cargo ui-release-musl-aarch64
 ```
 
-`sockudo-ws` — явный member workspace, поэтому голый `--workspace` его
-захватывает; CI его исключает, команда тестов выше тоже.
-
-`rustls` во всём workspace использует провайдер `aws-lc-rs`. HTTP/3
-WebSocket-путь зависит от пропатченных `vendor/h3` и `vendor/sockudo-ws`; патчи
-всех шести vendored-крейтов описаны в [`PATCHES.ru.md`](PATCHES.ru.md).
+`rustls` во всём workspace использует провайдер `aws-lc-rs`. XHTTP и OWF
+используют пропатченный `vendor/h3`; изменения vendored-крейтов описаны в
+[`PATCHES.ru.md`](PATCHES.ru.md).
 Монорепо-инварианты и точные команды CI-гейта — в [`AGENTS.md`](AGENTS.md).
 
 Android-клиент живёт в [`android/`](android/) как отдельный Cargo workspace

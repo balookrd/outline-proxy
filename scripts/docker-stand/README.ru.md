@@ -6,7 +6,7 @@
 
 ## Быстрый старт
 
-Сборка `musl`-бинарей, прогон smoke-тестов (`ws_h1` SS2022 и `xhttp_h1` VLESS с `padding` и `cover`: TCP + UDP echo через SOCKS5 и проверка `/metrics`) и автоматическая очистка контейнеров:
+Сборка `musl`-бинарей, прогон smoke-тестов (SS2022 и VLESS поверх `xhttp_h1`, с `padding` и `cover`: TCP + UDP echo через SOCKS5 и проверка `/metrics`) и автоматическая очистка контейнеров:
 
 ```bash
 ./scripts/docker-stand/stand.sh test
@@ -26,7 +26,7 @@
 
 ```bash
 ./scripts/docker-stand/stand.sh build
-./scripts/docker-stand/stand.sh up --mode ss-ws
+./scripts/docker-stand/stand.sh up --mode ss-xhttp
 ./scripts/docker-stand/stand.sh smoke manual
 ./scripts/docker-stand/stand.sh logs
 ./scripts/docker-stand/stand.sh down

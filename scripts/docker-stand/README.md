@@ -6,7 +6,7 @@ Lightweight local Docker stand for end-to-end verification of `outline-server` a
 
 ## Quick start
 
-Run the full build + smoke suite (`ws_h1` SS2022 + `xhttp_h1` VLESS with `padding` and `cover` enabled, TCP + UDP echo + `/metrics` checks) and clean up containers automatically:
+Run the full build + smoke suite (SS2022 and VLESS over `xhttp_h1`, with `padding` and `cover` enabled; TCP + UDP echo and `/metrics` checks) and clean up containers automatically:
 
 ```bash
 ./scripts/docker-stand/stand.sh test
@@ -26,7 +26,7 @@ Pass previously released images via flags or environment variables (`OLD_SERVER_
 
 ```bash
 ./scripts/docker-stand/stand.sh build
-./scripts/docker-stand/stand.sh up --mode ss-ws
+./scripts/docker-stand/stand.sh up --mode ss-xhttp
 ./scripts/docker-stand/stand.sh smoke manual
 ./scripts/docker-stand/stand.sh logs
 ./scripts/docker-stand/stand.sh down

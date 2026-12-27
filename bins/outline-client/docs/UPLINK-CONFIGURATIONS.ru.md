@@ -172,7 +172,7 @@ ss_mode = "xhttp_h3"
 - `link` взаимоисключающ с `method`, `password`, всеми полями `ss_*` /
   `tcp_*` / `udp_*` и полями `vless_*`. Их смешивание — ошибка загрузки;
   используй либо URI, либо явные поля.
-- `type=ws` и `type=quic` не поддерживаются; используй `type=xhttp`.
+- Для SS/VLESS поддерживается только `type=xhttp`.
 - `sni=` и `host=` принимаются только если совпадают с host из authority
   (транспортный стек использует host из URL и для SNI, и для HTTP-заголовка
   `Host`) — как и в VLESS share-link.
@@ -987,7 +987,7 @@ reselect_sync = true
 - Когда у запинённой SOCKS TCP-сессии mid-stream обрывается upstream
   транспорт (H3 APPLICATION_CLOSE, NAT eviction, server-initiated
   reset и т. п.), relay может прозрачно сделать одну попытку
-  re-dial на тот же SS-WS аплинк. Новый dial объявляет
+  re-dial на тот же SS-XHTTP аплинк. Новый dial объявляет
   `X-Outline-Resume-Ack-Prefix: 1`; сервер `outline-server` с
   включённой фичей шлёт 14-байтный control-frame на resume-hit, в
   котором сообщает точный байтовый offset upstream-байт, которые
@@ -1786,8 +1786,8 @@ targets = [
   что и user-flows.
 - Берите две–четыре цели. Проба делает один свежий handshake на аплинк
   за цикл и на каждом цикле берёт следующую цель из списка.
-- Не включайте свой собственный uplink-host — outer transport уже
-  покрывается WS sub-probe.
+- Не включайте свой собственный uplink-host — внешний XHTTP carrier уже
+  покрывается carrier-пробой.
 
 Метрики пишутся под label `probe="tls"`. Разделите его от `probe="http"`
 / `probe="ws"` на панели Grafana «Probe Runs (success/error, by sub-probe)». В эпизоде TLS-DPI серия
@@ -1818,27 +1818,30 @@ SNI не попадают под тот же фильтр, нужны други
      Независим от h-версионного кэша — фейл stream-one не
      обновляет h-версионный cap и наоборот.
 
-    Кэши ключатся по назначению `host:port` (dial-URL,
+   Кэши ключатся по назначению `host:port` (dial-URL,
    не local interface), поэтому переживают границы аплинков,
    смотрящих на один и тот же upstream, и смену локального маршрута
    / `fwmark`. Общий knob `mode_downgrade_secs` управляет TTL для
    всех трёх.
 
-2. Per-uplink `mode_downgrade_until` + family-aware
+2. Per-uplink `mode_downgrade_until` + XHTTP-aware
    `mode_downgrade_capped_to`. Выставляется runtime-отказом
    (`report_runtime_failure_for_wire`), отказом пробы или дайлом, который
    тихо зафолбечился (`note_silent_transport_fallback`) — каждый
    атрибутируется тому wire, на котором произошёл. Пока окно открыто,
    `effective_tcp_mode` / `effective_udp_mode` возвращают cap
    (а не configured режим) — пробы, refill standby и прямые дозвоны
-   перестают долбиться в сломанный продвинутый режим. Family-aware:
-    `XhttpH3` коллапсирует в `XhttpH2`,
+   перестают долбиться в сломанный продвинутый режим:
+   `XhttpH3` коллапсирует в `XhttpH2`,
    `XhttpH2` — в `XhttpH1`. Многоступенчатые XHTTP-даунгрейды
    (`XhttpH3 → XhttpH2 → XhttpH1`) сходятся за несколько dial'ов —
    каждое наблюдение silent-fallback'а понижает cap на один rank
    внутри активного окна и никогда не повышает обратно.
-    Кэп восстанавливается после успешного дозвона в сконфигурированный
-    режим или после истечения TTL.
+   Для primary-wire cap снимается после двух подряд успешных recovery-проб
+   сконфигурированного носителя, кроме `shuffle_wires = true` — тогда cap
+   снимается по TTL. Cap fallback-wire поднимается на один уровень после
+   успешной серии его проб; последний переход к сконфигурированному режиму
+   происходит по TTL.
    Cap публикуется через snapshot (`tcp_mode_capped_to` /
    `udp_mode_capped_to`), а поля `tcp_mode_effective` /
    `udp_mode_effective` в `/control/topology` показывают носитель,
@@ -2429,14 +2432,14 @@ shuffle_wires   = true
     `run_fallback_wire_probe`) — двигают `active_wire` на
     probe-пути и инкрементируют счётчик круга;
   - runtime-провалы (`report_runtime_failure*` — например,
-    `ws upstream read idle for 300s on datagram channel`, mid-session
+    тайм-аут ожидания данных при чтении из upstream в канале датаграмм, mid-session
     transport resets, chunk-0 timeouts) — кормят per-wire streak,
     так что повторяющиеся ошибки уже установленной сессии на
     активном wire продвигают ротацию, а не только флипают
     uplink-level health.
 
   Без подачи runtime-провалов доминирующий production-кейс (idle
-  WS read на установленной сессии) никогда бы не тикал
+  read на установленной сессии) никогда бы не тикал
   `active_wire` и в дашборде не было бы видно ротации, хотя wire
   явно сломан.
 
@@ -2556,7 +2559,7 @@ machine не меняются.
 #### Отключение каскада носителей на wire (`carrier_downgrade = false`)
 
 Per-uplink opt-out для вертикального `h3 → h2 → h1` (и
-`xhttp_h3 → xhttp_h2 → xhttp_h1`) каскада внутри WS / VLESS-XHTTP
+`xhttp_h3 → xhttp_h2 → xhttp_h1`) каскада внутри SS-XHTTP или VLESS-XHTTP
 wire:
 
 ```toml

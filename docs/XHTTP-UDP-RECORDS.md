@@ -13,10 +13,7 @@ The datagram transports assume the carrier preserves packet boundaries: one
 send is one packet, one receive is one packet — that is the contract of
 `DatagramChannel` in `crates/outline-transport/src/frame_io.rs`.
 
-A WebSocket carrier honours it: a `Message::Binary` is a real WebSocket frame,
-so `from_ws_datagrams` hands the SS layer exactly what the peer wrote.
-
-An XHTTP carrier does not. Its payload is an HTTP body, and every layer
+XHTTP does not. Its payload is an HTTP body, and every layer
 underneath is free to re-chunk it:
 
 - the client's downlink reader forwards whatever slice h1/h2/h3 makes
@@ -62,8 +59,7 @@ the padded frame when padding is on, and the bare encrypted packet when it is
 off, so the two features compose in either combination.
 
 Only the SS-UDP legs of an XHTTP carrier are framed. The TCP legs (SS-over-XHTTP,
-VLESS-over-XHTTP) are byte streams by design and stay untouched, as do all
-WebSocket carriers and VLESS-UDP.
+VLESS-over-XHTTP) are byte streams by design and stay untouched, as does VLESS-UDP.
 
 ## Gate: negotiated on the wire
 
@@ -85,7 +81,7 @@ Framing is on only when both sides said `1`. Consequences:
 
 - an older server never echoes → the client keeps the historical unframed wire;
 - an older client never asks → the server never frames;
-- a third-party client (xray, sing-box, Outline) is unaffected: it neither sends
+- a third-party client (xray or sing-box) is unaffected: it neither sends
   nor receives the header, and its wire is byte-for-byte what it was.
 
 Because of the negotiation, servers and clients can be updated in any order
@@ -114,5 +110,4 @@ back to the unframed wire on their next dial.
 The failure shows in the logs. With framing negotiated, on a busy SS-UDP
 XHTTP uplink, the `decryption failed` / `packet is too short` pairs on the
 client and the `no configured key matched the incoming udp data` / `packet too
-short` pairs on the server stop, while the same client's `ws_h3` carriers (which
-never had the problem) are unchanged.
+short` pairs on the server stop.

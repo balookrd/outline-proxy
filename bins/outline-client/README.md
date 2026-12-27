@@ -382,7 +382,7 @@ listen = "[::1]:9090"
 # max_flows = 4096
 # Cap on concurrent *tunnelled* flows — the ones that each dial a carrier —
 # across BOTH the TCP and UDP paths. A carrier costs ~28x a direct flow's socket
-# in RSS (measured 0.279 MiB vs 0.010 MiB against a plain ws:// upstream, more
+# in RSS (measured 0.279 MiB vs 0.010 MiB against a plain upstream, more
 # with TLS/H3), so on a memory-capped host `max_flows` is reached long after the
 # memory is gone: a 2026-08-08 flow burst held ~1155 flows against the 4096
 # limit while its 419 carriers drove RSS from 199 to 757 MiB and the cgroup's
@@ -400,7 +400,7 @@ listen = "[::1]:9090"
 # max_carrier_flows = 0
 # idle_timeout_secs = 300
 # Process-wide cap on concurrent upstream dials, shared by the TCP and UDP
-# engines. A flow burst dials one carrier handshake (TLS/WS/QUIC) per flow;
+# engines. A flow burst dials one carrier handshake (TLS/QUIC) per flow;
 # over the cap, connect tasks queue for a permit (held for the dial only, never
 # the flow's lifetime) and the burst handshakes in fast waves instead of all at
 # once. Steady-state flow concurrency is unaffected. 0 disables the gate.
@@ -614,7 +614,7 @@ via = "main"
 - `transport` accepts `ss` (default; alias `shadowsocks`), `vless`, or `owf`. VLESS uses the same carrier fields as `ss` (`ipv6_first`, `fwmark`, `dscp`, …) but takes its own URL/mode pair, `vless_xhttp_url` plus `vless_mode`, and authenticates with one `vless_id` instead of Shadowsocks `method` + `password`. VLESS UDP opens one session per destination inside the uplink, bounded by `vless_udp_max_sessions` (default `256`, LRU eviction), with idle eviction after `vless_udp_session_idle_secs` (default `60`, `0` disables) checked every `vless_udp_janitor_interval_secs` (default `15`). These three keys live in `[outline.load_balancing]` or on each `[[uplink_group]]`. `owf` uses `owf_url`, `owf_secret` (43-char unpadded base64url 32-byte key), `owf_mode` (`xhttp_h3`, `xhttp_h2`, or `xhttp_h1`, default `xhttp_h3`), and optional `owf_cookie_name` (default `"sid"`) for TCP and multi-target UDP with always-on padding.
 - `link = "owf://..."` / `"vless://..."` / `"ss://..."` configures an `owf`, `vless`, or `ss` uplink from a single share-link URI (`transport` is inferred from the scheme). For `owf://`, see [docs/UPLINK-CONFIGURATIONS.md](docs/UPLINK-CONFIGURATIONS.md#share-link-uri-owf) (`?pad=` / `?padding=` are rejected because padding is always active; `?fp=chrome|firefox|safari` selects the TLS/HTTP fingerprint profile). For `vless://`, see [docs/UPLINK-CONFIGURATIONS.md](docs/UPLINK-CONFIGURATIONS.md#3-vless-share-link-uris). The value is also accepted by `--vless-link` (alias `--link`, env `OUTLINE_VLESS_LINK`) and by the `/control/uplinks` payload (`link`, alias `share_link`). Mixing `link` with explicit wire fields is rejected.
 - At least one ingress is required: `--listen` / `[socks5].listen` and/or `[tun]`. Without either, the process exits with an error instead of binding `127.0.0.1:1080`.
-- `tcp_mode` / `udp_mode` (`transport = "ss"`) and `vless_mode` (`transport = "vless"`) accept `xhttp_h1`, `xhttp_h2`, or `xhttp_h3`. SS uses `tcp_xhttp_url` / `udp_xhttp_url`; VLESS uses `vless_xhttp_url`. Legacy `*_ws_url` fields, `ws_h*` modes, the old `http1` / `h1` / `h2` / `h3` aliases, and `type=ws` share links are rejected at load; `type=xhttp` is the only SS/VLESS share-link type. Per-shape config blocks, fallback chains and resume behaviour: [docs/UPLINK-CONFIGURATIONS.md](docs/UPLINK-CONFIGURATIONS.md).
+- `tcp_mode` / `udp_mode` (`transport = "ss"`) and `vless_mode` (`transport = "vless"`) accept `xhttp_h1`, `xhttp_h2`, or `xhttp_h3`. SS uses `tcp_xhttp_url` / `udp_xhttp_url`; VLESS uses `vless_xhttp_url`. SS and VLESS share links use `type=xhttp`. Per-shape config blocks, fallback chains and resume behaviour: [docs/UPLINK-CONFIGURATIONS.md](docs/UPLINK-CONFIGURATIONS.md).
 - `ipv6_first` (default `false`) makes the uplink prefer IPv6 addresses over IPv4 for TCP, UDP, H1, H2 and H3 connections.
 - `ipv4_only` (default `false`) drops AAAA records when resolving the uplink's servers. Set it on hosts without IPv6 connectivity, where IPv6 attempts fail with `NetworkUnreachable (OS 101)` and make the uplink flap. With `ipv4_only = true`, `ipv6_first` is ignored. Inherited from `[outline]` by `[[outline.uplinks]]` and `[[outline.uplinks.fallbacks]]` unless overridden.
 - `disable_udp_gso` (default `false`, `[[outline.uplinks]]` and `[[outline.uplinks.fallbacks]]`) keeps the uplink's QUIC sockets (`xhttp_h3`) off UDP GSO, so quinn sends one datagram per `sendmsg`. Set it on an uplink whose egress rejects segmented sends — typically one that `fwmark` routes onto a VLAN of a NIC without TX checksum offload: there every GSO send fails with `EIO` and each new QUIC connection loses its first handshake flight (~1 s extra per dial). TCP carriers are not affected. Inherited by fallbacks unless overridden. See "Egress without UDP GSO" in [docs/UPLINK-CONFIGURATIONS.md](docs/UPLINK-CONFIGURATIONS.md).
@@ -911,7 +911,7 @@ Probe types:
 
 | Type | What it checks |
 |---|---|
-| `ws` | Carrier-connectivity probe through the configured XHTTP/OWF carrier. The historical config key remains `ws`; it does not select a WebSocket transport |
+| `ws` | Carrier-connectivity probe through the configured XHTTP/OWF carrier. The configuration key retains its historical name |
 | `http` | HTTP `HEAD` over the selected carrier stream; status `200..400` is success |
 | `dns` | DNS exchange over the selected carrier's UDP path |
 | `tcp` | connect to a speak-first TCP service through the tunnel |
@@ -1436,7 +1436,7 @@ Carrier lifecycle lines are emitted on the `outline_transport::conn_life` target
 
 Shared (cached) carriers log the pair at `info`; probe connections — one dial per measurement, tens of thousands a day — log it at `debug`.
 
-Two routine events are logged below `warn` because neither indicates a problem in this process: a WS writer task stopping because its carrier was already closed (counted by `outline_ws_carrier_writer_terminations_total{reason="peer_closed"}`), and an HTTP client hanging up on the metrics / control listener before its request completed (`request aborted by client`). Real write failures and request failures stay at `warn`.
+Two routine events are logged below `warn` because neither indicates a problem in this process: a carrier writer task stopping because its carrier was already closed (counted by `outline_ws_carrier_writer_terminations_total{reason="peer_closed"}`), and an HTTP client hanging up on the metrics / control listener before its request completed (`request aborted by client`). Real write failures and request failures stay at `warn`.
 
 ### Security notes
 

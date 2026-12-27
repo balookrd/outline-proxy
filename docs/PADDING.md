@@ -2,19 +2,19 @@
 
 *Русская версия: [PADDING.ru.md](PADDING.ru.md)*
 
-Application-layer padding for the WebSocket / XHTTP carriers. It breaks the
+Application-layer padding for XHTTP carriers. It breaks the
 TLS-record-size correlation that "proxy-inside-TLS" (TLS-in-TLS) classifiers key
 on, without adding a second proxy protocol — the same goal as AnyTLS padding,
-implemented inside the carriers `outline-proxy` already has.
+implemented inside the XHTTP carrier.
 
 ## What padding hides
 
 When a proxied stream is tunnelled inside TLS (Shadowsocks or VLESS over
-WebSocket / XHTTP), each application write tends to map onto one outer TLS
+XHTTP), each application write tends to map onto one outer TLS
 record. The size of that record then tracks the size of the inner proxied
 chunk. A passive classifier that cannot read the TLS plaintext can still watch
 the sequence of record sizes and recognise a proxied stream nested inside TLS;
-Russia's TSPU uses this heuristic, among others. VLESS over WS / XHTTP is
+Russia's TSPU uses this heuristic, among others. VLESS over XHTTP is
 exposed the same way as Shadowsocks, so it is padded the same way.
 
 Padding decouples the two: every proxied chunk (an encrypted Shadowsocks chunk
@@ -54,7 +54,7 @@ frames its writes and never decodes; a peer with padding enabled feeds a plain
 padding together, as with cross-transport session resumption. The default is
 disabled: the byte stream then carries no padding frames (early-session shaping
 still splits the first messages on h1/h2, but a stream reader sees the same
-bytes), so third-party clients (Happ, Outline, xray, sing-box) keep working
+bytes), so third-party clients (Happ, xray, sing-box) keep working
 until an operator turns padding on.
 
 - Server, per endpoint. Padding is an attribute of the endpoint:
@@ -89,8 +89,8 @@ most `cover_max_frames` frames per idle spell (default `4`, `0` = unlimited),
 after which the timer sleeps until the next real write wakes it up. The timer
 resets after every real write, so cover frames fire only on an idle link and
 never interleave with live traffic. The client emits cover on the uplink writer,
-the server on the downlink writer. A cover frame is a binary data frame, never a
-WebSocket Ping, so it is safe on the H3 carrier: it cannot escalate to the
+the server on the downlink writer. A cover frame is application data, not a
+QUIC PING, so it cannot escalate to the
 connection-level `H3_INTERNAL_ERROR` that a server-originated Ping can cause.
 The receiver's decoder drops cover frames.
 
@@ -137,10 +137,10 @@ changes remove markers of the carrier itself and are always on:
   (they are small); a pad range that leaves under 1 KiB of data per message
   (`max_bytes` above ~15 KiB) turns this limit off.
 - h2: client uplink messages fit one record. The mirror of the server's
-  limit: on `ws_h2` and XHTTP stream-one over h2 the client cuts an uplink
+  limit: on XHTTP stream-one over h2 the client cuts an uplink
   message (SS or VLESS, up to 256 KiB coalesced) that would not fit one DATA
-  frame of at most 16375 B, WS header and padding at the scheme's largest pad
-  included, into even pieces that do, so bulk uploads leave no 16401 + 26
+  frame of at most 16375 B, including the padding-frame header and the largest
+  configured pad, into even pieces that do, so bulk uploads leave no 16401 + 26
   record pairs either. The tail of a large first write past the shaping
   window's byte budget is cut the same way. Not on h1, h3 or XHTTP packet-up
   (each write there is its own POST, cut by its own DATA-frame shaping).
@@ -168,53 +168,47 @@ only, not the delays between messages (cover frames aside).
 
 ### Compatibility
 
-The wire format is unchanged: pieces are normal padding frames (plain `Binary`
+The wire format is unchanged: pieces are normal padding frames (plain transport
 messages on an unpadded path), and the bundled writes are ordinary byte
 streams. Old peers interoperate in both directions; they do not shape their own
 side.
 
 ## Covered carriers
 
-Padding works on the `Message` layer shared by every WS / XHTTP carrier, so one
-mechanism covers them all:
+Padding works on XHTTP messages:
 
-- SS over WebSocket: h1, h2, h3 (WebSocket over HTTP/3, RFC 9220).
 - SS over XHTTP: h1, h2, h3.
-- SS-UDP over WebSocket / XHTTP: padded per datagram (one frame wraps one
+- SS-UDP over XHTTP: padded per datagram (one frame wraps one
   encrypted Shadowsocks packet); see [UDP](#udp) below.
-- VLESS over WebSocket: h1, h2, h3.
 - VLESS over XHTTP: h1, h2, h3.
-- VLESS-UDP over WebSocket: padded per datagram (one frame wraps one packet);
-  see [UDP](#udp) below.
+- VLESS-UDP over XHTTP: padded per record; see [UDP](#udp) below.
 
 ### UDP
 
-Every UDP carrier is padded the same way, SS-UDP and VLESS-UDP alike. Each
-datagram is wrapped in exactly one frame (the codec never splits a packet across
-datagrams, so packet boundaries survive), and the receiver runs each inbound
-datagram through a streaming decoder before the SS / VLESS layer parses it. A
-`real_len = 0` cover frame on an idle downlink decodes to nothing and is
-dropped.
+On padded XHTTP UDP paths, SS-UDP and VLESS-UDP use the same padding codec. It
+wraps each datagram in exactly one frame and never splits a packet. The receiver
+runs each inbound datagram through a streaming decoder before the SS / VLESS
+layer parses it. A `real_len = 0` cover frame on an idle downlink decodes to
+nothing and is dropped.
 
-"One datagram, one frame" holds only while the carrier itself preserves packet
-boundaries: true on WebSocket, false on XHTTP, whose payload is an HTTP byte
-stream. SS-UDP over XHTTP therefore wraps the padded or bare datagram in a
-length-prefixed record of its own; padding sits inside that record, and the two
-work in any combination. See
+XHTTP carries a byte stream, so HTTP body-chunk boundaries do not identify
+datagrams. SS-UDP therefore wraps each padded or bare datagram in its own
+length-prefixed record; padding sits inside that record, and the two work in any
+combination. See
 [SS-UDP record framing over XHTTP](XHTTP-UDP-RECORDS.md).
 
 - VLESS-UDP multiplexes TCP and UDP on a single path (distinguished by a
   command byte inside the first frame), so the server cannot tell the legs
   apart before it reads data. A padded VLESS path therefore must pad the UDP
   leg too.
-- Split SS routes TCP and UDP on separate endpoints (`ws_ss_tcp` /
-  `ws_ss_udp`, or `xhttp_ss_tcp` / `xhttp_ss_udp`). Set `padded = true` on both
+- Split SS routes TCP and UDP on separate endpoints (`xhttp_ss_tcp` /
+  `xhttp_ss_udp`). Set `padded = true` on both
   to pad the whole uplink. The client's per-uplink switch is all-or-nothing (a
   padded uplink frames every datagram it sends), so a padded SS uplink expects
   both its TCP and UDP server endpoints to be padded.
-- Combined SS (`ws_ss` / `xhttp_ss`) puts TCP and UDP on one endpoint, split
-  by a hidden token (WS) / session-id (XHTTP) bit that the server decodes at
-  upgrade time. Both legs resolve the same endpoint, so `padded = true` on a
+- Combined SS (`xhttp_ss`) puts TCP and UDP on one endpoint, split
+  by a session-id bit that the server decodes when opening the session. Both
+  legs resolve the same endpoint, so `padded = true` on a
   combined endpoint pads both legs: the UDP leg's `run_udp_relay` resolves the
   same per-path scheme as the TCP leg's `run_tcp_relay`.
 
@@ -223,7 +217,7 @@ work in any combination. See
 A padded carrier can watch its own throughput and, when a provider starts
 shaping the path toward the client (for example, a VPS throttling traffic toward
 Russia), tell the client to move to another uplink. It covers TCP and UDP
-carriers on both transports: VLESS and SS over WS / XHTTP. For QUIC (HTTP/3)
+carriers: VLESS and SS over XHTTP. For QUIC (HTTP/3)
 traffic such as YouTube, which rides the UDP carrier, a UDP-only throttle is
 detected on the UDP carrier and switches the UDP leg of the same uplink. The
 unpadded wire is never monitored.
@@ -260,17 +254,17 @@ them to your traffic.
 # SS-UDP endpoint too to pad the UDP leg uniformly.
 [[endpoint]]
 path = "/SECRET/tcp"
-kind = "ws_ss_tcp"
+kind = "xhttp_ss_tcp"
 padded = true
 
 [[endpoint]]
 path = "/SECRET/udp"
-kind = "ws_ss_udp"
+kind = "xhttp_ss_udp"
 padded = true
 
 [[endpoint]]
 path = "/SECRET/vless"
-kind = "ws_vless"
+kind = "xhttp_vless"
 padded = true
 
 # Parameters only — an endpoint pads iff its own `padded = true` (above), not
@@ -285,7 +279,7 @@ cover_window_secs = 10                   # active cover window after last real w
 cover_max_frames = 4                     # max cover frames per idle spell (0 = unlimited)
 cover_backoff_percent = 150              # per-frame interval backoff % (100 = flat)
 
-# Downstream-throttle detection (padded SS/VLESS, TCP+UDP, WS/XHTTP). Off by default.
+# Downstream-throttle detection (padded SS/VLESS over XHTTP, TCP+UDP). Off by default.
 throttle_detect_enabled = false          # watch throughput, nudge client to switch uplink
 throttle_ratio_percent = 200             # signal when inbound >= 2x outbound (200 = 2x)
 throttle_window_secs = 1                 # sampling window
@@ -323,13 +317,13 @@ react_to_throttle = false    # act on a server throttle signal (penalise + switc
 # Pad only your own server, even with the global default off:
 [[outline.uplinks]]
 name = "mine"
-# … vless_ws_url / tcp_ws_url / etc. …
+# … vless_xhttp_url / tcp_xhttp_url / etc. …
 padding = true               # override: pad this uplink's dials
 
 # Leave a third-party VLESS uplink plain, even with the global default on:
 [[outline.uplinks]]
 name = "thirdparty"
-# … vless_ws_url to an xray / sing-box server …
+# … vless_xhttp_url to an xray / sing-box server …
 padding = false              # override: never pad this uplink
 ```
 

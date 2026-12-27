@@ -12,6 +12,10 @@
 
 ## [Unreleased]
 
+### Изменено
+
+- Удалён WebSocket-носитель и его режимы конфигурации. Ссылки Shadowsocks и VLESS используют XHTTP; исторические имена проб и метрик не меняются.
+
 ### Добавлено
 
 - **Диагностика дозвонов OWF атрибутирована аплинку и источнику; раскрыт fan-out пула H3.** `outline_ws_owf_dial_total{carrier,fp,stage,uplink,source}`, `outline_ws_owf_fallback_total{from,to,reason,uplink,source}`, `outline_ws_owf_config_rejected_total{carrier,reason,status_class,uplink,source}`, `outline_ws_owf_h2_redials_total{reason,uplink,source}` и `outline_ws_owf_h1_post_errors_total{reason,uplink,source}` теперь несут аплинк-владелец (`<name>` или `unknown`) и источник дозвона (`traffic` или `probe`), а `outline_ws_owf_h1_flow_cap_rejected_total` стал счётчиком с метками `{uplink,source}`. Фоновые дозвоны-пробы больше не смешиваются с DPI-телеметрией пользовательского трафика. Параметризованный пул H3 экспортирует `outline_ws_h3_pool_active_streams{kind}` и гистограмму fan-out носителя `outline_ws_h3_carrier_streams{kind,stat}` (`stat="opened"` — всего потоков за жизнь, `stat="peak"` — пик одновременных).

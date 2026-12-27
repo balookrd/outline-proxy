@@ -78,10 +78,9 @@ owf_secret = "<43-char-base64url-secret>"
   nodes (`mesh_relay` keys session parks on user `id`). Each user's
   `owf_secret` can be identical across nodes or per-node.
 
-### 2.2. Add `[[endpoint]] kind = "owf"` alongside legacy endpoints
+### 2.2. Add `[[endpoint]] kind = "owf"` alongside XHTTP endpoints
 
-Add the OWF endpoint **next to** active `ws_vless` / `xhttp_vless` / `ws_ss` /
-`xhttp_ss` endpoints:
+Add the OWF endpoint alongside the configured XHTTP endpoints:
 
 ```toml
 [[endpoint]]
@@ -108,15 +107,15 @@ sudo python3 -B /opt/outline/access-keys/generate_keys.py --prune
 
 Verify the generated outputs (never print full credentials with `cat`):
 
-- `<user>.json` continues carrying `VLESS` over `XHTTP` (`xhttp-h3`, `xhttp-h2` `stream-one` and `xhttp-h1` `packet-up`, without `ws`) for third-party `Happ` /
-  `Xray` clients; `<user>.conf` for `Outline` also stays unchanged.
-- `<user>.toml` places the `owf://` wire first in each uplink chain with
-  `shuffle_wires = false` so `OWF` stays pinned as the primary carrier while
-  legacy `xhttp` wires (`vless-xhttp` / `ss-xhttp`) act strictly as failover
-  fallbacks without `ws_vless` / `ws_ss`
-  (`[padding] enabled` is determined by legacy non-OWF wires; OWF has built-in
-  padding and stays in the chain regardless).
-- `<user>.txt` includes the `owf://` share link alongside `ssconf://` and `xhttp` links (without `type=ws`).
+- `<user>.json` carries `VLESS` over `XHTTP` (`xhttp-h3` and `xhttp-h2` in
+  `stream-one`; `xhttp-h1` in `packet-up`) for third-party `Happ` / `Xray`
+  clients.
+- `<user>.toml` places the `owf://` wire first in each uplink chain when
+  `shuffle_wires = false`, so `OWF` stays primary. The only fallback wires are
+  XHTTP (`vless-xhttp` / `ss-xhttp`). `[padding] enabled` is determined by
+  non-OWF wires; OWF has built-in padding and stays in the chain regardless.
+- `<user>.txt` includes the `owf://` share link alongside `ss://` and
+  `vless://` XHTTP share links.
 
 ### 2.4. Per-node verification gate before moving to the next server
 
@@ -384,8 +383,8 @@ healthy and active.
 
 ## 6. Gate to Phase 5
 
-Proceed to Phase 5 (removing legacy `SS2022`, `VLESS`, `ws_*`, `ORSM`/`ORDR`,
-and `x-outline-*` dial code from `outline-client`) **only after**:
+Proceed to Phase 5 (removing legacy `SS2022`, `VLESS`, `ORSM`/`ORDR`, and
+`x-outline-*` dial code from `outline-client`) **only after**:
 
 - **100% of server and client nodes in the fleet** have run on `OWF`
   continuously for **at least 2–4 weeks**.

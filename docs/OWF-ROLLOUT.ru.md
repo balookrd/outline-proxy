@@ -77,10 +77,9 @@ owf_secret = "<43-char-base64url-secret>"
   узлах (по нему `mesh_relay` ключует парковки). Секрет `owf_secret` может быть
   как единым на весь кластер, так и индивидуальным для каждого узла.
 
-### 2.2. Добавление `[[endpoint]] kind = "owf"` рядом с действующими носителями
+### 2.2. Добавление `[[endpoint]] kind = "owf"` рядом с XHTTP-эндпоинтами
 
-Добавьте эндпоинт `OWF` **рядом** с действующими `ws_vless` / `xhttp_vless` /
-`ws_ss` / `xhttp_ss`:
+Добавьте эндпоинт `OWF` рядом с настроенными XHTTP-эндпоинтами:
 
 ```toml
 [[endpoint]]
@@ -108,14 +107,16 @@ sudo python3 -B /opt/outline/access-keys/generate_keys.py --prune
 Убедитесь в корректности результата (не выводите файлы целиком через `cat`,
 чтобы не засветить секреты):
 
-- `<user>.json` остаётся на `VLESS` поверх `XHTTP` (`xhttp-h3`, `xhttp-h2` в `stream-one` и `xhttp-h1` в `packet-up`, без `ws`) для сторонних клиентов `Happ` / `Xray`; `<user>.conf` для `Outline` также не меняется.
+- `<user>.json` содержит `VLESS` поверх `XHTTP` (`xhttp-h3`, `xhttp-h2` в
+  `stream-one` и `xhttp-h1` в `packet-up`) для сторонних клиентов `Happ` / `Xray`.
 - `<user>.toml` ставит `owf://` первым носителем в цепочке каждого аплинка
   с `shuffle_wires = false`, чтобы `OWF` оставался закреплённым основным
   носителем, а в резерве (`[[outline.uplinks.fallbacks]]`) оставляет только
-  `xhttp` (`vless-xhttp` и `ss-xhttp`) без `ws_vless` / `ws_ss`
+  XHTTP (`vless-xhttp` и `ss-xhttp`)
   (переключатель `[padding] enabled` определяется только не-OWF носителями;
   OWF со встроенным паддингом остаётся в цепочке всегда).
-- `<user>.txt` получает ссылку `owf://` рядом с `ssconf://` и `xhttp`-ссылками (без `type=ws`).
+- `<user>.txt` получает ссылку `owf://` рядом с share-ссылками `ss://` и
+  `vless://` для XHTTP.
 
 ### 2.4. Проверка каждого обновлённого сервера до перехода к следующему
 
@@ -380,7 +381,7 @@ systemctl restart outline-client
 
 ## 6. Гейт перехода к Фазе 5
 
-Переход к Фазе 5 (удаление устаревших протоколов `SS2022`, `VLESS`, `ws_*`,
+Переход к Фазе 5 (удаление устаревших протоколов `SS2022`, `VLESS`,
 `ORSM`/`ORDR` и `x-outline-*` из клиентского кода) разрешён **только при
 выполнении всех условий**:
 

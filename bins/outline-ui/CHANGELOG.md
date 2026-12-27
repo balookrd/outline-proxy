@@ -11,6 +11,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## Unreleased
 
+### Changed
+
+- Removed the WebSocket transport options from server and uplink forms; XHTTP and OWF remain available. Historical UI routes and metric names are unchanged.
+
 ### Added
 
 - **Server topology page (`/ss/topology`).** Added a view grouped by configured or discovered cluster and server, showing live authenticated OWF, VLESS and Shadowsocks sessions by user, protocol, inbound carrier and traffic type (`TCP`, `UDP`, `MUX`), with RTT, QUIC loss / TCP retransmit quality, partial snapshots, and distinct old-API, no-response and idle states. The page refreshes automatically, uses the shared wire-chain legend, and keeps cluster and server headers collapsible.

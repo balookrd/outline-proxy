@@ -12,6 +12,10 @@ Starting with `v26.11.0`, the crate and binary were renamed from `outline-ws-rus
 
 ## [Unreleased]
 
+### Changed
+
+- Removed the WebSocket transport and its configuration modes. Shadowsocks and VLESS links use XHTTP; historical probe and metric names remain unchanged.
+
 ### Added
 
 - **OWF dial diagnostics attributed to uplink and source; H3 pool fan-out exposed.** `outline_ws_owf_dial_total{carrier,fp,stage,uplink,source}`, `outline_ws_owf_fallback_total{from,to,reason,uplink,source}`, `outline_ws_owf_config_rejected_total{carrier,reason,status_class,uplink,source}`, `outline_ws_owf_h2_redials_total{reason,uplink,source}` and `outline_ws_owf_h1_post_errors_total{reason,uplink,source}` now carry the owning uplink (`<name>` or `unknown`) and the dial source (`traffic` or `probe`), and `outline_ws_owf_h1_flow_cap_rejected_total` became a labeled counter `{uplink,source}`. Background probe dials no longer mix with user-traffic DPI telemetry. The parameterized H3 pool now exports `outline_ws_h3_pool_active_streams{kind}` and the per-carrier fan-out histogram `outline_ws_h3_carrier_streams{kind,stat}` (`stat="opened"` total streams served, `stat="peak"` peak simultaneous).

@@ -382,7 +382,7 @@ listen = "[::1]:9090"
 # max_flows = 4096
 # Лимит на туннелируемые flow — те, что дайлят собственный носитель — сразу по
 # ОБОИМ путям, TCP и UDP. Носитель стоит примерно в 28 раз дороже сокета прямого
-# flow (замер: 0.279 МиБ против 0.010 МиБ на голом ws://-аплинке, с TLS/H3
+# flow (замер: 0.279 МиБ против 0.010 МиБ на голом аплинке, с TLS/H3
 # больше), поэтому на узле с лимитом памяти `max_flows` достигается уже после
 # того, как память кончилась: всплеск 2026-08-08 держал ~1155 flow при лимите
 # 4096, а его 419 носителей подняли RSS с 199 до 757 МиБ, и throttle cgroup'а по
@@ -400,7 +400,7 @@ listen = "[::1]:9090"
 # max_carrier_flows = 0
 # idle_timeout_secs = 300
 # Общепроцессный лимит одновременных upstream-dial'ов, общий для TCP- и
-# UDP-движков. Всплеск flow дайлит по одному carrier-handshake (TLS/WS/QUIC)
+# UDP-движков. Всплеск flow дайлит по одному carrier-handshake (TLS/QUIC)
 # на flow; сверх лимита connect-таски ждут пермит (он держится только на время
 # dial'а, не жизни flow), и всплеск проходит handshake'и быстрыми волнами, а не
 # все разом. На steady-state число одновременных flow не влияет. 0 — выключить.
@@ -616,7 +616,7 @@ via = "main"
 - `transport` принимает `ss` (по умолчанию; алиас `shadowsocks`), `vless` или `owf`. VLESS использует те же поля носителя, что и `ss` (`ipv6_first`, `fwmark`, `dscp`, …), но задаёт собственные `vless_xhttp_url` и `vless_mode`, аутентифицируется одним `vless_id` вместо Shadowsocks `method` + `password`. VLESS UDP открывает по сессии на каждое назначение внутри аплинка, не больше `vless_udp_max_sessions` (по умолчанию `256`, вытеснение LRU), с вытеснением простаивающих через `vless_udp_session_idle_secs` (по умолчанию `60`, `0` отключает), проверка каждые `vless_udp_janitor_interval_secs` (по умолчанию `15`). Эти три ключа задаются в `[outline.load_balancing]` или на каждой `[[uplink_group]]`. Для `owf` используются `owf_url`, `owf_secret` (43 символа, unpadded base64url от 32-байтового секрета), `owf_mode` (`xhttp_h3`, `xhttp_h2` или `xhttp_h1`, по умолчанию `xhttp_h3`) и опциональный `owf_cookie_name` (по умолчанию `"sid"`), с передачей TCP и multi-target UDP и всегда включённым паддингом.
 - `link = "owf://..."` / `"vless://..."` / `"ss://..."` задаёт аплинк `owf`, `vless` или `ss` одной share-link URI (`transport` выводится из схемы). Подробности по `owf://` — в [docs/UPLINK-CONFIGURATIONS.ru.md](docs/UPLINK-CONFIGURATIONS.ru.md#share-link-uri-owf) (параметры `?pad=` / `?padding=` запрещены, так как паддинг включён всегда; `?fp=chrome|firefox|safari` задаёт профиль TLS/HTTP-отпечатка). По `vless://` — в [docs/UPLINK-CONFIGURATIONS.ru.md](docs/UPLINK-CONFIGURATIONS.ru.md#3-vless-share-link-uris). То же значение принимают `--vless-link` (алиас `--link`, env `OUTLINE_VLESS_LINK`) и payload `/control/uplinks` (`link`, алиас `share_link`). Смешивать `link` с явными полями носителя нельзя — конфиг отвергается.
 - Нужен хотя бы один ingress: `--listen` / `[socks5].listen` и/или `[tun]`. Без них процесс завершается с ошибкой, а не слушает `127.0.0.1:1080`.
-- `tcp_mode` / `udp_mode` (`transport = "ss"`) и `vless_mode` (`transport = "vless"`) принимают `xhttp_h1`, `xhttp_h2` или `xhttp_h3`. SS берёт URL из `tcp_xhttp_url` / `udp_xhttp_url`, VLESS — из `vless_xhttp_url`. Старые `*_ws_url`, режимы `ws_h*`, алиасы `http1` / `h1` / `h2` / `h3` и ссылки `type=ws` отвергаются при загрузке. `type=xhttp` остаётся единственным типом SS/VLESS share-link. Блоки конфига, цепочки fallback и поведение resume: [docs/UPLINK-CONFIGURATIONS.ru.md](docs/UPLINK-CONFIGURATIONS.ru.md).
+- `tcp_mode` / `udp_mode` (`transport = "ss"`) и `vless_mode` (`transport = "vless"`) принимают `xhttp_h1`, `xhttp_h2` или `xhttp_h3`. SS берёт URL из `tcp_xhttp_url` / `udp_xhttp_url`, VLESS — из `vless_xhttp_url`. В share-ссылках SS и VLESS используется только `type=xhttp`. Блоки конфига, цепочки fallback и поведение resume: [docs/UPLINK-CONFIGURATIONS.ru.md](docs/UPLINK-CONFIGURATIONS.ru.md).
 - `ipv6_first` (по умолчанию `false`): аплинк предпочитает IPv6-адреса IPv4 для TCP, UDP, H1, H2 и H3.
 - `ipv4_only` (по умолчанию `false`) отбрасывает AAAA-записи при резолве серверов аплинка. Включайте на хостах без IPv6-связности, где попытки по IPv6 падают с `NetworkUnreachable (OS 101)` и аплинк флапает. При `ipv4_only = true` `ipv6_first` игнорируется. Наследуется от `[outline]` в `[[outline.uplinks]]` и `[[outline.uplinks.fallbacks]]`, если не переопределён.
 - `disable_udp_gso` (по умолчанию `false`, в `[[outline.uplinks]]` и `[[outline.uplinks.fallbacks]]`) отключает UDP GSO на QUIC-сокетах аплинка (`xhttp_h3`): quinn отправляет по одной датаграмме на `sendmsg`. Нужен аплинку, чей выход не принимает сегментированные отправки, — обычно тому, что `fwmark` уводит в VLAN сетевой карты без аппаратной контрольной суммы на TX: там каждая GSO-отправка падает с `EIO`, и каждое новое QUIC-соединение теряет первую пачку рукопожатия (~1 с лишняя на дозвон). TCP-носители не затрагиваются. Наследуется fallback'ами, если не переопределён. См. «Выход без UDP GSO» в [docs/UPLINK-CONFIGURATIONS.ru.md](docs/UPLINK-CONFIGURATIONS.ru.md).
@@ -913,7 +913,7 @@ Runtime failover:
 
 | Тип | Что проверяет |
 |---|---|
-| `ws` | проба доступности через выбранный XHTTP/OWF-носитель. Исторический ключ настройки не выбирает удалённый носитель |
+| `ws` | проба доступности через выбранный XHTTP/OWF-носитель. Ключ настройки сохранил историческое имя |
 | `http` | HTTP `HEAD` через выбранный носитель; успех — статус `200..400` |
 | `dns` | DNS-обмен через UDP-путь выбранного носителя |
 | `tcp` | подключение через туннель к TCP-сервису, который первым отправляет данные |
@@ -1439,7 +1439,7 @@ curl -v --proxy http://HOST:PORT --max-time 20 https://github.com -o /dev/null
 
 Общие (кэшированные) носители пишут пару на `info`; соединения проб — один дозвон на замер, десятки тысяч в сутки — пишут её на `debug`.
 
-Два штатных события пишутся ниже `warn`, потому что ни одно не говорит о проблеме в этом процессе: остановка WS writer-задачи из-за уже закрытого носителя (считается в `outline_ws_carrier_writer_terminations_total{reason="peer_closed"}`) и разрыв HTTP-клиентом соединения со слушателем метрик / control до завершения запроса (`request aborted by client`). Настоящие ошибки записи и ошибки запросов остаются на `warn`.
+Два штатных события пишутся ниже `warn`, потому что ни одно не говорит о проблеме в этом процессе: остановка carrier writer-задачи из-за уже закрытого носителя (считается в `outline_ws_carrier_writer_terminations_total{reason="peer_closed"}`) и разрыв HTTP-клиентом соединения со слушателем метрик / control до завершения запроса (`request aborted by client`). Настоящие ошибки записи и ошибки запросов остаются на `warn`.
 
 ### Безопасность
 

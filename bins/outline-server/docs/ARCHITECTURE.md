@@ -10,10 +10,10 @@ This document describes the runtime architecture of `outline-server`: which list
 flowchart TD
     CLIENT["Client"]
 
-    subgraph FRONTEND["Ingress Transports"]
-        H1["HTTP/1.1 WebSocket"]
-        H2["HTTP/2 WebSocket (RFC 8441)"]
-        H3["HTTP/3 WebSocket (RFC 9220)"]
+    subgraph FRONTEND["HTTP carriers"]
+        H1["HTTP/1.1"]
+        H2["HTTP/2"]
+        H3["HTTP/3"]
     end
 
     subgraph CORE["outline-server"]
@@ -75,13 +75,13 @@ flowchart TD
 
 | Listener | TOML key | CLI flag | Serves |
 |---|---|---|---|
-| Main TCP | `[server] listen` | `--listen` | HTTP/1.1 and HTTP/2 (ALPN): WebSocket and XHTTP endpoints, `/` auth-root, HTTP fallback. TLS is on when a cert is configured (`[server] cert_path`/`key_path`, `[[server.certs]]`, `--tls-cert-path`/`--tls-key-path`) |
-| QUIC | `[server.h3] listen` | `--h3-listen` | HTTP/3: WebSocket over RFC 9220, XHTTP, optional HTTP fallback (`apply_to_h3`) |
+| Main TCP | `[server] listen` | `--listen` | HTTP/1.1 and HTTP/2 (ALPN): XHTTP and OWF endpoints, `/` auth-root, HTTP fallback. TLS is on when a cert is configured (`[server] cert_path`/`key_path`, `[[server.certs]]`, `--tls-cert-path`/`--tls-key-path`) |
+| QUIC | `[server.h3] listen` | `--h3-listen` | HTTP/3: XHTTP and OWF endpoints, optional HTTP fallback (`apply_to_h3`) |
 | Metrics | `[metrics] listen`, `[metrics] path` | `--metrics-listen`, `--metrics-path` | Prometheus scrape endpoint, plain HTTP |
 | Control | `[control] listen` | `--control-listen` | Control API (`/control/*`), bearer token from `[control] token` / `token_file` |
 | Cluster mesh | `[cluster] mesh_listen` | — | QUIC mesh between cluster peers, see [`CLUSTER.md`](../../../docs/CLUSTER.md) |
 
-The metrics and control listeners are separate sockets, so scrapes and control calls never go through the public WebSocket ingress path. Bind them to loopback or a private network.
+The metrics and control listeners are separate sockets, so scrapes and control calls never go through the public proxy ingress path. Bind them to loopback or a private network.
 
 ## Camouflage layers
 
@@ -110,7 +110,7 @@ The HTTP/3 listener does not go through SNI dispatch: quinn parses SNI before ou
 
 ### L7: HTTP fallback (`[http_fallback]`)
 
-Applies to every HTTP request on a fallback-enabled listener that matches neither a configured WebSocket / XHTTP endpoint nor the `/` auth-root. Instead of returning `404`, the fallback adapter reverse-proxies the request to `backend` (`http://host:port`):
+Applies to every HTTP request on a fallback-enabled listener that matches neither a configured XHTTP / OWF endpoint nor the `/` auth-root. Instead of returning `404`, the fallback adapter reverse-proxies the request to `backend` (`http://host:port`):
 
 - Hop-by-hop headers (RFC 7230 §6.1 plus anything listed in `Connection:`) are stripped in both directions.
 - `Host` is rewritten to the backend authority (same as nginx `proxy_set_header Host $proxy_host;`).
@@ -135,12 +135,12 @@ Both fallbacks use `transport::proxy_protocol::encode_proxy_protocol`, so the v1
 
 ### Wire shape: carrier padding (`[padding]`)
 
-The two fallbacks handle the unmatched surface of the listener; carrier padding changes the matched carriers. Each Shadowsocks chunk or VLESS frame on a padded WS / XHTTP path is wrapped in a `real_len | pad_len | real | pad` frame (codec in `crates/outline-wire/src/padding.rs`) before it reaches the outer TLS record layer. The encrypted record size then no longer follows the proxied payload size, which is the correlation TLS-in-TLS classifiers key on.
+The two fallbacks handle the unmatched surface of the listener; carrier padding changes the matched carriers. Each Shadowsocks chunk or VLESS frame on a padded XHTTP path is wrapped in a `real_len | pad_len | real | pad` frame (codec in `crates/outline-wire/src/padding.rs`) before it reaches the outer TLS record layer. The encrypted record size then no longer follows the proxied payload size, which is the correlation TLS-in-TLS classifiers key on.
 
 - SS-TCP relay: decodes inbound frames before the AEAD layer (`handle_tcp_binary_frame`) and frames the downlink in `ChannelSink`.
 - SS-UDP relay (`run_udp_relay`) and VLESS relay (`run_vless_relay`): decode each inbound message before parsing and pass each downlink message through `frame_downlink_message`.
 
-Padding is enabled per endpoint (`[[endpoint]] padded = true`) and must match the client config: there is no capability bit on the wire. Pad sizes and optional idle cover traffic are set in `[padding]` (`min_bytes`, `max_bytes`, `cover`, `cover_jitter_min_ms`, `cover_jitter_max_ms`). Padding works at the `Message` layer shared by all WS / XHTTP carriers, so it applies to SS and VLESS over WS (h1/h2/h3) and over XHTTP. UDP is padded per datagram on every WS carrier: SS-UDP (split: set `padded = true` on the UDP endpoint; combined: on the shared endpoint) and VLESS-UDP. Full reference: [`../../../docs/PADDING.md`](../../../docs/PADDING.md).
+Padding is enabled per XHTTP endpoint (`[[endpoint]] padded = true`) and must match the client config: there is no capability bit on the wire. Pad sizes and optional idle cover traffic are set in `[padding]` (`min_bytes`, `max_bytes`, `cover`, `cover_jitter_min_ms`, `cover_jitter_max_ms`). SS and VLESS messages are padded on XHTTP; SS-UDP records are padded per datagram. OWF uses protocol-defined padding. Full reference: [`../../../docs/PADDING.md`](../../../docs/PADDING.md).
 
 ## Request routing
 
@@ -148,9 +148,6 @@ Paths come from the `[[endpoint]]` list. Each entry has a `path`, a `kind` and a
 
 | `kind` | Carrier | Protocol |
 |---|---|---|
-| `ws_ss` | WebSocket | Shadowsocks, TCP and UDP on one path (combined) |
-| `ws_ss_tcp` / `ws_ss_udp` | WebSocket | Shadowsocks, separate TCP and UDP paths (split) |
-| `ws_vless` | WebSocket | VLESS |
 | `xhttp_ss` | XHTTP | Shadowsocks, combined |
 | `xhttp_ss_tcp` / `xhttp_ss_udp` | XHTTP | Shadowsocks, split |
 | `xhttp_vless` | XHTTP | VLESS |
@@ -186,7 +183,7 @@ sequenceDiagram
     participant S as Server
     participant U as TCP Upstream
 
-    C->>S: WebSocket connect on TCP path
+    C->>S: XHTTP request opens TCP relay
     C->>S: Encrypted Shadowsocks stream
     S->>S: Identify user by successful AEAD decrypt
     S->>S: Parse target address
@@ -194,12 +191,12 @@ sequenceDiagram
     C->>S: More encrypted frames
     S->>U: Plain TCP bytes
     U->>S: Plain TCP bytes
-    S->>C: Encrypted WebSocket frames
+    S->>C: Encrypted bytes in XHTTP response
 ```
 
 Behaviour:
 
-- WebSocket message boundaries are ignored for TCP.
+- XHTTP body chunk boundaries are ignored for TCP.
 - The server buffers decrypted bytes until a full target address is available.
 - Once the target is known, the relay copies bytes in both directions.
 - The user's `fwmark`, if set, is applied before the outbound TCP connect.
@@ -212,25 +209,25 @@ sequenceDiagram
     participant S as Server
     participant U as UDP Upstream
 
-    C->>S: WebSocket connect on UDP path
-    C->>S: One encrypted SS UDP packet
+    C->>S: XHTTP request opens UDP relay
+    C->>S: Length-framed encrypted SS UDP record
     S->>S: Identify user by successful AEAD decrypt
     S->>S: Parse target address
     S->>U: sendto()
     U->>S: recvfrom()
-    S->>C: One encrypted WebSocket frame per response datagram
+    S->>C: Length-framed response record or HTTP/3 datagram
 ```
 
 Behaviour:
 
-- Each WebSocket binary frame must contain exactly one Shadowsocks UDP packet.
-- Each upstream UDP response becomes its own encrypted WebSocket binary frame.
+- XHTTP body chunk boundaries do not identify datagrams; SS-UDP records carry explicit lengths.
+- On HTTP/3, negotiated UDP datagrams bind to the XHTTP request stream, with per-packet stream fallback.
 - The user's `fwmark`, if set, is applied to the outbound UDP socket.
 - Shadowsocks-2022 UDP traffic passes a sliding-window anti-replay filter keyed on the per-session `client_session_id`; duplicate `packet_id`s are dropped before the relay step, and idle sessions are reaped on the same cadence as NAT-entry eviction.
 
 ## VLESS data path
 
-An `[[endpoint]]` with `kind = "ws_vless"` accepts VLESS streams on the main HTTP/1.1 or HTTP/2 listener, and on the HTTP/3 listener when `[server.h3] listen` is set. VLESS authentication is stateless UUID matching against every enabled VLESS user (any `[[users]]` entry with a `vless_id`). The VLESS layer adds no encryption, so a public deployment needs TLS on the main listener or the HTTP/3 listener.
+An `[[endpoint]]` with `kind = "xhttp_vless"` accepts VLESS streams over XHTTP. VLESS authentication is stateless UUID matching against every enabled VLESS user (any `[[users]]` entry with a `vless_id`). The VLESS layer adds no encryption, so a public deployment needs TLS on the main listener or HTTP/3 encryption on the QUIC listener.
 
 ```mermaid
 sequenceDiagram
@@ -238,7 +235,7 @@ sequenceDiagram
     participant S as Server
     participant U as Upstream
 
-    C->>S: WebSocket connect on VLESS path
+    C->>S: XHTTP request opens VLESS stream
     C->>S: VLESS header (version, UUID, command, target)
     S->>S: Match UUID against endpoint VLESS users
     alt command == TCP CONNECT
@@ -267,31 +264,22 @@ Behaviour:
 - UUID lookup is linear over the endpoint's VLESS user pool; an unknown UUID is rejected and logged.
 - For `COMMAND_UDP`, each client frame is length-prefixed (`u16` BE); each upstream response is framed the same way.
 - For `COMMAND_MUX` (mux.cool / XUDP), one VLESS stream multiplexes up to 8 concurrent sub-connections (`MAX_MUX_SUB_CONNS`), each with its own session id. Sub-connections can be TCP or UDP; UDP Keep frames carry a per-packet destination (XUDP), and replies are tagged with the upstream source address.
-- The XUDP `GlobalID` on New frames is parsed and logged, but UDP sessions are not reused across WebSocket reconnects.
+- The XUDP `GlobalID` on New frames is parsed and logged, but UDP sessions are not reused across carrier reconnects.
 - The user's `fwmark` is applied to both TCP connects and UDP sockets opened for a VLESS session.
 
 ## Transport requirements
 
-### HTTP/1.1
+XHTTP uses the `xhttp_h3 → xhttp_h2 → xhttp_h1` fallback chain. HTTP/2 and
+HTTP/3 use `stream-one` by default; HTTP/1.1 uses `packet-up`. The `packet-up`
+mode is also available on HTTP/2 and HTTP/3. `stream-one` requires HTTP/2 or
+HTTP/3; HTTP/1.1 returns `505`.
 
-Standard WebSocket upgrade; `ws://` or `wss://`.
+OWF uses its own `owf_h3 → owf_h2 → owf_h1` chain, with `stream-one` on
+HTTP/2 and HTTP/3 and `packet-up` on HTTP/1.1. HTTP/3 requires a certificate
+for `[server.h3]` (or an inherited certificate) and a reachable UDP port.
 
-### HTTP/2
-
-RFC 8441 Extended CONNECT. Requires:
-
-- a client that implements WebSocket over HTTP/2;
-- any reverse proxy in front of the server to pass Extended CONNECT through instead of downgrading to HTTP/1.1.
-
-### HTTP/3
-
-RFC 9220 Extended CONNECT over QUIC. Requires:
-
-- a TLS certificate for the QUIC listener (`[server.h3]` cert or one inherited from `[server]`);
-- UDP reachability of `[server.h3] listen`;
-- an HTTP/3-capable client.
-
-This path depends on patched vendored crates. See [PATCHES.md](../../../PATCHES.md) ([Русский](../../../PATCHES.ru.md)).
+These paths depend on patched vendored crates. See [PATCHES.md](../../../PATCHES.md)
+([Русский](../../../PATCHES.ru.md)).
 
 ## Metric labels
 
@@ -333,7 +321,7 @@ During incident response:
 
 ## Production setup
 
-1. Configure a TLS certificate on the main listener if clients connect with `wss://` directly.
+1. Configure a TLS certificate on the main listener when clients use XHTTP over HTTPS.
 2. Bind `[metrics] listen` and `[control] listen` to loopback or a private network.
 3. Use per-user cipher overrides (`method`) only for compatibility or migration.
 4. On public deployments enable the camouflage layers: `[sni_fallback]` splices foreign SNIs to a real TLS frontend (for example a default haproxy / nginx server block), `[http_fallback]` reverse-proxies unmatched HTTP paths to a regular origin. Without them a probe gets a `404` or a failed TLS handshake from the listener. Set `proxy_protocol` on `[sni_fallback]`; without it the backend logs the server's address instead of the client IP.

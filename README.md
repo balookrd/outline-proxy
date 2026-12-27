@@ -8,13 +8,12 @@
 # outline-proxy
 
 `outline-proxy` is a Cargo workspace (monorepo) with an Outline-compatible proxy
-built on Shadowsocks AEAD, VLESS, and OWF over WebSocket / XHTTP / HTTP/3. It
+built on Shadowsocks AEAD, VLESS, and OWF over XHTTP / HTTP/3. It
 contains the server, the client, an aggregating dashboard UI, an Android VPN
 client, a macOS menu-bar client, and a Windows system-tray client.
 
 - [`outline-server`](bins/outline-server/) is the server data plane. It
-  accepts Shadowsocks AEAD and VLESS traffic over WebSocket (HTTP/1.1,
-  RFC 8441 H2, RFC 9220 H3) and XHTTP, as well as OWF over HTTP/XHTTP
+  accepts Shadowsocks AEAD and VLESS traffic over XHTTP, as well as OWF over HTTP/XHTTP
   (`owf_h3`, `owf_h2`, `owf_h1`), and relays it to arbitrary TCP/UDP
   destinations.
   Users carry their own `method`, `fwmark`, `enabled` flag and IP `aliases`; the
@@ -54,41 +53,31 @@ There are two independent axes: the payload protocol (what rides inside) and
 the carrier (how it is delivered). The client and the server agree on one pair
 per uplink.
 
-| Payload \ Carrier | WebSocket (h1/h2/h3) | XHTTP (h1/h2/h3) | OWF (h1/h2/h3) |
-|---|:---:|:---:|:---:|
-| Shadowsocks (AEAD / SS2022) | yes | yes | — |
-| VLESS | yes | yes | — |
-| OWF (TCP & multi-target UDP) | — | — | yes |
+| Payload \ Carrier | XHTTP (h1/h2/h3) | OWF (h1/h2/h3) |
+|---|:---:|:---:|
+| Shadowsocks (AEAD / SS2022) | yes | — |
+| VLESS | yes | — |
+| OWF (TCP & multi-target UDP) | — | yes |
 
 XHTTP is a `packet-up` / `stream-one` protocol. VLESS rides it for TCP + UDP on
 one path; Shadowsocks rides it on the forward path (client→server) for both TCP
 and UDP. By default TCP and UDP use separate server endpoints
-(`[[endpoint]] kind = "xhttp_ss_tcp"` / `"xhttp_ss_udp"`, the same split as
-`ws_ss_tcp` / `ws_ss_udp` for WebSocket). Optionally they share one combined
+(`[[endpoint]] kind = "xhttp_ss_tcp"` / `"xhttp_ss_udp"`). Optionally they share one combined
 endpoint (server `kind = "xhttp_ss"`, client `ss_xhttp_url` + `ss_mode`); the
 TCP/UDP split then rides a hidden discriminator in the session id, so a censor
-sees one endpoint instead of two. WebSocket has the same combined option
-(server `kind = "ws_ss"`, client `ss_ws_url`). Every other cell is supported in
-both directions.
+sees one endpoint instead of two.
 
 The client picks a `transport` + `mode` pair on each uplink:
 
 | `transport` | style | accepted `*_mode` values | dial URL field |
 |---|---|---|---|
-| `ss` (alias `shadowsocks`; deprecated `ws` / `websocket`) | split | `ws_h1` · `ws_h2` · `ws_h3` · `xhttp_h1` · `xhttp_h2` · `xhttp_h3` | `tcp_ws_url` / `udp_ws_url` (ws) · `tcp_xhttp_url` / `udp_xhttp_url` (xhttp) |
-| `ss` | combined | `ws_h1` · `ws_h2` · `ws_h3` · `xhttp_h1` · `xhttp_h2` · `xhttp_h3` | `ss_ws_url` or `ss_xhttp_url` + `ss_mode` |
-| `vless` | — | `ws_h1` · `ws_h2` · `ws_h3` · `xhttp_h1` · `xhttp_h2` · `xhttp_h3` | `vless_ws_url` (ws) · `vless_xhttp_url` (xhttp) |
+| `ss` (alias `shadowsocks`) | split | `xhttp_h1` · `xhttp_h2` · `xhttp_h3` | `tcp_xhttp_url` / `udp_xhttp_url` |
+| `ss` | combined | `xhttp_h1` · `xhttp_h2` · `xhttp_h3` | `ss_xhttp_url` + `ss_mode` |
+| `vless` | — | `xhttp_h1` · `xhttp_h2` · `xhttp_h3` | `vless_xhttp_url` |
 | `owf` | TCP & UDP | `xhttp_h3` · `xhttp_h2` · `xhttp_h1` (`owf_mode`) | `owf_url` + `owf_secret` (+ optional `owf_cookie_name`) |
-
-Mode aliases: `h1` / `http1` → `ws_h1`, `h2` → `ws_h2`, `h3` → `ws_h3`.
 
 ### Carriers
 
-- WebSocket h1 / h2 / h3: RFC 6455, RFC 8441 (H2 Extended CONNECT), RFC 9220
-  (H3 Extended CONNECT). Carries both payloads. Note: the server's H2
-  `SETTINGS` frame omits `SETTINGS_ENABLE_CONNECT_PROTOCOL` to match stock
-  Caddy (no RFC 8441 on the built-in listener), so `ws_h3` descends directly
-  to `ws_h1` when QUIC fails.
 - XHTTP has two sub-modes: `packet-up` (each packet is its own request, works on
   h1 / h2 / h3) and `stream-one` (a single bidirectional POST; it needs
   multiplexing, so on h1 the client always selects `packet-up`, and a direct h1
@@ -113,22 +102,18 @@ Mode aliases: `h1` / `http1` → `ws_h1`, `h2` → `ws_h2`, `h3` → `ws_h3`.
   in `outline-client`, `access-keys`, `outline-ui`, and the `Android`, `macOS`,
   and `Windows` apps; see the [OWF rollout runbook](docs/OWF-ROLLOUT.md).
 
-Automatic fallback works per uplink, including mid-session: WebSocket descends
-`ws_h3 → ws_h1` (and explicit `ws_h2 → ws_h1`), XHTTP descends
-`xhttp_h3 → xhttp_h2 → xhttp_h1`, and OWF descends `owf_h3 → owf_h2 → owf_h1`.
+Automatic fallback works per uplink, including mid-session: XHTTP descends
+`xhttp_h3 → xhttp_h2 → xhttp_h1`, and OWF descends
+`owf_h3 → owf_h2 → owf_h1`.
 
-### Outline compatibility
+### Share links
 
-Shadowsocks over WebSocket is the path the Outline apps speak. The access-key
-generator [`access-keys`](access-keys/) emits an Outline access key
-(`$type: websocket`, TCP + UDP) for a user when the server has a split
-`ws_ss_tcp` / `ws_ss_udp` endpoint pair. Shadowsocks over XHTTP works only with
-the bundled `outline-client` client and has no Outline key; for each combined
-endpoint (`ws_ss` / `xhttp_ss`) the generator emits an `ss://…` share link
-(SIP002 userinfo) for that client instead. VLESS endpoints (`ws_vless` /
-`xhttp_vless`) get a `vless://…` share link, and OWF endpoints (`kind = "owf"`)
-get an `owf://…` share link (`owf://<base64url(owf_secret)>@host:port/path?sni=...&fp=chrome`)
-for users with `owf_secret`.
+The access-key generator [`access-keys`](access-keys/) emits share links for
+combined XHTTP endpoints: `ss://…?type=xhttp` for Shadowsocks and
+`vless://…?type=xhttp` for VLESS. OWF endpoints (`kind = "owf"`) get an
+`owf://…` share link (`owf://<base64url(owf_secret)>@host:port/path?sni=...&fp=chrome`)
+for users with `owf_secret`. Split SS endpoints do not produce a single-URL
+share link.
 
 ## Layout
 
@@ -142,7 +127,7 @@ outline-proxy/
 ├── macos/                 # macOS menu-bar client (Swift/AppKit)
 ├── windows/               # Windows desktop client (Tauri v2 + Svelte 5) + README/CHANGELOG
 ├── crates/                # shared crates (wire protocol, transport, uplink, tun, crypto, routing, …)
-├── vendor/                # patched h3, sockudo-ws, quinn-proto, rustls, hyper (single copy, workspace-level)
+├── vendor/                # patched h3, quinn-proto, rustls, hyper (single copy, workspace-level)
 ├── .cargo/config.toml     # cross-build aliases (server-* / client-* / ui-*)
 ├── .github/workflows/     # CI: lint/test gate, unified release / tag pipelines, per-component nightlies
 ├── AGENTS.md              # contributor guidelines + monorepo invariants
@@ -179,7 +164,7 @@ Both binaries are Rust edition 2024.
 ```bash
 # whole workspace
 cargo build --release
-cargo test --workspace --exclude sockudo-ws --exclude outline-windows
+cargo test --workspace --exclude outline-windows
 
 # a single binary
 cargo build --release -p outline-server
@@ -191,12 +176,9 @@ cargo client-release-musl-aarch64
 cargo ui-release-musl-aarch64
 ```
 
-`sockudo-ws` is an explicit workspace member, so a bare `--workspace` includes
-it; CI excludes it, and so does the test command above.
-
-`rustls` uses the `aws-lc-rs` provider across the workspace. The HTTP/3
-WebSocket path depends on the patched `vendor/h3` and `vendor/sockudo-ws`; the
-patches to all six vendored crates are described in [`PATCHES.md`](PATCHES.md).
+`rustls` uses the `aws-lc-rs` provider across the workspace. XHTTP and OWF use
+the patched `vendor/h3`; patches to the vendored crates are described in
+[`PATCHES.md`](PATCHES.md).
 See [`AGENTS.md`](AGENTS.md) for the monorepo invariants and the exact CI gate
 commands.
 

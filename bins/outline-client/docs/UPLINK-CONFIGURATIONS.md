@@ -602,9 +602,9 @@ fields are optional; omitted fields fall back to the defaults below.
 | `loss_downgrade_ratio`               | `0.0`              | [0,1] | loss ratio above which an active QUIC/H3 carrier counts as loss-degraded for H3→H2 downgrade; `0.0` disables the check independently of `loss_downgrade_secs` |
 | `loss_downgrade_secs`                | unset (disabled)   | s     | how long `loss_downgrade_ratio` must be exceeded continuously on an active H3 wire before all H3 wires of that uplink (for that transport) are capped to H2 with exponential backoff and recovery probes parked until window expiry; `0` is equivalent to unset |
 | `global_udp_strict_health`           | `false`            | bool  | in `routing_scope = "global"`, also gate the active uplink on UDP health; default lenient — UDP failures are informational |
-| `udp_ws_keepalive_secs`              | `60`               | s     | WS Ping cadence on idle UDP-WS sockets (`0` disables; ignored on the H3 carrier — QUIC keep-alive owns liveness there, and a WS Ping/Pong on a quiet H3 datagram stream risks `H3_INTERNAL_ERROR`) |
-| `tcp_ws_keepalive_secs`              | `60`               | s     | WS Ping cadence on idle VLESS-over-WS TCP sessions (`0` disables; SS-over-WS ignores)             |
-| `tcp_ws_standby_keepalive_secs`      | `20`               | s     | WS Ping cadence on warm-standby TCP sockets (`0` disables)                                        |
+| `udp_ws_keepalive_secs`              | `60`               | s     | Legacy-named keepalive interval for idle UDP sockets (`0` disables; QUIC keep-alive owns liveness on H3) |
+| `tcp_ws_keepalive_secs`              | `60`               | s     | Legacy-named keepalive interval for idle VLESS TCP sessions (`0` disables; SS ignores it)          |
+| `tcp_ws_standby_keepalive_secs`      | `20`               | s     | Legacy-named keepalive interval for warm-standby TCP sockets (`0` disables)                       |
 | `tcp_active_keepalive_secs`          | `20`               | s     | SS2022 0-length keepalive on active SOCKS TCP sessions (`0` disables; SS1 ignores)                |
 | `tcp_mid_session_retry_buffer_bytes` | `262144`           | bytes | per-session ring-buffer cap for the Ack-Prefix mid-session retry path (`0` disables retry; see "Mid-session retry" below) |
 | `tcp_mid_session_retry_budget`       | `1`                | int   | maximum number of mid-session redial attempts per session (`0` disables retry — equivalent to `tcp_mid_session_retry_buffer_bytes = 0`) |
@@ -990,7 +990,7 @@ anyone who knows the group and uplink names.
 - When a pinned SOCKS TCP session loses its upstream transport
   mid-stream (H3 APPLICATION_CLOSE, NAT eviction, server-initiated
   reset, etc.), the relay can opt into a one-shot transparent
-  re-dial against the same SS-WS uplink. The new dial advertises
+  re-dial against the same SS-XHTTP uplink. The new dial advertises
   `X-Outline-Resume-Ack-Prefix: 1`; an `outline-server` server with
   the feature emits a 14-byte control frame on resume hit reporting
   the exact upstream byte offset it has acked. The client replays
@@ -1647,7 +1647,7 @@ Merge rules:
   `max_dials`, `min_failures`, `attempts`) are merged field-by-field with
   the template — fields not set in the override fall back to
   `[outline.probe]`.
-- Sub-tables (`ws` / `http` / `dns` / `tcp` / `tls`) are replaced
+- Probe sub-tables (`ws` / `http` / `dns` / `tcp` / `tls`) are replaced
   wholesale. If a group sets `[uplink_group.probe.http]`, the template's
   `[outline.probe.http]` is dropped for that group — repeat every field
   you still want.
@@ -1662,7 +1662,7 @@ Merge rules:
   active.
 
 Example — the `backup` group probes less aggressively, swaps the HTTP
-target, and reuses the template's WS / DNS sub-tables:
+target, and reuses the template's `[outline.probe.ws]` / DNS sub-tables:
 
 ```toml
 [outline.probe]
@@ -1766,8 +1766,8 @@ Choosing targets:
   is sensitive to the same upstream filter the user flows are.
 - Use two to four targets. The probe makes one fresh handshake per
   uplink per cycle and takes the next target from the list each cycle.
-- Skip self-hosted SNIs (your own uplink server's WS host) — the WS
-  sub-probe already covers that path.
+- Skip self-hosted SNIs (your own uplink server's XHTTP host) — the
+  carrier sub-probe already covers that path.
 
 Metrics emit `probe="tls"`. Split it out from `probe="http"` /
 `probe="ws"` on the Grafana dashboard's "Probe Runs (success/error, by
@@ -1787,16 +1787,10 @@ is set.
 
 Recorded in two layers:
 
-1. Per-host caches (short TTL, one per axis).
-   - `ws_mode_cache` — set when an h3/h2 WS handshake fails. Caps
-     subsequent dials to the same host at the recorded ceiling
-     (`WsH2` after a `WsH3` failure, `WsH1` after a `WsH2` failure).
-   - `xhttp_mode_cache` — sibling cache for the XHTTP h-version
-     chain. Set when an `xhttp_h3` or `xhttp_h2` dial fails; caps
-     subsequent dials at `XhttpH2` / `XhttpH1` respectively.
-     Independent from the WS cache so a `record_failure` on one
-     chain cannot clobber the other's cap when several uplinks
-     share a `(host, port)` but use different transports.
+1. Per-host XHTTP caches (short TTL, one per axis).
+   - `xhttp_mode_cache` tracks the XHTTP h-version chain. Set when
+     an `xhttp_h3` or `xhttp_h2` dial fails; caps subsequent dials
+     at `XhttpH2` / `XhttpH1` respectively.
    - `xhttp_submode_cache` — orthogonal axis: tracks per-host
      stream-one failures. Set when a `?mode=stream-one` dial fails
      on `xhttp_h2` / `xhttp_h3`; clamps subsequent submode
@@ -1810,22 +1804,23 @@ Recorded in two layers:
    local route / `fwmark`. The shared `mode_downgrade_secs` knob
    governs the TTL for all three.
 
-2. Per-uplink `mode_downgrade_until` + family-aware
+2. Per-uplink `mode_downgrade_until` + XHTTP-aware
    `mode_downgrade_capped_to`. Set by a runtime failure
    (`report_runtime_failure_for_wire`), a probe failure, or a dial that
    silently fell back (`note_silent_transport_fallback`), each attributed
    to the wire it happened on. `effective_tcp_mode` /
    `effective_udp_mode` return the cap (not the configured mode) while
    the window is open, so probes, standby refills and direct dials all
-   stop hammering the broken advanced mode. Family-aware: `WsH3`
-   collapses to `WsH2`, `XhttpH3` collapses to `XhttpH2`,
+   stop hammering the broken advanced mode. `XhttpH3` collapses to `XhttpH2`,
    `XhttpH2` to `XhttpH1`. Multi-step XHTTP downgrades
    (`XhttpH3 → XhttpH2 → XhttpH1`) converge over consecutive dials —
    each silent-fallback observation lowers the cap one rank inside the
-   active window and never raises it. Cleared by a successful H3
-   recovery probe (WS path) or by natural TTL expiry (XHTTP path —
-   no recovery probe). The cap is published through the snapshot
-   (`tcp_mode_capped_to` / `udp_mode_capped_to`), and the
+   active window and never raises it. The cap clears after two consecutive
+   successful recovery probes on the configured carrier, except when
+   `shuffle_wires = true`, when TTL expiry clears it. Fallback-wire caps walk
+   up one rank after their successful probe streak; the final step back to the
+   configured mode is left to TTL expiry. The cap is published through the
+   snapshot (`tcp_mode_capped_to` / `udp_mode_capped_to`), and the
    `tcp_mode_effective` / `udp_mode_effective` fields of
    `/control/topology` show the carrier the dispatcher will use.
 
@@ -1856,8 +1851,8 @@ client reads that ID off the carrier
   cluster soft-switch migration. The redial hit mints a new ID, which
   replaces the old one on the session.
 - Within one dial, the token (whatever it is — `None` on a fresh dial)
-  is carried across an inline carrier fallback: `h3 → h2 → h1` on the WS
-  path, `xhttp_h3 → xhttp_h2 → xhttp_h1` on the XHTTP path.
+  is carried across an inline XHTTP fallback:
+  `xhttp_h3 → xhttp_h2 → xhttp_h1`.
 
 `outline_ws_resume_lookup_total{transport="tcp",result}` counts `hit` for
 a redial that carried an ID and `miss` for a dial that had none.
@@ -2197,7 +2192,7 @@ fallback transports that the dial loop tries when the primary
 transport on this uplink fails to dial. The typical case is a
 VLESS endpoint that gets blocked at the network path: instead of
 demoting the whole uplink and failing over to a different one in the
-group, the loop falls through to a WS or VLESS wire on the
+group, the loop falls through to an SS or VLESS XHTTP wire on the
 same uplink, keeping the operator's identity / weight / group
 attribution unchanged.
 
@@ -2415,13 +2410,13 @@ Semantics:
     `run_fallback_wire_probe`) — advance `active_wire` on the
     probe-driven path and bump the round counter;
   - runtime failures (`report_runtime_failure*` — e.g.
-    `ws upstream read idle for 300s on datagram channel`, mid-session
+    an upstream read idle timeout on a datagram channel, mid-session
     transport resets, chunk-0 timeouts) — feed the per-wire streak
     so an established session repeatedly failing on the active wire
     advances rotation, not only flips uplink-level health.
 
   Without the runtime-failure feed, the dominant production failure
-  mode (idle WS read on an established session) would never tick
+  mode (an idle read on an established session) would never tick
   `active_wire` and dashboards would show no rotation despite the
   wire being demonstrably broken.
 
@@ -2534,9 +2529,8 @@ wrap-forever state machine are unchanged.
 
 #### Disabling the per-wire carrier cascade (`carrier_downgrade = false`)
 
-Per-uplink opt-out of the vertical `h3 → h2 → h1` (and
-`xhttp_h3 → xhttp_h2 → xhttp_h1`) descent inside each WS /
-VLESS-XHTTP wire:
+Per-uplink opt-out of the vertical `xhttp_h3 → xhttp_h2 → xhttp_h1`
+descent inside each SS-XHTTP or VLESS-XHTTP wire:
 
 ```toml
 [[outline.uplinks]]

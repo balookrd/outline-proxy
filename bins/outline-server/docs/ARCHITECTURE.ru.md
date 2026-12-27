@@ -10,10 +10,10 @@
 flowchart TD
     CLIENT["Клиент"]
 
-    subgraph FRONTEND["Входящие транспорты"]
-        H1["HTTP/1.1 WebSocket"]
-        H2["HTTP/2 WebSocket (RFC 8441)"]
-        H3["HTTP/3 WebSocket (RFC 9220)"]
+    subgraph FRONTEND["HTTP-носители"]
+        H1["HTTP/1.1"]
+        H2["HTTP/2"]
+        H3["HTTP/3"]
     end
 
     subgraph CORE["outline-server"]
@@ -75,13 +75,13 @@ flowchart TD
 
 | Слушатель | Ключ TOML | Флаг CLI | Что обслуживает |
 |---|---|---|---|
-| Основной TCP | `[server] listen` | `--listen` | HTTP/1.1 и HTTP/2 (ALPN): WebSocket- и XHTTP-эндпоинты, auth-root `/`, HTTP fallback. TLS включается, если задан сертификат (`[server] cert_path`/`key_path`, `[[server.certs]]`, `--tls-cert-path`/`--tls-key-path`) |
-| QUIC | `[server.h3] listen` | `--h3-listen` | HTTP/3: WebSocket по RFC 9220, XHTTP, опционально HTTP fallback (`apply_to_h3`) |
+| Основной TCP | `[server] listen` | `--listen` | HTTP/1.1 и HTTP/2 (ALPN): XHTTP- и OWF-эндпоинты, auth-root `/`, HTTP fallback. TLS включается, если задан сертификат (`[server] cert_path`/`key_path`, `[[server.certs]]`, `--tls-cert-path`/`--tls-key-path`) |
+| QUIC | `[server.h3] listen` | `--h3-listen` | HTTP/3: XHTTP- и OWF-эндпоинты, опционально HTTP fallback (`apply_to_h3`) |
 | Метрики | `[metrics] listen`, `[metrics] path` | `--metrics-listen`, `--metrics-path` | Эндпоинт для скрейпа Prometheus, plain HTTP |
 | Control | `[control] listen` | `--control-listen` | Control API (`/control/*`), bearer-токен из `[control] token` / `token_file` |
 | Mesh кластера | `[cluster] mesh_listen` | — | QUIC-mesh между узлами кластера, см. [`CLUSTER.ru.md`](../../../docs/CLUSTER.ru.md) |
 
-Слушатели метрик и control — отдельные сокеты: скрейпы и вызовы control API не проходят через публичный WebSocket-ingress. Привязывайте их к loopback или приватной сети.
+Слушатели метрик и control — отдельные сокеты: скрейпы и вызовы control API не проходят через публичный прокси-ingress. Привязывайте их к loopback или приватной сети.
 
 ## Слои маскировки
 
@@ -110,7 +110,7 @@ HTTP/3-слушатель через SNI dispatch не проходит: quinn �
 
 ### L7: HTTP fallback (`[http_fallback]`)
 
-Применяется к каждому HTTP-запросу на слушателе с включённым fallback, который не попал ни в сконфигурированный WebSocket- / XHTTP-эндпоинт, ни в auth-root `/`. Вместо `404` fallback-адаптер проксирует запрос в `backend` (`http://host:port`):
+Применяется к каждому HTTP-запросу на слушателе с включённым fallback, который не попал ни в настроенный XHTTP- / OWF-эндпоинт, ни в auth-root `/`. Вместо `404` fallback-адаптер проксирует запрос в `backend` (`http://host:port`):
 
 - Hop-by-hop заголовки (RFC 7230 §6.1 и всё, что перечислено в `Connection:`) срезаются в обе стороны.
 - `Host` заменяется на authority бэкенда (как nginx `proxy_set_header Host $proxy_host;`).
@@ -135,12 +135,12 @@ HTTP/3-слушатель через SNI dispatch не проходит: quinn �
 
 ### Форма на проводе: carrier-padding (`[padding]`)
 
-Два fallback работают с неподходящей поверхностью слушателя; carrier-padding меняет сами подходящие носители. Каждый Shadowsocks-чанк или VLESS-кадр на padded WS- / XHTTP-пути оборачивается в кадр `real_len | pad_len | real | pad` (кодек в `crates/outline-wire/src/padding.rs`) до попадания во внешний TLS-record. Размер зашифрованной записи после этого не повторяет размер проксируемого payload — а именно по этой корреляции работают классификаторы TLS-in-TLS.
+Два fallback работают с неподходящей поверхностью слушателя; carrier-padding меняет сами подходящие носители. Каждый Shadowsocks-чанк или VLESS-кадр на padded XHTTP-пути оборачивается в кадр `real_len | pad_len | real | pad` (кодек в `crates/outline-wire/src/padding.rs`) до попадания во внешний TLS-record. Размер зашифрованной записи после этого не повторяет размер проксируемого payload — а именно по этой корреляции работают классификаторы TLS-in-TLS.
 
 - SS-TCP relay: декодирует входящие кадры до AEAD-слоя (`handle_tcp_binary_frame`) и оборачивает downlink в `ChannelSink`.
 - SS-UDP relay (`run_udp_relay`) и VLESS relay (`run_vless_relay`): декодируют каждое входящее сообщение до разбора и пропускают каждое downlink-сообщение через `frame_downlink_message`.
 
-Padding включается на эндпоинте (`[[endpoint]] padded = true`) и должен совпадать с конфигом клиента: бита возможности на проводе нет. Размеры паддинга и опциональный idle cover-трафик задаются в `[padding]` (`min_bytes`, `max_bytes`, `cover`, `cover_jitter_min_ms`, `cover_jitter_max_ms`). Padding работает на уровне `Message`, общем для всех носителей WS / XHTTP, поэтому действует для SS и VLESS поверх WS (h1/h2/h3) и поверх XHTTP. UDP паддится по датаграмме на любом WS-носителе: SS-UDP (split — `padded = true` на UDP-эндпоинте; combined — на общем эндпоинте) и VLESS-UDP. Полный справочник: [`../../../docs/PADDING.md`](../../../docs/PADDING.md).
+Padding включается на XHTTP-эндпоинте (`[[endpoint]] padded = true`) и должен совпадать с конфигом клиента: бита возможности на проводе нет. Размеры паддинга и опциональный idle cover-трафик задаются в `[padding]` (`min_bytes`, `max_bytes`, `cover`, `cover_jitter_min_ms`, `cover_jitter_max_ms`). Сообщения SS и VLESS паддятся на XHTTP; SS-UDP records паддятся по датаграмме. В OWF используется padding, заданный протоколом. Полный справочник: [`../../../docs/PADDING.md`](../../../docs/PADDING.md).
 
 ## Маршрутизация запросов
 
@@ -148,9 +148,6 @@ Padding включается на эндпоинте (`[[endpoint]] padded = tru
 
 | `kind` | Носитель | Протокол |
 |---|---|---|
-| `ws_ss` | WebSocket | Shadowsocks, TCP и UDP на одном пути (combined) |
-| `ws_ss_tcp` / `ws_ss_udp` | WebSocket | Shadowsocks, отдельные пути TCP и UDP (split) |
-| `ws_vless` | WebSocket | VLESS |
 | `xhttp_ss` | XHTTP | Shadowsocks, combined |
 | `xhttp_ss_tcp` / `xhttp_ss_udp` | XHTTP | Shadowsocks, split |
 | `xhttp_vless` | XHTTP | VLESS |
@@ -186,7 +183,7 @@ sequenceDiagram
     participant S as Сервер
     participant U as TCP Upstream
 
-    C->>S: WebSocket-подключение к TCP-пути
+    C->>S: XHTTP-запрос открывает TCP-relay
     C->>S: Зашифрованный Shadowsocks-поток
     S->>S: Идентификация пользователя через успешную AEAD-расшифровку
     S->>S: Разбор целевого адреса
@@ -194,12 +191,12 @@ sequenceDiagram
     C->>S: Следующие зашифрованные фреймы
     S->>U: Чистые TCP-байты
     U->>S: Чистые TCP-байты
-    S->>C: Зашифрованные WebSocket-фреймы
+    S->>C: Зашифрованные байты в XHTTP-ответе
 ```
 
 Поведение:
 
-- Границы WebSocket-сообщений для TCP игнорируются.
+- Границы HTTP-body chunks в XHTTP для TCP игнорируются.
 - Сервер буферизует расшифрованные байты, пока не получит полный целевой адрес.
 - После определения адреса relay копирует байты в обе стороны.
 - `fwmark` пользователя, если задан, применяется до исходящего TCP-подключения.
@@ -212,25 +209,25 @@ sequenceDiagram
     participant S as Сервер
     participant U as UDP Upstream
 
-    C->>S: WebSocket-подключение к UDP-пути
-    C->>S: Один зашифрованный SS UDP-пакет
+    C->>S: XHTTP-запрос открывает UDP-relay
+    C->>S: Зашифрованная SS UDP-запись с длиной
     S->>S: Идентификация пользователя через успешную AEAD-расшифровку
     S->>S: Разбор целевого адреса
     S->>U: sendto()
     U->>S: recvfrom()
-    S->>C: Один зашифрованный WebSocket-фрейм на каждую ответную датаграмму
+    S->>C: Запись с длиной или HTTP/3 datagram
 ```
 
 Поведение:
 
-- Каждый WebSocket binary frame должен содержать ровно один Shadowsocks UDP-пакет.
-- Каждый UDP-ответ upstream становится отдельным зашифрованным WebSocket binary frame.
+- Границы HTTP-body chunks в XHTTP не обозначают датаграммы; SS-UDP records несут явную длину.
+- На HTTP/3 согласованные UDP-датаграммы привязаны к XHTTP request stream; для каждого пакета возможен откат в поток.
 - `fwmark` пользователя, если задан, применяется к исходящему UDP-сокету.
 - UDP-трафик Shadowsocks-2022 проходит скользящий anti-replay фильтр по `client_session_id` сессии: дубликаты `packet_id` отбрасываются до шага relay, а простаивающие сессии вычищаются с той же периодичностью, что и NAT-записи.
 
 ## Путь данных VLESS
 
-Эндпоинт `[[endpoint]]` с `kind = "ws_vless"` принимает VLESS-потоки на основном слушателе HTTP/1.1 или HTTP/2, а также на HTTP/3-слушателе, если задан `[server.h3] listen`. Аутентификация VLESS — stateless-сопоставление UUID с каждым включённым VLESS-пользователем (любой записью `[[users]]` с `vless_id`). Слой VLESS шифрования не добавляет, поэтому публичному развёртыванию нужен TLS на основном слушателе или HTTP/3-слушатель.
+Эндпоинт `[[endpoint]]` с `kind = "xhttp_vless"` принимает потоки VLESS поверх XHTTP. Аутентификация VLESS — stateless-сопоставление UUID с каждым включённым VLESS-пользователем (любой записью `[[users]]` с `vless_id`). Слой VLESS шифрования не добавляет, поэтому публичному развёртыванию нужен TLS на основном слушателе или шифрование HTTP/3 на QUIC-слушателе.
 
 ```mermaid
 sequenceDiagram
@@ -238,7 +235,7 @@ sequenceDiagram
     participant S as Сервер
     participant U as Upstream
 
-    C->>S: WebSocket-подключение к VLESS-пути
+    C->>S: XHTTP-запрос открывает VLESS-поток
     C->>S: VLESS-заголовок (версия, UUID, команда, target)
     S->>S: Сопоставление UUID с VLESS-пользователями эндпоинта
     alt команда == TCP CONNECT
@@ -267,31 +264,22 @@ sequenceDiagram
 - Поиск UUID линейный по пулу VLESS-пользователей эндпоинта; неизвестный UUID отклоняется и логируется.
 - Для `COMMAND_UDP` каждый клиентский фрейм несёт префикс длины (`u16` BE); ответы upstream упаковываются так же.
 - Для `COMMAND_MUX` (mux.cool / XUDP) один VLESS-стрим мультиплексирует до 8 одновременных под-соединений (`MAX_MUX_SUB_CONNS`) со своими session id. Под-соединения бывают TCP и UDP; UDP Keep-фреймы несут адрес получателя на каждый пакет (XUDP), ответы помечаются адресом источника upstream.
-- XUDP `GlobalID` в New-фреймах разбирается и логируется, но UDP-сессии между переподключениями WebSocket не переиспользуются.
+- XUDP `GlobalID` в New-фреймах разбирается и логируется, но UDP-сессии между переподключениями носителя не переиспользуются.
 - `fwmark` пользователя применяется и к TCP-подключениям, и к UDP-сокетам VLESS-сессии.
 
-## Требования транспортов
+## Требования к транспорту
 
-### HTTP/1.1
+XHTTP использует цепочку `xhttp_h3 → xhttp_h2 → xhttp_h1`. На HTTP/2 и
+HTTP/3 по умолчанию работает `stream-one`; на HTTP/1.1 — `packet-up`.
+Режим `packet-up` также доступен на HTTP/2 и HTTP/3. Для `stream-one` нужен
+HTTP/2 или HTTP/3; HTTP/1.1 отвечает `505`.
 
-Стандартный WebSocket upgrade; `ws://` или `wss://`.
+OWF использует отдельную цепочку `owf_h3 → owf_h2 → owf_h1`: `stream-one`
+на HTTP/2 и HTTP/3, `packet-up` на HTTP/1.1. Для HTTP/3 нужен сертификат
+`[server.h3]` (или унаследованный) и доступный UDP-порт.
 
-### HTTP/2
-
-RFC 8441 Extended CONNECT. Требования:
-
-- клиент с поддержкой WebSocket поверх HTTP/2;
-- обратный прокси перед сервером, если есть, должен пропускать Extended CONNECT, а не понижать соединение до HTTP/1.1.
-
-### HTTP/3
-
-RFC 9220 Extended CONNECT поверх QUIC. Требования:
-
-- TLS-сертификат для QUIC-слушателя (свой в `[server.h3]` или унаследованный из `[server]`);
-- UDP-доступность `[server.h3] listen`;
-- клиент с поддержкой HTTP/3.
-
-Этот путь зависит от пропатченных vendored-крейтов. Подробности — в [PATCHES.md](../../../PATCHES.md) ([Русский](../../../PATCHES.ru.md)).
+Эти пути зависят от пропатченных vendored-крейтов. Подробности — в [PATCHES.md](../../../PATCHES.md)
+([Русский](../../../PATCHES.ru.md)).
 
 ## Метки метрик
 
@@ -333,7 +321,7 @@ RFC 9220 Extended CONNECT поверх QUIC. Требования:
 
 ## Настройка для продакшена
 
-1. Задайте TLS-сертификат основному слушателю, если клиенты подключаются по `wss://` напрямую.
+1. Задайте TLS-сертификат основному слушателю, если клиенты используют XHTTP поверх HTTPS.
 2. Привяжите `[metrics] listen` и `[control] listen` к loopback или приватной сети.
 3. Переопределяйте шифр на пользователя (`method`) только для совместимости или миграции.
 4. На публичных развёртываниях включите слои маскировки: `[sni_fallback]` сплайсит чужие SNI на настоящий TLS-фронтенд (например, default server block haproxy / nginx), `[http_fallback]` проксирует неподходящие HTTP-пути на обычный origin. Без них проба получает от слушателя `404` или оборванный TLS handshake. Задайте `proxy_protocol` в `[sni_fallback]`: без него бэкенд логирует адрес сервера вместо IP клиента.

@@ -6,12 +6,12 @@ block_private_ips = false
 
 [[endpoint]]
 path = "/ss-tcp"
-kind = "ws_ss_tcp"
+kind = "xhttp_ss_tcp"
 padded = true
 
 [[endpoint]]
 path = "/ss-udp"
-kind = "ws_ss_udp"
+kind = "xhttp_ss_udp"
 padded = true
 
 [[endpoint]]
