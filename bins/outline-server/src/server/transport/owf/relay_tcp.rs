@@ -44,7 +44,7 @@ use crate::server::{
         mesh::{MeshFraming, MeshProtocol},
     },
     connect::connect_tcp_target,
-    constants::{WS_PONG_DEADLINE_MULTIPLIER, ws_keepalive_interval},
+    constants::{KEEPALIVE_DEADLINE_MULTIPLIER, keepalive_interval},
     h3::vendored::{H3RecvStream, H3RequestStream, H3SendStream, finish_send_side_without_grease},
     resumption::{
         LiveOwfGuard, ParkQuery, ParkReservation, ParkShape, Parked, ParkedOwfTcp, ResumeOutcome,
@@ -1926,7 +1926,7 @@ async fn run_owf_tcp_post_open_ok(
     let relay_started_at = Instant::now();
     let mut bytes_up = up_acked;
     let mut bytes_down = 0u64;
-    let idle_timeout = ws_keepalive_interval().saturating_mul(WS_PONG_DEADLINE_MULTIPLIER);
+    let idle_timeout = keepalive_interval().saturating_mul(KEEPALIVE_DEADLINE_MULTIPLIER);
     let mut idle_deadline = Instant::now() + idle_timeout;
     let mut uplink_closed = false;
     let mut shutdown = services.shutdown_signal();

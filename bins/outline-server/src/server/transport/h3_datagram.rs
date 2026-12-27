@@ -463,8 +463,8 @@ pub(in crate::server) struct DatagramLink {
 }
 
 impl DatagramLink {
-    /// Builds the link and applies a route agreed before it existed (every
-    /// `ws_h3` stream, and an xhttp anchor that beat the relay).
+    /// Builds the link and applies a route agreed before it existed (an
+    /// xhttp anchor that beat the relay).
     pub(in crate::server) fn new(
         anchor: Arc<DatagramAnchor>,
         target: Arc<DatagramTarget>,

@@ -214,12 +214,12 @@ pub(super) fn register_descriptions() {
         "outline_ss_udp_h3_datagrams_total",
         "UDP packets carried as HTTP/3 datagrams (RFC 9297) on a session that agreed \
          them, by direction (\"up\" received, \"down\" handed to QUIC), transport \
-         (the carrier: \"ws_h3\" or \"xhttp_h3\") and proto (\"ss\" or \"vless\")."
+         (\"xhttp_h3\") and proto (\"ss\", \"vless\" or \"owf\")."
     );
     describe_counter!(
         "outline_ss_udp_h3_datagram_fallback_total",
         "UDP packets that rode the stream on a session that agreed HTTP/3 datagrams, by \
-         direction, transport (\"ws_h3\" or \"xhttp_h3\"), proto and reason: \"down\" \
+         direction, transport (\"xhttp_h3\"), proto and reason: \"down\" \
          is \"too_large\" (did not fit the datagram size), \"send_failed\" (QUIC \
          refused it) or \"unarmed\" (a VLESS session before the client's first uplink \
          datagram); \"up\" is \"stream\" (the client sent it on the stream: an SS \
@@ -236,8 +236,7 @@ pub(super) fn register_descriptions() {
     );
     describe_counter!(
         "outline_ss_udp_h3_datagram_sessions_total",
-        "UDP request streams that offered HTTP/3 datagrams, by transport (\"ws_h3\" \
-         or \"xhttp_h3\") and state (\"negotiated\" or \"declined\"); a VLESS stream is counted once its command is known, \
+        "UDP request streams that offered HTTP/3 datagrams, by transport (\"xhttp_h3\") and state (\"negotiated\" or \"declined\"); a VLESS stream is counted once its command is known, \
          \"declined\" for any but plain UDP."
     );
     describe_histogram!(

@@ -45,7 +45,7 @@ use outline_net::{task::AbortOnDrop, time::JitteredTicker};
 
 use super::super::connect::connect_tcp_target;
 use super::super::constants::{
-    WS_CTRL_CHANNEL_CAPACITY, WS_PONG_DEADLINE_MULTIPLIER, ws_keepalive_interval,
+    CTRL_CHANNEL_CAPACITY, KEEPALIVE_DEADLINE_MULTIPLIER, keepalive_interval,
 };
 use super::super::dns_cache::DnsCache;
 use super::super::relay::UpstreamRelayOutcome;
@@ -381,7 +381,7 @@ pub(in crate::server::transport) async fn run_tcp_relay<T: SessionSocket>(
     let (mut reader, writer) = socket.split_io();
     let (outbound_data_tx, outbound_data_rx) =
         mpsc::channel::<T::Msg>(server.ws_data_channel_capacity);
-    let (outbound_ctrl_tx, outbound_ctrl_rx) = mpsc::channel::<T::Msg>(WS_CTRL_CHANNEL_CAPACITY);
+    let (outbound_ctrl_tx, outbound_ctrl_rx) = mpsc::channel::<T::Msg>(CTRL_CHANNEL_CAPACITY);
     // Per-carrier downstream-throttle monitor, built from the route: `Some` only
     // on a padded path with detection enabled (the notice rides a cover frame, so
     // only a padded SS carrier — our own clients — can receive it), else `None`
@@ -435,13 +435,13 @@ pub(in crate::server::transport) async fn run_tcp_relay<T: SessionSocket>(
     // the remote target is slow to respond (e.g. a long model-inference step),
     // that timer would fire and abort an otherwise live connection.
     //
-    // Sending a Ping every WS_TCP_KEEPALIVE_PING_INTERVAL_SECS seconds keeps
+    // Sending a Ping every TCP_KEEPALIVE_INTERVAL_SECS seconds keeps
     // the client's timer reset for as long as the session is alive, regardless
     // of how long the remote target takes.  The client's WsReadTransport already
     // handles incoming Pings: it queues a Pong response and loops — every Ping
     // frame also resets the idle timeout.
-    let ping_interval = ws_keepalive_interval();
-    let pong_deadline = ping_interval * WS_PONG_DEADLINE_MULTIPLIER;
+    let ping_interval = keepalive_interval();
+    let pong_deadline = ping_interval * KEEPALIVE_DEADLINE_MULTIPLIER;
     let mut keepalive = JitteredTicker::new(ping_interval);
     let mut last_inbound = std::time::Instant::now();
 
@@ -459,7 +459,7 @@ pub(in crate::server::transport) async fn run_tcp_relay<T: SessionSocket>(
                 };
                 last_inbound = std::time::Instant::now();
                 let frame = T::classify(msg);
-                if matches!(frame, SessionFrame::Ping(_) | SessionFrame::Pong)
+                if matches!(frame, SessionFrame::Pong)
                     && let Some(user) = state.authenticated_user.as_ref()
                 {
                     server.metrics.record_client_keepalive(
@@ -531,14 +531,7 @@ pub(in crate::server::transport) async fn run_tcp_relay<T: SessionSocket>(
                         client_closed = true;
                         break;
                     },
-                    SessionFrame::Ping(payload) if !T::is_h3() => {
-                        outbound_ctrl_tx
-                            .send(T::pong_msg(payload))
-                            .await
-                            .map_err(|_| anyhow!("failed to queue websocket pong"))?;
-                    },
-                    SessionFrame::Ping(_) | SessionFrame::Pong => {},
-                    SessionFrame::Text => return Err(anyhow!("text websocket frames are not supported")),
+                    SessionFrame::Pong => {},
                 }
             },
             // Disabled on the H3 carrier (see `SessionSocket::is_h3`): a server

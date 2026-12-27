@@ -18,7 +18,7 @@ use crate::metrics::{AppProtocol, Metrics, Protocol, Transport};
 use crate::server::nat::UdpResponseSender;
 use crate::server::tests::sample_config;
 
-use crate::server::constants::WS_CONTROL_FLUSH_INTERVAL_SECS;
+use crate::server::constants::CONTROL_FLUSH_INTERVAL_SECS;
 
 use super::super::carrier_padding::CoverParams;
 use super::super::frame_writer::run_frame_writer;
@@ -92,9 +92,6 @@ impl SessionSocket for MockSession {
     fn ping_msg() -> Self::Msg {
         MockMsg::Ctrl
     }
-    fn pong_msg(_payload: Bytes) -> Self::Msg {
-        MockMsg::Ctrl
-    }
     fn binary_len(msg: &Self::Msg) -> Option<usize> {
         match msg {
             MockMsg::Binary(b) => Some(b.len()),
@@ -151,7 +148,7 @@ async fn writer_flushes_periodically_without_sending_on_quiet_channel() {
     ));
 
     // Advance virtual time past three flush intervals.
-    tokio::time::sleep(Duration::from_secs(WS_CONTROL_FLUSH_INTERVAL_SECS * 3 + 5)).await;
+    tokio::time::sleep(Duration::from_secs(CONTROL_FLUSH_INTERVAL_SECS * 3 + 5)).await;
 
     assert!(
         counters.flush.load(Ordering::SeqCst) >= 3,

@@ -457,8 +457,8 @@ impl Metrics {
     }
 
     /// One UDP packet carried as an HTTP/3 datagram. `direction` is `"up"` /
-    /// `"down"`, `transport` the carrier (`"ws_h3"` / `"xhttp_h3"`), `proto`
-    /// the app protocol label (`"ss"` / `"vless"`).
+    /// `"down"`, `transport` the carrier (`"xhttp_h3"`), `proto`
+    /// the app protocol label (`"ss"` / `"vless"` / `"owf"`).
     pub fn record_udp_h3_datagram(
         &self,
         direction: &'static str,
@@ -509,7 +509,7 @@ impl Metrics {
     }
 
     /// One request stream that offered HTTP/3 datagrams, by carrier
-    /// (`"ws_h3"` / `"xhttp_h3"`) and state (`"negotiated"` / `"declined"`).
+    /// (`"xhttp_h3"`) and state (`"negotiated"` / `"declined"`).
     pub fn record_udp_h3_datagram_session(&self, transport: &'static str, state: &'static str) {
         with_local_recorder(&self.recorder, || {
             counter!(

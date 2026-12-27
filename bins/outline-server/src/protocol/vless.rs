@@ -9,7 +9,7 @@ use outline_net::IpAliasTable;
 use subtle::ConstantTimeEq;
 
 #[cfg(test)]
-pub use outline_wire::vless::{COMMAND_MUX, COMMAND_TCP, COMMAND_UDP};
+pub use outline_wire::vless::COMMAND_TCP;
 pub use outline_wire::vless::{
     VERSION, VlessCommand, VlessError, VlessRequest, mask_uuid, parse_request, parse_uuid,
 };

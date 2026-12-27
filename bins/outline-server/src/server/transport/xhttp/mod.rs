@@ -123,7 +123,7 @@ const UPLINK_WAITING_BYTES_CAP: usize = 4 * 1024 * 1024;
 /// Time a session may sit idle before the registry janitor evicts it (see
 /// [`XhttpSession::is_evictable`] for the three ways a session counts as idle).
 /// Must stay comfortably above the relay's keepalive cadence
-/// (`WS_TCP_KEEPALIVE_PING_INTERVAL_SECS`, 60 s): on an idle-but-live UDP
+/// (`TCP_KEEPALIVE_INTERVAL_SECS`, 60 s): on an idle-but-live UDP
 /// datagram channel the relay's keepalive tick `touch_keepalive()`s the session
 /// every 60 s (see `XhttpDuplex::send`), so the eviction window has to tolerate
 /// a missed keepalive or two before declaring a live relay dead — otherwise the
@@ -132,7 +132,7 @@ const UPLINK_WAITING_BYTES_CAP: usize = 4 * 1024 * 1024;
 /// closed` on the client. A session that carries its UDP as HTTP/3 datagrams
 /// is the exception: keepalives alone keep it only until the window passes
 /// without an uplink datagram or ring progress (see below). 180 s = 3× keepalive mirrors the
-/// `WS_PONG_DEADLINE_MULTIPLIER` budget while still being generous enough that a
+/// `KEEPALIVE_DEADLINE_MULTIPLIER` budget while still being generous enough that a
 /// CDN reconnect (10–20 s gap while the client picks a new edge) is not yet
 /// eviction-eligible. The same window also bounds how long a downlink-stalled
 /// session lingers before the `progress`-clock check reaps it despite ongoing
@@ -142,7 +142,7 @@ const UPLINK_WAITING_BYTES_CAP: usize = 4 * 1024 * 1024;
 /// Computed from the relay keepalive interval (3 × it, 180 s in production) so
 /// the two stay in proportion when a `test-hooks` build shortens the keepalive.
 pub(in crate::server) fn session_idle_eviction() -> Duration {
-    super::super::constants::ws_keepalive_interval() * 3
+    super::super::constants::keepalive_interval() * 3
 }
 
 /// Process-wide caps for [`XhttpRegistry`]. Sourced from `[tuning]`

@@ -6,6 +6,7 @@ use std::sync::atomic::AtomicUsize;
 use std::time::Duration;
 
 mod owf_mesh;
+mod ss_vless_mesh;
 
 use bytes::BytesMut;
 use quinn::{Connection, ReadError, ReadToEndError, RecvStream, SendStream, VarInt};

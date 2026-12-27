@@ -80,15 +80,6 @@ pub(in crate::server) fn build_test_state(
     (routes, services, auth)
 }
 
-/// The SS `UserKey`s a config resolves to (password-bearing, enabled users),
-/// in config order. Tests that used to reach into `build_user_routes(..)[i].user`
-/// for a client-side SS key now derive it from the config the same way
-/// `services::build` does.
-fn config_ss_users(config: &Config) -> Vec<UserKey> {
-    let effective = config.effective_users().expect("test config resolves to valid users");
-    build_ss_user_pool(&effective, config.method).expect("test config builds an ss pool")
-}
-
 /// One unpadded endpoint record — the building block for the single-path
 /// route-map helpers below.
 fn test_endpoint(path: &str, kind: EndpointKind) -> EndpointConfig {
@@ -473,58 +464,4 @@ pub(super) async fn cross_repo_serve_axum_with_tls(
             let _ = builder.serve_connection_with_upgrades(TokioIo::new(tls), svc).await;
         });
     }
-}
-
-/// Plain-TCP, h1-only serve loop for cross-repo h2→h1 fallback
-/// tests. Drives the dispatcher's WsH2 → WsH1 downgrade: a client
-/// dialing with `TransportMode::WsH2` opens a TCP connection and
-/// writes the h2 preface (`PRI * HTTP/2.0\r\n…`); h1-only hyper
-/// rejects it as a malformed h1 request, the dispatcher records the
-/// failure and retries on h1 with the same `X-Outline-Resume`
-/// header. No TLS — `ws://` URL keeps tungstenite happy and avoids
-/// the webpki / override mismatch on the h1 path (tungstenite uses
-/// its own webpki bundle for `wss://`, which would not see our
-/// shared self-signed root).
-pub(super) async fn cross_repo_serve_axum_h1_only(
-    listener: tokio::net::TcpListener,
-    app: axum::Router,
-) -> anyhow::Result<()> {
-    use hyper_util::{rt::TokioIo, service::TowerToHyperService};
-    use std::net::SocketAddr;
-
-    loop {
-        let (tcp, peer_addr): (_, SocketAddr) = match listener.accept().await {
-            Ok(v) => v,
-            Err(_) => continue,
-        };
-        let app = app.clone();
-        tokio::spawn(async move {
-            let app_with_addr = app.layer(axum::Extension(axum::extract::ConnectInfo(peer_addr)));
-            let svc = TowerToHyperService::new(app_with_addr);
-            let _ = hyper::server::conn::http1::Builder::new()
-                .serve_connection(TokioIo::new(tcp), svc)
-                .with_upgrades()
-                .await;
-        });
-    }
-}
-
-fn write_test_h2_tls_cert()
--> Result<(std::path::PathBuf, std::path::PathBuf, CertificateDer<'static>)> {
-    let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
-    let cert_pem = cert.cert.pem();
-    let cert_der = CertificateDer::from(cert.cert.der().to_vec());
-    let key_pem = cert.signing_key.serialize_pem();
-    let base = std::env::temp_dir().join(format!(
-        "outline-server-h2-tls-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)?
-            .as_nanos()
-    ));
-    let cert_path = base.with_extension("crt.pem");
-    let key_path = base.with_extension("key.pem");
-    std::fs::write(&cert_path, cert_pem)?;
-    std::fs::write(&key_path, key_pem)?;
-    Ok((cert_path, key_path, cert_der))
 }

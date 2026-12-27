@@ -10,7 +10,7 @@ use outline_wire::padding::{ControlSignal, encode_control_frame_into};
 
 use crate::metrics::{AppProtocol, Metrics, Protocol, Transport};
 
-use super::super::constants::WS_CONTROL_FLUSH_INTERVAL_SECS;
+use super::super::constants::CONTROL_FLUSH_INTERVAL_SECS;
 use super::carrier_padding::CoverParams;
 use super::h3_datagram::DatagramActivity;
 use super::session_socket::SessionSocket;
@@ -47,7 +47,7 @@ pub(super) async fn run_frame_writer<T: SessionSocket>(
         // ctrl/data channel (teardown) is observed first, so we exit
         // rather than write into a stream that is already finishing.
         let mut flush_tick =
-            tokio::time::interval(Duration::from_secs(WS_CONTROL_FLUSH_INTERVAL_SECS));
+            tokio::time::interval(Duration::from_secs(CONTROL_FLUSH_INTERVAL_SECS));
         flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         flush_tick.tick().await; // skip the immediate first tick
 

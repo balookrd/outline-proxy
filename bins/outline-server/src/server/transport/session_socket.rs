@@ -12,13 +12,11 @@ use crate::{
 
 /// Frame classification the relay loop matches on. Named neutrally because the
 /// only implementor left is the XHTTP duplex (the WebSocket carriers are gone):
-/// its "Ping"/"Pong" are the relay's own keepalive no-ops, not wire frames.
+/// its `Pong` is the relay's own keepalive no-op, not a wire frame.
 pub(super) enum SessionFrame {
     Binary(Bytes),
     Close,
-    Ping(Bytes),
     Pong,
-    Text,
 }
 
 /// A bidirectional session carrier the generic relay engines
@@ -41,7 +39,7 @@ pub(super) trait SessionSocket: Send + Sized + 'static {
     fn finish(writer: &mut Self::Writer) -> impl Future<Output = ()> + Send + '_;
     /// Flush any control-frame responses the transport buffered but has not
     /// yet written. The per-session writer task calls this on a timer
-    /// (`WS_CONTROL_FLUSH_INTERVAL_SECS`) so a quiet channel still delivers
+    /// (`CONTROL_FLUSH_INTERVAL_SECS`) so a quiet channel still delivers
     /// a buffered response. `XhttpDuplex` has no on-wire control frames, so
     /// its flush is a no-op (keepalive is handled out-of-band via `touch()`).
     fn flush(writer: &mut Self::Writer) -> impl Future<Output = Result<()>> + Send + '_;
@@ -56,7 +54,6 @@ pub(super) trait SessionSocket: Send + Sized + 'static {
     /// equivalent of RFC 6455 code 1013, so this falls back to a plain close.
     fn close_try_again_msg() -> Self::Msg;
     fn ping_msg() -> Self::Msg;
-    fn pong_msg(payload: Bytes) -> Self::Msg;
     fn binary_len(msg: &Self::Msg) -> Option<usize>;
     /// Approximate payload length of a frame, regardless of kind. Used by
     /// the probe-sink helper to cap how many bytes of junk a rejected peer

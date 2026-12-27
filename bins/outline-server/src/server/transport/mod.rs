@@ -44,20 +44,15 @@ mod xhttp;
 pub(in crate::server) use fallback::{
     HttpFallbackContext, h3_fallback_handle, http_fallback_handler, unmatched_route_response,
 };
-pub(in crate::server) use h3_datagram::{
-    H3DatagramRoute, apply_udp_datagram_echo, offers_udp_datagrams,
-};
 pub(in crate::server) use owf::{
     OwfAxumState, OwfH1Registry, OwfRoute, OwfUser, owf_h1_get_handler, owf_h1_post_handler,
     owf_h2_handler, owf_h3_handle,
 };
 #[cfg(test)]
 pub(in crate::server) use owf::{OwfDownlinkSink, OwfUplinkSource, run_owf_session};
-pub(in crate::server) use resume_headers::{ResumeContext, edge_route};
-pub(in crate::server) use tcp::{WsTcpRouteCtx, WsTcpServerCtx};
-pub(in crate::server) use udp::{UdpRouteCtx, UdpServerCtx};
-pub(in crate::server) use upstream_source::UpstreamSource;
-pub(in crate::server) use vless::{VlessWsRouteCtx, VlessWsServerCtx};
+pub(in crate::server) use tcp::WsTcpServerCtx;
+pub(in crate::server) use udp::UdpServerCtx;
+pub(in crate::server) use vless::VlessWsServerCtx;
 pub(in crate::server) use xhttp::{
     XhttpAppProtocol, XhttpAxumState, XhttpH3Ctx, XhttpRegistry, XhttpRegistryLimits, XhttpRoute,
     generate_anonymous_xhttp_session_id, handle_xhttp_h3_request, is_malformed_xhttp_request,

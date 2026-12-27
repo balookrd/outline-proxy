@@ -17,7 +17,7 @@ use crate::metrics::{AppProtocol, Protocol, Transport};
 
 pub(crate) use carrier::Carrier;
 pub(in crate::server) use carrier::{
-    Anchor, current, observe, spawn_with_anchor, spawn_with_carrier, tcp_layer,
+    Anchor, observe, spawn_with_anchor, spawn_with_carrier, tcp_layer,
 };
 
 const MAX_SESSIONS: usize = 8192;

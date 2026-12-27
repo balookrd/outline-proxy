@@ -164,9 +164,6 @@ impl SessionSocket for MockWs {
     fn ping_msg() -> Self::Msg {
         MockMsg::Ctrl
     }
-    fn pong_msg(_payload: Bytes) -> Self::Msg {
-        MockMsg::Ctrl
-    }
     fn binary_len(msg: &Self::Msg) -> Option<usize> {
         match msg {
             MockMsg::Binary(data) => Some(data.len()),

@@ -280,7 +280,7 @@ fn accepts_xhttp_ss_udp_endpoint_with_password_user() {
 }
 
 #[test]
-fn alloxhttp_vless_only_users() {
+fn allows_xhttp_vless_only_users() {
     let mut cfg = base_config();
     cfg.endpoints = vec![ep("/vless", EndpointKind::XhttpVless)];
     cfg.users = vec![super::super::UserEntry {
@@ -317,7 +317,7 @@ fn rejects_vless_endpoint_path_conflict_with_tcp_endpoint_path() {
 }
 
 #[test]
-fn alloxhttp_vless_id_without_any_endpoint() {
+fn allows_xhttp_vless_id_without_any_endpoint() {
     // Raw VLESS-over-QUIC and the reverse-tunnel dialer were removed, so a
     // vless_id user with no matching endpoint no longer has a forward
     // transport. That is not a validation error: the user is warned about

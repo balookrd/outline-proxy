@@ -196,6 +196,27 @@ fn server_config_patch_deserializes_extended_fields() {
 }
 
 #[test]
+fn server_config_patch_rejects_removed_ws_endpoint_kinds() {
+    // A PATCH naming a removed WebSocket endpoint kind must fail JSON
+    // deserialization (the axum `Json` extractor maps that to a 400), not
+    // silently drop the kind and keep serving on a stale path.
+    for kind in ["ws_ss", "ws_ss_tcp", "ws_ss_udp", "ws_vless"] {
+        let json = format!(r#"{{ "endpoints": [{{ "path": "/x", "kind": "{kind}" }}] }}"#);
+        let result: Result<ServerConfigPatch, _> = serde_json::from_str(&json);
+        assert!(
+            result.is_err(),
+            "ServerConfigPatch must reject removed endpoint kind {kind:?}, got {:?}",
+            result
+        );
+        let err = result.unwrap_err().to_string();
+        assert!(
+            err.contains(kind) || err.contains("unknown variant"),
+            "rejection must name the offending kind {kind:?}: {err}"
+        );
+    }
+}
+
+#[test]
 fn server_config_patch_distinguishes_missing_and_null_and_tracks_restart_scope() {
     let json = r#"
     {

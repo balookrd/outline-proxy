@@ -223,9 +223,6 @@ impl SessionSocket for XhttpDuplex {
     fn ping_msg() -> XhttpMsg {
         XhttpMsg::Noop
     }
-    fn pong_msg(_payload: Bytes) -> XhttpMsg {
-        XhttpMsg::Noop
-    }
     fn binary_len(msg: &XhttpMsg) -> Option<usize> {
         if let XhttpMsg::Binary(b) = msg {
             Some(b.len())

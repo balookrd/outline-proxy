@@ -36,8 +36,8 @@ use outline_net::time::JitteredTicker;
 use super::super::cluster::mesh::{CloseIntent, read_datagram, write_datagram};
 use super::super::connect::resolve_udp_target;
 use super::super::constants::{
-    MAX_UDP_PAYLOAD_SIZE, UDP_CACHED_USER_INDEX_EMPTY, UDP_MAX_CONCURRENT_RELAY_TASKS,
-    WS_CTRL_CHANNEL_CAPACITY, WS_PONG_DEADLINE_MULTIPLIER, ws_keepalive_interval,
+    CTRL_CHANNEL_CAPACITY, KEEPALIVE_DEADLINE_MULTIPLIER, MAX_UDP_PAYLOAD_SIZE,
+    UDP_CACHED_USER_INDEX_EMPTY, UDP_MAX_CONCURRENT_RELAY_TASKS, keepalive_interval,
 };
 use super::super::dns_cache::DnsCache;
 use super::super::resumption::{
@@ -1298,7 +1298,7 @@ pub(in crate::server::transport) async fn run_udp_relay<T: SessionSocket>(
     let (mut reader, writer) = socket.split_io();
     let (outbound_data_tx, outbound_data_rx) =
         mpsc::channel::<T::Msg>(server.ws_data_channel_capacity);
-    let (outbound_ctrl_tx, outbound_ctrl_rx) = mpsc::channel::<T::Msg>(WS_CTRL_CHANNEL_CAPACITY);
+    let (outbound_ctrl_tx, outbound_ctrl_rx) = mpsc::channel::<T::Msg>(CTRL_CHANNEL_CAPACITY);
     let session = Arc::new(UdpSessionState {
         session_recorded: AtomicBool::new(false),
         cached_user_index: AtomicUsize::new(UDP_CACHED_USER_INDEX_EMPTY),
@@ -1337,8 +1337,8 @@ pub(in crate::server::transport) async fn run_udp_relay<T: SessionSocket>(
     // them — to the stream sender. NAT entries and resume re-point at this one
     // handle, so a resumed session follows its new anchor's datagrams.
     //
-    // A route agreed before the relay started (every `ws_h3` stream, and an
-    // xhttp anchor that beat the spawn) is in force from the first packet.
+    // A route agreed before the relay started (an xhttp anchor that beat the
+    // spawn) is in force from the first packet.
     let (response_sender, mut datagram_link, datagram_activity) = match datagram {
         Some(anchor) => {
             let activity = anchor.downlink_activity();
@@ -1413,8 +1413,8 @@ pub(in crate::server::transport) async fn run_udp_relay<T: SessionSocket>(
     // transport while a duplicated fd kept FIN from going out) cannot pin this
     // session open indefinitely. Disabled on H3 (`!T::is_h3()`) where QUIC
     // owns liveness and a server Ping risks H3_INTERNAL_ERROR.
-    let ping_interval = ws_keepalive_interval();
-    let pong_deadline = ping_interval * WS_PONG_DEADLINE_MULTIPLIER;
+    let ping_interval = keepalive_interval();
+    let pong_deadline = ping_interval * KEEPALIVE_DEADLINE_MULTIPLIER;
     let mut keepalive = JitteredTicker::new(ping_interval);
     let mut last_inbound = tokio::time::Instant::now();
 
@@ -1492,7 +1492,7 @@ pub(in crate::server::transport) async fn run_udp_relay<T: SessionSocket>(
             },
         };
         let frame = T::classify(frame);
-        if matches!(frame, SessionFrame::Ping(_) | SessionFrame::Pong)
+        if matches!(frame, SessionFrame::Pong)
             && !session.mixed_users.load(Ordering::Relaxed)
             && let Some(user) = session.authenticated_user_id.get()
         {
@@ -1526,17 +1526,7 @@ pub(in crate::server::transport) async fn run_udp_relay<T: SessionSocket>(
                 debug!("client closed udp websocket");
                 break;
             },
-            SessionFrame::Ping(payload) if !T::is_h3() => {
-                if outbound_ctrl_tx.send(T::pong_msg(payload)).await.is_err() {
-                    loop_result = Err(anyhow!("failed to queue websocket pong"));
-                    break;
-                }
-            },
-            SessionFrame::Ping(_) | SessionFrame::Pong => {},
-            SessionFrame::Text => {
-                loop_result = Err(anyhow!("text websocket frames are not supported"));
-                break;
-            },
+            SessionFrame::Pong => {},
         }
     }
 

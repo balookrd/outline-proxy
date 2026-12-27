@@ -108,21 +108,19 @@ pub(super) const TLS_HANDSHAKE_TIMEOUT_SECS: u64 = 10;
 // default: a prober that completes TLS and waits sees the connection close
 // when an ordinary web server would close it, not never.
 pub(super) const TLS_FIRST_REQUEST_TIMEOUT_SECS: u64 = 60;
-// Interval at which the server sends WebSocket Ping frames to clients on active
-// TCP relay sessions.  The client's WsReadTransport resets its WS_READ_IDLE_TIMEOUT
-// on every received frame, including Ping.  Without these Pings the client times
-// out (currently 300 s) when the remote target is slow to respond — e.g. during
-// a long model-inference step on an SSE/streaming API.  60 s is well below the
-// 300 s client timeout and low enough that even a Ping lost to transient packet
-// loss is recovered before the timer fires.
-pub(super) const WS_TCP_KEEPALIVE_PING_INTERVAL_SECS: u64 = 60;
+// Interval at which the relay keepalive tick fires on active TCP relay
+// sessions. On the XHTTP carrier the tick is a server-side session `touch()`
+// (no wire frame): it holds off idle eviction while the remote target is slow
+// to respond (e.g. during a long model-inference step on an SSE/streaming
+// API). 60 s is well below the client's 300 s read-idle watchdog.
+pub(super) const TCP_KEEPALIVE_INTERVAL_SECS: u64 = 60;
 
-/// The relay keepalive interval in effect: [`WS_TCP_KEEPALIVE_PING_INTERVAL_SECS`],
+/// The relay keepalive interval in effect: [`TCP_KEEPALIVE_INTERVAL_SECS`],
 /// unless a build with the `test-hooks` feature sets
 /// `OUTLINE_SS_TEST_WS_KEEPALIVE_SECS`. The pong deadline and the xhttp idle
 /// eviction are derived from it, so an end-to-end test can reach them in
 /// seconds instead of three minutes. Production builds never compile the hook.
-pub(in crate::server) fn ws_keepalive_interval() -> std::time::Duration {
+pub(in crate::server) fn keepalive_interval() -> std::time::Duration {
     #[cfg(feature = "test-hooks")]
     {
         static OVERRIDE: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
@@ -136,25 +134,25 @@ pub(in crate::server) fn ws_keepalive_interval() -> std::time::Duration {
             return std::time::Duration::from_secs(secs);
         }
     }
-    std::time::Duration::from_secs(WS_TCP_KEEPALIVE_PING_INTERVAL_SECS)
+    std::time::Duration::from_secs(TCP_KEEPALIVE_INTERVAL_SECS)
 }
-/// If no inbound WS frame (Pong, Binary, Ping or Close) is observed for
-/// `WS_TCP_KEEPALIVE_PING_INTERVAL_SECS * WS_PONG_DEADLINE_MULTIPLIER`
+/// If no inbound frame is observed for
+/// `TCP_KEEPALIVE_INTERVAL_SECS * KEEPALIVE_DEADLINE_MULTIPLIER`
 /// seconds, the relay tears down the session. This catches silently-dead
 /// clients (mobile in tunnel, NAT-rebind, ISP black-hole) much faster
 /// than the underlying TCP/QUIC keepalive — the latter can take minutes
 /// or never fire — preventing UDP-upstream sockets and 64 KiB reader
 /// buffers from being held by half-dead sessions for the full transport
-/// idle window. A multiplier of 3 means we tolerate two missed pongs
-/// before declaring the peer gone.
-pub(super) const WS_PONG_DEADLINE_MULTIPLIER: u32 = 3;
+/// idle window. A multiplier of 3 means we tolerate two missed keepalive
+/// intervals before declaring the peer gone.
+pub(super) const KEEPALIVE_DEADLINE_MULTIPLIER: u32 = 3;
 /// Cadence at which the per-session writer task flushes any control-frame
 /// responses its split reader has buffered. The WebSocket carriers that queued
 /// a reactive `Pong` in reply to a client keepalive `Ping` are gone, so the
 /// only remaining carrier (XHTTP) has a no-op flush — but the timer is kept so
 /// the writer task still wakes to observe control/data-channel teardown on a
 /// quiet channel. 30 s is far inside the 300 s client watchdog.
-pub(super) const WS_CONTROL_FLUSH_INTERVAL_SECS: u64 = 30;
+pub(super) const CONTROL_FLUSH_INTERVAL_SECS: u64 = 30;
 pub(super) const TCP_HAPPY_EYEBALLS_DELAY_MS: u64 = 250;
 
 pub(super) const UDP_MAX_CONCURRENT_RELAY_TASKS: usize = 256;
@@ -176,10 +174,10 @@ pub(super) const UDP_CACHED_USER_INDEX_EMPTY: usize = usize::MAX;
 // next successful scan because we record the freshly observed user index.
 pub(super) const TCP_PEER_USER_CACHE_CAPACITY: usize = 4_096;
 
-// Bounded mpsc capacity for the per-session WebSocket writer's control fan-in
-// (Pong / Close frames). Data fan-in capacity is configurable per deployment
+// Bounded mpsc capacity for the per-session writer's control fan-in
+// (close frames). Data fan-in capacity is configurable per deployment
 // via `tuning.ws_data_channel_capacity` — see `crate::config::TuningProfile`.
-pub(super) const WS_CTRL_CHANNEL_CAPACITY: usize = 8;
+pub(super) const CTRL_CHANNEL_CAPACITY: usize = 8;
 
 // Period at which the background task sweeps idle NAT entries and stale
 // replay-filter sessions.

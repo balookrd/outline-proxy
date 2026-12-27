@@ -45,52 +45,7 @@ pub(in crate::server) fn is_handshake_rejected(error: &anyhow::Error) -> bool {
 /// handshake rather than to an instant cap-cutoff.
 const SINK_MAX_BYTES: usize = 64 * 1024;
 
-#[cfg(test)]
-use std::sync::atomic::{AtomicU64, Ordering};
-
-/// Test-only override for the sink timeout, in milliseconds. `0` means
-/// "use the production default". Tests set this to a small value so the
-/// sink-mode regression coverage runs in seconds rather than 30 s per
-/// case. Shipping code never touches this — there is no public setter
-/// outside `cfg(test)`.
-#[cfg(test)]
-static TEST_TIMEOUT_OVERRIDE_MS: AtomicU64 = AtomicU64::new(0);
-
-/// Acquire-and-set guard for the sink-timeout override. Locks a single
-/// process-wide mutex so probe tests in different files do not race on
-/// the atomic; clears the override and releases the mutex on drop.
-/// The mutex matters because cargo test runs tests in parallel by
-/// default and the override is shared state.
-#[cfg(test)]
-pub(in crate::server) struct TestTimeoutOverride {
-    _lock: std::sync::MutexGuard<'static, ()>,
-}
-
-#[cfg(test)]
-impl TestTimeoutOverride {
-    pub(in crate::server) fn set(d: Duration) -> Self {
-        static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let lock = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
-        TEST_TIMEOUT_OVERRIDE_MS.store(d.as_millis() as u64, Ordering::Relaxed);
-        Self { _lock: lock }
-    }
-}
-
-#[cfg(test)]
-impl Drop for TestTimeoutOverride {
-    fn drop(&mut self) {
-        TEST_TIMEOUT_OVERRIDE_MS.store(0, Ordering::Relaxed);
-    }
-}
-
 fn sink_timeout() -> Duration {
-    #[cfg(test)]
-    {
-        let ms = TEST_TIMEOUT_OVERRIDE_MS.load(Ordering::Relaxed);
-        if ms > 0 {
-            return Duration::from_millis(ms);
-        }
-    }
     Duration::from_secs(SS_TCP_HANDSHAKE_TIMEOUT_SECS)
 }
 

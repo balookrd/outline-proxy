@@ -295,7 +295,9 @@ pub(in crate::server) fn edge_session_id(
 ///
 /// The relayed echo is deliberately *not* the local one with a different id: it
 /// also withholds the v2 Symmetric Downlink Replay confirmation, which a relayed
-/// session cannot honour (see [`edge_upstream`]).
+/// session cannot honour (see [`edge_upstream`]). Only the WebSocket upgrade
+/// handlers used this; it remains for the mesh-relay unit tests.
+#[cfg(test)]
 pub(in crate::server) fn edge_echo(
     edge: Option<&EdgeUpstream>,
     local: &ResumeContext,
@@ -312,10 +314,9 @@ pub(in crate::server) fn edge_echo(
 /// The v1/v2 capability confirmations are stream features that no SS-UDP path
 /// has ever echoed — direct or relayed — so the only thing a relay changes here
 /// is *which* id goes back, and that is exactly the thing that must come from
-/// the mesh rather than from the request: the id the client is told is the id
-/// the home parks under. Every SS-UDP entry point (the axum WS upgrade, the h3
-/// extended CONNECT and the XHTTP handlers) resolves its echo through here, so
-/// the rule cannot hold on one carrier and lapse on another.
+/// the mesh rather than from the request. Only the WebSocket upgrade handlers
+/// used this; it remains for the mesh-relay unit tests.
+#[cfg(test)]
 pub(in crate::server) fn edge_udp_echo(
     edge: Option<&EdgeUpstream>,
     local: &ResumeContext,

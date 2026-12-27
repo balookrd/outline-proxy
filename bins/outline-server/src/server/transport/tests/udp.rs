@@ -211,9 +211,6 @@ impl<const SLOT: usize> SessionSocket for CountingCarrier<SLOT> {
     fn ping_msg() -> Self::Msg {
         CountingMsg::Control
     }
-    fn pong_msg(_payload: Bytes) -> Self::Msg {
-        CountingMsg::Control
-    }
     fn binary_len(msg: &Self::Msg) -> Option<usize> {
         match msg {
             CountingMsg::Binary(b) => Some(b.len()),
@@ -757,9 +754,6 @@ impl SessionSocket for FramedCarrier {
         CountingMsg::Control
     }
     fn ping_msg() -> Self::Msg {
-        CountingMsg::Control
-    }
-    fn pong_msg(_payload: Bytes) -> Self::Msg {
         CountingMsg::Control
     }
     fn binary_len(msg: &Self::Msg) -> Option<usize> {
@@ -1728,8 +1722,8 @@ async fn silent_non_h3_udp_ws_is_closed_after_pong_deadline() -> Result<()> {
         None,
     ));
 
-    // Advance virtual time in steps past `WS_TCP_KEEPALIVE_PING_INTERVAL_SECS *
-    // (WS_PONG_DEADLINE_MULTIPLIER + 2)` (300 s + jitter headroom) so the
+    // Advance virtual time in steps past `TCP_KEEPALIVE_INTERVAL_SECS *
+    // (KEEPALIVE_DEADLINE_MULTIPLIER + 2)` (300 s + jitter headroom) so the
     // keepalive ticker fires after the pong deadline has elapsed.
     for _ in 0..40 {
         tokio::time::advance(Duration::from_secs(10)).await;

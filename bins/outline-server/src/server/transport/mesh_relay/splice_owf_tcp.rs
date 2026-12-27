@@ -26,7 +26,7 @@ use crate::server::cluster::mesh::{
     CloseIntent, FreshSessionKind, PooledRelay, UserFrame, read_owf_mesh_reply,
     write_fresh_target_frame, write_optional_session_id,
 };
-use crate::server::constants::{WS_PONG_DEADLINE_MULTIPLIER, ws_keepalive_interval};
+use crate::server::constants::{KEEPALIVE_DEADLINE_MULTIPLIER, keepalive_interval};
 use crate::server::resumption::{
     LiveOwfGuard, ParkReservation, ParkShape, Parked, ParkedOwfTcp, SessionId,
     downlink_ring::DownlinkRing,
@@ -238,7 +238,7 @@ pub(super) async fn splice_owf_tcp_home(
         }
     }
 
-    let idle_timeout = ws_keepalive_interval().saturating_mul(WS_PONG_DEADLINE_MULTIPLIER);
+    let idle_timeout = keepalive_interval().saturating_mul(KEEPALIVE_DEADLINE_MULTIPLIER);
     let mut idle_deadline = Instant::now() + idle_timeout;
     let mut shutdown = services.shutdown_signal();
     let mut mesh_buf = BytesMut::new();
@@ -976,7 +976,7 @@ async fn run_owf_tcp_edge_loop(args: OwfTcpEdgeLoopArgs) -> DisconnectReason {
         }
     }
 
-    let idle_timeout = ws_keepalive_interval().saturating_mul(WS_PONG_DEADLINE_MULTIPLIER);
+    let idle_timeout = keepalive_interval().saturating_mul(KEEPALIVE_DEADLINE_MULTIPLIER);
     let mut idle_deadline = Instant::now() + idle_timeout;
     let mut uplink_closed = false;
     let mut shutdown = services.shutdown_signal();
