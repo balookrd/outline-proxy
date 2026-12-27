@@ -13,9 +13,6 @@
 # newly vendored crate is covered without touching this script. Lockfiles
 # default to the root one and android/rust/Cargo.lock. Exits non-zero when any
 # lockfile has a vulnerability; warnings (unmaintained, yanked) do not fail.
-# sockudo-ws 1.7.5 is gone from the crates.io index, so cargo audit prints
-# "couldn't check if the package is yanked" for it; that line is expected and
-# does not change the result.
 set -euo pipefail
 
 repo=$(cd "$(dirname "$0")/.." && pwd)

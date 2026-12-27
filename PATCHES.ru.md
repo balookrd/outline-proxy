@@ -3,13 +3,13 @@
 Единый источник истины по локальным патчам на vendored-крейты.
 *English version: [PATCHES.md](PATCHES.md).*
 
-Монорепо vendor'ит и патчит семь upstream-крейтов: `h3`, `h3-quinn` и `sockudo-ws` — ради
-WebSocket поверх HTTP/3 (RFC 9220) и фиксов записи / shutdown / отмены чтения на H3, описанных
-ниже; `quinn-proto`, `quinn-udp`, `rustls` и `hyper` — чтобы QUIC transport
-parameters, DSCP в `cmsg` QUIC-сокетов, TLS ClientHello и регистр
-HTTP/1.1-заголовков клиента совпадали с профилем и политикой маршрутизации ОС.
-Пропатченные копии лежат в `vendor/h3`, `vendor/h3-quinn`, `vendor/sockudo-ws`, `vendor/quinn-proto`,
-`vendor/quinn-udp`, `vendor/rustls` и `vendor/hyper`, подключены через
+Монорепо vendor'ит и патчит шесть upstream-крейтов: `h3` для работы с HTTP/3
+request streams и SETTINGS, а также `h3-quinn`, `quinn-proto`, `quinn-udp`,
+`rustls` и `hyper` — чтобы QUIC transport parameters, DSCP в `cmsg`
+QUIC-сокетов, TLS ClientHello и регистр HTTP/1.1-заголовков клиента совпадали
+с профилем и политикой маршрутизации ОС. Пропатченные копии лежат в `vendor/h3`,
+`vendor/h3-quinn`, `vendor/quinn-proto`, `vendor/quinn-udp`, `vendor/rustls`
+и `vendor/hyper`, подключены через
 `[patch.crates-io]` в корневом `Cargo.toml` (и `android/rust/Cargo.toml`). Файлы
 `.patch` в корне репозитория — review- и maintenance-артефакты; сборки
 используют vendored-копии.
@@ -18,8 +18,6 @@ HTTP/1.1-заголовков клиента совпадали с профил�
 
 - `h3` — crates.io `h3 0.0.8`.
 - `h3-quinn` — crates.io `h3-quinn 0.0.10`.
-- `sockudo-ws` — GitHub-тег `v1.7.5` (коммит `7819745`), в raw
-  upstream-форматировании git (см. примечание ниже).
 - `quinn-proto` — crates.io `quinn-proto 0.11.19`.
 - `quinn-udp` — crates.io `quinn-udp 0.5.16`.
 - `rustls` — crates.io `rustls 0.23.46`.
@@ -31,7 +29,6 @@ HTTP/1.1-заголовков клиента совпадали с профил�
 |------|---------------|
 | [`h3-0.0.8.patch`](h3-0.0.8.patch) | все отличия `vendor/h3` от upstream `h3 0.0.8` |
 | [`h3-quinn-0.0.10.patch`](h3-quinn-0.0.10.patch) | все отличия `vendor/h3-quinn` от upstream `h3-quinn 0.0.10` (только `src/`) |
-| [`sockudo-ws-1.7.5.patch`](sockudo-ws-1.7.5.patch) | все отличия `vendor/sockudo-ws` от GitHub-тега `v1.7.5` (`src/` и `Cargo.toml`) |
 | [`quinn-proto-0.11.19.patch`](quinn-proto-0.11.19.patch) | все отличия `vendor/quinn-proto` от upstream `quinn-proto 0.11.19` (`src/` и `Cargo.toml`) |
 | [`quinn-udp-0.5.16.patch`](quinn-udp-0.5.16.patch) | все отличия `vendor/quinn-udp` от upstream `quinn-udp 0.5.16` (`src/` и `Cargo.toml`) |
 | [`rustls-0.23.46.patch`](rustls-0.23.46.patch) | все отличия `vendor/rustls` от upstream `rustls 0.23.46` (`src/` и `Cargo.toml`) |
@@ -44,13 +41,10 @@ HTTP/1.1-заголовков клиента совпадали с профил�
 клиентский hyper):
 
 - [`crates/outline-transport/src/h3/vendored.rs`](crates/outline-transport/src/h3/vendored.rs) — клиент
-  (`Protocol::WEBSOCKET` на Extended CONNECT, `Stream::from_h3_client` +
-  `WebSocketStream::from_raw`).
+  (завершение request stream после ошибки записи и quarter stream id для RFC 9297).
 - [`bins/outline-server/src/server/h3/vendored.rs`](bins/outline-server/src/server/h3/vendored.rs) — сервер
-  (request-extension `h3::ext::Protocol`, `Stream::from_h3_server` +
-  `WebSocketStream::from_raw`, восстановленный `WebSocketServer::into_parts`,
-  плюс реэкспорты sockudo-ws-типов, используемых сервером, и пропатченный
-  `MtuDiscoveryConfig::first_probe` из `quinn-proto` для `[server.h3].mtu_first_probe`).
+  (разделение/завершение request stream и пропатченный `quinn-proto`
+  `MtuDiscoveryConfig::first_probe` для `[server.h3].mtu_first_probe`).
 - [`crates/outline-transport/src/quic/vendored.rs`](crates/outline-transport/src/quic/vendored.rs) — клиент, пропатченный
   `quinn-proto` (`TransportConfig::initial_stream_receive_window`, браузерные опции
   transport parameters, `TransportConfig::initial_crypto_layout`,
@@ -73,7 +67,6 @@ HTTP/1.1-заголовков клиента совпадали с профил�
 
 | Шаг CI | Что ищется | Где разрешено |
 |---|---|---|
-| `invariant — vendored sockudo-ws API only behind gate modules` | `sockudo_ws` | `crates/outline-transport/src/h3/vendored.rs`, `bins/outline-server/src/server/h3/vendored.rs` |
 | `invariant — patched quinn-proto API only behind the gate module` | `initial_stream_receive_window`, браузерные сеттеры transport parameters (`.advertise_min_ack_delay(`, `.version_information(`, `.transport_parameter_order(`, …), `.initial_crypto_layout(`, `.fixed_spin_bit(`, `.first_probe(`, `.first_probe_caps(`, `plpmtud_settled` | `crates/outline-transport/src/quic/vendored.rs`, `bins/outline-server/src/server/h3/vendored.rs` |
 | `invariant — patched rustls API only behind the gate module` | `client_hello_shape`, `ClientHelloShape`, `ExtensionOrder`, `kx_group::SECP521R1` | `crates/outline-transport/src/tls_vendored.rs` |
 | `invariant — patched hyper API only behind the gate module` | `HeaderCaseMap`, `hyper::ext::*` (сканирует ещё и `android/rust/src`) | `crates/outline-transport/src/hyper_vendored.rs` |
@@ -82,10 +75,10 @@ HTTP/1.1-заголовков клиента совпадали с профил�
 
 Логические изменения в `h3-0.0.8.patch`:
 
-1. RFC 9220 WebSocket (`src/ext.rs`, `src/lib.rs`) — добавляет
-   `Protocol::WEBSOCKET` и парсит/сериализует `:protocol = websocket`.
-   Upstream `h3 0.0.8` его не распознаёт, а Extended CONNECT WebSocket поверх
-   HTTP/3 требует этого значения псевдо-заголовка.
+1. RFC 9220 WebSocket (`src/ext.rs`, `src/lib.rs`) — код оставлен от прежнего
+   WebSocket-носителя и сейчас не используется production-кодом. Сохраняй этот
+   патч и рецепт ребейза на upstream до отдельного ревью, которое решит,
+   удалять ли их.
 2. `fix-h3-poll-write` (`src/connection.rs`, `src/client/stream.rs`,
    `src/server/stream.rs`) — добавляет `queue_send` / `poll_drain` /
    `queue_grease` / `poll_quic_finish`, чтобы `AsyncWrite::poll_write` и
@@ -100,115 +93,6 @@ HTTP/1.1-заголовков клиента совпадали с профил�
    (0x2b, 0x2c) и `H3_DATAGRAM` (0x33) при выключенных датаграммах, выстраивает порядок
    параметров `0x06 (MAX_FIELD_SECTION_SIZE)` -> `0x33 (H3_DATAGRAM)` -> `0x08 (ENABLE_CONNECT_PROTOCOL)`
    и добавляет метод инспекции записей `build_settings_entries` для тестирования.
-
-## sockudo-ws (1.7.5)
-
-> Примечание: крейт снят (yanked). `sockudo-ws 1.7.5` снят (yanked) с crates.io
-> (скачивание возвращает `403 AccessDenied`), поэтому baseline — GitHub-тег
-> `v1.7.5`. Vendored `src/` хранится в upstream-форматировании git (не в
-> переформатировании crates.io-publish), поэтому `sockudo-ws-1.7.5.patch`
-> применяется напрямую к чистому `git clone` этого тега — без шага rustfmt.
-> Library-`Cargo.toml` отбрасывает upstream `[[bin]]` / bench-таргеты, как и
-> опубликованный library-крейт; это изменение `Cargo.toml` входит в патч, а
-> удаление ставшего ненужным `src/bin/` — нет.
->
-> **Внимание:** от дрейфа форматирования ничто не защищает автоматически. Ключ
-> `ignore` у rustfmt — nightly-only, поэтому `rustfmt.toml` не может исключить
-> `vendor/` на стабильном тулчейне, под которым идёт гейт (он лишь описывает
-> соглашение в комментарии). Голый `cargo fmt --all` переформатирует `vendor/`
-> под проектный стиль и молча
-> рассинхронизирует дерево с этим патчем (ровно так между 2026-07-11 и
-> 2026-08-08 уехал 21 файл). Гонять `cargo fmt` только по явному списку пакетов
-> из `AGENTS.md`, а format-only diff в `vendor/` откатывать. Проверка
-> соответствия: склонировать тег, `git apply sockudo-ws-1.7.5.patch` и сравнить
-> с результатом каждый файл `vendor/sockudo-ws` — `Cargo.toml` и `src/` обязаны
-> совпасть побайтово (файлы, которые есть только в upstream, — `src/bin/`,
-> бенчмарки, примеры — не вендорятся).
-
-Логические изменения в `sockudo-ws-1.7.5.patch`:
-
-1. `h3-noerror` (`src/server.rs`) — трактует `ApplicationClose: H3_NO_ERROR`
-   как нормальное закрытие и подавляет ложные `eprintln!` `HTTP/3 accept
-   error` / `HTTP/3 connection error` при чистом shutdown. Также
-   восстанавливает `WebSocketServer::into_parts`, нужный серверному
-   accept-циклу `outline-server`.
-2. `fix-h3-poll-write` (`src/stream/transport_stream.rs`) — sockudo-половина
-   poll-write-фикса, применённая к живому H3 WebSocket-стриму `Stream<Http3>`
-   (`Http3StreamInner::{Server,Client}` — тип, получаемый через `from_h3_client`
-   / `from_h3_server`): машины состояний `write_queued` / `shutdown_started`,
-   дёргающие h3-методы `queue_send` / `poll_drain` / `queue_grease` /
-   `poll_quic_finish` ровно один раз на логическую запись / shutdown.
-   Дополнительно `poll_shutdown` дренирует незавершённую запись `poll_write`
-   (`write_queued.is_some()`) до конца перед вызовом `queue_grease`: иначе
-   shutdown, гонящийся с недренированной downlink-записью (teardown релея под
-   всплеском открытий/закрытий стримов), вызвал бы `send_data`, когда у
-   send-стрима h3-quinn ещё `writing = Some(..)`, а h3-quinn эскалирует это в
-   connection-level `H3_INTERNAL_ERROR`, который роняет все мультиплексированные
-   сессии на общем QUIC-носителе. Третий флаг состояния, `send_poisoned`,
-   закрывает оставшуюся дыру: `poll_ready` у h3-quinn очищает свой слот
-   `writing` только на успешном пути, поэтому упавший дренаж оставляет
-   send-сторону занятой, тогда как наш `write_queued` уже сброшен — и следующий
-   `queue_grease()` бьёт ровно в тот misuse-guard, ради обхода которого дренаж и
-   делался. Теперь любой отказ send-стороны «отравляет» стрим, а
-   `h3_shutdown_phase` (покрыт unit-тестами) уводит отравленный стрим сразу к
-   QUIC-FIN, который через `send_data` не проходит. `poll_write` отказывает
-   отравленному стриму сразу — по той же причине и на том же слоте: WebSocket-слой
-   продолжает писать и после упавшей записи (Close-фрейм, который он шлёт на
-   разрыве, — ровно такая запись), а этот `queue_send` и есть второй `send_data`
-   в занятый слот. Прикрытым был только shutdown-путь, и именно эта дыра
-   продолжала ронять носители на проде уже после того, как флаг `send_poisoned`
-   появился. Кроме того, `poll_write` теперь защищен от попыток записи после
-   инициации завершения (`shutdown_started`) и ограничивает возвращаемый размер
-   как `queued.min(buf.len())` для предотвращения переполнения буфера при отмене (cancellation-safety).
-   `poll_flush` явно дренирует очередь незавершенной записи через `poll_drain`.
-   (Примечание: неиспользуемые
-   обёртки `Http3ServerStream` / `Http3ClientStream` в `src/http3/stream.rs`
-   оставлены в upstream-vanilla — data plane их не инстанцирует, поэтому фикс
-   живёт только в одном живом типе стрима.)
-3. `valid-close-codes-1012-1014` (`src/error.rs`) — `Error::is_valid_code`
-   принимал только `1000..=1003 | 1007..=1011 | 3000..=4999`, отвергая
-   зарегистрированные IANA коды 1012 (Service Restart), 1013 (Try Again Later)
-   и 1014 (Bad Gateway). Сервер шлёт штатный `Close 1013` («try again later»)
-   на каждый недоступный upstream-таргет; на HTTP/3-пути это отвержение
-   превращало безобидный per-target close в фатальную read-ошибку носителя
-   (`Invalid close code: 1013`), дёргая `ws_h3 -> ws_h2` и рвя потоки на wire.
-   Диапазон расширен до `1007..=1014` (1015 не входит — TLS, на wire не
-   передаётся).
-4. `h3-read-buf-capacity` (`src/stream/transport_stream.rs`) — начальная
-   ёмкость `read_buf` у живых H3 WebSocket-стримов снижена с 64 KiB до 32 KiB в
-   `from_h3_client` и `from_h3_server` (`Http3StreamInner::{Client,Server}` — те
-   же два конструктора, что правит `fix-h3-poll-write`). Буфер аллоцируется
-   упреждающе (eagerly) на каждый стрим, а каждый туннельный флоу несёт свой носитель, так
-   что резерв платился по разу на флоу; на edge-узле под cgroup-лимитом 700 MiB это
-   часть той памяти, из-за которой процесс убивал OOM. `BytesMut::with_capacity`
-   задаёт начальную ёмкость, а не потолок, поэтому крупное сообщение по-прежнему
-   растит буфер сам — меняется только объём упреждающего резерва. `from_h2`
-   (`Http2StreamInner::recv_buf`) и `from_quic` (`Http3StreamInner::Raw`)
-   намеренно оставлены upstream-vanilla: data plane их не инстанцирует — тот же
-   принцип, по которому `fix-h3-poll-write` живёт только в двух живых типах
-   стрима.
-
-5. `next_with_control_frames` (`src/stream/websocket.rs`) передаёт серверу
-   полученные Ping/Pong для метрики по пользователям. Очередь автоматических
-   Pong и поведение обычного `SplitReader::next` сохранены.
-
-`Cargo.toml` (входит в патч):
-
-- Провайдер aws-lc-rs — зависимости rustls-стека запинены с
-  `default-features = false` и provider-фичей `aws_lc_rs`
-  (`tokio-rustls = { features = ["aws_lc_rs", "tls12"] }`, `quinn` на
-  `runtime-tokio` + `rustls-aws-lc-rs`, `rustls` на `aws_lc_rs` вместо `ring`),
-  чтобы vendored-крейт оставался на том же крипто-провайдере, что и остальной
-  workspace, и в графе был ровно один `CryptoProvider` (см. инвариант о
-  единственном провайдере в корневом `AGENTS.md`).
-- socket2 0.6 — `socket2 = "^0.5"` поднят до `"^0.6"`, той же версии, что у
-  остального workspace, чтобы в графе был один `socket2`.
-- Vendoring-trim — убраны таргеты `[[bin]]` (`sockudo-bench`,
-  `autobahn-server`), `[[example]]` и `[[bench]]`, опциональная зависимость
-  `criterion`, `[dev-dependencies]` и секции `[profile.*]` (в некорневом пакете
-  они всё равно игнорируются).
-- Явный `[lints]` — пустая секция `[lints]` в манифесте подтверждает отказ от
-  наследования `[workspace.lints]` для Cargo 1.100+ (`cargo::missing_lints_inheritance`).
 
 ## quinn-proto (0.11.19)
 
@@ -372,44 +256,6 @@ Upstream за это время перешёл на `rand` 0.10, поэтому 
 изменилось. Ещё upstream 0.11.19 отвергает transport parameter, у которого разобранная
 длина не совпадает с объявленной; GREASE, `version_information` и дополнительные
 параметры патча и так пишут согласованные длины.
-
-## Стратегия сопровождения (sockudo-ws)
-
-`sockudo-ws` снят (yanked) с crates.io (скачивание возвращает `403`), а
-`v1.7.5` — последняя версия, на которую можно запиниться, поэтому
-vendored-копия трактуется как де-факто наш собственный форк, а не
-временный pin в ожидании upstream-фикса. Практические следствия:
-
-- Фиксы вносим здесь. Баги и проблемы безопасности правим прямо в
-  `vendor/sockudo-ws/src`; то же изменение обновляет `sockudo-ws-1.7.5.patch`
-  и обе `PATCHES*.md`. Не блокируем фикс в ожидании гипотетического
-  upstream-релиза.
-- Provenance пиним на коммит, не только на тег. Baseline — GitHub-тег
-  `v1.7.5` на коммите `7819745`; фиксируй хэш коммита, чтобы vendored-дерево
-  можно было перепроверить, даже если тег сдвинут или репозиторий пропал —
-  этот тег теперь единственный публичный baseline, раз crates.io отдаёт
-  `403`.
-- Радиус поражения уже мал. Production обращается к крейту только через
-  модули-гейты выше, и CI это стережёт, поэтому при ребейзе или аудите
-  достаточно понимать пропатченные файлы плюс модули-гейты — не весь крейт.
-- Держим diff минимальным; неиспользуемые модули пока не вырезаем. Крейт
-  несёт код, который HTTP/3 WebSocket-путь никогда не задействует (`io_uring`,
-  `compression` / `deflate`, `simd`, `multiplex`, большую часть `pubsub`).
-  Удаление сократило бы аудит-поверхность, но раздуло бы diff против тега
-  `v1.7.5` и усложнило каждую перепроверку, поэтому дерево держим побайтово
-  выровненным с upstream. Вырезание станет опцией только если решим полностью
-  перестать отслеживать upstream (жёсткий форк + переименование); зафиксируй
-  это решение здесь, если оно будет принято.
-
-### Когда пересматривать зависимость
-
-Пересматривай её по событию, не по расписанию:
-
-- upstream `h3` обретает нативную поддержку RFC 9220 WebSocket-over-HTTP/3 —
-  это выведет из игры WebSocket-stream-слой и часть патч-набора;
-- появляется поддерживаемая альтернатива WebSocket-over-HTTP/3;
-- в неиспользуемом нами модуле всплывает неустранимая проблема безопасности,
-  где вырезать дешевле, чем тащить.
 
 ## rustls (0.23.46)
 
@@ -652,10 +498,6 @@ crates.io `0.0.10` (в объёме vendored-файлов) и сравнить `
 - `h3` — сравнить vendored-копию с чистым upstream-checkout'ом: взять
   свежий `h3 0.0.8` с crates.io (например через одноразовый git-baseline) и
   сделать `git diff vendor/h3` по изменённым файлам.
-- `sockudo-ws` — в чистом GitHub-checkout'е `v1.7.5` скопировать поверх дерева
-  `vendor/sockudo-ws/src` и `vendor/sockudo-ws/Cargo.toml` и взять
-  `git diff -- Cargo.toml src` как патч (оба уже в raw upstream-форматировании);
-  проверка — как выше.
 - `h3-quinn` / `quinn-proto` / `quinn-udp` / `rustls` / `hyper` — распаковать чистый крейт с crates.io в новый
   одноразовый git-репозиторий (оставив только vendored-набор файлов),
   закоммитить, скопировать поверх vendored-файлы и взять `git diff` как патч;
@@ -671,7 +513,7 @@ E0603 (приватный `HeaderCaseMap`); вместо этого переве
 перевендорь `quinn-proto`.
 
 Не поднимай upstream-версии и не убирай `[patch.crates-io]` без явной
-причины: HTTP/3 WebSocket-путь зависит от этих патчей, а браузерный регистр
+причины: XHTTP/OWF зависят от патчей H3 и QUIC, а браузерный регистр
 заголовков `xhttp_h1` — от патча hyper.
 
 ## Уязвимости (RustSec)

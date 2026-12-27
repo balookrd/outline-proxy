@@ -17,11 +17,11 @@ per-bin файлах относится к старой раздельной р�
 
 `outline-proxy` — единый Cargo workspace, объединивший ранее раздельные
 проекты сервера (`outline-server`) и клиента (`outline-client`). Они делят общий
-wire-protocol (Shadowsocks AEAD / VLESS поверх WebSocket / XHTTP / HTTP3 и OWF),
+wire-protocol (Shadowsocks AEAD / VLESS поверх XHTTP / HTTP3 и OWF),
 поэтому живут в одном дереве с общими крейтами и vendored-копиями.
 
 Цель консолидации — убрать дублирование общего wire-protocol между сервером и
-клиентом. QUIC остаётся только у HTTP/3-носителей (xhttp_h3, ws_h3) и у
+клиентом. QUIC остаётся только у HTTP/3-носителей (xhttp_h3) и у
 mesh-кластера серверов; отдельного raw-QUIC forward-носителя больше нет.
 
 ## Структура
@@ -49,7 +49,7 @@ mesh-кластера серверов; отдельного raw-QUIC forward-н
   `relay_buf`, `task::AbortOnDrop` и `time::{JitteredTicker, CoverTimer}`. Ныне в
   основном client-side: `outline-transport`, `outline-uplink`, `outline-tun`,
   `outline-metrics`, `outline-routing`, `socks5-proto`.
-- `vendor/h3`, `vendor/h3-quinn`, `vendor/sockudo-ws`, `vendor/quinn-proto`, `vendor/quinn-udp`, `vendor/rustls`, `vendor/hyper` — пропатченные крейты, подключены через
+- `vendor/h3`, `vendor/h3-quinn`, `vendor/quinn-proto`, `vendor/quinn-udp`, `vendor/rustls`, `vendor/hyper` — пропатченные крейты, подключены через
   корневой `[patch.crates-io]`. ОДНА копия каждого на весь workspace.
 - `android/rust/` — пакет `outline-android` (UniFFI/JNI-обёртка над клиентом).
   Отдельный workspace (`[workspace]` в его манифесте) — корневой
@@ -66,14 +66,14 @@ mesh-кластера серверов; отдельного raw-QUIC forward-н
 Workspace целиком:
 
 ```bash
-cargo check --workspace --exclude sockudo-ws --exclude outline-windows   # vendored member и Windows GUI исключены, как в CI
-cargo test --workspace --exclude sockudo-ws --exclude outline-windows
-cargo fmt --all          # затрагивает и vendor/* — откатывай format-only diff в vendor
+cargo check --workspace --exclude outline-windows   # Windows GUI исключён, как в CI
+cargo test --workspace --exclude outline-windows
+cargo fmt --all          # форматирует workspace; android/rust проверяй отдельно
 ```
 
-`sockudo-ws` и `outline-windows` — явные members workspace (см. комментарий в корневом `Cargo.toml`),
-поэтому голый `--workspace` их захватывает, а CI на Linux — нет (`sockudo-ws` vendored, а `outline-windows`
-требует Windows/WebKitGTK); держи `--exclude`, чтобы локальный прогон совпадал с гейтом.
+`outline-windows` — явный member workspace и требует Windows/WebKitGTK; CI на Linux
+его исключает, поэтому держи `--exclude outline-windows`, чтобы локальный прогон
+совпадал с гейтом.
 
 Один бинарь / cross-build (через корневые `.cargo` aliases):
 
@@ -96,8 +96,8 @@ cargo fmt --check -p outline-server -p outline-client -p outline-ui \
   -p outline-metrics -p outline-net -p outline-routing -p outline-transport \
   -p outline-tun -p outline-uplink -p outline-wire \
   -p shadowsocks-crypto -p socks5-proto
-cargo clippy --workspace --exclude sockudo-ws --exclude outline-windows --all-targets --no-deps -- -D warnings
-cargo test --workspace --exclude sockudo-ws --exclude outline-windows
+cargo clippy --workspace --exclude outline-windows --all-targets --no-deps -- -D warnings
+cargo test --workspace --exclude outline-windows
 # e2e на настоящих бинарях (job `e2e`): без RUN_E2E_FAILOVER=1 каждый тест
 # молча выходит, без test-tls набор e2e_tls_carriers пуст — оба обязательны
 RUN_E2E_FAILOVER=1 cargo test -p outline-client --features test-tls --test 'e2e_*' -- --test-threads=1
@@ -109,8 +109,8 @@ RUN_E2E_FAILOVER=1 cargo test -p outline-client --features test-tls --test 'e2e_
 Все четыре шага lint-джоба обязательны, и именно в этом порядке: `fmt` падает
 первым и маскирует собой clippy — «CI красный по формату» регулярно прячет за
 собой ещё и warning'и, которые всплывут вторым заходом. Явный список пакетов у
-`fmt`, `--exclude sockudo-ws --exclude outline-windows` и `--no-deps` — не косметика: без них гейт лезет в
-vendored-крейты и платформозависимые GUI-пакеты.
+`fmt`, `--exclude outline-windows` и `--no-deps` — не косметика: без них гейт
+лезет в платформозависимые GUI-пакеты.
 
 `android/rust` гоняется из своего каталога, потому что это detached workspace:
 явный список пакетов до него не достаёт, `--workspace` — тоже. `--all-targets`
@@ -149,25 +149,8 @@ lock-файлов вместе с vendored-крейтами, которые об
   | grep 'rustls feature "ring"'` — пусто. Крейт `ring` полностью удалён из
   графа зависимостей workspace; для AEAD/HKDF/SHA-256 везде используется
   `aws-lc-rs` (или `sha2` в GUI). aws-lc-sys требует cmake при сборке.
-- **Единый `vendor/`.** `vendor/sockudo-ws` = upstream 1.7.5 + пять
-  логических патчей, и они живут в четырёх файлах — `src/error.rs`
-  (valid-close-codes 1012-1014), `src/server.rs` (h3-noerror:
-  `is_normal_h3_shutdown` + restored `WebSocketServer::into_parts`, нужен
-  серверному accept-loop) и `src/stream/transport_stream.rs` (fix-h3-poll-write:
-  машина состояний `queue_send`/`poll_drain`/`queue_grease`/`poll_quic_finish`,
-  она же даёт FIN вместо RESET_STREAM на закрытии — иначе
-  `H3_INTERNAL_ERROR` рвёт всё QUIC-соединение; плюс h3-read-buf-capacity:
-  eager `read_buf` живых H3-стримов 64 KiB → 32 KiB в `from_h3_client` /
-  `from_h3_server`, тогда как `from_h2` и `from_quic` остаются vanilla)
-  и `src/stream/websocket.rs` (явный режим чтения Ping/Pong для метрики,
-  с прежней очередью автоматических Pong).
-  Ищешь close-логику — она в
-  `transport_stream.rs::poll_shutdown`, а НЕ в `protocol.rs`: там ни у нас, ни
-  в upstream нет ни одного `shutdown()`. Кроме них патч несёт `Cargo.toml`
-  (провайдер aws-lc-rs, `socket2` 0.6, vendoring-trim). Остальные файлы
-  `vendor/sockudo-ws` обязаны быть побайтово равны upstream — сверка описана в
-  [`PATCHES.ru.md`](PATCHES.ru.md). Не плоди вторые копии vendored и не поднимай
-  версии без явной причины. `vendor/quinn-proto` = upstream 0.11.19 + девять
+- **Единый `vendor/`.** Не плоди вторые копии vendored и не поднимай версии без
+  явной причины. `vendor/quinn-proto` = upstream 0.11.19 + девять
   логических патчей (advertised-stream-window, browser-shaped-transport-parameters,
   browser-order-and-firefox, mtud-first-probe, initial-crypto-layout,
   stream-chunk-limit, fixed-spin-bit, caddy-grease-id, caddy-version-negotiation) и vendoring-trim,
@@ -246,7 +229,7 @@ lock-файлов вместе с vendored-крейтами, которые об
 
 2. **Запретные для сканирования и чтения директории**:
    - `target/`, `android/rust/target/` — артефакты компиляции Rust (категорически запрещены для чтения).
-   - `vendor/` — vendored-крейты (читать только при целенаправленной работе с патчами h3/sockudo-ws).
+   - `vendor/` — vendored-крейты (читать только при целенаправленной работе с патчами h3 и других crates из `PATCHES.md`).
    - Lock-файлы (`Cargo.lock`) — не читать целиком (более 100 КБ); зависимости проверять через `Cargo.toml` или `cargo tree -p <crate>`.
    - `.git/`, `.idea/`, `.claude/`, `*.iml`.
 
@@ -325,29 +308,24 @@ lock-файлов вместе с vendored-крейтами, которые об
 
 ## Протокольные guardrails (критично — не регрессировать)
 
-- **H3-keepalive.** На H3-carrier НЕ слать server→client WS `Ping` и не делать
-  pong-deadline reaping: живость держит QUIC keep-alive. Split-reader передаёт
-  полученные WebSocket Ping/Pong для метрики, а автоматический Pong доставляется таймерным
-  `WsSocket::flush`. Подробности — в `bins/outline-server/AGENTS.md` и
-  `bins/outline-client/AGENTS.md` (SS-UDP/TCP/VLESS-over-WS, H3-aware).
 - **Bounded resources.** UDP/NAT/session/resumption и любые новые
   долгоживущие socket/task/buffer должны иметь явный лимит/eviction/
   cancellation/shutdown.
-- **Transport fallback / resume.** Сохраняй `ws_h3 → ws_h1` (и `ws_h2 → ws_h1`, так как H2 `SETTINGS` сервера выровнен со штатным Caddy без RFC 8441), `xhttp_h3 → xhttp_h2 → xhttp_h1` (на H2/H3 по умолчанию `stream-one`), полную лестницу `owf_h3 ↔ owf_h2 ↔ owf_h1` (`transport = "owf"`, TCP + multi-target UDP с RFC 9297 `H3 DATAGRAM` / `0x06 UDP`, встроенным в `OPEN`/`OPEN_OK` кросс-транспортным TCP/UDP `Resume` без `x-outline-*` и `ORSM`/`ORDR`, клиентским `retire_for_migration`, preemption живой сессии, `DownlinkRing ≥ 64 КиБ`, буфером запаркованного UDP `32` пакета / `64 КиБ` и кластерным `shared_resume` / `home_affinity` через `MeshProtocol::Owf` с `FLAG_OWF = 0x40`),
+- **Transport fallback / resume.** Сохраняй `xhttp_h3 → xhttp_h2 → xhttp_h1` (на H2/H3 по умолчанию `stream-one`), полную лестницу `owf_h3 ↔ owf_h2 ↔ owf_h1` (`transport = "owf"`, TCP + multi-target UDP с RFC 9297 `H3 DATAGRAM` / `0x06 UDP`, встроенным в `OPEN`/`OPEN_OK` кросс-транспортным TCP/UDP `Resume` без `x-outline-*` и `ORSM`/`ORDR`, клиентским `retire_for_migration`, preemption живой сессии, `DownlinkRing ≥ 64 КиБ`, буфером запаркованного UDP `32` пакета / `64 КиБ` и кластерным `shared_resume` / `home_affinity` через `MeshProtocol::Owf` с `FLAG_OWF = 0x40`),
   per-uplink fallback wires и cross-transport resume (`X-Outline-Resume*` для SS/VLESS),
   если задача явно не нацелена на них.
 
 ## Vendored patches
 
 Корневые [`PATCHES.md`](PATCHES.md) / [`PATCHES.ru.md`](PATCHES.ru.md) и
-patch-артефакты (`h3-0.0.8.patch`, `h3-quinn-0.0.10.patch`, `sockudo-ws-1.7.5.patch`, `quinn-proto-0.11.19.patch`, `quinn-udp-0.5.16.patch`, `rustls-0.23.46.patch`, `hyper-1.12.0.patch`) — единый источник
+patch-артефакты (`h3-0.0.8.patch`, `h3-quinn-0.0.10.patch`, `quinn-proto-0.11.19.patch`, `quinn-udp-0.5.16.patch`, `rustls-0.23.46.patch`, `hyper-1.12.0.patch`) — единый источник
 истины по отличиям vendored копий от upstream (per-bin `PATCHES.md` —
 указатели на корневой). Меняешь поведение vendored — обнови vendored source и
-корневую patch-документацию в том же изменении. HTTP/3 WebSocket path зависит
-от этих патчей; не удаляй `[patch.crates-io]`.
+корневую patch-документацию в том же изменении. XHTTP/OWF используют эти
+патчи; не удаляй `[patch.crates-io]`.
 
-Production-код не обращается к `h3`-патч-API и `sockudo_ws` напрямую — только
-через модули-гейты `crates/outline-transport/src/h3/vendored.rs` (клиент) и
+Production-код обращается к API пропатченного `h3` только через модули-гейты
+`crates/outline-transport/src/h3/vendored.rs` (клиент) и
 `bins/outline-server/src/server/h3/vendored.rs` (сервер); патч `quinn-proto`
 (`initial_stream_receive_window` и опции `advertise_min_ack_delay`,
 `send_grease_transport_parameter`, `advertise_max_idle_timeout`,

@@ -140,11 +140,11 @@ export ANDROID_NDK_HOME=/opt/homebrew/share/android-ndk
 
 - Приложение поставляет только `arm64-v8a` (`abiFilters` в
   `app/build.gradle.kts`).
-- `h3` тянет quinn и пропатченные форки из `vendor/`. `android/rust` — отдельный
-  (detached) workspace, поэтому его `Cargo.toml` повторяет корневые записи
-  `[patch.crates-io]` для `h3`, `hyper`, `quinn-proto`, `quinn-udp` и `rustls`;
-  без патча `h3` vendored-носитель HTTP/3 `sockudo-ws` не компилируется против
-  апстримного `h3`.
+- `h3` тянет quinn и пропатченные форки из `vendor/`. Патчи `h3` и QUIC содержат
+  helpers для request streams, которые используют XHTTP/OWF. `android/rust` —
+  отдельный (detached) workspace, поэтому его `Cargo.toml` повторяет корневые
+  записи `[patch.crates-io]` для `h3`, `hyper`, `quinn-proto`, `quinn-udp` и
+  `rustls`.
 - Биндинги генерируются из библиотеки под хост (`.dylib` на macOS, `.so` на
   Linux): кросс-скомпилированную Android-`.so` на хосте сборки загрузить нельзя.
   Скрипт для этого собирает библиотеку под хост.

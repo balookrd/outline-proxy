@@ -6,5 +6,5 @@
 - [PATCHES.ru.md](../../PATCHES.ru.md) ([English](../../PATCHES.md))
 
 Регенерированные patch-артефакты тоже лежат в корне: `h3-0.0.8.patch`,
-`sockudo-ws-1.7.5.patch`, `quinn-proto-0.11.19.patch`, `rustls-0.23.46.patch`,
+`quinn-proto-0.11.19.patch`, `rustls-0.23.46.patch`,
 `hyper-1.12.0.patch`.
