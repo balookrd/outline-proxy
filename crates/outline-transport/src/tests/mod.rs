@@ -80,6 +80,95 @@ async fn connect_tcp_socket_enables_nodelay() {
     server.await.unwrap();
 }
 
+// ── XHTTP resume capability echo negotiation ──────────────────────────────────
+
+/// Spawns an in-process h2 server that answers the XHTTP session-opening GET
+/// with the requested capability echoes, then dials it via `connect_transport`
+/// with the given resume request flags.
+async fn dial_xhttp_h2_echoing(
+    ack_prefix_requested: bool,
+    symmetric_replay_requested: bool,
+    echo_ack_prefix: bool,
+    echo_symmetric_replay: bool,
+) -> TransportStream {
+    use bytes::Bytes;
+    use http::{HeaderValue, Request, Response};
+    use http_body_util::Empty;
+    use hyper::body::Incoming;
+    use hyper::server::conn::http2 as hyper_http2;
+    use hyper::service::service_fn;
+    use hyper_util::rt::{TokioExecutor, TokioIo};
+    use url::Url;
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let Ok((stream, _)) = listener.accept().await else {
+            return;
+        };
+        let builder = hyper_http2::Builder::new(TokioExecutor::new());
+        let _ = builder
+            .serve_connection(
+                TokioIo::new(stream),
+                service_fn(move |_req: Request<Incoming>| async move {
+                    let mut response = Response::new(Empty::<Bytes>::new());
+                    if echo_ack_prefix {
+                        response.headers_mut().insert(
+                            crate::resumption::ACK_PREFIX_HEADER,
+                            HeaderValue::from_static("1"),
+                        );
+                    }
+                    if echo_symmetric_replay {
+                        response.headers_mut().insert(
+                            crate::resumption::SYMMETRIC_REPLAY_HEADER,
+                            HeaderValue::from_static("1"),
+                        );
+                    }
+                    Ok::<_, hyper::Error>(response)
+                }),
+            )
+            .await;
+    });
+
+    let cache = DnsCache::default();
+    let url = Url::parse(&format!("http://{addr}/xh?mode=packet-up")).unwrap();
+    connect_transport(
+        TransportDialOptions::new(&cache, &url, TransportMode::XhttpH2, "test_xhttp_echo")
+            .with_resume(DialResumeOptions {
+                ack_prefix_requested,
+                symmetric_replay_requested,
+                ..DialResumeOptions::default()
+            }),
+    )
+    .await
+    .expect("xhttp h2 dial to the echo server succeeds")
+}
+
+/// Equivalent of the removed WebSocket h2 capability-negotiation tests, on the
+/// XHTTP carrier: the transport's `ack_prefix_advertised_by_server()` /
+/// `symmetric_replay_advertised_by_server()` mirror the server's response echo
+/// (gated on what the client advertised).
+#[tokio::test]
+async fn xhttp_ack_prefix_and_symmetric_replay_flip_on_server_echo() {
+    // Server echoes both, client requested both → both accessors flip on.
+    let echoed = dial_xhttp_h2_echoing(true, true, true, true).await;
+    assert!(echoed.ack_prefix_advertised_by_server());
+    assert!(echoed.symmetric_replay_advertised_by_server());
+    drop(echoed);
+
+    // Server stays silent → both stay off.
+    let silent = dial_xhttp_h2_echoing(true, true, false, false).await;
+    assert!(!silent.ack_prefix_advertised_by_server());
+    assert!(!silent.symmetric_replay_advertised_by_server());
+    drop(silent);
+
+    // Client did not advertise → an echoing server confirms nothing.
+    let unsolicited = dial_xhttp_h2_echoing(false, false, true, true).await;
+    assert!(!unsolicited.ack_prefix_advertised_by_server());
+    assert!(!unsolicited.symmetric_replay_advertised_by_server());
+    drop(unsolicited);
+}
+
 // ── Measured browser request headers (shared by the header tests) ─────────────
 
 /// Request kinds of [`measured_browser_headers`].

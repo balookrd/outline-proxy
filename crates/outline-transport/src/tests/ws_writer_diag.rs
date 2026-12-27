@@ -61,7 +61,7 @@ fn genuine_write_failures_still_warn() {
         io::ErrorKind::ConnectionReset,
         "connection reset by peer",
     )));
-    assert_warns(WsError::Other("protocol violation".into()));
+    assert_warns(WsError::message("protocol violation"));
     // A QUIC-level stream reset bridged through the H3 adapter is a carrier
     // fault, not an orderly close.
     assert_warns(WsError::Io(io::Error::other("Stream was reset by peer")));

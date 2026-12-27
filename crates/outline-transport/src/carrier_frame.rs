@@ -52,17 +52,40 @@ pub enum CarrierError {
     SendAfterClosing,
     /// Underlying I/O error.
     Io(std::io::Error),
-    /// Any other error, carried by its string form.
-    Other(String),
+    /// Any other error. The source is boxed rather than flattened to a string
+    /// so its `Display`, `source()` chain and downcast identity survive `{:#}`
+    /// formatting and chain-walking classification.
+    Other(Box<dyn std::error::Error + Send + Sync + 'static>),
 }
+
+/// Leaf error for a bare message (no underlying source).
+#[derive(Debug)]
+struct MessageError(String);
+
+impl fmt::Display for MessageError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for MessageError {}
 
 impl CarrierError {
     pub fn io(error: std::io::Error) -> Self {
         Self::Io(error)
     }
 
-    pub fn other(msg: impl Into<String>) -> Self {
-        Self::Other(msg.into())
+    /// Wrap an arbitrary source error, preserving its chain and downcast type.
+    pub fn other<E>(error: E) -> Self
+    where
+        E: std::error::Error + Send + Sync + 'static,
+    {
+        Self::Other(Box::new(error))
+    }
+
+    /// Build from a bare message when there is no source error to carry.
+    pub fn message(msg: impl Into<String>) -> Self {
+        Self::Other(Box::new(MessageError(msg.into())))
     }
 }
 
@@ -72,7 +95,7 @@ impl fmt::Display for CarrierError {
             Self::Closed => f.write_str("carrier already closed"),
             Self::SendAfterClosing => f.write_str("sending after carrier closed"),
             Self::Io(e) => write!(f, "carrier I/O error: {e}"),
-            Self::Other(s) => f.write_str(s),
+            Self::Other(e) => write!(f, "{e}"),
         }
     }
 }
@@ -81,7 +104,12 @@ impl std::error::Error for CarrierError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(e) => Some(e),
-            _ => None,
+            Self::Other(e) => Some(e.as_ref()),
+            Self::Closed | Self::SendAfterClosing => None,
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tests/carrier_frame.rs"]
+mod tests;

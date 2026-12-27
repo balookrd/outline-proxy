@@ -97,7 +97,7 @@ fn is_expected_ws_close(error: &WsError) -> bool {
         WsError::Closed | WsError::SendAfterClosing => true,
         WsError::Io(e) => is_expected_io_close(e),
         WsError::Other(other) => {
-            contains_any(&other.to_ascii_lowercase(), EXPECTED_WS_CLOSE_STRINGS)
+            contains_any(&other.to_string().to_ascii_lowercase(), EXPECTED_WS_CLOSE_STRINGS)
         },
     }
 }

@@ -260,14 +260,6 @@ impl TransportStream {
             TransportStream::Xhttp { inner, .. } => inner.is_healthy(),
         }
     }
-
-    /// Returns `(conn_id, mode)` of the underlying shared multiplex
-    /// connection, or `None`. XHTTP rides its own private h2 connection per
-    /// session; there is no shared driver to label, so this reports `None`
-    /// and keeps the conn-life diagnostic clean.
-    pub fn shared_connection_info(&self) -> Option<(u64, &'static str)> {
-        None
-    }
 }
 
 impl Stream for TransportStream {
