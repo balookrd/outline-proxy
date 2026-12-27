@@ -317,7 +317,7 @@ async fn per_uplink_scope_skips_transport_without_candidate() {
     );
 }
 
-/// A UDP-incapable uplink (no `udp_ws_url`, no UDP-capable fallback) must be
+/// A UDP-incapable uplink (no `udp_xhttp_url`, no UDP-capable fallback) must be
 /// excludable from the TCP draw normally but MUST NEVER win the UDP draw: the
 /// draw is missing the `supports_transport_for_scope` filter every other
 /// candidate builder applies (`manager/candidates.rs`), so a UDP-incapable

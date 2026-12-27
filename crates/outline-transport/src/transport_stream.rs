@@ -160,8 +160,17 @@ impl TransportStream {
     /// without standing up an HTTP carrier.
     #[cfg(any(test, feature = "test-helpers"))]
     pub fn for_test() -> Self {
+        Self::for_test_with_loss_probe(None)
+    }
+
+    /// Test-only constructor: like [`Self::for_test`] but carrying the given
+    /// loss probe, so the warm-standby pool's take path registers it exactly
+    /// as it would a real dialed carrier. Used by the Linux-gated
+    /// `taking_a_carrier_from_the_warm_pool_registers_its_loss_probe` test.
+    #[cfg(any(test, feature = "test-helpers"))]
+    pub fn for_test_with_loss_probe(loss_probe: Option<crate::CarrierLossProbe>) -> Self {
         TransportStream::Xhttp {
-            inner: XhttpStream::for_test(),
+            inner: XhttpStream::for_test_with_loss_probe(loss_probe),
             issued_session_id: None,
             downgraded_from: None,
             downgraded_by_udp_block: false,

@@ -85,7 +85,7 @@ async fn combined_ss_udp_standby_refill_dials_udp_leg() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn refill_registers_a_carrier_loss_probe() {
-    let mut mock = spawn_xhttp_mock(MockXhttpOpts::default()).await;
+    let mock = spawn_xhttp_mock(MockXhttpOpts::default()).await;
 
     let mut config = lb();
     config.warm_standby_tcp = 1;

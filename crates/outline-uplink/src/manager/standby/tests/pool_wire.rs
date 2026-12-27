@@ -392,10 +392,10 @@ async fn a_validate_sweep_drops_its_carriers_when_the_pool_rotates_under_it() {
     );
 }
 
-/// `keepalive` on the TCP pool: same window, same re-insert, same outcome.
-/// It runs on its own timer (`tcp_ws_standby_keepalive_interval`), separate
-/// from the 15 s maintenance sweep, so fixing only `validate` would leave the
-/// TCP pool exposed on a shorter cycle than the one that was fixed.
+/// The TCP-pool sweep that used to ride the standalone keepalive loop: with the
+/// WebSocket Ping gone the `keepalive_tcp_pool` loop now drives the same
+/// [`StandbyCtx::validate`] the 15 s maintenance sweep runs, so this pins the
+/// same window + re-insert outcome on the TCP pool.
 #[tokio::test]
 async fn a_keepalive_sweep_drops_its_carriers_when_the_pool_rotates_under_it() {
     let manager = sample_manager_with_three_fallbacks_and_standby_capacity(2).await;
@@ -403,7 +403,7 @@ async fn a_keepalive_sweep_drops_its_carriers_when_the_pool_rotates_under_it() {
     manager.fill_pool_for_test(0, TransportKind::Tcp, 0, 2).await;
 
     let ctx = manager.standby_ctx_for_test(0, TransportKind::Tcp).await;
-    let mut sweep = std::pin::pin!(ctx.keepalive());
+    let mut sweep = std::pin::pin!(ctx.validate());
     assert!(poll_once(sweep.as_mut()).await.is_pending());
     assert_eq!(manager.pool_len_for_test(0, TransportKind::Tcp), 0);
 
@@ -415,8 +415,8 @@ async fn a_keepalive_sweep_drops_its_carriers_when_the_pool_rotates_under_it() {
     assert_eq!(
         manager.pool_len_for_test(0, TransportKind::Tcp),
         0,
-        "keepalive must drop what it was holding once the pool has rotated, exactly \
-         as validate does"
+        "the TCP sweep must drop what it was holding once the pool has rotated, exactly \
+         as the UDP validate sweep does"
     );
 }
 

@@ -238,11 +238,10 @@ async fn run_dns_probe_once(
                             dial_limit.acquire_owned().await.expect("probe dial semaphore closed");
                         phase.set(Phase::Dial);
                         // `udp_dial_url()` is combined-SS-aware: it returns
-                        // `ss_xhttp_url`/`ss_ws_url` for a combined wire and the
-                        // split `udp_ws_url`/`udp_xhttp_url` otherwise. Reading
-                        // `udp_ws_url` directly here used to fail combined uplinks
-                        // with "has no udp_ws_url for DNS probe".
-                        let udp_ws_url = uplink.udp_dial_url().ok_or_else(|| {
+                        // `ss_xhttp_url` for a combined wire and the split
+                        // `udp_xhttp_url` otherwise. Reading `udp_dial_url`
+                        // directly here is what makes combined uplinks work.
+                        let udp_dial_url = uplink.udp_dial_url().ok_or_else(|| {
                             anyhow!("uplink {} has no udp dial URL for DNS probe", uplink.name)
                         })?;
                         // Use `connect_with_resume(..., None)` so the WS-mode
@@ -258,7 +257,7 @@ async fn run_dns_probe_once(
                         // the VLESS-UDP probe.
                         let connect = UdpWsTransport::connect_with_resume(
                             cache,
-                            udp_ws_url,
+                            udp_dial_url,
                             effective_udp_mode,
                             uplink.cipher,
                             &uplink.password,
@@ -334,7 +333,7 @@ async fn run_dns_probe_once(
             result.map(|ok| (ok, downgraded_from))
         },
         UplinkTransport::Vless => {
-            let udp_ws_url = uplink.udp_dial_url().ok_or_else(|| {
+            let udp_dial_url = uplink.udp_dial_url().ok_or_else(|| {
                 anyhow!("uplink {} has no vless dial URL for DNS probe", uplink.name)
             })?;
             let uuid = uplink
@@ -377,7 +376,7 @@ async fn run_dns_probe_once(
                         // default is unaffected by an absent override.
                         let connect = VlessUdpWsTransport::connect_with_resume(
                             cache,
-                            udp_ws_url,
+                            udp_dial_url,
                             effective_udp_mode,
                             uuid,
                             &dns_server,

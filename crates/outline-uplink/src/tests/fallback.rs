@@ -123,7 +123,7 @@ fn ws_fallback(udp: bool) -> FallbackTransport {
 /// (`ws_h2`, `xhttp_h3`, etc.) hit the gate instead and require explicit
 /// cap manipulation in the test setup; the `WsH1` floor keeps the
 /// "N failures → advance" semantics out of the box. `udp` toggles
-/// `udp_ws_url` so the primary can be made TCP-only or UDP-capable.
+/// `udp_xhttp_url` so the primary can be made TCP-only or UDP-capable.
 fn ws_floor_primary(udp: bool) -> UplinkConfig {
     UplinkConfig {
         name: "edge".to_string(),

@@ -305,9 +305,7 @@ impl UplinkManager {
                 outline_transport::TransportMode::XhttpH2 => "h2",
                 outline_transport::TransportMode::XhttpH3 => "h3",
             };
-            if !carrier.is_empty() {
-                outline_metrics::record_diagnostic_event(carrier, "runtime");
-            }
+            outline_metrics::record_diagnostic_event(carrier, "runtime");
         }
         // Wire-attribution gate: a failure that the caller pins to a wire
         // other than the manager's current active wire is treated as

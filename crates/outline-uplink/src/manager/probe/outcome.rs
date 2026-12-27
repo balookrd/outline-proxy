@@ -23,7 +23,7 @@ pub(crate) struct ProbeOutcome {
     /// only rewrite the healthy outer carrier. Mirrors `tcp_ok` when no
     /// dedicated carrier (WS) sub-probe runs.
     pub(crate) tcp_carrier_ok: bool,
-    /// false when the uplink has no `udp_ws_url` — means "UDP not applicable",
+    /// false when the uplink has no UDP dial URL — means "UDP not applicable",
     /// not "UDP probe failed".  Health and standby tracking are skipped in
     /// this case so that Grafana shows empty (unknown) rather than red (0).
     pub(crate) udp_ok: bool,
@@ -749,7 +749,7 @@ impl UplinkManager {
             }
             // Only penalise UDP when it is actually configured.  The probe Err
             // path is usually a TCP connect failure; penalising UDP here when
-            // there is no udp_ws_url would permanently mark UDP unhealthy for
+            // there is no UDP dial URL would permanently mark UDP unhealthy for
             // TCP-only uplinks.
             if uplink.supports_udp() && !udp_skip_escalation {
                 record_transport_failure(

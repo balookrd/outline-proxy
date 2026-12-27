@@ -1,5 +1,4 @@
 mod ctx;
-mod keepalive;
 mod refill;
 
 #[cfg(test)]
@@ -915,7 +914,7 @@ impl UplinkManager {
             // VLESS-primary fleet it made every UDP acquisition look like a
             // pool miss for a pool that does not exist, and the counter's
             // denominator is "acquisitions that consulted a pool".
-            let udp_ws_url = spec.dial_url(crate::Plane::Udp).ok_or_else(|| {
+            let udp_dial_url = spec.dial_url(crate::Plane::Udp).ok_or_else(|| {
                 anyhow!(
                     "vless dial URL is not configured for uplink {} wire {}",
                     spec.name,
@@ -973,7 +972,7 @@ impl UplinkManager {
             let vless_index = candidate.index;
             let mux = VlessUdpSessionMux::new_with_limits(
                 Arc::clone(&self.inner.dns_cache),
-                udp_ws_url.clone(),
+                udp_dial_url.clone(),
                 mode,
                 uuid,
                 spec.dial_network(),
@@ -1090,9 +1089,9 @@ impl UplinkManager {
                 "no warm-standby UDP websocket available, dialing on-demand"
             );
         }
-        // Combined-SS-aware: `dial_url()` resolves to `ss_xhttp_url`/
-        // `ss_ws_url` on a combined wire (split `udp_url` is None there).
-        let udp_ws_url = spec.dial_url(crate::Plane::Udp).ok_or_else(|| {
+        // Combined-SS-aware: `dial_url()` resolves to `ss_xhttp_url` on a
+        // combined wire (split `udp_url` is None there).
+        let udp_dial_url = spec.dial_url(crate::Plane::Udp).ok_or_else(|| {
             anyhow!("no udp dial URL configured for uplink {} wire {}", spec.name, spec.wire)
         })?;
         let mode = self.effective_udp_mode_for_wire(candidate.index, spec.wire).await;
@@ -1105,7 +1104,7 @@ impl UplinkManager {
         let home_affinity = if udp_resume_request.is_none() { affinity } else { None };
         let connect = UdpWsTransport::connect_with_resume_and_affinity(
             cache,
-            udp_ws_url,
+            udp_dial_url,
             mode,
             spec.cipher,
             spec.password,
@@ -1120,7 +1119,7 @@ impl UplinkManager {
             crate::dial::with_uplink_padding_scope(&candidate.uplink, connect)
                 .await
                 .with_context(|| TransportOperation::Connect {
-                    target: format!("to {}", udp_ws_url),
+                    target: format!("to {}", udp_dial_url),
                 })?;
         self.record_issued_session_id_for_uplink(
             candidate.index,
@@ -1282,9 +1281,13 @@ impl UplinkManager {
         ctx.refill().await;
     }
 
-    /// Sends WebSocket ping frames on idle TCP standby sockets so middleboxes
-    /// keep the connection state warm, then replenishes any entries that were
-    /// dropped as stale.
+    /// Sweeps the TCP standby pool for stale entries at
+    /// `tcp_ws_standby_keepalive_interval`, more frequently than the 15-second
+    /// maintenance loop. This used to send a WebSocket Ping to keep middleboxes
+    /// warm, but the XHTTP carrier drops `CarrierFrame::Ping` without putting it
+    /// on the wire (see the `xhttp` driver's `Message::Ping(_) => continue`), so
+    /// this now runs the same liveness peek [`StandbyCtx::validate`] does — the
+    /// idle socket is kept warm by the transport's own HTTP/QUIC keep-alive.
     pub(crate) async fn keepalive_tcp_pool(&self, index: usize) {
         if self.inner.load_balancing.warm_standby_tcp == 0 {
             return;
@@ -1293,7 +1296,7 @@ impl UplinkManager {
         if !matches!(ctx.uplink.transport, UplinkTransport::Ss | UplinkTransport::Vless) {
             return;
         }
-        ctx.keepalive().await;
+        ctx.validate().await;
         ctx.refill().await;
     }
 
@@ -1332,9 +1335,9 @@ impl UplinkManager {
         });
     }
 
-    /// Spawns a background loop that pings warm-standby **TCP** pool
-    /// connections at `tcp_ws_standby_keepalive_interval` to keep them alive
-    /// through NAT/firewall idle-timeout windows.  This is separate from the
+    /// Spawns a background loop that sweeps warm-standby **TCP** pool
+    /// connections at `tcp_ws_standby_keepalive_interval` to catch stale
+    /// sockets before they are handed out.  This is separate from the
     /// 15-second validation loop: the validation loop also runs for UDP and
     /// handles refill; this loop is TCP-only and intentionally runs more
     /// frequently.

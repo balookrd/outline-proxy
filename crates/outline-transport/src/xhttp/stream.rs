@@ -224,18 +224,14 @@ impl XhttpStream {
         }
     }
 
-    /// Test-only: an inert, never-closed carrier stream. Backed by an empty
-    /// channel pair whose far ends are leaked so both `is_healthy()` and
-    /// `poll_next` stay "alive but idle" — `poll_next` pends until a test
-    /// feeds a frame, exactly what the warm-standby pool's liveness peek
-    /// expects. Used by `outline-uplink`'s pool tests to seed a pool without
-    /// standing up an HTTP carrier.
+    /// Test-only: an inert, never-closed carrier stream with the given loss
+    /// probe. The inbound sender is leaked so `poll_next` pends until a test
+    /// feeds a frame (the warm-standby pool's liveness peek reads a dropped
+    /// sender as "stale"), and the outbound receiver is leaked so
+    /// `is_healthy()` is `true`.
     #[cfg(any(test, feature = "test-helpers"))]
-    pub(crate) fn for_test() -> Self {
+    pub(crate) fn for_test_with_loss_probe(loss_probe: Option<crate::CarrierLossProbe>) -> Self {
         let (tx, rx) = tokio::sync::mpsc::channel(1);
-        // Leak the inbound sender so the receiver never sees a closed channel
-        // (a dropped sender makes `next()` return `None`, which the liveness
-        // peek reads as "stale").
         std::mem::forget(tx);
         Self {
             incoming: rx,
@@ -246,7 +242,7 @@ impl XhttpStream {
             carrier_is_h2: false,
             udp_records: false,
             recv_records: UdpRecordStream::new(false),
-            loss_probe: None,
+            loss_probe,
             _quic_carrier: None,
             #[cfg(feature = "h3")]
             h3_datagram: None,

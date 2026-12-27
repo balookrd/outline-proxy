@@ -123,6 +123,10 @@ async fn connect_probe_tcp_inner(
             let writer = writer.with_h2_uplink_cap(h2_uplink);
             let request_salt = writer.request_salt();
             let diag = outline_transport::WsReadDiag {
+                // `conn_id` used to come from `TransportStream::shared_connection_info()`,
+                // removed with the WS carrier. The XHTTP stream no longer exposes a
+                // shared connection id, so EOF logs lose the per-connection correlation;
+                // `is_h3` below keeps the read-idle watchdog gate intact.
                 conn_id: None,
                 mode: if is_h3 {
                     "h3"
@@ -168,6 +172,8 @@ async fn connect_probe_tcp_inner(
                 .as_ref()
                 .ok_or_else(|| anyhow!("uplink {} missing vless_id", uplink.name))?;
             let diag = outline_transport::WsReadDiag {
+                // No shared connection id on the XHTTP stream (see the SS branch);
+                // `is_h3` below keeps the read-idle watchdog gate intact.
                 conn_id: None,
                 mode: if is_h3 {
                     "h3"

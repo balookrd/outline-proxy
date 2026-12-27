@@ -49,17 +49,19 @@ pub(crate) fn is_expected_standby_probe_failure(error: &Error) -> bool {
 }
 
 /// Return true when a runtime failure is actually a per-target "try again later"
-/// (WebSocket close 1013): the server could not reach the *upstream target* for
-/// this request, which is NOT evidence the uplink/tunnel is down. The dispatch
-/// layer still retries the flow (possibly on another uplink), but the uplink
-/// must NOT take a health cooldown for it — otherwise a routine per-destination
-/// failure flaps the uplink's health indicator even though the tunnel is fine.
-/// A genuinely dead backend (1013 on *everything*) still escalates via the
-/// consecutive-runtime-failure counter, which the caller keeps incrementing.
+/// (carrier close code 1013): the server could not reach the *upstream target*
+/// for this request, which is NOT evidence the uplink/tunnel is down. The
+/// dispatch layer still retries the flow (possibly on another uplink), but the
+/// uplink must NOT take a health cooldown for it — otherwise a routine
+/// per-destination failure flaps the uplink's health indicator even though the
+/// tunnel is fine. A genuinely dead backend (1013 on *everything*) still
+/// escalates via the consecutive-runtime-failure counter, which the caller
+/// keeps incrementing.
 ///
-/// Matches the typed [`TryAgain`] marker (tokio-tungstenite path) and, as a
-/// fallback, the vendored sockudo-ws HTTP/3 wording "invalid close code: 1013"
-/// (that stack rejects 1013 as unknown instead of surfacing a typed close).
+/// Matches the typed [`TryAgain`] marker (the XHTTP carrier frames a 1013 close
+/// as `WsClosed` + `TryAgain`) and, as a fallback, the string wording
+/// "invalid close code: 1013" from stacks that reject 1013 as unknown instead of
+/// surfacing a typed close.
 pub(crate) fn is_try_again_close(error: &Error) -> bool {
     if find_typed::<TryAgain>(error).is_some()
         || find_typed::<TargetConnectRejected>(error).is_some()

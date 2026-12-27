@@ -470,9 +470,9 @@ async fn sample_manager_with_three_fallbacks_and_lb(lb: LoadBalancingConfig) -> 
     UplinkManager::new_for_test("test", vec![uplink], probe_cfg(), lb).unwrap()
 }
 
-/// A combined-SS fallback wire: one URL (`ss_ws_url`) carries both legs,
+/// A combined-SS fallback wire: one URL (`ss_xhttp_url`) carries both legs,
 /// discriminated server-side by the hidden tcp/udp bit. `is_combined_ss()`
-/// reads `ss_ws_url` / `ss_xhttp_url`, not the split `tcp_*` / `udp_*`
+/// reads `ss_xhttp_url`, not the split `tcp_*` / `udp_*`
 /// fields, so leaving those `None` here is enough to mark the wire combined.
 fn combined_ss_fallback_wire_at(url: &Url) -> FallbackTransport {
     FallbackTransport {

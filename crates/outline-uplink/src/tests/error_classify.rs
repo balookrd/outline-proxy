@@ -156,12 +156,12 @@ fn chunk0_upstream_did_not_respond_classifies_as_timeout() {
 
 #[test]
 fn try_again_typed_marker_is_detected() {
-    // tokio-tungstenite path: the reader layers TryAgain on top of WsClosed
-    // exactly like this when it sees CloseCode::Again (1013).
+    // The XHTTP carrier frames a 1013 "Try Again Later" close as WsClosed +
+    // TryAgain exactly like this.
     let err = anyhow::Error::from(WsClosed).context(TryAgain);
     assert!(
         is_try_again_close(&err),
-        "typed TryAgain marker (tungstenite 1013 path) must be detected",
+        "typed TryAgain marker (1013 carrier close) must be detected",
     );
     // Even with extra context layered on top, the chain walk must still find it.
     let wrapped = err.context("forwarding upstream to client");
@@ -169,15 +169,15 @@ fn try_again_typed_marker_is_detected() {
 }
 
 #[test]
-fn try_again_sockudo_h3_string_is_detected() {
-    // vendored sockudo-ws (HTTP/3) rejects 1013 as unknown and surfaces only
-    // the wording, with no typed close frame — must be matched by string.
+fn try_again_string_wording_is_detected() {
+    // A peer that rejects 1013 as an unknown close code surfaces only the
+    // wording, with no typed close frame — must be matched by string.
     let err = anyhow::anyhow!(
         "websocket read failed: IO error: Invalid close code: 1013: Invalid close code: 1013"
     );
     assert!(
         is_try_again_close(&err),
-        "sockudo-ws HTTP/3 1013 wording must be detected as try-again",
+        "the 1013 close-code wording must be detected as try-again",
     );
 }
 

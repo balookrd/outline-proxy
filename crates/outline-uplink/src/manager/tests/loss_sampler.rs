@@ -483,10 +483,6 @@ async fn losing_the_last_carrier_resets_the_wire_verdict_on_status() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn taking_a_carrier_from_the_warm_pool_registers_its_loss_probe() {
-    use outline_transport::TransportStream;
-    use tokio_tungstenite::tungstenite::protocol::Role;
-    use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
-
     let manager = crate::types::UplinkManager::new_for_test(
         "test",
         vec![crate::tests::make_uplink("primary", "wss://primary.example.com/tcp")],
@@ -495,18 +491,18 @@ async fn taking_a_carrier_from_the_warm_pool_registers_its_loss_probe() {
     )
     .unwrap();
 
-    // A real carrier over loopback: the take path peeks at the socket, so a
-    // fabricated stream would be discarded as stale before registration.
+    // A real loopback socket yields a real TCP_INFO-backed loss probe (only
+    // constructible on Linux); the inert XHTTP stream carries it so the take
+    // path's registration has something to file.
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let client = tokio::net::TcpStream::connect(addr).await.unwrap();
     let (_server, _) = listener.accept().await.unwrap();
-    let ws =
-        WebSocketStream::from_raw_socket(MaybeTlsStream::Plain(client), Role::Client, None).await;
+    let probe = outline_transport::CarrierLossProbe::from_tcp_stream(&client);
     manager.inner.standby_pools[0].tcp.lock().await.push_for_wire(
         0,
         usize::MAX,
-        TransportStream::new_http1(ws),
+        outline_transport::TransportStream::for_test_with_loss_probe(probe),
     );
 
     assert_eq!(
