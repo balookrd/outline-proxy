@@ -524,6 +524,7 @@ pub(in crate::server::transport) async fn run_tcp_relay<T: WsSocket>(
                         {
                             topology_session = server.metrics.track_session(
                                 user.id_arc(), AppProtocol::Shadowsocks, route.protocol, Transport::Tcp,
+                                None,
                             );
                         }
                     },

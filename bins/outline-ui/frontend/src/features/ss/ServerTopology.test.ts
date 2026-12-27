@@ -9,10 +9,12 @@ import { installFetchMock } from '../../test/mockApi';
 const topologyPath = '/ss/dashboard/api/topology';
 const owf = {
   user: 'alice', protocol: 'owf', carrier: 'http3', transport: 'tcp',
+  device_id: '0123456789abcdef',
   sessions: 2, rtt_ms: 28, quality: { kind: 'quic_loss', ratio: 0.004 },
 };
 const vless = {
   user: 'alice', protocol: 'vless', carrier: 'xhttp_h2', transport: 'mux',
+  device_id: null,
   sessions: 1, rtt_ms: 0, quality: { kind: 'tcp_retransmits', ratio: 0 },
 } satisfies ServerTopologyRow;
 const direct = {
@@ -62,16 +64,17 @@ describe('/ss/topology', () => {
     expect(screen.getByText('ss/xhttp')).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Refresh' })).not.toBeInTheDocument();
     const table = await screen.findByRole('table', { name: 'Active sessions on live' });
+    expect(within(table).getByRole('columnheader', { name: 'Device hash' })).toBeVisible();
     const aliceRows = within(table).getAllByRole('row', { name: /alice/i });
     expect(aliceRows).toHaveLength(2);
-    expect(aliceRows[0]).toHaveTextContent(/owf.*h3.*tcp.*2.*28\s*ms.*0\.4%.*QUIC loss/i);
+    expect(aliceRows[0]).toHaveTextContent(/owf.*h3.*tcp.*0123456789abcdef.*2.*28\s*ms.*0\.4%.*QUIC loss/i);
     expect(within(aliceRows[0]).getByText('OWF/h3')).toHaveClass('wchip-full', 'wcombo-owf', 'wcarrier-h3');
-    expect(aliceRows[1]).toHaveTextContent(/vless.*xhttp.*h2.*mux.*1.*0\s*ms.*0%.*TCP retransmits/i);
+    expect(aliceRows[1]).toHaveTextContent(/vless.*xhttp.*h2.*mux.*—.*1.*0\s*ms.*0%.*TCP retransmits/i);
     expect(within(aliceRows[1]).getByText('MUX', { exact: true })).toBeVisible();
     expect(within(aliceRows[1]).queryByText('TCP', { exact: true })).not.toBeInTheDocument();
     const bob = within(table).getByRole('row', { name: /bob/i });
-    expect(bob).toHaveTextContent(/shadowsocks.*socket.*udp/i);
-    expect(within(bob).getAllByText('—')).toHaveLength(2);
+    expect(bob).toHaveTextContent(/shadowsocks.*socket.*udp.*—.*1/i);
+    expect(within(bob).getAllByText('—')).toHaveLength(3);
     expect(screen.getByText('Partial snapshot', { exact: true })).toBeVisible();
     expect(screen.getByText('No response', { exact: true })).toBeVisible();
     expect(screen.getByText('Old Control API', { exact: true })).toBeVisible();

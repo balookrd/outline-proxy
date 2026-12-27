@@ -473,7 +473,10 @@ The browser dashboard that used to run on a separate listener of this binary is 
 
 `/control/topology` returns `sessions` and a `truncated` flag. Each row gives
 the user, application `protocol`, inbound `carrier`, `transport` (`tcp`,
-`udp`, or `mux`), and the number of open sessions. VLESS MUX counts as one
+`udp`, or `mux`), the OWF `device_id` (16 lowercase hex characters, `null`
+when the client did not send one or the session is not OWF), and the number
+of open sessions. Sessions with different `device_id` values are listed
+separately. VLESS MUX counts as one
 session. UDP relays are counted while their authenticated client stream is
 open; NAT state kept for resumption is excluded. `rtt_ms` is the mean of the available
 RTT estimates across distinct connections in the row. `quality.ratio` is

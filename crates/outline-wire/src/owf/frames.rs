@@ -29,7 +29,7 @@ const OPEN_FLAG_CANCEL_RESUME: u8 = 0x40;
 const OPEN_FLAG_DIAGNOSTICS: u8 = 0x80;
 
 /// Opaque 8-byte client device identifier transmitted inside OWF `OPEN` frames.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct OwfDeviceId(pub [u8; 8]);
 
 /// Error returned by [`OwfDeviceId::from_hex`].

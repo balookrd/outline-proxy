@@ -227,8 +227,8 @@ pub(in crate::server) fn assert_topology_session(
     keys.sort_unstable();
     assert_eq!(
         keys,
-        ["carrier", "protocol", "quality", "rtt_ms", "sessions", "transport", "user"],
-        "topology row must not expose addresses, keys or session identifiers"
+        ["carrier", "device_id", "protocol", "quality", "rtt_ms", "sessions", "transport", "user"],
+        "topology row must expose only the documented fields"
     );
 }
 

@@ -19,7 +19,10 @@ test('server topology deep link, disclosures, themes and small viewport layout',
       match: '/ss/dashboard/api/topology',
       handler: () => ({ body: { truncated: false, sessions: [
         { user: longerName, protocol: 'shadowsocks', carrier: 'xhttp_h3', transport: 'udp',
+          device_id: '0123456789abcdef',
           sessions: 2, rtt_ms: 28, quality: { kind: 'quic_loss', ratio: 0.004 } },
+        { user: 'bob', protocol: 'shadowsocks', carrier: 'socket', transport: 'udp',
+          device_id: null, sessions: 1, rtt_ms: null, quality: null },
       ] } }),
     },
   ]);
@@ -29,6 +32,11 @@ test('server topology deep link, disclosures, themes and small viewport layout',
   const table = page.getByRole('table', { name: 'Active sessions on edge' });
   await expect(table.getByText(longerName, { exact: true })).toBeVisible();
   await expect(table.getByText('QUIC loss')).toBeVisible();
+  await expect(table.getByText('0123456789abcdef', { exact: true })).toBeVisible();
+  expect(new Set(await table.locator('.wchip-full, .chip').evaluateAll((els) =>
+    els.map((el) => Math.round(el.getBoundingClientRect().height))))).toEqual(new Set([22]));
+  const compactRow = table.getByRole('row', { name: /bob/i });
+  expect(await compactRow.evaluate((el) => el.getBoundingClientRect().height)).toBeLessThanOrEqual(44);
 
   const server = page.locator('summary').filter({ hasText: /\bedge\b/ });
   const cluster = page.locator('summary').filter({ hasText: /\btest-mesh\b/ });

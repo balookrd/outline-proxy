@@ -9,6 +9,7 @@ use std::{
     sync::Arc,
 };
 
+use outline_wire::owf::OwfDeviceId;
 use parking_lot::Mutex;
 use serde::Serialize;
 
@@ -54,6 +55,7 @@ pub(crate) struct SessionKey {
     protocol: AppProtocol,
     carrier: Protocol,
     traffic: Traffic,
+    device_id: Option<OwfDeviceId>,
 }
 
 impl SessionKey {
@@ -74,7 +76,13 @@ impl SessionKey {
             protocol,
             carrier,
             traffic: traffic.into(),
+            device_id: None,
         }
+    }
+
+    pub(crate) fn with_device_id(mut self, device_id: Option<OwfDeviceId>) -> Self {
+        self.device_id = device_id;
+        self
     }
 }
 
@@ -169,6 +177,7 @@ impl Registry {
                     protocol: key.protocol.as_str(),
                     carrier: key.carrier.as_str(),
                     transport: key.traffic.as_str(),
+                    device_id: key.device_id.map(|id| id.to_hex()),
                     sessions: row.sessions,
                     rtt_ms: (row.rtt_count > 0).then(|| row.rtt_sum / f64::from(row.rtt_count)),
                     quality: row.quality_kind.map(|kind| Quality {
@@ -253,6 +262,7 @@ struct SessionView {
     protocol: &'static str,
     carrier: &'static str,
     transport: &'static str,
+    device_id: Option<String>,
     sessions: usize,
     rtt_ms: Option<f64>,
     quality: Option<Quality>,

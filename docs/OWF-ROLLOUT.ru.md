@@ -262,7 +262,9 @@ curl -fsS -X POST http://127.0.0.1:9191/control/apply \
    окно активности `300 с`), отдаёт вручную отрендеренные метрики
    `outline_ss_device_payload_bytes_total{user,device,direction}` (`counter`) и
    `outline_ss_user_active_devices{user}` (`gauge`), а также JSON-снимок на
-   `GET /control/devices`.
+   `GET /control/devices`. Строки `GET /control/topology` и таблица сессий
+   `/ss/topology` в `outline-ui` дополнительно показывают `device_id` OWF-сессии
+   отдельным столбцом.
 
 ### 4.4. Диагностика DPI и телеметрия OWF
 

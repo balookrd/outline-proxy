@@ -266,7 +266,9 @@ Verify the telemetry checklist before moving to the next client node:
    LRU tracker (`MAX_DEVICES_PER_USER = 16`, `300 s` active window), exports
    manually rendered `outline_ss_device_payload_bytes_total{user,device,direction}`
    (`counter`) and `outline_ss_user_active_devices{user}` (`gauge`) Prometheus
-   series, and exposes the live snapshot at `GET /control/devices`.
+   series, and exposes the live snapshot at `GET /control/devices`. Rows of
+   `GET /control/topology` and the session table on `/ss/topology` in
+   `outline-ui` also expose the OWF session `device_id` in its own column.
 
 ### 4.4. OWF DPI diagnostics & telemetry
 

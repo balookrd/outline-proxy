@@ -1,5 +1,7 @@
 use crate::metrics::{AppProtocol, Protocol, Transport};
 
+use outline_wire::owf::OwfDeviceId;
+
 use super::{MixedUdpSessions, Registry, SessionKey};
 use std::sync::Arc;
 
@@ -20,9 +22,9 @@ fn groups_live_sessions_and_removes_closed_sessions() {
         serde_json::json!({
             "sessions": [
                 {"user": "alice", "protocol": "vless", "carrier": "http2", "transport": "udp",
-                 "sessions": 1, "rtt_ms": null, "quality": null},
+                 "device_id": null, "sessions": 1, "rtt_ms": null, "quality": null},
                 {"user": "alice", "protocol": "owf", "carrier": "http3", "transport": "tcp",
-                 "sessions": 2, "rtt_ms": null, "quality": null}
+                 "device_id": null, "sessions": 2, "rtt_ms": null, "quality": null}
             ],
             "truncated": false,
         })
@@ -30,6 +32,26 @@ fn groups_live_sessions_and_removes_closed_sessions() {
 
     drop(first);
     let snapshot = serde_json::to_value(registry.snapshot()).unwrap();
+    assert_eq!(snapshot["sessions"][1]["sessions"], 1);
+}
+
+#[test]
+fn groups_owf_sessions_by_device_id() {
+    let registry = Arc::new(Registry::new(8));
+    let device_a = OwfDeviceId::from_hex("0123456789abcdef").unwrap();
+    let device_b = OwfDeviceId::from_hex("fedcba9876543210").unwrap();
+    let key_a = SessionKey::new("alice".into(), AppProtocol::Owf, Protocol::Http3, Transport::Tcp)
+        .with_device_id(Some(device_a));
+    let key_b = SessionKey::new("alice".into(), AppProtocol::Owf, Protocol::Http3, Transport::Tcp)
+        .with_device_id(Some(device_b));
+    let _a = registry.open(key_a.clone(), None);
+    let _a2 = registry.open(key_a, None);
+    let _b = registry.open(key_b, None);
+
+    let snapshot = serde_json::to_value(registry.snapshot()).unwrap();
+    assert_eq!(snapshot["sessions"][0]["device_id"], "0123456789abcdef");
+    assert_eq!(snapshot["sessions"][0]["sessions"], 2);
+    assert_eq!(snapshot["sessions"][1]["device_id"], "fedcba9876543210");
     assert_eq!(snapshot["sessions"][1]["sessions"], 1);
 }
 

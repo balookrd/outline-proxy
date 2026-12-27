@@ -193,17 +193,24 @@
             </summary>
             {#if rows.length}
               <table class="session-table" aria-label={`Active sessions on ${name}`}>
-                <colgroup><col /><col /><col /><col /><col /></colgroup>
+                <colgroup><col /><col /><col /><col /><col /><col /></colgroup>
                 <thead>
-                  <tr><th scope="col">User</th><th scope="col">Protocol / carrier</th><th scope="col">Sessions</th><th scope="col">RTT</th><th scope="col">Quality</th></tr>
+                  <tr><th scope="col">User</th><th scope="col">Protocol / carrier</th><th scope="col" title="OWF device_id (16 hex characters)">Device hash</th><th scope="col">Sessions</th><th scope="col">RTT</th><th scope="col">Quality</th></tr>
                 </thead>
                 <tbody>
-                  {#each rows as row (JSON.stringify([row.user, row.protocol, row.carrier, row.transport]))}
+                  {#each rows as row (JSON.stringify([row.user, row.protocol, row.carrier, row.transport, row.device_id]))}
                     <tr>
                       <th scope="row">{row.user}</th>
                       <td>
                         <span class="wchip-full {comboClass(row.protocol, row.carrier)} {carrierEdge[row.carrier]}">{protocols[row.protocol]}<wbr />/{carrierName[row.carrier]}</span>
                         <span class="chip leg">{row.transport.toUpperCase()}</span>
+                      </td>
+                      <td>
+                        {#if row.device_id}
+                          <span class="mono device-hash" title={row.device_id}>{row.device_id}</span>
+                        {:else}
+                          {@render noReading()}
+                        {/if}
                       </td>
                       <td class="metric">{row.sessions}</td>
                       <td class="metric">{#if row.rtt_ms == null}{@render noReading()}{:else}{formatRtt(row.rtt_ms)}{/if}</td>
@@ -243,34 +250,46 @@
 
 <style>
   .topology-summary { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-3); margin: 0 0 var(--sp-3); font-size: 12px; color: var(--fg-muted); }
+  .topology-summary .chip { height: 22px; padding-top: 0; padding-bottom: 0; }
   .group:last-child > .group-head { border-bottom-color: transparent; }
   .group[open] > .group-head { border-bottom-color: var(--border-soft); }
   .node-message { padding: var(--sp-3) var(--sp-4); margin: 0; }
   .session-table { table-layout: fixed; }
-  .session-table col:nth-child(1) { width: 25%; }
-  .session-table col:nth-child(2) { width: 33%; }
-  .session-table col:nth-child(3) { width: 13%; }
-  .session-table col:nth-child(4) { width: 11%; }
+  .session-table col:nth-child(1) { width: 19%; }
+  .session-table col:nth-child(2) { width: 26%; }
+  .session-table col:nth-child(3) { width: 17%; }
+  .session-table col:nth-child(4) { width: 9%; }
+  .session-table col:nth-child(5) { width: 9%; }
+  .session-table col:nth-child(6) { width: 20%; }
   .session-table :is(td, th) { overflow-wrap: anywhere; }
+  .session-table thead th { padding: 7px var(--sp-4); }
+  .session-table tbody th,
+  .session-table tbody td { padding: 10px var(--sp-4); }
   .session-table tbody th {
     text-align: left;
-    padding: 11px var(--sp-4);
     font-weight: 500;
     border-bottom: 1px solid var(--border-soft);
   }
   .session-table tr:last-child th[scope="row"] { border-bottom: none; }
-  .session-table tr > :nth-child(n + 3) { text-align: right; }
-  .session-table small { display: block; }
-  .wchip-full { display: inline-block; max-width: 100%; white-space: normal; vertical-align: middle; }
+  .session-table tr > :nth-child(n + 4) { text-align: right; }
+  .session-table small { display: inline; margin-inline-start: 5px; }
+  .session-table .chip,
+  .session-table .wchip-full { height: 22px; padding-top: 0; padding-bottom: 0; }
+  .wchip-full { display: inline-flex; align-items: center; justify-content: center; max-width: 100%; white-space: normal; text-align: center; vertical-align: middle; }
   .leg { margin-inline-start: 4px; vertical-align: middle; }
+  .device-hash { font-size: 11.5px; color: var(--fg-muted); }
 
   @media (max-width: 640px) {
-    .session-table col:nth-child(1) { width: 20%; }
-    .session-table col:nth-child(2) { width: 31%; }
-    .session-table col:nth-child(3) { width: 19%; }
+    .session-table col:nth-child(1) { width: 16%; }
+    .session-table col:nth-child(2) { width: 24%; }
+    .session-table col:nth-child(3) { width: 20%; }
     .session-table col:nth-child(4) { width: 12%; }
+    .session-table col:nth-child(5) { width: 10%; }
+    .session-table col:nth-child(6) { width: 18%; }
     .session-table :is(thead th, tbody th, tbody td) { padding: 7px 4px; white-space: normal; }
-    .session-table thead th:nth-child(3) { white-space: nowrap; }
+    .session-table thead th:nth-child(4) { white-space: nowrap; }
+    .session-table .wchip-full { height: auto; min-height: 22px; padding-inline: 6px; }
     .session-table .leg { margin: 2px 0 0; }
+    .device-hash { font-size: 10.5px; }
   }
 </style>

@@ -39,7 +39,8 @@ between configured/discovered clusters (`cluster:<name>`) and individual servers
 - Topology (`/ss/topology`): all configured servers, grouped by configured
   or discovered cluster, with standalone servers listed separately. The page
   shows live authenticated OWF, VLESS and Shadowsocks session counts by user, protocol,
-  inbound carrier and traffic type (`TCP`, `UDP`, or `MUX`). Cluster and server
+  inbound carrier, traffic type (`TCP`, `UDP`, or `MUX`) and OWF device hash
+  (`device_id`; a dash for non-OWF sessions or clients that send none). Cluster and server
   headers are collapsible, and the wire-chain legend matches client topology.
   A VLESS MUX session counts once and can carry both TCP and UDP. RTT is in milliseconds; the
   quality column shows QUIC packet loss or TCP retransmissions as percentages

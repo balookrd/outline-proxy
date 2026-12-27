@@ -29,6 +29,7 @@ use std::{
 use dashmap::DashMap;
 use metrics::{Counter, counter, gauge, histogram, with_local_recorder};
 use metrics_exporter_prometheus::{PrometheusHandle, PrometheusRecorder};
+use outline_wire::owf::OwfDeviceId;
 use parking_lot::RwLock;
 
 use crate::config::Config;
@@ -113,9 +114,12 @@ impl Metrics {
         protocol: AppProtocol,
         carrier: Protocol,
         transport: impl Into<Traffic>,
+        device_id: Option<OwfDeviceId>,
     ) -> Option<SessionGuard> {
         let topology = self.topology.as_ref()?;
-        Some(topology.open_current(SessionKey::new(user, protocol, carrier, transport)))
+        Some(topology.open_current(
+            SessionKey::new(user, protocol, carrier, transport).with_device_id(device_id),
+        ))
     }
 
     /// Re-asserts the static `build_info` and `config_info` gauges so that

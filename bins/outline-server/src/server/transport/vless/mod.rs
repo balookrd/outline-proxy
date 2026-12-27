@@ -236,7 +236,7 @@ pub(in crate::server::transport) async fn run_vless_relay<T: WsSocket>(
                                 _ => Traffic::Tcp,
                             };
                             topology_session = server.metrics.track_session(
-                                user, AppProtocol::Vless, route.protocol, transport,
+                                user, AppProtocol::Vless, route.protocol, transport, None,
                             );
                         }
                         start_datagram_link(

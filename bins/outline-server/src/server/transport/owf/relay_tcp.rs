@@ -890,10 +890,13 @@ pub(in crate::server) async fn run_owf_session(
     let _client_session = tcp_ctx
         .metrics
         .open_client_session(Arc::clone(&user.id), AppProtocol::Owf);
-    let _topology_session =
-        tcp_ctx
-            .metrics
-            .track_session(Arc::clone(&user.id), AppProtocol::Owf, protocol, transport);
+    let _topology_session = tcp_ctx.metrics.track_session(
+        Arc::clone(&user.id),
+        AppProtocol::Owf,
+        protocol,
+        transport,
+        mode.device_id(),
+    );
 
     let disconnect_reason = match mode {
         OwfOpenMode::CancelResume { .. } | OwfOpenMode::Diagnostics(_) => {

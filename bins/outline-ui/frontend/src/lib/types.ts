@@ -64,6 +64,7 @@ export interface ServerTopologyRow {
   protocol: ServerTopologyProtocol;
   carrier: ServerTopologyCarrier;
   transport: 'tcp' | 'udp' | 'mux';
+  device_id?: string | null;
   sessions: number;
   rtt_ms: number | null;
   quality: { kind: 'quic_loss' | 'tcp_retransmits'; ratio: number } | null;

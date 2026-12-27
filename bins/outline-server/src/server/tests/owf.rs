@@ -776,7 +776,7 @@ async fn owf_h3_tcp_round_trip_half_close_and_connect_refused() -> Result<()> {
             dgram_capable: false,
             target: TargetAddr::IpV4(Ipv4Addr::LOCALHOST, echo_addr.port()),
             home_affinity: None,
-            device_id: None,
+            device_id: Some(outline_wire::owf::OwfDeviceId::from_hex("0123456789abcdef").unwrap()),
         }),
         &mut initial,
     );
@@ -833,6 +833,7 @@ async fn owf_h3_tcp_round_trip_half_close_and_connect_refused() -> Result<()> {
                         assert_eq!(row["user"], "alice");
                         assert_eq!(row["protocol"], "owf");
                         assert_eq!(row["carrier"], "http3");
+                        assert_eq!(row["device_id"], "0123456789abcdef");
                         assert_eq!(row["sessions"], 1);
                         assert!(row["rtt_ms"].as_f64().is_some_and(|rtt| rtt > 0.0), "{row}");
                         assert_eq!(row["quality"]["kind"], "quic_loss");
