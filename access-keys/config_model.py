@@ -21,7 +21,9 @@ import uri
 
 DEFAULT_METHOD = "chacha20-ietf-poly1305"
 DEFAULT_SCHEME = "wss"
-DEFAULT_EXTENSION = ".yaml"
+ENDPOINT_KINDS = frozenset(
+    ("xhttp_ss", "xhttp_ss_tcp", "xhttp_ss_udp", "xhttp_vless", "owf")
+)
 DEFAULT_OWF_COOKIE_NAME = "sid"
 RESERVED_ROOT_AUTH_COOKIE_NAME = "auth_attempts"
 _OWF_SECRET_RE = re.compile(r"^[A-Za-z0-9_-]{43}$")
@@ -51,7 +53,6 @@ class AccessKeys:
     public_host: str
     public_scheme: str
     url_base: str | None
-    file_extension: str
     write_dir: str | None
     nodes: tuple[str, ...] | None = None
 
@@ -78,9 +79,8 @@ class Endpoint:
     """One `[[endpoint]]` on the server: a carrier path, its kind, and padding.
 
     Mirrors the server's `EndpointConfig`. `kind` is the snake_case tag the TOML
-    carries — `ws_ss`, `ws_ss_tcp`, `ws_ss_udp`, `ws_vless`, `xhttp_ss`,
-    `xhttp_ss_tcp`, `xhttp_ss_udp`, `xhttp_vless`, `owf`. The combined SS kinds
-    (`ws_ss` / `xhttp_ss`) carry both legs on one path; the `*_tcp` / `*_udp`
+    carries — `xhttp_ss`, `xhttp_ss_tcp`, `xhttp_ss_udp`, `xhttp_vless`, `owf`.
+    The combined SS kind (`xhttp_ss`) carries both legs on one path; `*_tcp` / `*_udp`
     kinds are the split legs.
 
     `padded` is per-endpoint now, replacing the old global `[padding] paths`
@@ -127,7 +127,7 @@ class ServerConfig:
 def endpoints_of_kind(server: ServerConfig, *kinds: str) -> list[Endpoint]:
     """The server's endpoints of the given kind(s), in config order.
 
-    Order is preserved so "the first `ws_ss_tcp`" is well-defined and the wire
+    Order is preserved so the first matching endpoint is well-defined and the wire
     chain / share-link order stays stable across regenerations.
     """
     wanted = frozenset(kinds)
@@ -239,6 +239,8 @@ def load(path: str | Path) -> ServerConfig:
     public_scheme = ak_section.get("public_scheme") or DEFAULT_SCHEME
     if public_scheme not in ("ws", "wss"):
         raise SystemExit(f'{path}: public_scheme must be either "ws" or "wss"')
+    if "file_extension" in ak_section:
+        raise SystemExit(f"{path}: [access_keys] file_extension is no longer supported")
 
     raw_nodes = ak_section.get("nodes")
     parsed_nodes: tuple[str, ...] | None = None
@@ -260,7 +262,6 @@ def load(path: str | Path) -> ServerConfig:
         public_host=public_host,
         public_scheme=public_scheme,
         url_base=ak_section.get("url_base") or _derive_url_base(public_host, public_scheme, write_dir),
-        file_extension=ak_section.get("file_extension") or DEFAULT_EXTENSION,
         write_dir=write_dir,
         nodes=parsed_nodes,
     )
@@ -310,6 +311,8 @@ def load(path: str | Path) -> ServerConfig:
     for entry in raw.get("endpoint", []):
         ep_path = entry.get("path")
         kind = entry.get("kind")
+        if kind is not None and kind not in ENDPOINT_KINDS:
+            raise SystemExit(f"{path}: unsupported [[endpoint]] kind {kind!r}")
         if not ep_path or not kind:
             continue
         if kind == "owf":

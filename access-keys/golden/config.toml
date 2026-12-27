@@ -11,44 +11,20 @@ key_path = "/etc/ssl/fake.key"
 [server.h3]
 listen = "[::]:443"
 
-# Split SS-over-WS legs — the pair the plain Outline client rides. Kept plain:
-# Outline cannot do padding.
-[[endpoint]]
-path = "/GLOBAL/tcp"
-kind = "ws_ss_tcp"
-
-[[endpoint]]
-path = "/GLOBAL/udp"
-kind = "ws_ss_udp"
-
 # Combined SS carriers (one path, both legs) for the outline-client chain and the
 # ss:// share links. Padded, so a generated <user>.toml turns [padding] on.
-[[endpoint]]
-path = "/GLOBAL/ss"
-kind = "ws_ss"
-padded = true
-
 [[endpoint]]
 path = "/GLOBAL/ssx"
 kind = "xhttp_ss"
 padded = true
 
-# VLESS carriers for the vless:// share links: padded first (as on node .104),
+# VLESS carriers for the vless:// share links: padded first,
 # so the outline-client chain stays one padding class; the plain ones below them are the
 # only ones the xray subscription may use (xray cannot speak the padding).
-[[endpoint]]
-path = "/GLOBAL/vless"
-kind = "ws_vless"
-padded = true
-
 [[endpoint]]
 path = "/GLOBAL/xhttp"
 kind = "xhttp_vless"
 padded = true
-
-[[endpoint]]
-path = "/GLOBAL/vless-plain"
-kind = "ws_vless"
 
 [[endpoint]]
 path = "/GLOBAL/xhttp-plain"
@@ -58,7 +34,6 @@ kind = "xhttp_vless"
 public_host = "keys.example.com"
 public_scheme = "wss"
 url_base = "https://keys.example.com/SECRET"
-file_extension = ".conf"
 print = false
 
 [shadowsocks]

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for the CLI: four files per user, atomic writes, the report."""
+"""Tests for the CLI: supported files per user, atomic writes, the report."""
 
 import contextlib
 import io
@@ -24,13 +24,96 @@ def run(out_dir, *extra):
     return gk.main(["--config", str(GOLDEN), "--out-dir", str(out_dir), *extra])
 
 
+class XhttpArtifactContractTest(unittest.TestCase):
+    def make_config(self, root):
+        path = root / "config.toml"
+        path.write_text(
+            '[access_keys]\npublic_host = "edge.example"\n'
+            'url_base = "https://edge.example/keys"\n'
+            '[[endpoint]]\npath = "/ss"\nkind = "xhttp_ss"\n'
+            '[[endpoint]]\npath = "/vless"\nkind = "xhttp_vless"\n'
+            '[[users]]\nid = "active"\npassword = "fake-password"\n'
+            'vless_id = "11111111-1111-4111-8111-111111111111"\n',
+            encoding="utf-8",
+        )
+        return path
+
+    def test_xhttp_only_writes_supported_formats_and_report_fields(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = self.make_config(root)
+            out = root / "out"
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                self.assertEqual(gk.main(["--config", str(path), "--out-dir", str(out),
+                                          "--json-report"]), 0)
+            report = json.loads(stdout.getvalue())
+            self.assertEqual(sorted(p.name for p in out.iterdir()),
+                             ["active.json", "active.toml", "active.txt"])
+            self.assertNotIn("outline_url", report["users"][0])
+            self.assertNotIn("written_conf", report["users"][0])
+            self.assertNotIn("ssconf://", (out / "active.txt").read_text())
+
+    def test_links_json_has_no_outline_url_or_conf_artifact(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.make_config(Path(tmp))
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                self.assertEqual(gk.main(["--config", str(path), "--user", "active",
+                                          "--links-json"]), 0)
+            links = json.loads(stdout.getvalue())
+            self.assertNotIn("outline_url", links)
+            self.assertEqual(set(links["artifacts"]), {"json", "toml", "txt"})
+
+    def test_text_report_has_no_removed_written_conf_column(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = self.make_config(root)
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                self.assertEqual(gk.main(["--config", str(path), "--out-dir",
+                                          str(root / "out")]), 0)
+            self.assertNotIn("written_conf", stdout.getvalue())
+            self.assertNotIn("outline_url", stdout.getvalue())
+
+    def test_prune_removes_legacy_files_for_active_and_removed_users(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = self.make_config(root)
+            out = root / "out"
+            out.mkdir()
+            legacy = ["active.conf", "active.yaml", "removed.conf", "removed.yaml"]
+            for name in legacy:
+                (out / name).write_text("stale", encoding="utf-8")
+            (out / "index.html").write_text("keep", encoding="utf-8")
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(gk.main(["--config", str(path), "--out-dir", str(out),
+                                          "--prune", "--json-report"]), 0)
+            self.assertEqual(json.loads(stdout.getvalue())["pruned"], sorted(legacy))
+            self.assertTrue((out / "index.html").exists())
+            for name in legacy:
+                self.assertFalse((out / name).exists())
+
+    def test_removed_file_extension_cli_flag_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            root = Path(tmp)
+            path = self.make_config(root)
+            with self.assertRaises(SystemExit) as error:
+                gk.main(["--config", str(path), "--out-dir", str(root / "out"),
+                         "--dry-run", "--file-extension", ".conf"])
+        self.assertEqual(error.exception.code, 2)
+
+
 class MainTest(unittest.TestCase):
-    def test_writes_four_files_for_a_user_with_both_credentials(self):
+    def test_writes_three_files_for_a_user_with_both_credentials(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
             self.assertEqual(run(out), 0)
             names = sorted(p.name for p in out.iterdir() if p.name.startswith("both"))
-        self.assertEqual(names, ["both.conf", "both.json", "both.toml", "both.txt"])
+        self.assertEqual(names, ["both.json", "both.toml", "both.txt"])
 
     def test_ss_only_user_gets_no_json(self):
         # ...but still gets the outline-client config: its chain carries SS wires.
@@ -38,9 +121,9 @@ class MainTest(unittest.TestCase):
             out = Path(tmp)
             run(out)
             names = sorted(p.name for p in out.iterdir() if p.name.startswith("ss-only"))
-        self.assertEqual(names, ["ss-only.conf", "ss-only.toml", "ss-only.txt"])
+        self.assertEqual(names, ["ss-only.toml", "ss-only.txt"])
 
-    def test_vless_only_user_gets_no_conf(self):
+    def test_vless_only_user_gets_json_without_ss_artifacts(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
             run(out)
@@ -82,14 +165,6 @@ class MainTest(unittest.TestCase):
         self.assertEqual(len(payload), 1)
         self.assertEqual(payload[0]["outbounds"][0]["tag"], "cloud1-xhttp-h3")
 
-    def test_conf_matches_the_golden_artifact(self):
-        golden = (GOLDEN_DIR / "both.conf").read_text(encoding="utf-8")
-        with tempfile.TemporaryDirectory() as tmp:
-            out = Path(tmp)
-            run(out)
-            actual = (out / "both.conf").read_text(encoding="utf-8")
-        self.assertEqual(actual, golden)
-
     def test_files_are_group_readable_not_world_readable_with_no_temp_left_behind(self):
         # The artifacts carry every user's password and vless_id, so they must
         # never be world-readable — only root and the serving group (www-data
@@ -98,7 +173,7 @@ class MainTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
             run(out)
-            self.assertEqual(os.stat(out / "both.conf").st_mode & 0o777, 0o640)
+            self.assertEqual(os.stat(out / "both.toml").st_mode & 0o777, 0o640)
             self.assertFalse([p.name for p in out.iterdir() if p.name.startswith(".")])
 
     def test_dry_run_writes_nothing(self):
@@ -106,25 +181,6 @@ class MainTest(unittest.TestCase):
             out = Path(tmp) / "keys"
             self.assertEqual(run(out, "--dry-run"), 0)
             self.assertFalse(out.exists())
-
-    def test_file_extension_flag_overrides_the_config(self):
-        # Production passes the extension as a flag: config.toml on the nodes
-        # has no `file_extension`, and save-keys.sh handed the binary
-        # `--access-key-file-extension .conf`. Reading only the config would
-        # silently write <user>.yaml and 404 every client.
-        with tempfile.TemporaryDirectory() as tmp:
-            out = Path(tmp)
-            run(out, "--file-extension", ".key")
-            names = sorted(p.name for p in out.iterdir() if p.name.startswith("both"))
-        # The flag renames the Outline artifact only: .json and .toml keep theirs.
-        self.assertEqual(names, ["both.json", "both.key", "both.toml", "both.txt"])
-
-    def test_file_extension_flag_reaches_the_ssconf_url(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            out = Path(tmp)
-            run(out, "--file-extension", ".key")
-            first_line = (out / "both.txt").read_text(encoding="utf-8").splitlines()[0]
-        self.assertEqual(first_line, "ssconf://keys.example.com/SECRET/both.key")
 
     def test_is_idempotent(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -297,7 +353,7 @@ class OutDirResolutionTest(unittest.TestCase):
             out = Path(tmp) / "keys"
             config = self.config_with_write_dir(tmp, out)
             self.assertEqual(gk.main(["--config", str(config)]), 0)
-            self.assertTrue((out / "both.conf").exists())
+            self.assertTrue((out / "both.toml").exists())
 
     def test_the_flag_wins_over_the_config(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -305,7 +361,7 @@ class OutDirResolutionTest(unittest.TestCase):
             from_flag = Path(tmp) / "from-flag"
             config = self.config_with_write_dir(tmp, from_config)
             gk.main(["--config", str(config), "--out-dir", str(from_flag)])
-            self.assertTrue((from_flag / "both.conf").exists())
+            self.assertTrue((from_flag / "both.toml").exists())
             self.assertFalse(from_config.exists())
 
 
@@ -315,10 +371,8 @@ class ReportTest(unittest.TestCase):
             [
                 {
                     "user": "both",
-                    "conf": "/out/both.conf",
                     "json": "/out/both.json",
                     "txt": "/out/both.txt",
-                    "outline_url": "ssconf://h/SECRET/both.conf",
                     "happ_url": "https://h/SECRET/both.json",
                 }
             ]
@@ -326,42 +380,41 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(
             report,
             "user: both\n"
-            "written_conf: /out/both.conf\n"
             "written_json: /out/both.json\n"
             "written_txt: /out/both.txt\n"
-            "outline_url: ssconf://h/SECRET/both.conf\n"
             "happ_url: https://h/SECRET/both.json\n",
         )
 
     def test_report_carries_no_config_url(self):
-        # It duplicated outline_url modulo the scheme, and the same link is the
-        # first line of <user>.txt.
+        # Removed report fields must not reappear even in stale record input.
         report = gk.render_report(
-            [{"user": "b", "txt": "/b.txt", "config_url": "https://h/b.conf"}]
+            [{"user": "b", "txt": "/b.txt", "config_url": "https://h/b.conf",
+              "outline_url": "ssconf://h/b.conf", "conf": "/b.conf"}]
         )
         self.assertNotIn("config_url", report)
+        self.assertNotIn("outline_url", report)
+        self.assertNotIn("written_conf", report)
 
     def test_absent_fields_are_omitted(self):
         report = gk.render_report([{"user": "v", "json": "/out/v.json", "txt": "/out/v.txt"}])
         self.assertEqual(report, "user: v\nwritten_json: /out/v.json\nwritten_txt: /out/v.txt\n")
 
-    def test_report_from_the_real_config_carries_both_urls(self):
+    def test_report_from_the_real_config_carries_supported_urls(self):
         import artifacts
         import config_model as cm
 
         server = cm.load(GOLDEN)
-        ak = server.access_keys
         user = next(u for u in server.users if u.name == "both")
         report = gk.render_report(
             [
                 {
                     "user": user.name,
-                    "outline_url": artifacts.outline_url(user, ak),
+                    "ws_url": artifacts.ws_url(user, server),
                     "happ_url": artifacts.happ_url(user, server),
                 }
             ]
         )
-        self.assertIn("outline_url: ssconf://keys.example.com/SECRET/both.conf\n", report)
+        self.assertIn("ws_url: https://keys.example.com/SECRET/both.toml\n", report)
         self.assertIn("happ_url: https://keys.example.com/SECRET/both.json\n", report)
 
     def test_blocks_are_separated_by_a_blank_line(self):
@@ -503,13 +556,13 @@ class PruneAndJsonReportTest(unittest.TestCase):
         payload = json.loads(buf.getvalue())
         self.assertEqual(payload["user"], "both")
         self.assertTrue(payload["enabled"])
-        self.assertEqual(payload["outline_url"], "ssconf://keys.example.com/SECRET/both.conf")
+        self.assertNotIn("outline_url", payload)
         self.assertEqual(payload["happ_url"], "https://keys.example.com/SECRET/both.json")
         self.assertEqual(payload["ws_url"], "https://keys.example.com/SECRET/both.toml")
         self.assertEqual(payload["txt_url"], "https://keys.example.com/SECRET/both.txt")
         self.assertTrue(any(u.startswith("ss://") for u in payload["share_links"]))
         self.assertTrue(any(u.startswith("vless://") for u in payload["share_links"]))
-        self.assertIn("conf", payload["artifacts"])
+        self.assertNotIn("conf", payload["artifacts"])
         self.assertIn("json", payload["artifacts"])
         self.assertIn("toml", payload["artifacts"])
         self.assertIn("txt", payload["artifacts"])
@@ -563,7 +616,7 @@ owf_secret = "{self.VALID_SECRET}"
             self.assertEqual(rc, 0)
             p_only = json.loads(buf_only.getvalue())
             self.assertIsNone(p_only["happ_url"])
-            self.assertIsNone(p_only["outline_url"])
+            self.assertNotIn("outline_url", p_only)
             self.assertEqual(p_only["ws_url"], "https://keys.example.com/SECRET/owf-only.toml")
             self.assertEqual(p_only["txt_url"], "https://keys.example.com/SECRET/owf-only.txt")
             self.assertEqual(len(p_only["share_links"]), 1)
@@ -583,7 +636,7 @@ owf_secret = "{self.VALID_SECRET}"
             self.assertTrue(any(u.startswith("ss://") for u in p_plus["share_links"]))
             self.assertFalse(any("type=ws" in u for u in p_plus["share_links"]))
             self.assertIn("json", p_plus["artifacts"])
-            self.assertIn("conf", p_plus["artifacts"])
+            self.assertNotIn("conf", p_plus["artifacts"])
 
             out = Path(tmp) / "out"
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
@@ -596,7 +649,7 @@ owf_secret = "{self.VALID_SECRET}"
             self.assertNotIn('"network": "ws"', json_text)
             self.assertIn("xhttp-h1", json_text)
             self.assertIn("packet-up", json_text)
-            self.assertTrue((out / "owf-plus.conf").exists())
+            self.assertFalse((out / "owf-plus.conf").exists())
             self.assertFalse((out / "owf-only.conf").exists())
             self.assertTrue((out / "owf-only.toml").exists())
             self.assertTrue((out / "owf-only.txt").exists())

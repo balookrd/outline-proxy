@@ -26,7 +26,6 @@ AK = AccessKeys(
     public_host="keys.example.com",
     public_scheme="wss",
     url_base=None,
-    file_extension=".conf",
     write_dir=None,
 )
 
@@ -41,13 +40,11 @@ def make_user(name="alice"):
     )
 
 
-def make_server(xhttp="/OTHER/xhttp", ws="/SECRET/vless"):
-    """A server offering (optionally) one xhttp_vless and one ws_vless endpoint."""
+def make_server(xhttp="/OTHER/xhttp"):
+    """A server optionally offering one xhttp_vless endpoint."""
     endpoints = []
     if xhttp is not None:
         endpoints.append(Endpoint(xhttp, "xhttp_vless", False))
-    if ws is not None:
-        endpoints.append(Endpoint(ws, "ws_vless", False))
     return ServerConfig(access_keys=AK, users=(), alpn_has_h3=True, endpoints=tuple(endpoints))
 
 
@@ -148,9 +145,7 @@ class BuildConfigTest(unittest.TestCase):
             users=(),
             alpn_has_h3=True,
             endpoints=(
-                Endpoint("/PAD/vless", "ws_vless", True),
                 Endpoint("/PAD/xhttp", "xhttp_vless", True),
-                Endpoint("/PLAIN/vless", "ws_vless", False),
                 Endpoint("/PLAIN/xhttp", "xhttp_vless", False),
             ),
         )
@@ -227,7 +222,7 @@ class BuildConfigTest(unittest.TestCase):
         self.assertNotIn("dns", self.doc)
 
     def test_uses_the_servers_vless_endpoint_paths(self):
-        doc = gen.build_config(make_user(), NODES, make_server(xhttp="/OWN/xhttp", ws="/OWN/vless"))
+        doc = gen.build_config(make_user(), NODES, make_server(xhttp="/OWN/xhttp"))
         paths = {
             o["streamSettings"]["xhttpSettings"]["path"]
             for o in doc["outbounds"][:6]

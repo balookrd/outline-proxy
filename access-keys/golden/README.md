@@ -1,109 +1,77 @@
 # Golden corpus
 
-Побайтовый снимок артефактов, которые генератор на Python (`generate_keys.py`)
-выдаёт на синтетическом `config.toml` из этого каталога. Все креды фейковые.
+[Русский](README.ru.md)
 
-Генерация access-key раньше жила в бинаре `outline-server`; теперь она удалена,
-и эталон снят с Python-генератора. Он больше не доказательство
-эквивалентности Rust↔Python, а regression-anchor самого Python-генератора:
-тесты собирают артефакты питоном и сверяют с этим каталогом побайтово. Эталон —
-источник истины, код — нет. Если golden-тест упал, неправ Python (либо это
-осознанная смена формата — тогда diff эталона обязан быть в том же коммите, что
-и правка генератора).
+For generator developers: this directory is a byte-for-byte snapshot produced
+by `generate_keys.py` from the synthetic [config.toml](config.toml).
+All credentials are fake. The corpus anchors the Python generator; it is no
+longer a Rust/Python equivalence test. Review intentional format changes
+together with the generator diff.
 
-## Что покрывает конфиг
+## Coverage
 
-Пользователи — чистые креды (`id`, `password`, `vless_id`, `method`), без
-собственных путей. Носители задаёт глобальный список `[[endpoint]]` со строками
-`{path, kind, padded}`: юзер с `password` работает на каждом SS-эндпоинте, юзер
-с `vless_id` — на каждом VLESS-эндпоинте. Паддинг стал атрибутом эндпоинта
-(`padded = true`), а не отдельным списком `[padding] paths`.
+Users are credentials without per-user paths. Global endpoints provide paths,
+kinds and per-endpoint padding:
 
-Набор эндпоинтов в синтетическом конфиге:
-
-| Path | Kind | Зачем |
+| Path | Kind | Padding / use |
 |---|---|---|
-| `/GLOBAL/tcp` | `ws_ss_tcp` | сплит-нога SS/TCP — на ней едет Outline `.conf` |
-| `/GLOBAL/udp` | `ws_ss_udp` | сплит-нога SS/UDP — вторая нога того же `.conf` |
-| `/GLOBAL/ss` | `ws_ss` | комбинированный SS-носитель, `padded` |
-| `/GLOBAL/ssx` | `xhttp_ss` | комбинированный SS-носитель, `padded` |
-| `/GLOBAL/vless` | `ws_vless` | VLESS-носитель, `padded` |
-| `/GLOBAL/xhttp` | `xhttp_vless` | VLESS-носитель, `padded` |
-| `/GLOBAL/vless-plain` | `ws_vless` | плоский VLESS-носитель — по нему строится Xray-подписка `.json` |
-| `/GLOBAL/xhttp-plain` | `xhttp_vless` | плоский VLESS-носитель — по нему строится Xray-подписка `.json` |
+| `/GLOBAL/ssx` | `xhttp_ss` | Padded combined SS |
+| `/GLOBAL/xhttp` | `xhttp_vless` | Padded VLESS |
+| `/GLOBAL/xhttp-plain` | `xhttp_vless` | Plain VLESS for Xray |
 
-Комбинированные SS-эндпоинты и первые VLESS-эндпоинты помечены
-`padded = true`, поэтому в каждом `<user>.toml` клиентский
-`[padding] enabled = true`, а цепочка носителей держится одного класса паддинга:
-плоские `/GLOBAL/vless-plain` и `/GLOBAL/xhttp-plain` из неё отбрасываются, и
-генератор пишет об этом строку `warning:` в отчёт. Xray паддинг не умеет,
-поэтому `.json` строится только по плоским VLESS-эндпоинтам. Сплит-ноги
-остаются plain: Outline паддинг не умеет и ездит именно по ним.
+The generated TOML enables padding and drops the plain VLESS fallback, with a
+warning in the report. Xray JSON uses that plain endpoint because it cannot
+speak carrier padding. H3 is enabled and `url_base` is explicit.
 
-`[server.h3] listen` задан, поэтому ссылки получают ALPN с `h3`.
-`[access_keys] url_base` задан явно (`https://keys.example.com/SECRET`).
+Five users are enabled; `disabled` produces nothing:
 
-5 включённых юзеров (`disabled` не попадает никуда, `needs sanitising/1`
-превращается в `needs_sanitising_1`):
-
-| Юзер | Зачем |
+| User | Coverage |
 |---|---|
-| `ss-only` | только `password` — VLESS-артефактов (`.json`) быть не должно |
-| `vless-only` | только `vless_id` — нет ни Outline-конфига (`.conf`), ни `ss://` |
-| `both` | обе половины — все четыре файла |
-| `own-method` | per-user `method` бьёт `[shadowsocks].method` |
-| `disabled` | `enabled = false` исключает юзера целиком |
-| `needs sanitising/1` | санитизация имени файла |
+| `ss-only` | SS credentials, no JSON |
+| `vless-only` | VLESS credentials, no SS links |
+| `both` | All three files |
+| `own-method` | Per-user cipher override |
+| `needs sanitising/1` | Sanitized filename `needs_sanitising_1` |
+| `disabled` | Disabled user excluded |
 
-Юзер `own-paths` из прежнего конфига убран: per-user путей больше нет — носители
-заданы глобально в `[[endpoint]]`, — и покрывать такой кейс нечем.
+The former `own-paths` user is absent because paths belong to global endpoints.
+WS endpoints, `file_extension`, Outline App `.conf` and `ssconf://` have been
+removed. TOML and JSON snapshots remain unchanged: they already used XHTTP/OWF.
 
-## Раскладка
+## Layout
 
-- `expected/` — полный вывод генератора (то, что он пишет в `--out-dir`): до
-  четырёх файлов на юзера — `<user>.conf` (Outline), `<user>.json`
-  (Xray-подписка, балансируется по cloud-узлам), `<user>.toml` (конфиг
-  outline-client для Android) и `<user>.txt` (все ссылки, по одной на строку).
-  Файл не пишется, если у юзера нет соответствующей половины: у `ss-only` нет
-  `.json`, у `vless-only` нет `.conf`. Весь набор сверяется побайтово в
-  `test_generate_keys.py::GoldenCorpusTest`, а по типам файлов — в
-  `test_outline_yaml.py` (`.conf`), `test_xray_json.py` (`.json`),
-  `test_ws_toml.py` (`.toml`) и `test_artifacts.py` (`.conf` + `.txt`).
-- `expected-ws/` — `both.toml` и `ss-only.toml`, побайтовые копии тех же файлов
-  из `expected/`. Служат фикстурой для `test_ws_toml.py::FixtureTest`, а
-  `both.toml` вдобавок грузится настоящим загрузчиком конфига `outline-client` в
-  `generated_android_config_fixture_loads`
-  (`bins/outline-client/src/config/tests/mod.rs`): его схема
-  `deny_unknown_fields` ловит дрейф формата, из-за которого один лишний ключ
-  ронял бы бинарь на старте.
-- `expected-users.txt` — отчёт генератора со stdout (блок на юзера). Никакой
-  тест его не читает — это справка; пути в нём относительны корня репозитория и
-  зависят от каталога, из которого снимали. Раз тест его не сверяет, после
-  изменения отчёта генератора пересоберите его командой из раздела ниже.
+- `expected/`: 13 generated `.json`, `.toml` and `.txt` artifacts.
+  `test_generate_keys.GoldenCorpusTest` checks the entire set; JSON, TOML and
+  artifact tests check individual formats.
+- `expected-ws/`: historical App Config name; byte-identical copies of
+  `both.toml` and `ss-only.toml` from `expected/`. The Rust
+  `generated_android_config_fixture_loads` test also loads `both.toml` through
+  the real client's strict configuration schema.
+- `expected-users.txt`: reference stdout report, with repository-relative paths.
+  It is not read by a test and must be refreshed when reporting changes.
 
-Per-carrier `.conf` (`*-ss-ws.conf`, `*-vless-xhttp-stream-one.conf` и т. п.),
-которые писал старый бинарь, генератор больше не выдаёт — вместо файла на носитель
-теперь одна строка на носитель в `<user>.txt`. Эти URI по-прежнему покрыты
-побайтово через `<user>.txt`.
+Per-carrier URIs are anchored through `.txt`, not separate `.conf` files.
 
-## Пересъёмка эталона
+## Regenerate
 
-Из корня репозитория:
+From the repository root, after reviewing the intended format change:
 
 ```bash
-rm -rf access-keys/golden/expected
 python3 -B access-keys/generate_keys.py \
   --config access-keys/golden/config.toml \
   --out-dir access-keys/golden/expected \
+  --prune \
   > access-keys/golden/expected-users.txt
 
 mkdir -p access-keys/golden/expected-ws
 cp access-keys/golden/expected/both.toml \
    access-keys/golden/expected/ss-only.toml \
    access-keys/golden/expected-ws/
+
+python3 -B -m unittest discover -s access-keys -p "test_*.py"
 ```
 
-Вне узла генератор пишет в stderr предупреждение, что не смог выставить группу
-`www-data` (на macOS её нет); в stdout-отчёт, то есть в `expected-users.txt`,
-оно не попадает и на результат не влияет. После перегенерации прогоните
-`python3 -B -m unittest discover -p 'test_*.py'` из `access-keys`.
+The prune step removes stale managed artifacts in this synthetic directory.
+For comparison before replacing snapshots, generate into a new temporary
+directory and inspect the diff first. A local warning about missing `www-data`
+group is written to stderr, not the reference stdout report.

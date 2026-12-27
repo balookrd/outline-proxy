@@ -83,7 +83,8 @@ class LabelTest(unittest.TestCase):
 
     def test_carrier_label_shape(self):
         self.assertEqual(
-            uri.carrier_label("cloud.example.com", "bob", "vless-ws"), "cloud:bob-vless-ws"
+            uri.carrier_label("cloud.example.com", "bob", "vless-xhttp"),
+            "cloud:bob-vless-xhttp",
         )
 
 
@@ -95,31 +96,14 @@ class UrlTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             uri.join_url("ftp://h", "x.conf")
 
-    def test_ssconf_replaces_https(self):
-        self.assertEqual(uri.ssconf_url("https://h/x.conf"), "ssconf://h/x.conf")
-
-    def test_ssconf_replaces_http(self):
-        self.assertEqual(uri.ssconf_url("http://h/x.conf"), "ssconf://h/x.conf")
-
-    def test_ssconf_is_idempotent(self):
-        self.assertEqual(uri.ssconf_url("ssconf://h/x.conf"), "ssconf://h/x.conf")
-
-
 class MiscTest(unittest.TestCase):
     def test_ss_userinfo_is_urlsafe_base64_without_padding(self):
         # base64("aes-128-gcm:pw") == "YWVzLTEyOC1nY206cHc=" -> padding stripped
         self.assertEqual(uri.ss_userinfo("aes-128-gcm", "pw"), "YWVzLTEyOC1nY206cHc")
 
-    def test_yaml_quote_escapes_backslash_and_quote(self):
-        self.assertEqual(uri.yaml_quote('a"b\\c'), '"a\\"b\\\\c"')
-
-
 class AlpnTest(unittest.TestCase):
-    def test_ws_with_h3(self):
-        self.assertEqual(uri.alpn_list("wss", True, "ws"), "h3,h2,http/1.1")
-
-    def test_ws_without_h3(self):
-        self.assertEqual(uri.alpn_list("wss", False, "ws"), "h2,http/1.1")
+    def test_packet_up_without_h3(self):
+        self.assertEqual(uri.alpn_list("wss", False, "packet-up"), "h2,http/1.1")
 
     def test_packet_up_keeps_http11(self):
         self.assertEqual(uri.alpn_list("wss", True, "packet-up"), "h3,h2,http/1.1")
@@ -133,23 +117,13 @@ class AlpnTest(unittest.TestCase):
         self.assertEqual(uri.alpn_list("wss", False, "stream-one"), "h2")
 
     def test_plain_ws_scheme_emits_no_alpn(self):
-        # ALPN is a TLS extension; on ws:// it would be noise.
-        self.assertIsNone(uri.alpn_list("ws", True, "ws"))
+        # The historical ws scheme denotes plain HTTP for XHTTP.
+        self.assertIsNone(uri.alpn_list("ws", True, "packet-up"))
 
 
 class BuilderTest(unittest.TestCase):
     HOST = "keys.example.com"
     UUID = "11111111-1111-4111-8111-111111111111"
-
-    def test_vless_ws(self):
-        self.assertEqual(
-            uri.vless_ws_uri(
-                self.UUID, self.HOST, "wss", "/GLOBAL/vless", "bob", "h3,h2,http/1.1"
-            ),
-            "vless://11111111-1111-4111-8111-111111111111@keys.example.com:443"
-            "?type=ws&security=tls&alpn=h3%2Ch2%2Chttp%2F1.1&path=%2FGLOBAL%2Fvless"
-            "&encryption=none#keys:bob-vless-ws",
-        )
 
     def test_vless_xhttp_stream_one(self):
         self.assertEqual(
@@ -159,15 +133,6 @@ class BuilderTest(unittest.TestCase):
             "vless://11111111-1111-4111-8111-111111111111@keys.example.com:443"
             "?type=xhttp&mode=stream-one&security=tls&alpn=h3%2Ch2&path=%2FGLOBAL%2Fxhttp"
             "&encryption=none#keys:bob-vless-xhttp-stream-one",
-        )
-
-    def test_ss_ws(self):
-        self.assertEqual(
-            uri.ss_ws_uri(
-                "aes-128-gcm", "pw", self.HOST, "wss", "/GLOBAL/ss", "bob", "h2,http/1.1"
-            ),
-            "ss://YWVzLTEyOC1nY206cHc@keys.example.com:443"
-            "?type=ws&security=tls&alpn=h2%2Chttp%2F1.1&path=%2FGLOBAL%2Fss#keys:bob-ss-ws",
         )
 
     def test_ss_xhttp_packet_up_omits_alpn_when_it_is_none(self):
@@ -185,9 +150,9 @@ class BuilderTest(unittest.TestCase):
 
     def test_plain_scheme_flips_security_and_port(self):
         self.assertTrue(
-            uri.vless_ws_uri(self.UUID, self.HOST, "ws", "/p", "bob", None).startswith(
+            uri.vless_xhttp_uri(self.UUID, self.HOST, "ws", "/p", "bob", "packet-up", None).startswith(
                 "vless://11111111-1111-4111-8111-111111111111@keys.example.com:80"
-                "?type=ws&security=none&path="
+                "?type=xhttp&mode=packet-up&security=none&path="
             )
         )
 

@@ -126,8 +126,7 @@ def build_wires(user: User, node: str, server: ServerConfig) -> list[Wire]:
     Carriers come from the server's `[[endpoint]]` list: OWF kinds need
     `user.owf_secret`, VLESS kinds need `user.vless_id`, SS kinds need
     `user.password`. Combined SS (`xhttp_ss`), VLESS (`xhttp_vless`), and OWF
-    (`owf`) endpoints join the chain; legacy WS (`ws_ss` / `ws_vless`) and split
-    SS legs (`ws_ss_tcp` / `ws_ss_udp` for Outline `.conf`) never do. Each wire
+    (`owf`) endpoints join the chain; split XHTTP SS legs do not. Each wire
     carries its endpoint's `padded` flag.
 
     ALPN does not multiply wires the way it multiplies xray outbounds: outline-client

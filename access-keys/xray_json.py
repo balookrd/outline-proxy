@@ -100,7 +100,7 @@ def build_outbounds(
     fallback uses `packet-up` because HTTP/1.1 cannot stream a single-request
     bidirectional body.
 
-    A path of None drops all proxy legs (no WS fallback is emitted).
+    A path of None drops all proxy legs.
     """
     proxies: list[dict] = []
     legs = _XHTTP_LEGS if alpn_has_h3 else tuple(leg for leg in _XHTTP_LEGS if leg[0] != "h3")

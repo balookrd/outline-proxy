@@ -11,12 +11,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-import outline_yaml
 import uri
 import ws_toml
 from config_model import (
-    AccessKeys,
-    Endpoint,
     ServerConfig,
     User,
     endpoints_of_kind,
@@ -30,22 +27,6 @@ class Artifact:
     content: str
 
 
-def config_url(user: User, ak: AccessKeys) -> str | None:
-    if not ak.url_base or user.password is None:
-        return None
-    return uri.join_url(ak.url_base, f"{user.filename}{ak.file_extension}")
-
-
-def outline_url(user: User, ak: AccessKeys) -> str | None:
-    """The `ssconf://` link an Outline client is given.
-
-    Same file as `config_url`, different scheme: Outline follows it as a
-    dynamic access key and re-reads the config when it changes.
-    """
-    url = config_url(user, ak)
-    return uri.ssconf_url(url) if url else None
-
-
 def has_subscription(user: User, server: ServerConfig) -> bool:
     """Whether this user gets a <user>.json — a VLESS id plus a plain xhttp_vless
     endpoint (Xray cannot speak the carrier padding)."""
@@ -57,7 +38,7 @@ def has_subscription(user: User, server: ServerConfig) -> bool:
 def happ_url(user: User, server: ServerConfig) -> str | None:
     """The link handed to xray-family clients: the Xray-JSON subscription.
 
-    Always `.json` — `file_extension` applies to the Outline artifact only.
+    The subscription has the fixed `.json` extension.
     """
     ak = server.access_keys
     if not ak.url_base or not has_subscription(user, server):
@@ -68,7 +49,7 @@ def happ_url(user: User, server: ServerConfig) -> str | None:
 def ws_url(user: User, server: ServerConfig) -> str | None:
     """The link handed to the Android client: the outline-client config.
 
-    Always `.toml` — `file_extension` applies to the Outline artifact only.
+    The config has the fixed `.toml` extension.
     """
     ak = server.access_keys
     if not ak.url_base or not ws_toml.has_wires(user, server):
@@ -84,59 +65,16 @@ def txt_url(user: User, server: ServerConfig) -> str | None:
     return uri.join_url(ak.url_base, f"{user.filename}.txt")
 
 
-def _outline_legs(server: ServerConfig) -> tuple[Endpoint | None, Endpoint | None]:
-    """The first split SS-over-WS TCP and UDP legs, the pair Outline rides.
-
-    Outline is a plain third-party client: it cannot do combined SS or padding,
-    so it dials the split legs (`ws_ss_tcp` / `ws_ss_udp`), which operators keep
-    plain. Their `padded` flag is not consulted here.
-    """
-    tcp = endpoints_of_kind(server, "ws_ss_tcp")
-    udp = endpoints_of_kind(server, "ws_ss_udp")
-    return (tcp[0] if tcp else None, udp[0] if udp else None)
-
-
-def has_outline(user: User, server: ServerConfig) -> bool:
-    """Whether this user gets a <user>.conf — a password plus both split legs.
-
-    Outline needs both the TCP and the UDP leg; without either the artifact is
-    not emitted, and neither is the ssconf link that would point at it.
-    """
-    tcp, udp = _outline_legs(server)
-    return user.password is not None and tcp is not None and udp is not None
-
-
-def outline_artifact(user: User, server: ServerConfig) -> str | None:
-    if user.password is None:
-        return None
-    tcp, udp = _outline_legs(server)
-    if tcp is None or udp is None:
-        return None
-    ak = server.access_keys
-    return outline_yaml.render(
-        user.method,
-        user.password,
-        outline_yaml.websocket_url(ak.public_scheme, ak.public_host, tcp.path),
-        outline_yaml.websocket_url(ak.public_scheme, ak.public_host, udp.path),
-    )
-
-
 def legacy_artifacts(user: User, server: ServerConfig) -> list[Artifact]:
     """Every artifact the module emits for this user.
 
-    Keeps `<user>.conf` (split SS-over-WS for Outline App) alongside OWF and
-    combined XHTTP (`xhttp_ss` / `xhttp_vless`) share links; legacy `ws_ss` and
-    `ws_vless` are omitted for all users so WS stays dedicated to Outline App.
+    Contains OWF and combined XHTTP (`xhttp_ss` / `xhttp_vless`) share links.
     """
     out: list[Artifact] = []
     ak = server.access_keys
     host, scheme, has_h3 = ak.public_host, ak.public_scheme, server.alpn_has_h3
 
     has_owf = user_has_owf(user, server)
-
-    outline = outline_artifact(user, server)
-    if outline is not None:
-        out.append(Artifact(user.filename, outline))
 
     if has_owf:
         for endpoint in endpoints_of_kind(server, "owf"):
@@ -199,20 +137,9 @@ def legacy_artifacts(user: User, server: ServerConfig) -> list[Artifact]:
 
 
 def user_urls(user: User, server: ServerConfig) -> list[str]:
-    """Lines of <user>.txt: the ssconf link, then every URI in artifact order.
-
-    Built by repackaging `legacy_artifacts` rather than re-rendering, so the two
-    can never drift. The ssconf line leads only when the Outline `.conf` is
-    actually emitted (password + both split legs).
-    """
-    lines: list[str] = []
-    if has_outline(user, server):
-        ssconf = outline_url(user, server.access_keys)
-        if ssconf:
-            lines.append(ssconf)
-    lines.extend(
+    """Lines of <user>.txt: OWF, SS and VLESS links in artifact order."""
+    return [
         artifact.content.rstrip("\n")
         for artifact in legacy_artifacts(user, server)
         if artifact.content.startswith(("owf://", "ss://", "vless://"))
-    )
-    return lines
+    ]

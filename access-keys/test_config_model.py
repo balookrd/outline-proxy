@@ -18,6 +18,30 @@ def by_name(server, name):
     return next(u for u in server.users if u.name == name)
 
 
+class RemovedCarrierTest(unittest.TestCase):
+    def test_removed_and_unknown_endpoint_kinds_are_rejected(self):
+        for kind in ("ws_ss", "ws_ss_tcp", "ws_ss_udp", "ws_vless", "unknown"):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "config.toml"
+                path.write_text(
+                    '[access_keys]\npublic_host = "edge.example"\n'
+                    f'[[endpoint]]\npath = "/carrier"\nkind = "{kind}"\n',
+                    encoding="utf-8",
+                )
+                with self.assertRaisesRegex(SystemExit, "kind"):
+                    cm.load(path)
+
+    def test_removed_file_extension_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.toml"
+            path.write_text(
+                '[access_keys]\npublic_host = "edge.example"\nfile_extension = ".conf"\n',
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(SystemExit, "file_extension"):
+                cm.load(path)
+
+
 class LoadTest(unittest.TestCase):
     def setUp(self):
         self.server = cm.load(GOLDEN)
@@ -27,7 +51,7 @@ class LoadTest(unittest.TestCase):
         self.assertEqual(ak.public_host, "keys.example.com")
         self.assertEqual(ak.public_scheme, "wss")
         self.assertEqual(ak.url_base, "https://keys.example.com/SECRET")
-        self.assertEqual(ak.file_extension, ".conf")
+        self.assertFalse(hasattr(ak, "file_extension"))
 
     def test_write_dir_is_none_when_the_config_does_not_set_it(self):
         # The golden config names no output directory: the served path is a
@@ -52,13 +76,8 @@ class LoadTest(unittest.TestCase):
         self.assertEqual(
             [(e.kind, e.path) for e in self.server.endpoints],
             [
-                ("ws_ss_tcp", "/GLOBAL/tcp"),
-                ("ws_ss_udp", "/GLOBAL/udp"),
-                ("ws_ss", "/GLOBAL/ss"),
                 ("xhttp_ss", "/GLOBAL/ssx"),
-                ("ws_vless", "/GLOBAL/vless"),
                 ("xhttp_vless", "/GLOBAL/xhttp"),
-                ("ws_vless", "/GLOBAL/vless-plain"),
                 ("xhttp_vless", "/GLOBAL/xhttp-plain"),
             ],
         )
@@ -67,20 +86,18 @@ class LoadTest(unittest.TestCase):
         by_kind = {}
         for e in self.server.endpoints:
             by_kind.setdefault(e.kind, e)  # first of each kind
-        # The combined/VLESS carriers are marked padded; the split legs are not.
-        self.assertTrue(by_kind["ws_ss"].padded)
+        # Combined SS and the first VLESS carrier are padded.
+        self.assertTrue(by_kind["xhttp_ss"].padded)
         self.assertTrue(by_kind["xhttp_vless"].padded)
-        self.assertFalse(by_kind["ws_ss_tcp"].padded)
-        self.assertFalse(by_kind["ws_ss_udp"].padded)
         plain = [e.path for e in self.server.endpoints if e.kind.endswith("_vless") and not e.padded]
-        self.assertEqual(plain, ["/GLOBAL/vless-plain", "/GLOBAL/xhttp-plain"])
+        self.assertEqual(plain, ["/GLOBAL/xhttp-plain"])
 
     def test_endpoints_of_kind_filters_and_preserves_order(self):
-        vless = cm.endpoints_of_kind(self.server, "ws_vless", "xhttp_vless")
+        vless = cm.endpoints_of_kind(self.server, "xhttp_vless")
         self.assertEqual(
-            [e.kind for e in vless], ["ws_vless", "xhttp_vless", "ws_vless", "xhttp_vless"]
+            [e.kind for e in vless], ["xhttp_vless", "xhttp_vless"]
         )
-        self.assertEqual(cm.endpoints_of_kind(self.server, "ws_ss_tcp")[0].path, "/GLOBAL/tcp")
+        self.assertEqual(cm.endpoints_of_kind(self.server, "xhttp_ss")[0].path, "/GLOBAL/ssx")
         self.assertEqual(cm.endpoints_of_kind(self.server, "nonexistent"), [])
 
     def test_method_falls_back_to_the_shadowsocks_section(self):
@@ -174,7 +191,7 @@ password = "p"
         self.assertIsNone(server.access_keys.url_base)
 
     def test_no_write_dir_leaves_url_base_unset(self):
-        # Nothing to derive from: the user simply gets no ssconf/happ links.
+        # Nothing to derive from: the user gets no subscription URLs.
         server = self.load_text(
             '[access_keys]\npublic_host = "h.example.com"\n' + self.USERS
         )
@@ -293,7 +310,7 @@ password = "pw"
             + """
 [[endpoint]]
 path = "/ss"
-kind = "ws_ss"
+kind = "xhttp_ss"
 """
         )
         self.assertEqual(len(server.endpoints), 1)

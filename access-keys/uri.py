@@ -92,30 +92,16 @@ def join_url(base: str, suffix: str) -> str:
     return f"{base.rstrip('/')}/{suffix}"
 
 
-def ssconf_url(config_url: str) -> str:
-    for scheme in ("https://", "http://"):
-        if config_url.startswith(scheme):
-            return f"ssconf://{config_url[len(scheme):]}"
-    if config_url.startswith("ssconf://"):
-        return config_url
-    raise ValueError("config URL must start with http://, https:// or ssconf://")
-
-
 def ss_userinfo(method: str, password: str) -> str:
     """SIP002 userinfo: url-safe base64 of `method:password`, no padding."""
     raw = f"{method}:{password}".encode("utf-8")
     return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
 
 
-def yaml_quote(value: str) -> str:
-    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
-    return f'"{escaped}"'
-
-
 def alpn_list(scheme: str, has_h3: bool, carrier: str) -> str | None:
     """Comma-separated ALPN preference list, or None for plain HTTP.
 
-    `http/1.1` is the universal floor for WS and XHTTP packet-up. stream-one
+    `http/1.1` is the universal floor for XHTTP packet-up. stream-one
     omits it: h1 cannot full-duplex, so the server answers 505 and a client
     that picked h1 bounces on every dial.
     """
@@ -123,7 +109,7 @@ def alpn_list(scheme: str, has_h3: bool, carrier: str) -> str | None:
         return None
     entries = ["h3"] if has_h3 else []
     entries.append("h2")
-    if carrier in ("ws", "packet-up"):
+    if carrier == "packet-up":
         entries.append("http/1.1")
     return ",".join(entries)
 
@@ -138,18 +124,6 @@ def _default_port(scheme: str) -> int:
 
 def _alpn_segment(alpn: str | None) -> str:
     return f"&alpn={percent_encode_query_value(alpn)}" if alpn else ""
-
-
-def vless_ws_uri(
-    vless_id: str, host: str, scheme: str, path: str, label: str, alpn: str | None
-) -> str:
-    fragment = carrier_label(host, label, "vless-ws")
-    return (
-        f"vless://{vless_id}@{authority_with_default_port(host, _default_port(scheme))}"
-        f"?type=ws&security={_security(scheme)}{_alpn_segment(alpn)}"
-        f"&path={percent_encode_query_value(normalize_path(path))}"
-        f"&encryption=none#{percent_encode_fragment(fragment)}"
-    )
 
 
 def vless_xhttp_uri(
@@ -167,25 +141,6 @@ def vless_xhttp_uri(
         f"?type=xhttp&mode={mode}&security={_security(scheme)}{_alpn_segment(alpn)}"
         f"&path={percent_encode_query_value(normalize_path(path))}"
         f"&encryption=none#{percent_encode_fragment(fragment)}"
-    )
-
-
-def ss_ws_uri(
-    method: str,
-    password: str,
-    host: str,
-    scheme: str,
-    path: str,
-    label: str,
-    alpn: str | None,
-) -> str:
-    fragment = carrier_label(host, label, "ss-ws")
-    return (
-        f"ss://{ss_userinfo(method, password)}"
-        f"@{authority_with_default_port(host, _default_port(scheme))}"
-        f"?type=ws&security={_security(scheme)}{_alpn_segment(alpn)}"
-        f"&path={percent_encode_query_value(normalize_path(path))}"
-        f"#{percent_encode_fragment(fragment)}"
     )
 
 

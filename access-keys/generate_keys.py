@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Write the access-key artifacts for every user in a node's config.toml.
 
-Four files per user: <user>.conf (Outline), <user>.json (Xray subscription
-balanced across the cloud entry nodes), <user>.toml (outline-client config for
+Up to three files per user: <user>.json (Xray subscription balanced across
+the entry nodes), <user>.toml (outline-client config for
 the Android client) and <user>.txt (every URL, one per line). The report goes to
 stdout; save-keys.sh redirects it into users.txt.
 """
@@ -15,7 +15,6 @@ import json
 import os
 import sys
 from collections.abc import Sequence
-from dataclasses import replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -34,15 +33,10 @@ DEFAULT_CONFIG = "/etc/outline-server/config.toml"
 # repository. A hard-coded fallback here would publish it to anyone who can
 # read the source.
 
-# `config_url` is deliberately not reported: it was the same file as
-# `outline_url` with a different scheme, and the very same link is already the
-# first line of <user>.txt.
 _REPORT_FIELDS = (
-    ("conf", "written_conf"),
     ("json", "written_json"),
     ("toml", "written_toml"),
     ("txt", "written_txt"),
-    ("outline_url", "outline_url"),
     ("happ_url", "happ_url"),
     ("ws_url", "ws_url"),
 )
@@ -159,12 +153,7 @@ def build_user_links_payload(
     server: config_model.ServerConfig,
 ) -> dict:
     """Build URLs, share links and full artifact texts for one user in memory."""
-    ak = server.access_keys
     user_artifacts: dict[str, str] = {}
-
-    outline = artifacts.outline_artifact(user, server)
-    if outline is not None:
-        user_artifacts["conf"] = outline
 
     has_sub = artifacts.has_subscription(user, server)
     if has_sub:
@@ -186,9 +175,6 @@ def build_user_links_payload(
     return {
         "user": user.name,
         "enabled": True,
-        "outline_url": artifacts.outline_url(user, ak)
-        if artifacts.has_outline(user, server)
-        else None,
         "happ_url": artifacts.happ_url(user, server),
         "ws_url": artifacts.ws_url(user, server),
         "txt_url": artifacts.txt_url(user, server),
@@ -214,13 +200,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         dest="nodes",
         help="entry node for the Xray balancer; repeat for each. Default: %s"
         % ", ".join(xray_json.DEFAULT_NODES),
-    )
-    parser.add_argument(
-        "--file-extension",
-        default=None,
-        help="extension for the Outline artifact; overrides [access_keys] "
-        "file_extension. The nodes rely on this: their config.toml has no "
-        "file_extension, and save-keys.sh passes --file-extension .conf",
     )
     parser.add_argument(
         "--dry-run", action="store_true", help="render everything but write nothing"
@@ -251,11 +230,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         raise SystemExit("--links-json requires --user")
 
     server = config_model.load(args.config)
-    if args.file_extension is not None:
-        server = replace(
-            server,
-            access_keys=replace(server.access_keys, file_extension=args.file_extension),
-        )
     nodes = resolve_nodes(args.nodes, server)
 
     if args.links_json:
@@ -287,21 +261,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         # pre-existing directory (the usual case on a node) keeps its own mode.
         out_dir.mkdir(parents=True, exist_ok=True, mode=0o750)
 
-    ak = server.access_keys
     written: list[dict] = []
     expected_names: set[str] = set()
     for user in server.users:
         record: dict = {"user": user.name}
         written_names: list[str] = []
-
-        outline = artifacts.outline_artifact(user, server)
-        if outline is not None:
-            target = out_dir / f"{user.filename}{ak.file_extension}"
-            if not args.dry_run:
-                write_atomic(target, outline)
-            record["conf"] = str(target)
-            expected_names.add(target.name)
-            written_names.append(target.name)
 
         if artifacts.has_subscription(user, server):
             document = xray_json.build_config(user, nodes, server)
@@ -334,9 +298,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             written_names.append(target.name)
 
         record["written"] = written_names
-        record["outline_url"] = (
-            artifacts.outline_url(user, ak) if artifacts.has_outline(user, server) else None
-        )
         record["happ_url"] = artifacts.happ_url(user, server)
         record["ws_url"] = artifacts.ws_url(user, server)
         record["txt_url"] = artifacts.txt_url(user, server)
@@ -344,7 +305,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     pruned: list[str] = []
     if args.prune:
-        managed_exts = {ak.file_extension, ".conf", ".yaml", ".json", ".toml", ".txt"}
+        managed_exts = {".conf", ".yaml", ".json", ".toml", ".txt"}
         pruned = prune_stale_files(out_dir, expected_names, managed_exts, args.dry_run)
 
     group_warnings: list[str] = []
@@ -361,7 +322,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             "users": [
                 {
                     "user": rec["user"],
-                    "outline_url": rec.get("outline_url"),
                     "happ_url": rec.get("happ_url"),
                     "ws_url": rec.get("ws_url"),
                     "txt_url": rec.get("txt_url"),

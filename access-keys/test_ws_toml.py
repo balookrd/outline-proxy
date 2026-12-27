@@ -27,26 +27,22 @@ ACCESS_KEYS = AccessKeys(
     public_host="keys.example.com",
     public_scheme="wss",
     url_base="https://keys.example.com/SECRET",
-    file_extension=".conf",
     write_dir="/var/www/html/SECRET",
 )
 
-# The four chain-eligible carriers, in no particular order (build_wires imposes
+# The XHTTP carriers, in no particular order (build_wires imposes
 # its own). Split SS legs are omitted: they never join the wire chain.
 FULL_EPS = (
     Endpoint("/SECRET/xhttp", "xhttp_vless", False),
-    Endpoint("/SECRET/vless", "ws_vless", False),
-    Endpoint("/SECRET/ss", "ws_ss", False),
     Endpoint("/SECRET/ssx", "xhttp_ss", False),
 )
 ALL_PADDED_EPS = tuple(replace(e, padded=True) for e in FULL_EPS)
-SS_PADDED_EPS = tuple(replace(e, padded=e.kind in ("ws_ss", "xhttp_ss")) for e in FULL_EPS)
-WS_ONLY_EPS = (
-    Endpoint("/SECRET/vless", "ws_vless", False),
-    Endpoint("/SECRET/ss", "ws_ss", False),
+SS_PADDED_EPS = tuple(replace(e, padded=e.kind == "xhttp_ss") for e in FULL_EPS)
+SPLIT_SS_EPS = (
+    Endpoint("/SECRET/tcp", "xhttp_ss_tcp", False),
+    Endpoint("/SECRET/udp", "xhttp_ss_udp", False),
 )
 SS_ONLY_EPS = (
-    Endpoint("/SECRET/ss", "ws_ss", False),
     Endpoint("/SECRET/ssx", "xhttp_ss", False),
 )
 
@@ -107,8 +103,8 @@ class BuildWiresTest(unittest.TestCase):
         self.assertTrue(all(w.link.startswith("vless://") for w in wires))
 
     def test_missing_endpoints_shrink_the_chain(self):
-        # No xhttp_vless / xhttp_ss on the server (only ws_*) → no wires emitted.
-        wires = gen.build_wires(make_user(), NODE, make_server(endpoints=WS_ONLY_EPS))
+        # Split SS legs do not join the generated combined-path chain.
+        wires = gen.build_wires(make_user(), NODE, make_server(endpoints=SPLIT_SS_EPS))
         self.assertEqual(wires, [])
 
     def test_each_wire_carries_its_endpoint_padded_flag(self):
@@ -234,7 +230,7 @@ class BuildConfigTest(unittest.TestCase):
         self.assertFalse(self.parsed()["padding"]["enabled"])
 
     def test_padded_chain_keeps_only_the_padded_wires(self):
-        # ss_ss/xhttp_ss are padded, the VLESS carriers are not: padding turns on
+        # xhttp_ss is padded, the VLESS carrier is not: padding turns on
         # and the plain VLESS wires are dropped so the chain is one padding class.
         doc = self.parsed(endpoints=SS_PADDED_EPS)
         self.assertTrue(doc["padding"]["enabled"])
@@ -242,10 +238,8 @@ class BuildConfigTest(unittest.TestCase):
         self.assertTrue(uplink["link"].startswith("ss://"))
         self.assertNotIn("fallbacks", uplink)
 
-    def test_mixed_plain_ws_and_padded_xhttp_keeps_only_the_xhttp_wires(self):
-        # Only the xhttp endpoints pad: padding turns on, the chain keeps just
-        # the padded xhttp carriers and drops every plain ws wire.
-        mixed = tuple(replace(e, padded=e.kind.startswith("xhttp_")) for e in FULL_EPS)
+    def test_mixed_plain_and_padded_xhttp_keeps_only_the_padded_wires(self):
+        mixed = ALL_PADDED_EPS + (Endpoint("/SECRET/plain", "xhttp_vless", False),)
         doc = self.parsed(endpoints=mixed)
         self.assertTrue(doc["padding"]["enabled"])
         uplink = doc["outline"]["uplinks"][0]
@@ -345,7 +339,7 @@ class WarningsTest(unittest.TestCase):
     def test_reports_dropped_plain_fallbacks_when_padding_is_on(self):
         text = " ".join(self.warn(endpoints=SS_PADDED_EPS))
         self.assertIn("padding", text)
-        # The dropped plain VLESS carriers are named by path (legacy WS is not in the chain).
+        # The dropped plain VLESS carriers are named by path.
         self.assertIn("/SECRET/xhttp", text)
 
     def test_silent_about_padding_when_nothing_is_padded(self):
