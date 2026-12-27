@@ -8,7 +8,7 @@ use super::*;
 use crate::config::{Args, load_config};
 
 const BASE_CONFIG: &str = r#"
-tcp_ws_url = "wss://example.com/secret/tcp"
+tcp_xhttp_url = "https://example.com/secret/tcp"
 method = "chacha20-ietf-poly1305"
 password = "Secret0"
 

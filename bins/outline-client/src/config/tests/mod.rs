@@ -42,10 +42,10 @@ fn load_balancing(cfg: &ConfigFile) -> LoadBalancingConfig {
 #[test]
 fn config_deserializes() {
     let cfg = r#"
-        tcp_ws_url = "wss://example.com/secret/tcp"
-        tcp_mode = "h2"
-        udp_ws_url = "wss://example.com/secret/udp"
-        udp_mode = "h2"
+        tcp_xhttp_url = "https://example.com/secret/tcp"
+        tcp_mode = "xhttp_h2"
+        udp_xhttp_url = "https://example.com/secret/udp"
+        udp_mode = "xhttp_h2"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
 
@@ -68,7 +68,7 @@ async fn load_config_enables_single_optional_socks5_auth() {
     std::fs::write(
         &path,
         r#"
-        tcp_ws_url = "wss://example.com/secret/tcp"
+        tcp_xhttp_url = "https://example.com/secret/tcp"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
 
@@ -100,7 +100,7 @@ async fn load_config_enables_multiple_socks5_users() {
     std::fs::write(
         &path,
         r#"
-        tcp_ws_url = "wss://example.com/secret/tcp"
+        tcp_xhttp_url = "https://example.com/secret/tcp"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
 
@@ -144,7 +144,7 @@ async fn load_config_rejects_partial_socks5_auth() {
     std::fs::write(
         &path,
         r#"
-        tcp_ws_url = "wss://example.com/secret/tcp"
+        tcp_xhttp_url = "https://example.com/secret/tcp"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
 
@@ -167,7 +167,7 @@ async fn load_config_rejects_mixed_single_and_multi_socks5_auth() {
     std::fs::write(
         &path,
         r#"
-        tcp_ws_url = "wss://example.com/secret/tcp"
+        tcp_xhttp_url = "https://example.com/secret/tcp"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
 
@@ -223,21 +223,21 @@ fn config_deserializes_multiple_uplinks() {
 
         [[uplinks]]
         name = "primary"
-        tcp_ws_url = "wss://primary.example.com/secret/tcp"
-        tcp_mode = "h3"
+        tcp_xhttp_url = "https://primary.example.com/secret/tcp"
+        tcp_mode = "xhttp_h3"
         weight = 1.5
         fwmark = 100
-        udp_ws_url = "wss://primary.example.com/secret/udp"
-        udp_mode = "h3"
+        udp_xhttp_url = "https://primary.example.com/secret/udp"
+        udp_mode = "xhttp_h3"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
 
         [[uplinks]]
         name = "backup"
-        tcp_ws_url = "wss://backup.example.com/secret/tcp"
-        tcp_mode = "h2"
-        udp_ws_url = "wss://backup.example.com/secret/udp"
-        udp_mode = "h2"
+        tcp_xhttp_url = "https://backup.example.com/secret/tcp"
+        tcp_mode = "xhttp_h2"
+        udp_xhttp_url = "https://backup.example.com/secret/udp"
+        udp_mode = "xhttp_h2"
         method = "aes-128-gcm"
         password = "Secret1"
     "#;
@@ -353,8 +353,8 @@ fn config_deserializes_global_routing_scope() {
 
         [[uplinks]]
         name = "primary"
-        tcp_ws_url = "wss://primary.example.com/secret/tcp"
-        tcp_mode = "h2"
+        tcp_xhttp_url = "https://primary.example.com/secret/tcp"
+        tcp_mode = "xhttp_h2"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
     "#;
@@ -419,8 +419,8 @@ async fn load_config_disables_probes_when_not_configured() {
     std::fs::write(
         &path,
         r#"
-        tcp_ws_url = "wss://example.com/secret/tcp"
-        tcp_mode = "h2"
+        tcp_xhttp_url = "https://example.com/secret/tcp"
+        tcp_mode = "xhttp_h2"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
 
@@ -443,7 +443,7 @@ async fn load_config_enables_tun_when_configured() {
     std::fs::write(
         &path,
         r#"
-        tcp_ws_url = "wss://example.com/secret/tcp"
+        tcp_xhttp_url = "https://example.com/secret/tcp"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
 
@@ -513,7 +513,7 @@ async fn tun_carrier_migration_can_be_turned_off() {
         [outline]
         [[outline.uplinks]]
         name = "u1"
-        tcp_ws_url = "ws://127.0.0.1:9/tcp"
+        tcp_xhttp_url = "http://127.0.0.1:9/tcp"
         password = "pw"
 
         [tun]
@@ -540,7 +540,7 @@ async fn load_config_enables_tun_from_cli_without_tun_section() {
     std::fs::write(
         &path,
         r#"
-        tcp_ws_url = "wss://example.com/secret/tcp"
+        tcp_xhttp_url = "https://example.com/secret/tcp"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
         "#,
@@ -570,7 +570,7 @@ async fn load_config_enables_metrics_from_cli_without_metrics_section() {
     std::fs::write(
         &path,
         r#"
-        tcp_ws_url = "wss://example.com/secret/tcp"
+        tcp_xhttp_url = "https://example.com/secret/tcp"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
         "#,
@@ -595,8 +595,8 @@ async fn load_config_disables_probes_when_probe_section_has_no_checks() {
     std::fs::write(
         &path,
         r#"
-        tcp_ws_url = "wss://example.com/secret/tcp"
-        tcp_mode = "h2"
+        tcp_xhttp_url = "https://example.com/secret/tcp"
+        tcp_mode = "xhttp_h2"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
 
@@ -622,7 +622,7 @@ async fn load_config_rejects_missing_all_ingress() {
     std::fs::write(
         &path,
         r#"
-        tcp_ws_url = "wss://example.com/secret/tcp"
+        tcp_xhttp_url = "https://example.com/secret/tcp"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
         "#,
@@ -666,14 +666,14 @@ async fn load_config_new_shape_groups_and_routes() {
         [[uplinks]]
         name = "primary"
         group = "main"
-        tcp_ws_url = "wss://main.example.com/secret/tcp"
+        tcp_xhttp_url = "https://main.example.com/secret/tcp"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
 
         [[uplinks]]
         name = "edge"
         group = "backup"
-        tcp_ws_url = "wss://backup.example.com/secret/tcp"
+        tcp_xhttp_url = "https://backup.example.com/secret/tcp"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
 
@@ -744,14 +744,14 @@ async fn load_config_parses_tun_icmp_suppression_flag_on_groups() {
         [[uplinks]]
         name = "primary"
         group = "main"
-        tcp_ws_url = "wss://main.example.com/secret/tcp"
+        tcp_xhttp_url = "https://main.example.com/secret/tcp"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
 
         [[uplinks]]
         name = "edge"
         group = "backup"
-        tcp_ws_url = "wss://backup.example.com/secret/tcp"
+        tcp_xhttp_url = "https://backup.example.com/secret/tcp"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
         "#,
@@ -790,14 +790,14 @@ async fn load_config_parses_rtt_halflife_on_groups() {
         [[uplinks]]
         name = "primary"
         group = "main"
-        tcp_ws_url = "wss://main.example.com/secret/tcp"
+        tcp_xhttp_url = "https://main.example.com/secret/tcp"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
 
         [[uplinks]]
         name = "edge"
         group = "backup"
-        tcp_ws_url = "wss://backup.example.com/secret/tcp"
+        tcp_xhttp_url = "https://backup.example.com/secret/tcp"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
         "#,
@@ -825,7 +825,7 @@ async fn load_config_parses_tun_icmp_suppression_flag_in_legacy_load_balancing()
         listen = "127.0.0.1:1080"
 
         [outline]
-        tcp_ws_url = "wss://example.com/secret/tcp"
+        tcp_xhttp_url = "https://example.com/secret/tcp"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
 
@@ -860,14 +860,14 @@ async fn load_config_parses_bypass_when_down_flag_on_groups() {
         [[uplinks]]
         name = "primary"
         group = "main"
-        tcp_ws_url = "wss://main.example.com/secret/tcp"
+        tcp_xhttp_url = "https://main.example.com/secret/tcp"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
 
         [[uplinks]]
         name = "edge"
         group = "backup"
-        tcp_ws_url = "wss://backup.example.com/secret/tcp"
+        tcp_xhttp_url = "https://backup.example.com/secret/tcp"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
         "#,
@@ -892,7 +892,7 @@ async fn load_config_parses_bypass_when_down_flag_in_legacy_load_balancing() {
         listen = "127.0.0.1:1080"
 
         [outline]
-        tcp_ws_url = "wss://example.com/secret/tcp"
+        tcp_xhttp_url = "https://example.com/secret/tcp"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
 
@@ -923,7 +923,7 @@ async fn load_config_rejects_unknown_group_in_route() {
         [[uplinks]]
         name = "primary"
         group = "main"
-        tcp_ws_url = "wss://main.example.com/secret/tcp"
+        tcp_xhttp_url = "https://main.example.com/secret/tcp"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
 
@@ -950,7 +950,7 @@ async fn load_config_rejects_too_many_uplink_groups() {
         body.push_str(&format!("[[uplink_group]]\nname = \"g{i}\"\n\n"));
         body.push_str(&format!(
             "[[uplinks]]\nname = \"u{i}\"\ngroup = \"g{i}\"\n\
-             tcp_ws_url = \"wss://e.example.com/secret/tcp\"\n\
+             tcp_xhttp_url = \"https://e.example.com/secret/tcp\"\n\
              method = \"chacha20-ietf-poly1305\"\npassword = \"Secret0\"\n\n"
         ));
     }
@@ -970,7 +970,7 @@ async fn load_config_allows_tun_without_socks5_listener() {
     std::fs::write(
         &path,
         r#"
-        tcp_ws_url = "wss://example.com/secret/tcp"
+        tcp_xhttp_url = "https://example.com/secret/tcp"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
 
@@ -1013,7 +1013,7 @@ async fn load_config_rejects_carrier_cap_above_max_flows() {
     std::fs::write(
         &path,
         r#"
-        tcp_ws_url = "wss://example.com/secret/tcp"
+        tcp_xhttp_url = "https://example.com/secret/tcp"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
 
@@ -1092,7 +1092,7 @@ async fn load_config_rejects_route_without_prefixes_or_file() {
         [[uplinks]]
         name = "primary"
         group = "main"
-        tcp_ws_url = "wss://example.com/secret/tcp"
+        tcp_xhttp_url = "https://example.com/secret/tcp"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
 
@@ -1130,7 +1130,7 @@ async fn load_config_parses_domain_route_fields() {
         [[uplinks]]
         name = "primary"
         group = "main"
-        tcp_ws_url = "wss://example.com/secret/tcp"
+        tcp_xhttp_url = "https://example.com/secret/tcp"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
 
@@ -1177,7 +1177,7 @@ async fn load_config_rejects_invert_with_domains() {
         [[uplinks]]
         name = "primary"
         group = "main"
-        tcp_ws_url = "wss://example.com/secret/tcp"
+        tcp_xhttp_url = "https://example.com/secret/tcp"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
 
@@ -1218,7 +1218,7 @@ name = "main"
 [[uplinks]]
 name = "primary"
 group = "main"
-tcp_ws_url = "wss://example.com/secret/tcp"
+tcp_xhttp_url = "https://example.com/secret/tcp"
 method = "chacha20-ietf-poly1305"
 password = "Secret0"
 "#,
@@ -1247,7 +1247,7 @@ async fn load_config_rejects_cli_override_with_uplink_group() {
         [[uplinks]]
         name = "primary"
         group = "main"
-        tcp_ws_url = "wss://example.com/secret/tcp"
+        tcp_xhttp_url = "https://example.com/secret/tcp"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
         "#,
@@ -1255,8 +1255,11 @@ async fn load_config_rejects_cli_override_with_uplink_group() {
     .unwrap();
 
     // CLI override conflicts with new-shape config.
-    let args =
-        super::Args::parse_from(["test", "--tcp-ws-url", "wss://override.example.com/cli/tcp"]);
+    let args = super::Args::parse_from([
+        "test",
+        "--tcp-xhttp-url",
+        "https://override.example.com/cli/tcp",
+    ]);
     let err = load_config(&path, &args).await.unwrap_err();
     let msg = format!("{err:#}");
     assert!(
@@ -1286,7 +1289,7 @@ async fn load_config_loads_multiple_route_files() {
         [[uplinks]]
         name = "primary"
         group = "main"
-        tcp_ws_url = "wss://example.com/secret/tcp"
+        tcp_xhttp_url = "https://example.com/secret/tcp"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
 
@@ -1327,7 +1330,7 @@ async fn load_config_rejects_inverted_route_without_prefixes() {
         [[uplinks]]
         name = "primary"
         group = "main"
-        tcp_ws_url = "wss://example.com/secret/tcp"
+        tcp_xhttp_url = "https://example.com/secret/tcp"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
 
@@ -1360,7 +1363,7 @@ async fn load_config_accepts_control_section_with_token() {
     std::fs::write(
         &path,
         r#"
-        tcp_ws_url = "wss://example.com/secret/tcp"
+        tcp_xhttp_url = "https://example.com/secret/tcp"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
 
@@ -1388,7 +1391,7 @@ async fn load_config_rejects_control_listener_without_token() {
     std::fs::write(
         &path,
         r#"
-        tcp_ws_url = "wss://example.com/secret/tcp"
+        tcp_xhttp_url = "https://example.com/secret/tcp"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
 
@@ -1414,7 +1417,7 @@ async fn load_config_rejects_control_token_without_listener() {
     std::fs::write(
         &path,
         r#"
-        tcp_ws_url = "wss://example.com/secret/tcp"
+        tcp_xhttp_url = "https://example.com/secret/tcp"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
 
@@ -1444,7 +1447,7 @@ async fn load_config_reads_control_token_from_file() {
     std::fs::write(
         &path,
         r#"
-        tcp_ws_url = "wss://example.com/secret/tcp"
+        tcp_xhttp_url = "https://example.com/secret/tcp"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
 
@@ -1479,7 +1482,7 @@ async fn load_config_expands_vless_share_link_field() {
         [[outline.uplinks]]
         name = "edge"
         group = "main"
-        link = "vless://11111111-2222-3333-4444-555555555555@vless.example.com:443?type=ws&security=tls&path=%2Fsecret%2Fvless&alpn=h3#edge"
+        link = "vless://11111111-2222-3333-4444-555555555555@vless.example.com:443?type=xhttp&security=tls&path=%2Fsecret%2Fvless&alpn=h3#edge"
 
         [[uplink_group]]
         name = "main"
@@ -1492,8 +1495,8 @@ async fn load_config_expands_vless_share_link_field() {
     let uplink = &config.groups[0].uplinks[0];
     assert_eq!(uplink.transport, UplinkTransport::Vless);
     assert!(uplink.vless_id.is_some(), "vless_id should be expanded from link");
-    let url = uplink.vless_ws_url.as_ref().expect("vless_ws_url present");
-    assert_eq!(url.scheme(), "wss");
+    let url = uplink.vless_xhttp_url.as_ref().expect("vless_xhttp_url present");
+    assert_eq!(url.scheme(), "https");
     assert_eq!(url.host_str(), Some("vless.example.com"));
     assert_eq!(url.path(), "/secret/vless");
 }
@@ -1520,16 +1523,16 @@ async fn load_config_parses_and_inherits_disable_udp_gso() {
         link = "vless://11111111-2222-3333-4444-555555555555@vless.example.com:443?type=xhttp&security=tls&alpn=h3&mode=stream-one&path=%2Fsecret%2Fx#edge"
 
         [[outline.uplinks.fallbacks]]
-        link = "vless://11111111-2222-3333-4444-555555555555@vless.example.com:443?type=ws&security=tls&alpn=h3&path=%2Fsecret%2Fvless"
+        link = "vless://11111111-2222-3333-4444-555555555555@vless.example.com:443?type=xhttp&security=tls&alpn=h3&path=%2Fsecret%2Fvless"
 
         [[outline.uplinks.fallbacks]]
         disable_udp_gso = false
-        link = "vless://11111111-2222-3333-4444-555555555555@vless.example.com:443?type=ws&security=tls&alpn=h3&path=%2Fsecret%2Fvless2"
+        link = "vless://11111111-2222-3333-4444-555555555555@vless.example.com:443?type=xhttp&security=tls&alpn=h3&path=%2Fsecret%2Fvless2"
 
         [[outline.uplinks]]
         name = "edge-msk"
         group = "main"
-        link = "vless://11111111-2222-3333-4444-555555555555@vless.example.com:443?type=ws&security=tls&alpn=h3&path=%2Fsecret%2Fvless"
+        link = "vless://11111111-2222-3333-4444-555555555555@vless.example.com:443?type=xhttp&security=tls&alpn=h3&path=%2Fsecret%2Fvless"
 
         [[uplink_group]]
         name = "main"
@@ -1565,8 +1568,8 @@ async fn load_config_rejects_link_alongside_explicit_vless_url() {
         [[outline.uplinks]]
         name = "edge"
         group = "main"
-        link = "vless://11111111-2222-3333-4444-555555555555@host:443?type=ws&security=tls"
-        vless_ws_url = "wss://host/explicit"
+        link = "vless://11111111-2222-3333-4444-555555555555@host:443?type=xhttp&security=tls"
+        vless_xhttp_url = "https://host/explicit"
 
         [[uplink_group]]
         name = "main"
@@ -1601,7 +1604,7 @@ async fn load_config_expands_share_link_inside_fallbacks() {
         link = "vless://11111111-2222-3333-4444-555555555555@vless.example.com:443?type=xhttp&security=tls&path=%2Fsecret%2Fxhttp&alpn=h3&mode=stream-one"
 
         [[outline.uplinks.fallbacks]]
-        link = "ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpzZWNyZXQ@ss.example.com:443?type=ws&security=tls&path=%2Fsecret%2Fss&alpn=h3"
+        link = "ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpzZWNyZXQ@ss.example.com:443?type=xhttp&security=tls&path=%2Fsecret%2Fss&alpn=h3"
 
         [[uplink_group]]
         name = "main"
@@ -1615,8 +1618,11 @@ async fn load_config_expands_share_link_inside_fallbacks() {
     assert_eq!(uplink.fallbacks.len(), 1);
     let wire = &uplink.fallbacks[0];
     assert_eq!(wire.transport, UplinkTransport::Ss);
-    let url = wire.ss_ws_url.as_ref().expect("ss_ws_url expanded from the link");
-    assert_eq!(url.scheme(), "wss");
+    let url = wire
+        .ss_xhttp_url
+        .as_ref()
+        .expect("ss_xhttp_url expanded from the link");
+    assert_eq!(url.scheme(), "https");
     assert_eq!(url.host_str(), Some("ss.example.com"));
     assert_eq!(url.path(), "/secret/ss");
 }
@@ -1679,7 +1685,7 @@ async fn load_config_threads_fingerprint_profile_into_app_config() {
     std::fs::write(
         &path,
         r#"
-        tcp_ws_url = "wss://example.com/secret/tcp"
+        tcp_xhttp_url = "https://example.com/secret/tcp"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
         fingerprint_profile = "stable"
@@ -1706,7 +1712,7 @@ async fn load_config_defaults_fingerprint_profile_to_process_stable_when_missing
     std::fs::write(
         &path,
         r#"
-        tcp_ws_url = "wss://example.com/secret/tcp"
+        tcp_xhttp_url = "https://example.com/secret/tcp"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
 
@@ -1732,7 +1738,7 @@ async fn load_config_fingerprint_profile_off_overrides_the_default() {
         &path,
         r#"
         fingerprint_profile = "off"
-        tcp_ws_url = "wss://example.com/secret/tcp"
+        tcp_xhttp_url = "https://example.com/secret/tcp"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
 
@@ -1753,7 +1759,7 @@ async fn load_with_top_level(extra: &str) -> anyhow::Result<super::AppConfig> {
         &path,
         format!(
             r#"
-            tcp_ws_url = "wss://example.com/secret/tcp"
+            tcp_xhttp_url = "https://example.com/secret/tcp"
             method = "chacha20-ietf-poly1305"
             password = "Secret0"
             fingerprint_profile = "stable"
@@ -1836,8 +1842,8 @@ async fn load_config_threads_per_uplink_fingerprint_profile_override() {
         [[outline.uplinks]]
         name = "primary"
         group = "main"
-        tcp_ws_url = "wss://primary.example.com/secret/tcp"
-        tcp_mode = "h2"
+        tcp_xhttp_url = "https://primary.example.com/secret/tcp"
+        tcp_mode = "xhttp_h2"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
         fingerprint_profile = "per_host_stable"
@@ -1845,8 +1851,8 @@ async fn load_config_threads_per_uplink_fingerprint_profile_override() {
         [[outline.uplinks]]
         name = "xray-shaped"
         group = "main"
-        tcp_ws_url = "wss://xray.example.com/secret/tcp"
-        tcp_mode = "h2"
+        tcp_xhttp_url = "https://xray.example.com/secret/tcp"
+        tcp_mode = "xhttp_h2"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
         fingerprint_profile = "off"
@@ -1854,8 +1860,8 @@ async fn load_config_threads_per_uplink_fingerprint_profile_override() {
         [[outline.uplinks]]
         name = "inheriting"
         group = "main"
-        tcp_ws_url = "wss://inherit.example.com/secret/tcp"
-        tcp_mode = "h2"
+        tcp_xhttp_url = "https://inherit.example.com/secret/tcp"
+        tcp_mode = "xhttp_h2"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
 
@@ -1892,7 +1898,7 @@ async fn cli_fingerprint_profile_overrides_top_level_config_key() {
     std::fs::write(
         &path,
         r#"
-        tcp_ws_url = "wss://example.com/secret/tcp"
+        tcp_xhttp_url = "https://example.com/secret/tcp"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
         fingerprint_profile = "stable"
@@ -1920,7 +1926,7 @@ async fn cli_fingerprint_profile_applies_when_top_level_key_is_missing() {
     std::fs::write(
         &path,
         r#"
-        tcp_ws_url = "wss://example.com/secret/tcp"
+        tcp_xhttp_url = "https://example.com/secret/tcp"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
 
@@ -1946,7 +1952,7 @@ async fn load_config_rejects_unknown_top_level_key() {
     std::fs::write(
         &path,
         r#"
-        tcp_ws_uri = "wss://example.com/secret/tcp"
+        tcp_ws_uri = "https://example.com/secret/tcp"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
         "#,
@@ -1958,6 +1964,38 @@ async fn load_config_rejects_unknown_top_level_key() {
     assert!(format!("{err:#}").contains("unknown field `tcp_ws_uri`"), "{err:#}");
 }
 
+#[test]
+fn cli_help_describes_supported_carriers() {
+    let help = super::Args::try_parse_from(["test", "--help"])
+        .unwrap_err()
+        .to_string();
+
+    assert!(help.contains("XHTTP") && help.contains("OWF"), "{help}");
+    assert!(!help.contains("WebSocket"), "{help}");
+}
+
+#[test]
+fn cli_rejects_removed_websocket_url_option() {
+    let error = super::Args::try_parse_from(["test", "--tcp-ws-url", "https://example.com/tcp"])
+        .unwrap_err();
+
+    assert!(error.to_string().contains("unexpected argument"), "{error}");
+}
+
+#[test]
+fn toml_rejects_removed_websocket_mode() {
+    let error = parse_config(
+        r#"
+        [[uplinks]]
+        transport = "vless"
+        vless_mode = "ws_h1"
+        "#,
+    )
+    .unwrap_err();
+
+    assert!(error.to_string().contains("ws_h1"), "{error}");
+}
+
 #[tokio::test]
 async fn load_config_rejects_unknown_key_in_nested_section() {
     let tmp = TempDir::new().unwrap();
@@ -1967,7 +2005,7 @@ async fn load_config_rejects_unknown_key_in_nested_section() {
     std::fs::write(
         &path,
         r#"
-        tcp_ws_url = "wss://example.com/secret/tcp"
+        tcp_xhttp_url = "https://example.com/secret/tcp"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
 
@@ -1998,7 +2036,7 @@ async fn load_config_tun_wire_dial_defaults_to_off() {
         [[uplinks]]
         name = "primary"
         group = "main"
-        tcp_ws_url = "wss://main.example.com/secret/tcp"
+        tcp_xhttp_url = "https://main.example.com/secret/tcp"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
         "#,
@@ -2031,7 +2069,7 @@ async fn load_config_tun_wire_dial_can_be_enabled_per_group() {
         [[uplinks]]
         name = "primary"
         group = "main"
-        tcp_ws_url = "wss://main.example.com/secret/tcp"
+        tcp_xhttp_url = "https://main.example.com/secret/tcp"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
         "#,
@@ -2103,7 +2141,7 @@ async fn load_config_reads_the_dial_timeout() {
     std::fs::write(
         &path,
         r#"
-        tcp_ws_url = "wss://example.com/secret/tcp"
+        tcp_xhttp_url = "https://example.com/secret/tcp"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
 
@@ -2130,7 +2168,7 @@ async fn load_config_without_a_dial_section_leaves_the_default() {
     std::fs::write(
         &path,
         r#"
-        tcp_ws_url = "wss://example.com/secret/tcp"
+        tcp_xhttp_url = "https://example.com/secret/tcp"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
 
@@ -2154,7 +2192,7 @@ async fn load_config_rejects_a_zero_dial_timeout() {
     std::fs::write(
         &path,
         r#"
-        tcp_ws_url = "wss://example.com/secret/tcp"
+        tcp_xhttp_url = "https://example.com/secret/tcp"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
 
@@ -2191,19 +2229,19 @@ async fn load_config_parses_and_propagates_ipv4_only() {
         [[outline.uplinks]]
         name = "up-v4"
         transport = "vless"
-        vless_ws_url = "wss://example.com/vless"
+        vless_xhttp_url = "https://example.com/vless"
         vless_id = "00000000-0000-0000-0000-000000000000"
 
         [[outline.uplinks.fallbacks]]
         transport = "ss"
-        tcp_ws_url = "wss://example.com/fb"
+        tcp_xhttp_url = "https://example.com/fb"
         method = "chacha20-ietf-poly1305"
         password = "secret"
 
         [[outline.uplinks]]
         name = "up-dual"
         transport = "ss"
-        tcp_ws_url = "wss://example.com/ss"
+        tcp_xhttp_url = "https://example.com/ss"
         method = "chacha20-ietf-poly1305"
         password = "secret"
         ipv4_only = false
@@ -2246,14 +2284,14 @@ async fn load_config_parses_dscp_inheritance_boundaries_direct_dscp_and_cli() {
         [[outline.uplinks]]
         name = "up-explicit"
         transport = "vless"
-        vless_ws_url = "wss://example.com/vless"
+        vless_xhttp_url = "https://example.com/vless"
         vless_id = "00000000-0000-0000-0000-000000000000"
         fwmark = 11
         dscp = 59
 
         [[outline.uplinks.fallbacks]]
         transport = "ss"
-        tcp_ws_url = "wss://example.com/fb1"
+        tcp_xhttp_url = "https://example.com/fb1"
         method = "chacha20-ietf-poly1305"
         password = "secret"
         fwmark = 22
@@ -2261,14 +2299,14 @@ async fn load_config_parses_dscp_inheritance_boundaries_direct_dscp_and_cli() {
 
         [[outline.uplinks.fallbacks]]
         transport = "ss"
-        tcp_ws_url = "wss://example.com/fb2"
+        tcp_xhttp_url = "https://example.com/fb2"
         method = "chacha20-ietf-poly1305"
         password = "secret"
 
         [[outline.uplinks]]
         name = "up-inherited-zero"
         transport = "ss"
-        tcp_ws_url = "wss://example.com/ss"
+        tcp_xhttp_url = "https://example.com/ss"
         method = "chacha20-ietf-poly1305"
         password = "secret"
         "#,
@@ -2305,7 +2343,7 @@ async fn load_config_parses_dscp_inheritance_boundaries_direct_dscp_and_cli() {
 
         [outline]
         transport = "ss"
-        tcp_ws_url = "wss://example.com/ss"
+        tcp_xhttp_url = "https://example.com/ss"
         method = "chacha20-ietf-poly1305"
         password = "secret"
         dscp = 0
@@ -2336,14 +2374,14 @@ async fn load_config_dscp_cli_fallback_legacy_and_shuffle_wires() {
         [[outline.uplinks]]
         name = "shuffled"
         transport = "vless"
-        vless_ws_url = "wss://example.com/v0"
+        vless_xhttp_url = "https://example.com/v0"
         vless_id = "00000000-0000-0000-0000-000000000000"
         fwmark = 1
         shuffle_wires = true
 
         [[outline.uplinks.fallbacks]]
         transport = "ss"
-        tcp_ws_url = "wss://example.com/fb1"
+        tcp_xhttp_url = "https://example.com/fb1"
         method = "chacha20-ietf-poly1305"
         password = "secret"
         fwmark = 2
@@ -2351,7 +2389,7 @@ async fn load_config_dscp_cli_fallback_legacy_and_shuffle_wires() {
 
         [[outline.uplinks.fallbacks]]
         transport = "ss"
-        tcp_ws_url = "wss://example.com/fb2"
+        tcp_xhttp_url = "https://example.com/fb2"
         method = "chacha20-ietf-poly1305"
         password = "secret"
         fwmark = 3
@@ -2380,8 +2418,8 @@ async fn load_config_dscp_cli_fallback_legacy_and_shuffle_wires() {
     .unwrap();
     let cli_args = super::Args::parse_from([
         "test",
-        "--tcp-ws-url",
-        "wss://example.com/ss",
+        "--tcp-xhttp-url",
+        "https://example.com/ss",
         "--method",
         "chacha20-ietf-poly1305",
         "--password",
@@ -2397,7 +2435,7 @@ async fn load_config_dscp_cli_fallback_legacy_and_shuffle_wires() {
     std::fs::write(
         &legacy_path,
         r#"
-        tcp_ws_url = "wss://example.com/secret/tcp"
+        tcp_xhttp_url = "https://example.com/secret/tcp"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
         fwmark = 9
@@ -2432,7 +2470,7 @@ async fn load_config_rejects_out_of_range_dscp_values() {
         [[outline.uplinks]]
         name = "up"
         transport = "ss"
-        tcp_ws_url = "wss://example.com/ss"
+        tcp_xhttp_url = "https://example.com/ss"
         method = "chacha20-ietf-poly1305"
         password = "secret"
         "#,
@@ -2453,7 +2491,7 @@ async fn load_config_rejects_out_of_range_dscp_values() {
             [[outline.uplinks]]
             name = "up"
             transport = "ss"
-            tcp_ws_url = "wss://example.com/ss"
+            tcp_xhttp_url = "https://example.com/ss"
             method = "chacha20-ietf-poly1305"
             password = "secret"
             "#,
@@ -2468,7 +2506,7 @@ async fn load_config_rejects_out_of_range_dscp_values() {
             [[outline.uplinks]]
             name = "up"
             transport = "ss"
-            tcp_ws_url = "wss://example.com/ss"
+            tcp_xhttp_url = "https://example.com/ss"
             method = "chacha20-ietf-poly1305"
             password = "secret"
             "#,
@@ -2481,7 +2519,7 @@ async fn load_config_rejects_out_of_range_dscp_values() {
             [[outline.uplinks]]
             name = "up"
             transport = "ss"
-            tcp_ws_url = "wss://example.com/ss"
+            tcp_xhttp_url = "https://example.com/ss"
             method = "chacha20-ietf-poly1305"
             password = "secret"
             dscp = 255
@@ -2495,12 +2533,12 @@ async fn load_config_rejects_out_of_range_dscp_values() {
             [[outline.uplinks]]
             name = "up"
             transport = "ss"
-            tcp_ws_url = "wss://example.com/ss"
+            tcp_xhttp_url = "https://example.com/ss"
             method = "chacha20-ietf-poly1305"
             password = "secret"
             [[outline.uplinks.fallbacks]]
             transport = "ss"
-            tcp_ws_url = "wss://example.com/fb"
+            tcp_xhttp_url = "https://example.com/fb"
             method = "chacha20-ietf-poly1305"
             password = "secret"
             dscp = 64
@@ -2509,7 +2547,7 @@ async fn load_config_rejects_out_of_range_dscp_values() {
         (
             "legacy top-level dscp",
             r#"
-            tcp_ws_url = "wss://example.com/ss"
+            tcp_xhttp_url = "https://example.com/ss"
             method = "chacha20-ietf-poly1305"
             password = "secret"
             dscp = 64
@@ -2540,7 +2578,7 @@ async fn load_config_applies_padding_cover_bounds_defaults_and_overrides() {
     std::fs::write(
         &default_path,
         r#"
-        tcp_ws_url = "wss://example.com/secret/tcp"
+        tcp_xhttp_url = "https://example.com/secret/tcp"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
 
@@ -2558,7 +2596,7 @@ async fn load_config_applies_padding_cover_bounds_defaults_and_overrides() {
     std::fs::write(
         &custom_path,
         r#"
-        tcp_ws_url = "wss://example.com/secret/tcp"
+        tcp_xhttp_url = "https://example.com/secret/tcp"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
 
@@ -2713,7 +2751,7 @@ link = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@cloud1.example.com:443
   link = "vless://22222222-2222-4222-8222-222222222222@cloud1.example.com:443?type=xhttp&mode=stream-one&security=tls&alpn=h3%2Ch2&path=%2FGLOBAL%2Fxhttp&encryption=none#cloud1:alice-vless-xhttp-stream-one"
 
   [[outline.uplinks.fallbacks]]
-  link = "ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpwdy1hbGljZQ@cloud1.example.com:443?type=ws&security=tls&alpn=h3%2Ch2%2Chttp%2F1.1&path=%2FGLOBAL%2Fss#cloud1:alice-ss-ws"
+  link = "ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpwdy1hbGljZQ@cloud1.example.com:443?type=xhttp&security=tls&alpn=h3%2Ch2%2Chttp%2F1.1&path=%2FGLOBAL%2Fss#cloud1:alice-ss-ws"
 "#,
     )
     .unwrap();

@@ -97,7 +97,7 @@ impl SinkOrigin {
 
 /// Routing whose default target is `direct`, straight to the [`SinkOrigin`].
 async fn direct_routing() -> TunRouting {
-    let manager = build_test_manager("ws://127.0.0.1:1/tcp".parse().unwrap()).await;
+    let manager = build_test_manager("http://127.0.0.1:1/tcp".parse().unwrap()).await;
     let table = RoutingTable::compile(&RoutingTableConfig {
         rules: Vec::new(),
         default_target: RouteTarget::Direct,

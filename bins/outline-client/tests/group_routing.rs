@@ -106,16 +106,12 @@ fn make_uplink(name: &str, url: &str) -> UplinkConfig {
     UplinkConfig {
         name: name.to_string(),
         transport: UplinkTransport::Ss,
-        tcp_ws_url: Some(Url::parse(url).unwrap()),
-        tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH1,
-        udp_ws_url: Some(Url::parse(&format!("{url}/udp")).unwrap()),
-        udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH1,
-        vless_ws_url: None,
+        tcp_xhttp_url: Some(Url::parse(url).unwrap()),
+        tcp_mode: TransportMode::XhttpH1,
+        udp_xhttp_url: Some(Url::parse(&format!("{url}/udp")).unwrap()),
+        udp_mode: TransportMode::XhttpH1,
         vless_xhttp_url: None,
-        vless_mode: TransportMode::WsH1,
-        ss_ws_url: None,
+        vless_mode: TransportMode::XhttpH1,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: None,
@@ -147,8 +143,8 @@ fn two_group_registry() -> UplinkRegistry {
             UplinkGroupConfig {
                 name: "main".to_string(),
                 uplinks: vec![
-                    make_uplink("primary", "wss://main.example.com/tcp"),
-                    make_uplink("secondary", "wss://main2.example.com/tcp"),
+                    make_uplink("primary", "https://main.example.com/tcp"),
+                    make_uplink("secondary", "https://main2.example.com/tcp"),
                 ],
                 probe: probe_disabled(),
                 load_balancing: lb(),
@@ -156,7 +152,7 @@ fn two_group_registry() -> UplinkRegistry {
             },
             UplinkGroupConfig {
                 name: "backup".to_string(),
-                uplinks: vec![make_uplink("edge", "wss://backup.example.com/tcp")],
+                uplinks: vec![make_uplink("edge", "https://backup.example.com/tcp")],
                 probe: probe_disabled(),
                 load_balancing: lb(),
                 owf_device_id: None,
@@ -475,14 +471,14 @@ fn registry_rejects_duplicate_uplink_names_across_groups() {
         vec![
             UplinkGroupConfig {
                 name: "g1".to_string(),
-                uplinks: vec![make_uplink("shared-name", "wss://a.example.com/tcp")],
+                uplinks: vec![make_uplink("shared-name", "https://a.example.com/tcp")],
                 probe: probe_disabled(),
                 load_balancing: lb(),
                 owf_device_id: None,
             },
             UplinkGroupConfig {
                 name: "g2".to_string(),
-                uplinks: vec![make_uplink("shared-name", "wss://b.example.com/tcp")],
+                uplinks: vec![make_uplink("shared-name", "https://b.example.com/tcp")],
                 probe: probe_disabled(),
                 load_balancing: lb(),
                 owf_device_id: None,
@@ -503,14 +499,14 @@ fn registry_rejects_duplicate_group_names() {
         vec![
             UplinkGroupConfig {
                 name: "same".to_string(),
-                uplinks: vec![make_uplink("u1", "wss://a.example.com/tcp")],
+                uplinks: vec![make_uplink("u1", "https://a.example.com/tcp")],
                 probe: probe_disabled(),
                 load_balancing: lb(),
                 owf_device_id: None,
             },
             UplinkGroupConfig {
                 name: "same".to_string(),
-                uplinks: vec![make_uplink("u2", "wss://b.example.com/tcp")],
+                uplinks: vec![make_uplink("u2", "https://b.example.com/tcp")],
                 probe: probe_disabled(),
                 load_balancing: lb(),
                 owf_device_id: None,

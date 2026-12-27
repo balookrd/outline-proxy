@@ -146,6 +146,88 @@ async fn combined_ss_tcp_standby_refill_dials_tcp_leg() {
     mock.task.abort();
 }
 
+#[tokio::test]
+async fn tcp_standby_validation_replaces_a_closed_idle_xhttp_connection() {
+    let mut mock = spawn_xhttp_mock(MockXhttpOpts {
+        close_first_after: Some(Duration::from_millis(50)),
+        ..MockXhttpOpts::default()
+    })
+    .await;
+
+    let mut config = lb();
+    config.warm_standby_tcp = 1;
+    let manager = UplinkManager::new_for_test(
+        "test",
+        vec![make_uplink("tcp-standby", mock.url.as_str())],
+        probe_disabled(),
+        config,
+    )
+    .unwrap();
+
+    manager.maintain_pool(0, TransportKind::Tcp).await;
+    let _ = next_captured_get(&mut mock.captured).await;
+    assert_eq!(mock.accepted.load(Ordering::SeqCst), 1);
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            manager.maintain_pool(0, TransportKind::Tcp).await;
+            let snapshot = manager.snapshot().await;
+            if mock.accepted.load(Ordering::SeqCst) >= 2
+                && snapshot.uplinks[0].standby_tcp_ready == 1
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("TCP XHTTP standby should be replaced after the server closes its idle GET");
+
+    let _ = mock.shutdown.send(());
+    mock.task.abort();
+}
+
+#[tokio::test]
+async fn udp_standby_validation_replaces_a_closed_idle_xhttp_connection() {
+    let mut mock = spawn_xhttp_mock(MockXhttpOpts {
+        close_first_after: Some(Duration::from_millis(50)),
+        ..MockXhttpOpts::default()
+    })
+    .await;
+
+    let mut config = lb();
+    config.warm_standby_udp = 1;
+    let manager = UplinkManager::new_for_test(
+        "test",
+        vec![make_uplink("udp-standby", mock.url.as_str())],
+        probe_disabled(),
+        config,
+    )
+    .unwrap();
+
+    manager.maintain_pool(0, TransportKind::Udp).await;
+    let _ = next_captured_get(&mut mock.captured).await;
+    assert_eq!(mock.accepted.load(Ordering::SeqCst), 1);
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            manager.maintain_pool(0, TransportKind::Udp).await;
+            let snapshot = manager.snapshot().await;
+            if mock.accepted.load(Ordering::SeqCst) >= 2
+                && snapshot.uplinks[0].standby_udp_ready == 1
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("UDP XHTTP standby should be replaced after the server closes its idle GET");
+
+    let _ = mock.shutdown.send(());
+    mock.task.abort();
+}
+
 /// Taking from a pool whose head entries went stale must schedule exactly ONE
 /// refill, and that refill must restore the pool to `desired`.
 ///
@@ -159,7 +241,12 @@ async fn stale_pool_entries_schedule_a_single_refill() {
     const DESIRED: usize = 3;
     const STALE: usize = 2;
 
-    let mock = spawn_xhttp_mock(MockXhttpOpts { minted: Vec::new(), stale_first: STALE }).await;
+    let mock = spawn_xhttp_mock(MockXhttpOpts {
+        minted: Vec::new(),
+        stale_first: STALE,
+        close_first_after: None,
+    })
+    .await;
 
     let mut config = lb();
     config.warm_standby_tcp = DESIRED;

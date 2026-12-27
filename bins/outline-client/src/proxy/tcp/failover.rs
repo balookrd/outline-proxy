@@ -745,11 +745,16 @@ async fn do_tcp_ss_setup(
     // [`expects_resume_control_frames`].
     presented_resume_id: bool,
 ) -> Result<(TcpWriter, TcpReader)> {
-    let shared_conn_info = ws_stream.shared_connection_info();
     let lifetime = UpstreamTransportGuard::new_with_uplink(source, "tcp", binding);
     let diag = outline_transport::WsReadDiag {
-        conn_id: shared_conn_info.map(|(id, _)| id),
-        mode: shared_conn_info.map(|(_, m)| m).unwrap_or("h1"),
+        conn_id: None,
+        mode: if ws_stream.is_h3() {
+            "h3"
+        } else if ws_stream.is_h2() {
+            "h2"
+        } else {
+            "h1"
+        },
         is_h3: ws_stream.is_h3(),
         uplink: setup.name.to_string(),
         target: target.to_string(),

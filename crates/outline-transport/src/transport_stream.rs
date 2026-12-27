@@ -179,6 +179,15 @@ impl TransportStream {
         }
     }
 
+    /// Builds a test-only pair of in-memory XHTTP streams whose frames reach
+    /// the opposite endpoint. This lets protocol tests use the real reader and
+    /// writer without introducing a mock WebSocket carrier.
+    #[cfg(any(test, feature = "test-helpers"))]
+    pub fn test_pair() -> (Self, Self) {
+        let (left, right) = crate::xhttp::test_stream_pair();
+        (Self::new_xhttp(left, None), Self::new_xhttp(right, None))
+    }
+
     /// Returns the originally-requested `TransportMode` when this stream
     /// was produced by a transport-level fallback (clamp or inline retry),
     /// or `None` when the dial succeeded at the requested mode. Used by

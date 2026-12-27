@@ -6,10 +6,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
-use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 use tokio::time::timeout;
-use tokio_tungstenite::accept_async;
 use url::Url;
 
 use super::*;
@@ -256,23 +254,19 @@ const CLIENT_IP: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 2);
 const REMOTE_IP: Ipv4Addr = Ipv4Addr::new(8, 8, 8, 8);
 const REMOTE_PORT: u16 = 443;
 
-/// A WS upstream that accepts every carrier dial and drains it. Flows have to
+/// An XHTTP upstream that accepts every carrier dial and drains it. Flows have to
 /// survive their dial for the table to actually fill: a refused upstream tears
 /// each one down again and the eviction path would never be reached.
 async fn spawn_idle_udp_upstream() -> Url {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        while let Ok((stream, _)) = listener.accept().await {
-            tokio::spawn(async move {
-                if let Ok(ws) = accept_async(stream).await {
-                    let (_sink, mut read) = ws.split();
-                    while let Some(Ok(_)) = read.next().await {}
-                }
-            });
-        }
-    });
-    Url::parse(&format!("ws://{addr}/udp")).unwrap()
+    let addr = crate::tests::xhttp_h1::start(move |stream, _headers, _session_id, _kill| {
+        tokio::spawn(async move {
+            let (_sink, mut read) = stream.split();
+            while read.next().await.is_some() {}
+        });
+        http::HeaderMap::new()
+    })
+    .await;
+    Url::parse(&format!("http://{addr}/udp?mode=packet-up")).unwrap()
 }
 
 fn test_tun_writer() -> SharedTunWriter {
@@ -415,7 +409,7 @@ async fn engine_evicts_least_recently_seen_flow_and_keeps_the_index_in_step() {
 }
 
 /// A tunnelled flow dials a carrier of its own, and a carrier costs ~28× what a
-/// direct flow's socket does (measured: 0.28 MiB vs 0.010 MiB on a plain `ws://`
+/// direct flow's socket does (measured: 0.28 MiB vs 0.010 MiB on a plain `http://`
 /// upstream, more once TLS/H3 is in play). `max_flows` prices both alike, so on
 /// the 2026-08-08 `.102` livelock the flow table was still far under its 4096
 /// limit while 419 carriers had already pushed RSS into the cgroup's

@@ -104,20 +104,20 @@ fn cross_uplink_ss_to_ss() -> Result<(), BoxError> {
     run_cross_uplink_case(
         |dead| {
             (
-                Wire::SsWs {
-                    tcp_url: format!("ws://{dead}{PATH_SS_TCP}"),
+                Wire::SsXhttp {
+                    tcp_url: format!("http://{dead}{PATH_SS_XHTTP}"),
                     udp_url: None,
-                    mode: "ws_h1".into(),
+                    mode: "xhttp_h1".into(),
                 },
                 Creds::ss(),
             )
         },
         |srv| {
             (
-                Wire::SsWs {
-                    tcp_url: format!("ws://{srv}{PATH_SS_TCP}"),
+                Wire::SsXhttp {
+                    tcp_url: format!("http://{srv}{PATH_SS_XHTTP}"),
                     udp_url: None,
-                    mode: "ws_h1".into(),
+                    mode: "xhttp_h1".into(),
                 },
                 Creds::ss(),
             )
@@ -134,19 +134,19 @@ fn cross_uplink_ss_to_vless() -> Result<(), BoxError> {
     run_cross_uplink_case(
         |dead| {
             (
-                Wire::SsWs {
-                    tcp_url: format!("ws://{dead}{PATH_SS_TCP}"),
+                Wire::SsXhttp {
+                    tcp_url: format!("http://{dead}{PATH_SS_XHTTP}"),
                     udp_url: None,
-                    mode: "ws_h1".into(),
+                    mode: "xhttp_h1".into(),
                 },
                 Creds::ss(),
             )
         },
         |srv| {
             (
-                Wire::VlessWs {
-                    url: format!("ws://{srv}{PATH_VLESS_WS}"),
-                    mode: "ws_h1".into(),
+                Wire::VlessXhttp {
+                    url: format!("http://{srv}{PATH_VLESS_XHTTP}"),
+                    mode: "xhttp_h1".into(),
                 },
                 Creds::vless(),
             )
@@ -163,9 +163,9 @@ fn cross_uplink_vless_to_ss_xhttp() -> Result<(), BoxError> {
     run_cross_uplink_case(
         |dead| {
             (
-                Wire::VlessWs {
-                    url: format!("ws://{dead}{PATH_VLESS_WS}"),
-                    mode: "ws_h1".into(),
+                Wire::VlessXhttp {
+                    url: format!("http://{dead}{PATH_VLESS_XHTTP}"),
+                    mode: "xhttp_h1".into(),
                 },
                 Creds::vless(),
             )
@@ -174,6 +174,7 @@ fn cross_uplink_vless_to_ss_xhttp() -> Result<(), BoxError> {
             (
                 Wire::SsXhttp {
                     tcp_url: format!("http://{srv}{PATH_SS_XHTTP}"),
+                    udp_url: None,
                     mode: "xhttp_h1".into(),
                 },
                 Creds::ss(),

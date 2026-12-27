@@ -424,11 +424,16 @@ async fn do_tcp_ss_setup(
     // that was never sent and desynchronise the stream on its first byte.
     resume_was_requested: bool,
 ) -> Result<(TcpWriter, TcpReader, Option<SessionId>)> {
-    let shared_conn_info = ws_stream.shared_connection_info();
     let lifetime = UpstreamTransportGuard::new_with_uplink("tun_tcp", "tcp", binding);
     let diag = outline_transport::WsReadDiag {
-        conn_id: shared_conn_info.map(|(id, _)| id),
-        mode: shared_conn_info.map(|(_, m)| m).unwrap_or("h1"),
+        conn_id: None,
+        mode: if ws_stream.is_h3() {
+            "h3"
+        } else if ws_stream.is_h2() {
+            "h2"
+        } else {
+            "h1"
+        },
         is_h3: ws_stream.is_h3(),
         uplink: wire.name.to_string(),
         target: target.to_string(),

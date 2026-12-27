@@ -83,7 +83,7 @@ pub(super) fn load_groups(
     // (single-uplink CLI convenience).
     if cli_uplink_override_requested(args) {
         bail!(
-            "CLI uplink overrides (--tcp-ws-url / --password / …) are not supported together \
+            "CLI uplink overrides (--tcp-xhttp-url / --password / …) are not supported together \
              with [[uplink_group]]: declare the uplink in `[[uplinks]]` instead"
         );
     }

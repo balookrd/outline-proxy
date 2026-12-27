@@ -97,8 +97,8 @@ fn snapshot_fixture() -> Vec<UplinkManagerSnapshot> {
                 name: "uplink-01".to_string(),
                 group: "core".to_string(),
                 transport: "ws".to_string(),
-                tcp_mode: Some("ws_h2".to_string()),
-                udp_mode: Some("ws_h3".to_string()),
+                tcp_mode: Some("xhttp_h2".to_string()),
+                udp_mode: Some("xhttp_h3".to_string()),
                 weight: 1.0,
                 tcp_healthy: Some(true),
                 udp_healthy: Some(false),
@@ -174,8 +174,8 @@ fn snapshot_fixture() -> Vec<UplinkManagerSnapshot> {
                 name: "uplink-02".to_string(),
                 group: "core".to_string(),
                 transport: "vless".to_string(),
-                tcp_mode: Some("ws_h3".to_string()),
-                udp_mode: Some("ws_h3".to_string()),
+                tcp_mode: Some("xhttp_h3".to_string()),
+                udp_mode: Some("xhttp_h3".to_string()),
                 weight: 1.0,
                 tcp_healthy: Some(false),
                 udp_healthy: Some(true),
@@ -229,17 +229,17 @@ fn snapshot_fixture() -> Vec<UplinkManagerSnapshot> {
                 udp_xhttp_submode_block_remaining_ms: None,
                 last_active_tcp_ago_ms: None,
                 last_active_udp_ago_ms: None,
-                configured_fallbacks: vec!["xhttp_h2".to_string(), "ws_h2".to_string()],
+                configured_fallbacks: vec!["xhttp_h2".to_string(), "xhttp_h2".to_string()],
                 configured_wire_chain: vec![
                     outline_metrics::WireSnapshot {
                         transport: "vless".to_string(),
-                        tcp_mode: Some("ws_h3".to_string()),
-                        tcp_mode_effective: Some("ws_h3".to_string()),
+                        tcp_mode: Some("xhttp_h3".to_string()),
+                        tcp_mode_effective: Some("xhttp_h3".to_string()),
                         tcp_downgrade_active: false,
                         tcp_xhttp_submode: None,
                         tcp_xhttp_submode_block_remaining_ms: None,
-                        udp_mode: Some("ws_h3".to_string()),
-                        udp_mode_effective: Some("ws_h3".to_string()),
+                        udp_mode: Some("xhttp_h3".to_string()),
+                        udp_mode_effective: Some("xhttp_h3".to_string()),
                         udp_downgrade_active: false,
                         udp_xhttp_submode: None,
                         udp_xhttp_submode_block_remaining_ms: None,
@@ -259,13 +259,13 @@ fn snapshot_fixture() -> Vec<UplinkManagerSnapshot> {
                     },
                     outline_metrics::WireSnapshot {
                         transport: "ws".to_string(),
-                        tcp_mode: Some("ws_h2".to_string()),
-                        tcp_mode_effective: Some("ws_h2".to_string()),
+                        tcp_mode: Some("xhttp_h2".to_string()),
+                        tcp_mode_effective: Some("xhttp_h2".to_string()),
                         tcp_downgrade_active: false,
                         tcp_xhttp_submode: None,
                         tcp_xhttp_submode_block_remaining_ms: None,
-                        udp_mode: Some("ws_h2".to_string()),
-                        udp_mode_effective: Some("ws_h2".to_string()),
+                        udp_mode: Some("xhttp_h2".to_string()),
+                        udp_mode_effective: Some("xhttp_h2".to_string()),
                         udp_downgrade_active: false,
                         udp_xhttp_submode: None,
                         udp_xhttp_submode_block_remaining_ms: None,
@@ -307,16 +307,12 @@ fn test_uplink(name: &str, addr: SocketAddr) -> UplinkConfig {
     UplinkConfig {
         name: name.to_string(),
         transport: UplinkTransport::Ss,
-        tcp_ws_url: Some(format!("wss://{addr}/tcp").parse().unwrap()),
-        tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH1,
-        udp_ws_url: None,
+        tcp_xhttp_url: Some(format!("https://{addr}/tcp").parse().unwrap()),
+        tcp_mode: TransportMode::XhttpH1,
         udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH1,
-        vless_ws_url: None,
+        udp_mode: TransportMode::XhttpH1,
         vless_xhttp_url: None,
-        vless_mode: TransportMode::WsH1,
-        ss_ws_url: None,
+        vless_mode: TransportMode::XhttpH1,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: None,
@@ -435,7 +431,7 @@ fn topology_serialization_shape_has_active_flags() {
     assert_eq!(json["instance"]["groups"][0]["uplinks"][1]["active_tcp"], true);
     assert_eq!(json["instance"]["groups"][0]["uplinks"][1]["last_error"], "tcp failed");
     let u1 = &json["instance"]["groups"][0]["uplinks"][1];
-    assert_eq!(u1["configured_fallbacks"], serde_json::json!(["xhttp_h2", "ws_h2"]));
+    assert_eq!(u1["configured_fallbacks"], serde_json::json!(["xhttp_h2", "xhttp_h2"]));
     assert_eq!(u1["tcp_active_wire"], 1);
     assert_eq!(u1["udp_active_wire"], 0);
     assert_eq!(u1["tcp_active_wire_pin_remaining_ms"], 7_500);
@@ -1368,8 +1364,8 @@ name = "core"
 [[outline.uplinks]]
 name = "uplink-01"
 group = "core"
-transport = "ws"
-tcp_ws_url = "wss://1.2.3.4:8388/tcp"
+transport = "ss"
+tcp_xhttp_url = "https://1.2.3.4:8388/tcp"
 method = "chacha20-ietf-poly1305"
 password = "secret-password-1"
 "#,
@@ -1409,7 +1405,7 @@ password = "secret-password-1"
     let bad_post = req(
         Arc::clone(&state),
         "POST",
-        r#"{"group":"core","uplink":{"name":"u3","transport":"ws","tcp_ws_url":"wss://3.3.3.3/tcp","method":"chacha20-ietf-poly1305","password":"secret-password-3","dscp":64}}"#,
+        r#"{"group":"core","uplink":{"name":"u3","transport":"ss","tcp_xhttp_url":"https://3.3.3.3/tcp","method":"chacha20-ietf-poly1305","password":"secret-password-3","dscp":64}}"#,
     )
     .await;
     assert!(bad_post.contains("400 Bad Request"), "{bad_post}");
@@ -1418,7 +1414,7 @@ password = "secret-password-1"
     let ok_post = req(
         Arc::clone(&state),
         "POST",
-        r#"{"group":"core","uplink":{"name":"u3","transport":"ws","tcp_ws_url":"wss://3.3.3.3/tcp","method":"chacha20-ietf-poly1305","password":"secret-password-3","dscp":59,"fallbacks":[{"transport":"ws","tcp_ws_url":"wss://4.4.4.4/tcp","dscp":0}]}}"#,
+        r#"{"group":"core","uplink":{"name":"u3","transport":"ss","tcp_xhttp_url":"https://3.3.3.3/tcp","method":"chacha20-ietf-poly1305","password":"secret-password-3","dscp":59,"fallbacks":[{"transport":"ss","tcp_xhttp_url":"https://4.4.4.4/tcp","dscp":0}]}}"#,
     )
     .await;
     assert!(ok_post.contains("202 Accepted"), "{ok_post}");
@@ -1427,7 +1423,7 @@ password = "secret-password-1"
     let bad_patch = req(
         Arc::clone(&state),
         "PATCH",
-        r#"{"group":"core","name":"u3","patch":{"fallbacks":[{"transport":"ws","tcp_ws_url":"wss://4.4.4.4/tcp","dscp":64}]}}"#,
+        r#"{"group":"core","name":"u3","patch":{"fallbacks":[{"transport":"ss","tcp_xhttp_url":"https://4.4.4.4/tcp","dscp":64}]}}"#,
     )
     .await;
     assert!(bad_patch.contains("400 Bad Request"), "{bad_patch}");

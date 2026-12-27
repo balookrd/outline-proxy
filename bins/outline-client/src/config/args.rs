@@ -9,7 +9,7 @@ use outline_uplink::UplinkTransport;
 use shadowsocks_crypto::CipherKind;
 
 #[derive(Debug, Clone, Parser)]
-#[command(version, about = "SOCKS5 -> Outline over WebSocket proxy")]
+#[command(version, about = "SOCKS5 -> Outline over XHTTP/OWF proxy")]
 pub struct Args {
     #[arg(long, env = "PROXY_CONFIG", default_value = "config.toml")]
     pub config: PathBuf,
@@ -23,11 +23,7 @@ pub struct Args {
     #[arg(long, env = "SOCKS5_PASSWORD")]
     pub socks5_password: Option<String>,
 
-    #[arg(long, env = "OUTLINE_TCP_WS_URL")]
-    pub tcp_ws_url: Option<Url>,
-
-    /// SS-only: base URL for SS-over-XHTTP. Used instead of `tcp_ws_url`
-    /// when `tcp_mode` is `xhttp_h1` / `xhttp_h2` / `xhttp_h3`. The
+    /// SS-only: base URL for SS-over-XHTTP. The
     /// session id is appended at dial time (single path segment).
     #[arg(long, env = "OUTLINE_TCP_XHTTP_URL")]
     pub tcp_xhttp_url: Option<Url>,
@@ -35,34 +31,16 @@ pub struct Args {
     #[arg(long, env = "OUTLINE_TRANSPORT")]
     pub transport: Option<UplinkTransport>,
 
-    #[arg(
-        long,
-        env = "OUTLINE_TCP_MODE",
-        help = "ws_h1, ws_h2, ws_h3, quic, xhttp_h1, xhttp_h2, xhttp_h3"
-    )]
+    #[arg(long, env = "OUTLINE_TCP_MODE", help = "xhttp_h1, xhttp_h2, xhttp_h3")]
     pub tcp_mode: Option<TransportMode>,
 
-    #[arg(long, env = "OUTLINE_UDP_WS_URL")]
-    pub udp_ws_url: Option<Url>,
-
     /// SS-only: base URL for SS-UDP-over-XHTTP. Used instead of
-    /// `udp_ws_url` when `udp_mode` is `xhttp_h1` / `xhttp_h2` /
-    /// `xhttp_h3`.
+    /// `udp_mode` when it is an XHTTP carrier.
     #[arg(long, env = "OUTLINE_UDP_XHTTP_URL")]
     pub udp_xhttp_url: Option<Url>,
 
-    #[arg(
-        long,
-        env = "OUTLINE_UDP_MODE",
-        help = "ws_h1, ws_h2, ws_h3, quic, xhttp_h1, xhttp_h2, xhttp_h3"
-    )]
+    #[arg(long, env = "OUTLINE_UDP_MODE", help = "xhttp_h1, xhttp_h2, xhttp_h3")]
     pub udp_mode: Option<TransportMode>,
-
-    /// VLESS-only: single WS URL serving both TCP and UDP. Required when
-    /// `transport = "vless"` and `vless_mode` is a `ws_*` / `quic`
-    /// variant. Mutually exclusive with `tcp_ws_url`/`udp_ws_url`.
-    #[arg(long, env = "OUTLINE_VLESS_WS_URL")]
-    pub vless_ws_url: Option<Url>,
 
     /// VLESS-only: base URL for XHTTP packet-up. Required when
     /// `vless_mode` is `xhttp_h1` / `xhttp_h2` / `xhttp_h3`. The
@@ -70,13 +48,8 @@ pub struct Args {
     #[arg(long, env = "OUTLINE_VLESS_XHTTP_URL")]
     pub vless_xhttp_url: Option<Url>,
 
-    /// VLESS-only: dial mode. One of ws_h1, ws_h2, ws_h3, quic,
-    /// xhttp_h1, xhttp_h2, xhttp_h3.
-    #[arg(
-        long,
-        env = "OUTLINE_VLESS_MODE",
-        help = "ws_h1, ws_h2, ws_h3, quic, xhttp_h1, xhttp_h2, xhttp_h3"
-    )]
+    /// VLESS-only XHTTP dial mode.
+    #[arg(long, env = "OUTLINE_VLESS_MODE", help = "xhttp_h1, xhttp_h2, xhttp_h3")]
     pub vless_mode: Option<TransportMode>,
 
     /// Configure an uplink from a single share-link URI. An `owf://…`
@@ -85,7 +58,7 @@ pub struct Args {
     /// `owf_secret` / `owf_mode` / `owf_cookie_name`. A `vless://…`
     /// link (`vless://UUID@HOST:PORT?type=ws|xhttp|quic&...`) sets
     /// `transport = "vless"` and is mutually exclusive with `--vless-id` /
-    /// `--vless-ws-url` / `--vless-xhttp-url` / `--vless-mode`. An `ss://…`
+    /// `--vless-xhttp-url` / `--vless-mode`. An `ss://…`
     /// link (`ss://BASE64(method:password)@HOST:PORT?type=ws|xhttp&...`,
     /// SIP002 userinfo) sets `transport = "ss"` (combined-path) and is
     /// mutually exclusive with `--method` / `--password` and the SS URL

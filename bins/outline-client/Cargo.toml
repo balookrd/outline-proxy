@@ -72,7 +72,6 @@ socket2 = { workspace = true }
 socks5-proto = { path = "../../crates/socks5-proto" }
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "rt", "signal", "sync", "time"] }
 tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
-tokio-tungstenite = { workspace = true, features = ["rustls-tls-webpki-roots"] }
 toml = { workspace = true }
 toml_edit = { workspace = true, optional = true }
 tracing = { workspace = true }

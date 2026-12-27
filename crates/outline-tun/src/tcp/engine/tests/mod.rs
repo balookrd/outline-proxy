@@ -19,9 +19,7 @@ use outline_uplink::UplinkTransport;
 use outline_uplink::{LoadBalancingConfig, ProbeConfig, UplinkConfig, WsProbeConfig};
 use shadowsocks_crypto::CipherKind;
 use socks5_proto::TargetAddr;
-use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Mutex, mpsc};
-use tokio_tungstenite::{MaybeTlsStream, accept_async};
 use url::Url;
 
 mod carrier_cap;
@@ -1341,7 +1339,7 @@ async fn tun_tcp_invalid_rst_in_window_is_challenge_acked() {
 
 #[tokio::test]
 async fn tun_tcp_flow_limit_uses_activity_eviction_index() {
-    let manager = build_test_manager("ws://127.0.0.1:1/".parse().unwrap()).await;
+    let manager = build_test_manager("http://127.0.0.1:1/".parse().unwrap()).await;
     let (writer, _capture) = TunCapture::new().await;
     let engine = super::TunTcpEngine::new(
         writer,
@@ -1879,7 +1877,7 @@ async fn new_flow_is_removed_when_synack_write_fails() {
     let engine = super::TunTcpEngine::new(
         writer,
         crate::TunRouting::from_single_manager(
-            build_test_manager(Url::parse("ws://127.0.0.1:9/tcp").unwrap()).await,
+            build_test_manager(Url::parse("http://127.0.0.1:9/tcp").unwrap()).await,
         ),
         128,
         Duration::from_secs(60),
@@ -2018,8 +2016,8 @@ fn eviction_test_flow_state(
     }
 }
 
-pub(in crate::tcp) async fn build_test_manager(tcp_ws_url: Url) -> UplinkManager {
-    build_test_manager_with_urls(Some(tcp_ws_url), None).await
+pub(in crate::tcp) async fn build_test_manager(tcp_xhttp_url: Url) -> UplinkManager {
+    build_test_manager_with_urls(Some(tcp_xhttp_url), None).await
 }
 
 /// Two-uplink `active_passive` group with a global routing scope and
@@ -2090,15 +2088,15 @@ pub(in crate::tcp) async fn build_test_cluster_manager(uplinks: &[(&str, Url)]) 
     .unwrap()
 }
 
-/// Build a single-uplink test manager, setting whichever of the TCP / UDP WS
+/// Build a single-uplink test manager, setting whichever of the TCP / UDP XHTTP
 /// dial URLs the caller supplies. Shared with the UDP-engine sniffing tests.
 pub(crate) async fn build_test_manager_with_urls(
-    tcp_ws_url: Option<Url>,
-    udp_ws_url: Option<Url>,
+    tcp_xhttp_url: Option<Url>,
+    udp_xhttp_url: Option<Url>,
 ) -> UplinkManager {
     UplinkManager::new_for_test(
         "test",
-        vec![test_uplink_config("test", tcp_ws_url, udp_ws_url)],
+        vec![test_uplink_config("test", tcp_xhttp_url, udp_xhttp_url)],
         test_probe_config(),
         test_load_balancing_config(),
     )
@@ -2107,22 +2105,18 @@ pub(crate) async fn build_test_manager_with_urls(
 
 fn test_uplink_config(
     name: &str,
-    tcp_ws_url: Option<Url>,
-    udp_ws_url: Option<Url>,
+    tcp_xhttp_url: Option<Url>,
+    udp_xhttp_url: Option<Url>,
 ) -> UplinkConfig {
     UplinkConfig {
         name: name.to_string(),
         transport: UplinkTransport::Ss,
-        tcp_ws_url,
-        tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH1,
-        udp_ws_url,
-        udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH1,
-        vless_ws_url: None,
+        tcp_xhttp_url,
+        tcp_mode: TransportMode::XhttpH1,
+        udp_xhttp_url,
+        udp_mode: TransportMode::XhttpH1,
         vless_xhttp_url: None,
-        vless_mode: TransportMode::WsH1,
-        ss_ws_url: None,
+        vless_mode: TransportMode::XhttpH1,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: None,
@@ -2308,19 +2302,28 @@ struct TestTcpUpstream {
 
 impl TestTcpUpstream {
     async fn start() -> Self {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let addr = listener.local_addr().unwrap();
         let accepted = Arc::new(AtomicUsize::new(0));
         let accepted_task = Arc::clone(&accepted);
         let (target_tx, target_rx) = mpsc::unbounded_channel();
         let (chunk_tx, chunk_rx) = mpsc::unbounded_channel();
         let (send_tx, send_rx) = mpsc::unbounded_channel();
-
-        tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
+        let send_rx = Arc::new(std::sync::Mutex::new(Some(send_rx)));
+        let addr = crate::tests::xhttp_h1::start(move |stream, _headers, session_id, _kill_tx| {
             accepted_task.fetch_add(1, Ordering::SeqCst);
-            let _ = handle_test_tcp_upstream(stream, target_tx, chunk_tx, send_rx).await;
-        });
+            let target_tx = target_tx.clone();
+            let chunk_tx = chunk_tx.clone();
+            let send_rx = Arc::clone(&send_rx);
+            tokio::spawn(async move {
+                let send_rx = { send_rx.lock().unwrap().take() };
+                if let Some(send_rx) = send_rx {
+                    let _ = handle_test_tcp_upstream(stream, target_tx, chunk_tx, send_rx).await;
+                }
+            });
+            let mut headers = http::HeaderMap::new();
+            headers.insert("x-outline-session", http::HeaderValue::from_str(&session_id).unwrap());
+            headers
+        })
+        .await;
 
         Self {
             addr,
@@ -2332,7 +2335,7 @@ impl TestTcpUpstream {
     }
 
     fn url(&self) -> Url {
-        Url::parse(&format!("ws://{}/tcp", self.addr)).unwrap()
+        Url::parse(&format!("http://{}/tcp", self.addr)).unwrap()
     }
 
     async fn expect_target(&self) -> Vec<u8> {
@@ -2378,14 +2381,12 @@ impl TestTcpUpstream {
 }
 
 async fn handle_test_tcp_upstream(
-    stream: TcpStream,
+    transport: TransportStream,
     target_tx: mpsc::UnboundedSender<Vec<u8>>,
     chunk_tx: mpsc::UnboundedSender<Vec<u8>>,
     mut send_rx: mpsc::UnboundedReceiver<Vec<u8>>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let ws = accept_async(MaybeTlsStream::Plain(stream)).await?;
-    let ws = TransportStream::new_http1(ws);
-    let (sink, stream) = ws.split();
+    let (sink, stream) = transport.split();
     let cipher = CipherKind::Chacha20IetfPoly1305;
     let master_key = cipher.derive_master_key("Secret0").unwrap();
     let lifetime = UpstreamTransportGuard::new("test", "tcp");

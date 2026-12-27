@@ -31,7 +31,12 @@ use super::{lb, make_uplink, probe_disabled};
 /// Spawn the XHTTP/H1 mock in the shape the resume tests need: it captures the
 /// anchor GET's request headers and mints `minted` session ids, one per GET.
 async fn spawn_resume_server(minted: Vec<SessionId>) -> (Url, crate::tests::xhttp_mock::MockXhttp) {
-    let mock = spawn_xhttp_mock(MockXhttpOpts { minted, stale_first: 0 }).await;
+    let mock = spawn_xhttp_mock(MockXhttpOpts {
+        minted,
+        stale_first: 0,
+        close_first_after: None,
+    })
+    .await;
     (mock.url.clone(), mock)
 }
 

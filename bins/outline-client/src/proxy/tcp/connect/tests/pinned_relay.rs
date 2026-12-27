@@ -107,16 +107,12 @@ fn make_uplink(name: &str, addr: SocketAddr) -> UplinkConfig {
     UplinkConfig {
         name: name.to_string(),
         transport: UplinkTransport::Ss,
-        tcp_ws_url: Some(format!("ws://{addr}/tcp").parse().unwrap()),
-        tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH1,
-        udp_ws_url: None,
+        tcp_xhttp_url: Some(format!("http://{addr}/tcp").parse().unwrap()),
+        tcp_mode: TransportMode::XhttpH1,
         udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH1,
-        vless_ws_url: None,
+        udp_mode: TransportMode::XhttpH1,
         vless_xhttp_url: None,
-        vless_mode: TransportMode::WsH1,
-        ss_ws_url: None,
+        vless_mode: TransportMode::XhttpH1,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: None,
@@ -241,25 +237,21 @@ async fn run_relay_keepalive_does_not_extend_idle_timeout() {
     let _ = upstream_task.await;
 }
 
-/// Builds a Ws-transport uplink whose `tcp_ws_url` points at a TCP
-/// listener under the test's control. The listener does NOT speak WS;
+/// Builds an XHTTP uplink whose `tcp_xhttp_url` points at a TCP
+/// listener under the test's control. The listener does NOT speak HTTP;
 /// it accepts and closes, so any redial attempt that reaches the
-/// `tcp_ws_url` fails on the upgrade handshake. The accept counter
+/// `tcp_xhttp_url` fails on the HTTP handshake. The accept counter
 /// is the test's window into "did the orchestrator try to redial?".
-fn make_ws_uplink_pointing_at(name: &str, redial_target: SocketAddr) -> UplinkConfig {
+fn make_xhttp_uplink_pointing_at(name: &str, redial_target: SocketAddr) -> UplinkConfig {
     UplinkConfig {
         name: name.to_string(),
         transport: UplinkTransport::Ss,
-        tcp_ws_url: Some(format!("ws://{}/test", redial_target).parse().unwrap()),
-        tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH1,
-        udp_ws_url: None,
+        tcp_xhttp_url: Some(format!("http://{}/test", redial_target).parse().unwrap()),
+        tcp_mode: TransportMode::XhttpH1,
         udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH1,
-        vless_ws_url: None,
+        udp_mode: TransportMode::XhttpH1,
         vless_xhttp_url: None,
-        vless_mode: TransportMode::WsH1,
-        ss_ws_url: None,
+        vless_mode: TransportMode::XhttpH1,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: None,
@@ -345,7 +337,7 @@ async fn run_relay_attempts_redial_on_mid_session_runtime_failure() {
         std::future::pending::<()>().await;
     });
 
-    let uplink = make_ws_uplink_pointing_at("primary", redial_addr);
+    let uplink = make_xhttp_uplink_pointing_at("primary", redial_addr);
     let manager = UplinkManager::new_for_test(
         "test",
         vec![uplink.clone()],
@@ -720,7 +712,7 @@ async fn run_relay_soft_switch_migrates_via_resume_redial() {
     });
 
     let primary = make_uplink("primary", upstream_addr);
-    let backup = make_ws_uplink_pointing_at("backup", redial_addr);
+    let backup = make_xhttp_uplink_pointing_at("backup", redial_addr);
     let mut lb = lb_with_mode(
         LoadBalancingMode::ActivePassive,
         RoutingScope::Global,
@@ -1131,16 +1123,12 @@ async fn owf_soft_switch_retires_old_leg_without_fin_and_consumes_downlink_repla
     let make_owf_uplink = |name: &str, addr: SocketAddr| UplinkConfig {
         name: name.to_string(),
         transport: UplinkTransport::Owf,
-        tcp_ws_url: None,
         tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH1,
-        udp_ws_url: None,
+        tcp_mode: TransportMode::XhttpH1,
         udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH1,
-        vless_ws_url: None,
+        udp_mode: TransportMode::XhttpH1,
         vless_xhttp_url: None,
-        vless_mode: TransportMode::WsH1,
-        ss_ws_url: None,
+        vless_mode: TransportMode::XhttpH1,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: Some(secret.clone()),
@@ -1561,16 +1549,12 @@ async fn run_relay_shared_resume_fails_over_cross_uplink_when_primary_redial_fai
     let make_owf_uplink = |name: &str, addr: SocketAddr| UplinkConfig {
         name: name.to_string(),
         transport: UplinkTransport::Owf,
-        tcp_ws_url: None,
         tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH1,
-        udp_ws_url: None,
+        tcp_mode: TransportMode::XhttpH1,
         udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH1,
-        vless_ws_url: None,
+        udp_mode: TransportMode::XhttpH1,
         vless_xhttp_url: None,
-        vless_mode: TransportMode::WsH1,
-        ss_ws_url: None,
+        vless_mode: TransportMode::XhttpH1,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: Some(secret.clone()),
@@ -1893,16 +1877,12 @@ async fn run_owf_resume_truncated_scenario(shared_resume: bool) {
     let make_owf_uplink = |name: &str, addr: SocketAddr| UplinkConfig {
         name: name.to_string(),
         transport: UplinkTransport::Owf,
-        tcp_ws_url: None,
         tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH1,
-        udp_ws_url: None,
+        tcp_mode: TransportMode::XhttpH1,
         udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH1,
-        vless_ws_url: None,
+        udp_mode: TransportMode::XhttpH1,
         vless_xhttp_url: None,
-        vless_mode: TransportMode::WsH1,
-        ss_ws_url: None,
+        vless_mode: TransportMode::XhttpH1,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: Some(secret.clone()),

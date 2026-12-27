@@ -33,22 +33,18 @@ use super::{TestTcpUpstream, TunCapture};
 /// The same fixture the pre-existing `tun_tcp_flow_limit_uses_activity_eviction_index`
 /// test uses for "dead" uplinks.
 fn dead_url() -> Url {
-    "ws://127.0.0.1:1/tcp".parse().unwrap()
+    "http://127.0.0.1:1/tcp".parse().unwrap()
 }
 
 fn ss_fallback(url: Url) -> FallbackTransport {
     FallbackTransport {
         transport: UplinkTransport::Ss,
-        tcp_ws_url: Some(url),
-        tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH1,
-        udp_ws_url: None,
+        tcp_xhttp_url: Some(url),
+        tcp_mode: TransportMode::XhttpH1,
         udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH1,
-        vless_ws_url: None,
+        udp_mode: TransportMode::XhttpH1,
         vless_xhttp_url: None,
-        vless_mode: TransportMode::WsH1,
-        ss_ws_url: None,
+        vless_mode: TransportMode::XhttpH1,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: None,
@@ -71,16 +67,12 @@ fn ss_uplink(name: &str, primary_url: Url, fallbacks: Vec<FallbackTransport>) ->
     UplinkConfig {
         name: name.to_string(),
         transport: UplinkTransport::Ss,
-        tcp_ws_url: Some(primary_url),
-        tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH1,
-        udp_ws_url: None,
+        tcp_xhttp_url: Some(primary_url),
+        tcp_mode: TransportMode::XhttpH1,
         udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH1,
-        vless_ws_url: None,
+        udp_mode: TransportMode::XhttpH1,
         vless_xhttp_url: None,
-        vless_mode: TransportMode::WsH1,
-        ss_ws_url: None,
+        vless_mode: TransportMode::XhttpH1,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: None,
@@ -320,8 +312,8 @@ async fn tun_tcp_gate_off_leaves_the_uplink_instead_of_using_a_sibling_wire() {
 async fn tun_tcp_skips_a_wire_with_no_tcp_path_instead_of_charging_it() {
     let live_wire = TestTcpUpstream::start().await;
     let udp_only = FallbackTransport {
-        tcp_ws_url: None,
-        udp_ws_url: Some("ws://127.0.0.1:1/udp".parse().unwrap()),
+        tcp_xhttp_url: None,
+        udp_xhttp_url: Some("http://127.0.0.1:1/udp".parse().unwrap()),
         ..ss_fallback(dead_url())
     };
     let exit_a = ss_uplink("exit-a", dead_url(), vec![udp_only, ss_fallback(live_wire.url())]);

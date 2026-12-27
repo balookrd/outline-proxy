@@ -12,8 +12,8 @@
 
 `outline-client` — Rust 2024 workspace для production-ориентированного прокси.
 Верхнеуровневый пакет собирает бинарь `outline-client`, принимает локальный
-SOCKS5 и опциональный TUN-трафик и отправляет его через Outline-совместимые
-WebSocket-транспорты, direct Shadowsocks или VLESS-транспорты.
+SOCKS5 и опциональный TUN-трафик и отправляет его через XHTTP-носители
+Shadowsocks/VLESS или OWF.
 
 Этот репозиторий чувствителен к производительности и эксплуатационному
 поведению. Считайте transport fallback, совместимость конфигурации, метрики и
@@ -71,7 +71,7 @@ feature gates частью публичного поведения.
   тела запроса для обеих плоскостей — `body.rs`.
 - `src/accept.rs`: общий для SOCKS5-ingress и HTTP-листенеров хелпер ожидания
   свободного слота соединения, наблюдающий shutdown.
-- `crates/outline-transport/`: WebSocket, HTTP/2, HTTP/3, VLESS,
+- `crates/outline-transport/`: HTTP/2, HTTP/3, VLESS,
   XHTTP, direct Shadowsocks transport logic, resume caches и HTTP-family dial
   planning в `dial_plan.rs`.
 - `crates/outline-uplink/`: выбор uplink'ов, probes, standby pools, penalties,
@@ -86,7 +86,7 @@ feature gates частью публичного поведения.
   helpers под unit-тесты.
 - `crates/outline-net/`: protocol-agnostic socket helpers (TCP connect с
   fwmark/keepalive, UDP bind с buffer sizing, inbound tuning). Не знает ни
-  про Shadowsocks, ни про WebSocket — transport-специфика навешивается
+  про Shadowsocks, ни про wire-протоколы — transport-специфика навешивается
   поверх вызывающим crate'ом.
 - `crates/outline-metrics/`: регистрация Prometheus плюс snapshot/session data
   types. Поведение stub-реализации должно компилироваться при отключенных
@@ -105,10 +105,6 @@ feature gates частью публичного поведения.
 - `config.toml`: пример клиентской конфигурации.
 - `vendor/h3`: patched vendored dependency. При изменении vendored patches
   обновляйте корневые `PATCHES.md` / `PATCHES.ru.md` (единый источник истины).
-- `vendor/sockudo-ws`: vendored path dependency, явно перечисленный в workspace
-  из-за in-tree path dependency. Относитесь к vendor-коду как к внешнему
-  upstream-коду: не меняйте его без явной причины и следите, чтобы workspace
-  checks не превращали vendor в основную область рефакторинга.
 
 ## Команды разработки
 
@@ -149,24 +145,7 @@ cargo check --workspace --all-targets --target-dir /private/tmp/outline-client-c
 
 ```bash
 cargo test --test group_routing -- --nocapture
-cargo test --test standby_validation -- --nocapture
-```
-
-Ручные real-upstream тесты требуют credentials и намеренно включаются только
-явно:
-
-```bash
-RUN_REAL_SERVER_H2=1 \
-OUTLINE_TCP_WS_URL='wss://example.com/SECRET/tcp' \
-OUTLINE_UDP_WS_URL='wss://example.com/SECRET/udp' \
-SHADOWSOCKS_PASSWORD='Secret0' \
-cargo test --test real_server_h2 -- --nocapture
-
-RUN_REAL_SERVER_H3=1 \
-OUTLINE_TCP_WS_URL='wss://example.com/SECRET/tcp' \
-OUTLINE_UDP_WS_URL='wss://example.com/SECRET/udp' \
-SHADOWSOCKS_PASSWORD='Secret0' \
-cargo test --test real_server_h3 -- --nocapture
+cargo test -p outline-uplink standby
 ```
 
 Алиасы для release/cross-build находятся в `.cargo/config.toml` и используют
@@ -184,7 +163,6 @@ cargo client-release-musl-aarch64
 - Держите async paths неблокирующими. Аккуратно работайте с locks,
   backpressure, retry loops, standby pools и горячими TCP/UDP relay paths.
 - Сохраняйте transport fallback semantics:
-  - `ws_h3 -> ws_h1` (и `ws_h2 -> ws_h1`; H2 `SETTINGS` сервера выровнен со штатным Caddy без RFC 8441)
   - `xhttp_h3 -> xhttp_h2 -> xhttp_h1` (на H2/H3 по умолчанию `stream-one`)
   - `owf_h3 -> owf_h2 -> owf_h1` (`transport = "owf"`, TCP + multi-target UDP с RFC 9297 `H3 DATAGRAM` / `0x06 UDP`, встроенным сквозным TCP/UDP `Resume` `owf_h3 <-> owf_h2 <-> owf_h1` в `OPEN`/`OPEN_OK` и кластерным `shared_resume` / `home_affinity`)
   - per-uplink fallback wires через `[[outline.uplinks.fallbacks]]`
@@ -244,7 +222,7 @@ cargo client-release-musl-aarch64
 - Carrier-очереди ограничены БАЙТАМИ, а не числом сообщений:
   `crates/outline-transport/src/carrier_queue.rs` (`CARRIER_QUEUE_BYTES`, плюс
   `CARRIER_QUEUE_SLOTS` как вторичный guard против флуда мелких фреймов). Через
-  него идут WS data-канал (SS/VLESS/датаграммы) и обе XHTTP-очереди
+  него идут SS/VLESS frame-канал (пакеты и датаграммы) и обе XHTTP-очереди
   (inbound/outbound + request-body канал stream-one). Причина: SS/VLESS
   `send_chunks` коалесцирует запись до `FRAME_SOFT_CAP` (256 KiB) на сообщение,
   поэтому слотовый bound (256) означал ~64 MB на очередь на сессию ровно тогда,
@@ -443,24 +421,6 @@ cargo client-release-musl-aarch64
   проявляется как баг «видно на TUN, не видно на SOCKS5» (или наоборот). Для
   пер-ingress-специфики используйте существующие развилки (`TunRoute` против
   `Route`), не дублируя routing-решение.
-- SS-UDP-over-WS liveness, H3-aware: на H3-carrier UDP datagram-канал едет по
-  QUIC-стриму, у которого уже есть keep_alive (10 с) и `max_idle_timeout`.
-  Поэтому `UdpWsTransport::from_websocket` на H3 (`TransportStream::is_h3()`,
-  чистый хелпер `ws_datagram_liveness`) отключает и WS read-idle watchdog
-  (`WS_READ_IDLE_TIMEOUT`, 300 с), и клиентский keepalive Ping
-  (`udp_ws_keepalive_secs`), полагаясь на живость QUIC-слоя. Не возвращайте
-  WS-Ping/watchdog на H3: сервер не может доставить reactive Pong на тихом
-  H3-datagram-стриме, не рискуя connection-level `H3_INTERNAL_ERROR`, поэтому
-  доказывать живость по входящим WS-фреймам = спурьёзно рвать здоровую сессию.
-  На h1/h2 общего QUIC keep_alive нет — watchdog и Ping там сохраняются.
-  Серверная половина фикса (`outline-server`) дренит застрявший reactive Pong
-  таймерным `WsSocket::flush`, а не шлёт server-originated Ping. Тот же выбор
-  несущей вынесен в `frame_io_ws::carrier_liveness` и применяется на всех
-  WS-over-* путях: SS-UDP / VLESS-UDP / VLESS-TCP (через `carrier_liveness`),
-  а SS-TCP-over-WS reader снимает 300-секундный watchdog на H3 по `diag.mode`
-  (`tcp_transport/reader/transport.rs`). Не возвращай WS-watchdog/Ping на H3 ни
-  на одном из них — H3/QUIC keepalive не виден как WS-фрейм, и сервер на H3 не
-  пингует, так что watchdog мог бы только ложно сработать на тихой живой сессии.
 - UDP cross-node resume/migration: под `shared_resume` UDP делит групповой
   resume-scope наравне с TCP — `resume_scope` в `manager/active_wire.rs` больше
   НЕ исключает `udp` (прежний per-uplink workaround снят). Групповой resume id
@@ -479,19 +439,6 @@ cargo client-release-musl-aarch64
   / cross-shape reject на `Parked::VlessUdpSingle`). Клиент не кодирует shard
   (это делает сервер через cluster-PSK); он лишь переиспользует server-issued,
   shard-несущие id'ы дольше жизни одного mux.
-- WS message-size cap (клиент): каждый клиентский WS-диал ограничивает одно
-  входящее сообщение `crate::WS_MAX_MESSAGE_SIZE` (1 MiB) — h1/h2 через
-  `crate::ws_client_config()` (`WebSocketConfig`), h3 через
-  `max_message_size`/`max_frame_size` на sockudo `Config` в
-  `h3::vendored::client_ws_stream`. Без капа tungstenite/sockudo дефолтят на
-  64 MiB, и битый/враждебный upstream мог заставить WS-слой буферизовать один
-  фрейм много больше любого легитимного (датаграммный downlink паркует до слота
-  таких). tungstenite отбраковывает фрейм с завышенной заявленной длиной на
-  разборе заголовка, до чтения тела. Зеркалит серверный `WS_MAX_MESSAGE_SIZE`
-  (`apply_ws_limits` / `build_h3_ws_config`); 1 MiB с запасом над потолком
-  SS/VLESS-фрейма (`FRAME_SOFT_CAP` 256 KiB, датаграмма ≤ 65 KiB). НЕ передавай
-  `None`/дефолтный конфиг на новом WS-диале — заводи его через `ws_client_config`
-  (tungstenite) или те же два сеттера (sockudo).
 
 ## Форматирование
 

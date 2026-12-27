@@ -311,6 +311,47 @@ pub(super) fn outbound_channel() -> (BudgetedSink<Message>, OutboundReceiver) {
     carrier_queue::sink_channel()
 }
 
+#[cfg(any(test, feature = "test-helpers"))]
+pub(crate) fn test_stream_pair() -> (XhttpStream, XhttpStream) {
+    fn endpoint(
+        inbound: InboundReceiver,
+        outgoing_sink: BudgetedSink<Message>,
+        outbound: OutboundReceiver,
+        peer_inbound: InboundSender,
+    ) -> XhttpStream {
+        let driver = tokio::spawn(async move {
+            let mut outbound = outbound;
+            while let Some(queued) = outbound.recv().await {
+                let (frame, permit) = queued.into_parts();
+                let bytes = message_bytes(&frame);
+                if peer_inbound.send(Ok(frame), bytes).await.is_err() {
+                    break;
+                }
+                drop(permit);
+            }
+        });
+        XhttpStream::from_channels(
+            inbound,
+            outgoing_sink,
+            crate::guards::AbortOnDrop::new(driver),
+            XhttpSubmode::PacketUp,
+            false,
+            false,
+            None,
+            None,
+        )
+    }
+
+    let (left_in_tx, left_in_rx) = inbound_channel();
+    let (left_out_tx, left_out_rx) = outbound_channel();
+    let (right_in_tx, right_in_rx) = inbound_channel();
+    let (right_out_tx, right_out_rx) = outbound_channel();
+
+    let left = endpoint(left_in_rx, left_out_tx, left_out_rx, right_in_tx);
+    let right = endpoint(right_in_rx, right_out_tx, right_out_rx, left_in_tx);
+    (left, right)
+}
+
 /// Payload bytes a message charges against the queue budget. Control frames
 /// (Close/Ping/Pong) carry no payload worth accounting for; they ride the
 /// unbudgeted path.

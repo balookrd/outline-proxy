@@ -5,14 +5,14 @@
 # state_path = "/var/lib/outline-client/state.toml"
 
 # ── Carrier padding (anti TLS-in-TLS record-size correlation) ────────────────
-# Wraps each Shadowsocks chunk on every WS / XHTTP dial in a length-delimited
+# Wraps each Shadowsocks chunk on every XHTTP dial in a length-delimited
 # padding frame so the outer TLS record size no longer tracks the payload size,
 # breaking the record-size correlation TLS-in-TLS classifiers key on.
 #
 # Config-synchronised with the server, NOT negotiated: the server must enable
 # `[padding]` on the matching carrier path (`outline-server` `[padding] paths`)
 # or the padded frames break its decoder. This client knob is global — when
-# enabled, every WS / XHTTP dial is padded. Disabled by default (wire unchanged).
+# enabled, every XHTTP dial is padded. Disabled by default (wire unchanged).
 #
 # [padding]
 # enabled = true
@@ -26,7 +26,7 @@
 # cover_backoff_percent = 150  # per-frame interval backoff % (100 = flat)
 
 # ── UDP over HTTP/3 datagrams (RFC 9297) ─────────────────────────────────────
-# On `ws_h3` / `xhttp_h3` the client offers to carry UDP in QUIC datagrams
+# On `xhttp_h3` the client offers to carry UDP in QUIC datagrams
 # (header `x-outline-udp-datagram: 1`); the server agrees by echoing it. Packets
 # that do not fit the current datagram size go over the stream. Never offered
 # with the Safari fingerprint profile. `false` keeps UDP on the stream as before.
@@ -54,9 +54,9 @@
 # socks_upstream_idle_secs: how long a fully-established session may be
 # bidirectionally silent before it is torn down (default: 300 s = 5 min).
 # During long model-inference pauses neither direction carries payload; the
-# 60 s server-side WS Ping and the 20 s SS2022 application keepalive prevent
-# NAT/HAProxy from dropping the path, but the idle watcher still fires at this
-# ceiling.  Raise it if you regularly have thinking pauses longer than 5 min.
+# SS2022 application keepalive is separate from this idle watcher: keepalive
+# traffic does not reset its deadline. Raise this ceiling if you regularly
+# have thinking pauses longer than 5 min.
 [tcp_timeouts]
 upstream_response_secs = 300     # 5 min — covers long Codex compact / AI batch
 # post_client_eof_downstream_secs = 600  # default; raise for >10 min thinking
@@ -574,11 +574,11 @@ runtime_failure_window_secs = 60
 # See docs/UPLINK-CONFIGURATIONS.md "Top-level [outline] shape".
 #
 # [outline]
-# transport = "ss"                  # "ss" (default; alias "shadowsocks"); "ws"/"websocket" deprecated | "vless"
-# tcp_ws_url = "wss://example.com/SECRET/tcp"
-# udp_ws_url = "wss://example.com/SECRET/udp"
-# tcp_mode = "h3"
-# udp_mode = "h3"
+# transport = "ss"                  # "ss" (default; alias "shadowsocks") | "vless" | "owf"
+# tcp_xhttp_url = "https://example.com/SECRET/xhttp"
+# udp_xhttp_url = "https://example.com/SECRET/xhttp-udp"
+# tcp_mode = "xhttp_h3"
+# udp_mode = "xhttp_h3"
 # method = "chacha20-ietf-poly1305"
 # password = "Secret0"
 
@@ -586,17 +586,14 @@ runtime_failure_window_secs = 60
 name = "primary"
 group = "main"
 transport = "ss"
-tcp_ws_url = "wss://example.com/SECRET/tcp"
+tcp_xhttp_url = "https://example.com/SECRET/xhttp"
 weight = 1.0
-# Requested transport mode. WebSocket variants ("h3", "h2", "http1") fall
-# back automatically: h3 -> h2 -> http1. "quic" selects raw QUIC (no
-# WebSocket / no HTTP/3) — see the QUIC examples below; raw QUIC has no
-# fallback (dial failure surfaces as an uplink failure).
-tcp_mode = "h3"
+# H3 falls back to H2 and then H1 when the carrier dial fails.
+tcp_mode = "xhttp_h3"
 # Linux only, requires CAP_NET_ADMIN if set (and PrivateUsers=no under systemd —
 # SO_MARK fails EPERM in a private user namespace)
 # fwmark = 100
-# Keep this uplink's QUIC (ws_h3 / xhttp_h3) sockets off UDP GSO. For an egress
+# Keep this uplink's QUIC (xhttp_h3) sockets off UDP GSO. For an egress
 # that rejects segmented sends with EIO (e.g. an fwmark route onto a VLAN of a
 # NIC without TX checksum offload). Inherited by fallbacks unless overridden.
 # disable_udp_gso = true
@@ -605,8 +602,8 @@ tcp_mode = "h3"
 # Filter out IPv6 addresses during DNS resolution (IPv4 only; suppresses AAAA records).
 # When true, ignores ipv6_first. Inherited by fallbacks unless explicitly overridden.
 # ipv4_only = true
-udp_ws_url = "wss://example.com/SECRET/udp"
-udp_mode = "h3"
+udp_xhttp_url = "https://example.com/SECRET/xhttp-udp"
+udp_mode = "xhttp_h3"
 method = "chacha20-ietf-poly1305"
 password = "Secret0"
 # for ss2022 methods use a base64 PSK, for example:
@@ -619,21 +616,16 @@ password = "Secret0"
 name = "backup"
 group = "main"
 transport = "ss"
-tcp_ws_url = "wss://backup.example.com/SECRET/tcp"
+tcp_xhttp_url = "https://backup.example.com/SECRET/xhttp"
 weight = 0.8
-# requested mode; runtime fallback order is h2 -> http1
-tcp_mode = "h2"
-udp_ws_url = "wss://backup.example.com/SECRET/udp"
-udp_mode = "h2"
+tcp_mode = "xhttp_h2"
+udp_xhttp_url = "https://backup.example.com/SECRET/xhttp-udp"
+udp_mode = "xhttp_h2"
 method = "chacha20-ietf-poly1305"
 password = "Secret0"
 
-# VLESS-over-WebSocket example. Uses the same WSS dial plumbing as
-# `transport = "ss"` but authenticates with `vless_id` instead of
-# cipher+password. The VLESS server exposes a single WS path
-# (`ws_path_vless`) shared by TCP and UDP, so VLESS uplinks take a
-# single `vless_ws_url` / `vless_mode` pair (NOT `tcp_ws_url`/
-# `udp_ws_url`, which are rejected for `transport = "vless"`).
+# VLESS over XHTTP uses one path for TCP and UDP and authenticates with
+# `vless_id` instead of a Shadowsocks cipher and password.
 # Equivalent VLESS configuration is also accepted as a single share-link
 # URI; see the `link = "vless://..."` example below and
 # docs/UPLINK-CONFIGURATIONS.md "VLESS share-link URIs".
@@ -641,8 +633,8 @@ password = "Secret0"
 # name = "vless-edge"
 # group = "main"
 # transport = "vless"
-# vless_ws_url = "wss://vless.example.com/SECRET/vless"
-# vless_mode = "h2"
+# vless_xhttp_url = "https://vless.example.com/SECRET/xhttp"
+# vless_mode = "xhttp_h2"
 # vless_id = "11111111-2222-3333-4444-555555555555"
 # weight = 0.5
 
@@ -653,7 +645,7 @@ password = "Secret0"
 # [[outline.uplinks]]
 # name = "vless-share"
 # group = "main"
-# link = "vless://11111111-2222-3333-4444-555555555555@vless.example.com:443?type=ws&security=tls&path=%2FSECRET%2Fvless&alpn=h2#vless-edge"
+# link = "vless://11111111-2222-3333-4444-555555555555@vless.example.com:443?type=xhttp&security=tls&path=%2FSECRET%2Fxhttp&alpn=h2#vless-edge"
 # weight = 0.5
 
 # Per-uplink fallback transports. Each [[outline.uplinks]] entry can
@@ -662,8 +654,8 @@ password = "Secret0"
 # consecutive primary failures the active wire becomes sticky for
 # `mode_downgrade_secs` (auto-failback to primary on pin expiry).
 # Resume tokens (X-Outline-Resume) ride through the wire switch, so
-# handover between WS-family wires is seamless on a feature-enabled
-# server. See docs/UPLINK-CONFIGURATIONS.md "Per-uplink fallback transports".
+# handover between XHTTP wires uses session resumption when the server
+# supports it. See docs/UPLINK-CONFIGURATIONS.md "Per-uplink fallback transports".
 #
 # Inheritance: `cipher` / `password` / `fwmark` / `disable_udp_gso` /
 # `ipv6_first` / `ipv4_only` / `fingerprint_profile` default to the parent uplink's value
@@ -681,22 +673,22 @@ password = "Secret0"
 #
 # [[outline.uplinks.fallbacks]]
 # transport = "ss"
-# tcp_ws_url = "wss://ws.example.com/SECRET/tcp"
-# udp_ws_url = "wss://ws.example.com/SECRET/udp"
-# tcp_mode = "h2"
-# udp_mode = "h1"
+# tcp_xhttp_url = "https://ss.example.com/SECRET/xhttp"
+# udp_xhttp_url = "https://ss.example.com/SECRET/xhttp-udp"
+# tcp_mode = "xhttp_h2"
+# udp_mode = "xhttp_h1"
 # # cipher / password inherited from parent edge-1
 #
 # [[outline.uplinks.fallbacks]]
 # transport = "vless"
-# vless_ws_url = "wss://vless.example.com/SECRET/vless"
-# vless_mode = "ws_h2"
+# vless_xhttp_url = "https://vless.example.com/SECRET/xhttp"
+# vless_mode = "xhttp_h2"
 # vless_id = "11111111-2222-3333-4444-555555555555"
 
 # The same uplink written entirely as share links: every wire — primary and
 # each fallback — is one URI. The scheme picks the transport (`vless://` →
 # vless, `ss://` → combined-path ss), `type` + `alpn` pick the carrier
-# (`type=ws&alpn=h3` → ws_h3, `type=xhttp&alpn=h3` → xhttp_h3), and the
+# (`type=xhttp&alpn=h3` → xhttp_h3), and the
 # credentials ride inside the URI, so a fallback needs no other field.
 # Identity and policy (name / group / weight / shuffle_* / padding) stay in
 # TOML — a link carries a wire, not an uplink.
@@ -708,10 +700,10 @@ password = "Secret0"
 # link = "vless://00000000-0000-0000-0000-000000000000@cdn.example.com:443?type=xhttp&security=tls&alpn=h3&mode=stream-one&path=%2FSECRET%2Fxhttp"
 #
 # [[outline.uplinks.fallbacks]]
-# link = "vless://00000000-0000-0000-0000-000000000000@cdn.example.com:443?type=ws&security=tls&alpn=h3&path=%2FSECRET%2Fws"
+# link = "vless://00000000-0000-0000-0000-000000000000@cdn.example.com:443?type=xhttp&security=tls&alpn=h2&path=%2FSECRET%2Fxhttp"
 #
 # [[outline.uplinks.fallbacks]]
-# link = "ss://BASE64URL@cdn.example.com:443?type=ws&security=tls&alpn=h3&path=%2FSECRET%2Fss"
+# link = "ss://BASE64URL@cdn.example.com:443?type=xhttp&security=tls&alpn=h3&path=%2FSECRET%2Fxhttp"
 
 # Random forward-only wire rotation. When set to `true`:
 #   * the wire chain `[primary, fallbacks[0], fallbacks[1], …]` is reshuffled
@@ -753,9 +745,9 @@ password = "Secret0"
 # vless_id = "22222222-2222-2222-2222-222222222222"
 # vless_mode = "xhttp_h3"
 
-# Per-uplink carrier-downgrade switch. Defaults to `true` (legacy
-# `h3 → h2 → h1` and `xhttp_h3 → xhttp_h2 → xhttp_h1` descent on each
-# WS / VLESS-XHTTP wire, controlled by `mode_downgrade_secs`).
+# Per-uplink carrier-downgrade switch. Defaults to `true`
+# (`xhttp_h3 → xhttp_h2 → xhttp_h1` descent on each XHTTP/OWF wire,
+# controlled by `mode_downgrade_secs`).
 #
 # Set `carrier_downgrade = false` to disable the vertical cascade
 # entirely on this uplink. With the flag off:
@@ -810,57 +802,18 @@ password = "Secret0"
 #
 # [[outline.uplinks.fallbacks]]
 # transport = "vless"
-# vless_ws_url = "wss://cdn.example.com/SECRET/ws"
+# vless_xhttp_url = "https://cdn.example.com/SECRET/xhttp"
 # vless_id = "00000000-0000-0000-0000-000000000000"
-# vless_mode = "ws_h3"
+# vless_mode = "xhttp_h3"
 #
 # [[outline.uplinks.fallbacks]]
 # transport = "ss"
-# tcp_ws_url = "wss://cdn.example.com/SECRET/tcp"
-# udp_ws_url = "wss://cdn.example.com/SECRET/udp"
-# tcp_mode = "ws_h3"
-# udp_mode = "ws_h3"
+# tcp_xhttp_url = "https://cdn.example.com/SECRET/xhttp"
+# udp_xhttp_url = "https://cdn.example.com/SECRET/xhttp-udp"
+# tcp_mode = "xhttp_h3"
+# udp_mode = "xhttp_h3"
 # method = "2022-blake3-aes-256-gcm"
 # password = "BASE64=="
-
-# Raw QUIC examples (no WebSocket / no HTTP/3 framing). Pairs with the
-# outline-server's `transport::raw_quic` listener — ALPN selects
-# the protocol on the same QUIC endpoint, then VLESS / SS framing rides
-# directly on QUIC bidi streams (TCP-like sessions) or QUIC datagrams
-# (UDP-like sessions). Available when the workspace `h3` feature is on
-# (default builds). On dial / handshake failure raw-QUIC paths fall back
-# to WS over H2 (with H1 as a further fallback) and open an H3-downgrade
-# window so subsequent dials skip QUIC until the recovery probe confirms
-# QUIC is reachable again.
-#
-# The dial URL is reused as the QUIC dial target — only host:port matter
-# (path is ignored on raw-QUIC), so any scheme works.
-#
-# VLESS over raw QUIC. ALPN = "vless". Multiple TCP / UDP sessions to
-# different targets share one QUIC connection; UDP sessions are demuxed
-# by a 4-byte server-allocated session_id prefix on each datagram.
-# [[outline.uplinks]]
-# name = "vless-quic"
-# group = "main"
-# transport = "vless"
-# vless_ws_url = "https://vless.example.com:443"
-# vless_mode = "quic"
-# vless_id = "11111111-2222-3333-4444-555555555555"
-# weight = 1.0
-#
-# Shadowsocks over raw QUIC. ALPN = "ss". One QUIC bidi per SS-TCP
-# session; SS-UDP rides QUIC datagrams 1:1 with SS-AEAD packets. Same
-# cipher / password as the WS path.
-# [[outline.uplinks]]
-# name = "ss-quic"
-# group = "main"
-# transport = "ss"   # ss+quic mode = SS-over-QUIC; vless+quic = VLESS-over-QUIC
-# tcp_ws_url = "https://ss.example.com:443"
-# udp_ws_url = "https://ss.example.com:443"
-# tcp_mode = "quic"
-# udp_mode = "quic"
-# method = "chacha20-ietf-poly1305"
-# password = "Secret0"
 
 # ── Policy routing ──────────────────────────────────────────────────────────
 # First-match-wins: each [[route]] matches destination IPs against its CIDR

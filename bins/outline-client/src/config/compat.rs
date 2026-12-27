@@ -3,7 +3,7 @@
 //! Normalises the two historically accepted shapes of uplink configuration
 //! into a single canonical `OutlineSection`:
 //!
-//! 1. **Legacy flat shape** — uplink fields (`tcp_ws_url`, `method`, …) and
+//! 1. **Legacy flat shape** — uplink fields (`tcp_xhttp_url`, `method`, …) and
 //!    `[[uplinks]]` / `[probe]` / `[load_balancing]` at the file's top level.
 //! 2. **Grouped shape** — the same fields nested under `[outline]`.
 //!
@@ -28,7 +28,7 @@ pub(crate) fn normalize_outline_section(file: &ConfigFile) -> Option<OutlineSect
 
     if top_level_present {
         warn!(
-            "config: top-level uplink fields (tcp_ws_url/method/password/[[uplinks]]/[probe]/\
+            "config: top-level uplink fields (tcp_xhttp_url/method/password/[[uplinks]]/[probe]/\
              [load_balancing]/…) are deprecated; move them under an explicit [outline] section"
         );
     }
@@ -47,17 +47,13 @@ pub(crate) fn normalize_outline_section(file: &ConfigFile) -> Option<OutlineSect
 }
 
 pub(super) fn top_level_uplink_fields_present(file: &ConfigFile) -> bool {
-    file.tcp_ws_url.is_some()
-        || file.tcp_xhttp_url.is_some()
+    file.tcp_xhttp_url.is_some()
         || file.transport.is_some()
         || file.tcp_mode.is_some()
-        || file.udp_ws_url.is_some()
         || file.udp_xhttp_url.is_some()
         || file.udp_mode.is_some()
-        || file.vless_ws_url.is_some()
         || file.vless_xhttp_url.is_some()
         || file.vless_mode.is_some()
-        || file.ss_ws_url.is_some()
         || file.ss_xhttp_url.is_some()
         || file.ss_mode.is_some()
         || file.owf_url.is_some()
@@ -79,16 +75,12 @@ pub(super) fn top_level_uplink_fields_present(file: &ConfigFile) -> bool {
 fn from_top_level(file: &ConfigFile) -> OutlineSection {
     OutlineSection {
         transport: file.transport,
-        tcp_ws_url: file.tcp_ws_url.clone(),
         tcp_xhttp_url: file.tcp_xhttp_url.clone(),
         tcp_mode: file.tcp_mode,
-        udp_ws_url: file.udp_ws_url.clone(),
         udp_xhttp_url: file.udp_xhttp_url.clone(),
         udp_mode: file.udp_mode,
-        vless_ws_url: file.vless_ws_url.clone(),
         vless_xhttp_url: file.vless_xhttp_url.clone(),
         vless_mode: file.vless_mode,
-        ss_ws_url: file.ss_ws_url.clone(),
         ss_xhttp_url: file.ss_xhttp_url.clone(),
         ss_mode: file.ss_mode,
         owf_url: file.owf_url.clone(),
@@ -112,16 +104,12 @@ fn from_top_level(file: &ConfigFile) -> OutlineSection {
 fn merge_top_level_into(file: &ConfigFile, outline: OutlineSection) -> OutlineSection {
     OutlineSection {
         transport: outline.transport.or(file.transport),
-        tcp_ws_url: outline.tcp_ws_url.or_else(|| file.tcp_ws_url.clone()),
         tcp_xhttp_url: outline.tcp_xhttp_url.or_else(|| file.tcp_xhttp_url.clone()),
         tcp_mode: outline.tcp_mode.or(file.tcp_mode),
-        udp_ws_url: outline.udp_ws_url.or_else(|| file.udp_ws_url.clone()),
         udp_xhttp_url: outline.udp_xhttp_url.or_else(|| file.udp_xhttp_url.clone()),
         udp_mode: outline.udp_mode.or(file.udp_mode),
-        vless_ws_url: outline.vless_ws_url.or_else(|| file.vless_ws_url.clone()),
         vless_xhttp_url: outline.vless_xhttp_url.or_else(|| file.vless_xhttp_url.clone()),
         vless_mode: outline.vless_mode.or(file.vless_mode),
-        ss_ws_url: outline.ss_ws_url.or_else(|| file.ss_ws_url.clone()),
         ss_xhttp_url: outline.ss_xhttp_url.or_else(|| file.ss_xhttp_url.clone()),
         ss_mode: outline.ss_mode.or(file.ss_mode),
         owf_url: outline.owf_url.or_else(|| file.owf_url.clone()),
@@ -155,16 +143,12 @@ fn synthesize_default_uplink(mut outline: OutlineSection) -> OutlineSection {
     outline.uplinks = Some(vec![UplinkSection {
         name: Some("default".to_string()),
         transport: outline.transport,
-        tcp_ws_url: outline.tcp_ws_url.clone(),
         tcp_xhttp_url: outline.tcp_xhttp_url.clone(),
         tcp_mode: outline.tcp_mode,
-        udp_ws_url: outline.udp_ws_url.clone(),
         udp_xhttp_url: outline.udp_xhttp_url.clone(),
         udp_mode: outline.udp_mode,
-        vless_ws_url: outline.vless_ws_url.clone(),
         vless_xhttp_url: outline.vless_xhttp_url.clone(),
         vless_mode: outline.vless_mode,
-        ss_ws_url: outline.ss_ws_url.clone(),
         ss_xhttp_url: outline.ss_xhttp_url.clone(),
         ss_mode: outline.ss_mode,
         owf_url: outline.owf_url.clone(),
@@ -205,16 +189,12 @@ fn synthesize_default_uplink(mut outline: OutlineSection) -> OutlineSection {
 
 fn outline_has_inline_uplink_fields(outline: &OutlineSection) -> bool {
     outline.transport.is_some()
-        || outline.tcp_ws_url.is_some()
         || outline.tcp_xhttp_url.is_some()
         || outline.tcp_mode.is_some()
-        || outline.udp_ws_url.is_some()
         || outline.udp_xhttp_url.is_some()
         || outline.udp_mode.is_some()
-        || outline.vless_ws_url.is_some()
         || outline.vless_xhttp_url.is_some()
         || outline.vless_mode.is_some()
-        || outline.ss_ws_url.is_some()
         || outline.ss_xhttp_url.is_some()
         || outline.ss_mode.is_some()
         || outline.owf_url.is_some()

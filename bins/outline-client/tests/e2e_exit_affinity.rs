@@ -117,20 +117,20 @@ fn fast_failover_preserves_exit_affinity_via_mesh_and_clears_on_manual_switch()
 
     let mut up_a = UplinkSpec::new(
         "up-a",
-        Wire::SsWs {
-            tcp_url: format!("ws://{}{PATH_SS_TCP}", fwd_a.addr),
-            udp_url: Some(format!("ws://{}{PATH_SS_UDP}", fwd_a.addr)),
-            mode: "ws_h1".into(),
+        Wire::SsXhttp {
+            tcp_url: format!("http://{}{PATH_SS_XHTTP}", fwd_a.addr),
+            udp_url: Some(format!("http://{}{PATH_SS_XHTTP}", fwd_a.addr)),
+            mode: "xhttp_h1".into(),
         },
         Creds::ss(),
     );
     up_a.weight = 1.0;
     let mut up_b = UplinkSpec::new(
         "up-b",
-        Wire::SsWs {
-            tcp_url: format!("ws://{srv_b_addr}{PATH_SS_TCP}"),
-            udp_url: Some(format!("ws://{srv_b_addr}{PATH_SS_UDP}")),
-            mode: "ws_h1".into(),
+        Wire::SsXhttp {
+            tcp_url: format!("http://{srv_b_addr}{PATH_SS_XHTTP}"),
+            udp_url: Some(format!("http://{srv_b_addr}{PATH_SS_XHTTP}")),
+            mode: "xhttp_h1".into(),
         },
         Creds::ss(),
     );
@@ -275,10 +275,10 @@ fn active_active_single_exit_enters_via_all_uplinks_and_exits_from_one_node() ->
     // uplinks remain active ingress candidates under mode = "active_active".
     let mut up_a = UplinkSpec::new(
         "up-a",
-        Wire::SsWs {
-            tcp_url: format!("ws://{srv_a_addr}{PATH_SS_TCP}"),
-            udp_url: Some(format!("ws://{srv_a_addr}{PATH_SS_UDP}")),
-            mode: "ws_h1".into(),
+        Wire::SsXhttp {
+            tcp_url: format!("http://{srv_a_addr}{PATH_SS_XHTTP}"),
+            udp_url: Some(format!("http://{srv_a_addr}{PATH_SS_XHTTP}")),
+            mode: "xhttp_h1".into(),
         },
         Creds::ss(),
     );
@@ -286,10 +286,10 @@ fn active_active_single_exit_enters_via_all_uplinks_and_exits_from_one_node() ->
 
     let mut up_b = UplinkSpec::new(
         "up-b",
-        Wire::SsWs {
-            tcp_url: format!("ws://localhost:{}{PATH_SS_TCP}", srv_b_addr.port()),
-            udp_url: Some(format!("ws://localhost:{}{PATH_SS_UDP}", srv_b_addr.port())),
-            mode: "ws_h1".into(),
+        Wire::SsXhttp {
+            tcp_url: format!("http://localhost:{}{PATH_SS_XHTTP}", srv_b_addr.port()),
+            udp_url: Some(format!("http://localhost:{}{PATH_SS_XHTTP}", srv_b_addr.port())),
+            mode: "xhttp_h1".into(),
         },
         Creds::ss(),
     )

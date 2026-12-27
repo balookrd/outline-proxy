@@ -7,7 +7,7 @@
 
 # outline-client
 
-`outline-client` is the client binary of the `outline-proxy` monorepo. It accepts local SOCKS5 traffic and, optionally, packets from an existing TUN device, and forwards them to an `outline-server` server (or another Outline-compatible / VLESS server) over WebSocket on HTTP/1.1, HTTP/2 or HTTP/3, or over XHTTP on the same three HTTP versions.
+`outline-client` is the client binary of the `outline-proxy` monorepo. It accepts local SOCKS5 traffic and, optionally, packets from an existing TUN device, and forwards them to an `outline-server` server (or another Outline-compatible / VLESS server) over XHTTP on HTTP/1.1, HTTP/2 or HTTP/3, or over OWF.
 
 This document covers building, configuring and running the client on Linux. Operating the server side is described in [`bins/outline-server/README.md`](../outline-server/README.md); the per-shape uplink reference is [docs/UPLINK-CONFIGURATIONS.md](docs/UPLINK-CONFIGURATIONS.md).
 
@@ -16,7 +16,6 @@ It supports:
 - SOCKS5 `CONNECT`
 - SOCKS5 `UDP ASSOCIATE` and `hev-socks5` `UDP-in-TCP` (`CMD=0x05`)
 - several uplinks with failover and load balancing
-- WebSocket over HTTP/1.1, RFC 8441 (`ws-over-h2`) and RFC 9220 (`ws-over-h3`)
 - XHTTP (`xhttp_h1` / `xhttp_h2` / `xhttp_h3`) for Shadowsocks and VLESS
 - OWF (`transport = "owf"`): TCP and multi-target UDP (`H3 DATAGRAM` + stream `0x06 UDP` fallback) across `owf_h3 ↔ owf_h2 ↔ owf_h1` (`stream-one` on H3/H2, `packet-up` capped at 6 concurrent flows per server on H1) with cookie auth, always-on padding, `EarlyShaper`, native `OPEN` / `OPEN_OK` cross-transport TCP & UDP `Resume` (`retire_for_migration`), and cluster `shared_resume` / `home_affinity`
 - VLESS uplinks (UUID auth, per-destination UDP session-mux)
@@ -32,7 +31,7 @@ It supports:
 
 1. Accepts local SOCKS5 and optional TUN traffic.
 2. Selects an uplink using health probes, EWMA RTT scoring, sticky routing, hysteresis, failure penalties and warm standby.
-3. Dials the uplink in the configured carrier mode (`ws_h1` / `ws_h2` / `ws_h3` or `xhttp_h1` / `xhttp_h2` / `xhttp_h3`) and falls back to a lower HTTP version when the dial fails.
+3. Dials the uplink in the configured XHTTP mode (`xhttp_h1` / `xhttp_h2` / `xhttp_h3`) or OWF mode and falls back to a lower HTTP version when the dial fails.
 4. Encrypts payloads with Shadowsocks AEAD, or frames them as VLESS with UUID auth, before sending them upstream.
 5. Exports Prometheus metrics for runtime, uplinks, probes, TUN and `tun2tcp`.
 
@@ -56,7 +55,7 @@ flowchart LR
         LB["Scoring and routing
 EWMA RTT + weight + penalty
 sticky + hysteresis"]
-        WS["WS transport connectors
+        XH["XHTTP transport connectors
 HTTP/1.1 / HTTP/2 / HTTP/3"]
         SS["Shadowsocks AEAD"]
         VL["VLESS framing
@@ -70,13 +69,13 @@ tun2udp + tun2tcp"]
     S --> U
     TT --> U
     U --> LB
-    LB -->|"*_ws_mode = http1/h2/h3"| WS
-    WS -->|"outline"| SS
-    WS -->|"vless"| VL
+    LB -->|"xhttp_h1 / xhttp_h2 / xhttp_h3"| XH
+    XH -->|"outline"| SS
+    XH -->|"vless"| VL
 
     subgraph Upstream["Upstream uplinks"]
-        O1["outline-over-ws (A/B)"]
-        O4["vless-over-ws edge"]
+        O1["outline-over-xhttp (A/B)"]
+        O4["vless-over-xhttp edge"]
     end
 
     SS --> O1
@@ -110,20 +109,14 @@ tun2udp + tun2tcp"]
 
 ### Outline transports
 
-- `ws://` and `wss://`
-- HTTP/1.1 Upgrade
-- RFC 8441 WebSocket over HTTP/2
-- RFC 9220 WebSocket over HTTP/3 / QUIC
-- XHTTP (`xhttp_h1` / `xhttp_h2` / `xhttp_h3`) for SS (`tcp_xhttp_url` / `udp_xhttp_url`) and VLESS (`vless_xhttp_url`); pairs with the XHTTP endpoints of `outline-server`. H2 and H3 default to `stream-one` (a single bidirectional POST) unless `?mode=packet-up` is set in the query string; the h1 carrier supports `packet-up` only (GET plus sequenced POSTs) and fails on `stream-one`. Use it when WebSocket upgrades are blocked on the path (CDNs, captive-portal middleboxes).
+- XHTTP (`xhttp_h1` / `xhttp_h2` / `xhttp_h3`) for SS (`tcp_xhttp_url` / `udp_xhttp_url`) and VLESS (`vless_xhttp_url`); pairs with the XHTTP endpoints of `outline-server`. H2 and H3 default to `stream-one` (a single bidirectional POST) unless `?mode=packet-up` is set in the query string; the h1 carrier supports `packet-up` only (GET plus sequenced POSTs) and coerces `stream-one` to `packet-up`.
 - VLESS uplinks (`transport = "vless"`, UUID auth, per-destination UDP session-mux bounded by `vless_udp_max_sessions`)
 - OWF uplinks (`transport = "owf"`): pairs with server `[[endpoint]] kind = "owf"`, configured via `owf_url`, `owf_secret`, `owf_mode` (`xhttp_h3`, `xhttp_h2`, or `xhttp_h1`, default `xhttp_h3`), and optional `owf_cookie_name` (default `"sid"`). Carries TCP and multi-target UDP (RFC 9297 `H3 DATAGRAM` on H3 with stream `0x06 UDP` fallback) across the full `owf_h3 ↔ owf_h2 ↔ owf_h1` ladder (`stream-one` on H3/H2, `packet-up` capped at 6 concurrent flows per server on H1) with always-on `0..=256` B padding, `EarlyShaper`, built-in `OPEN` / `OPEN_OK` cross-transport TCP & UDP `Resume`, and cluster `shared_resume` / `home_affinity`.
 - carrier fallback on dial failure:
-  - `ws_h3 -> ws_h1` (direct descent when QUIC fails, because the server's H2 `SETTINGS` matches stock Caddy without RFC 8441)
-  - `ws_h2 -> ws_h1`
   - `xhttp_h3 -> xhttp_h2 -> xhttp_h1` (`xhttp_h1` is `packet-up` only; explicit `stream-one` stops at `xhttp_h2`). The same `X-Outline-Resume` token is carried across each carrier switch, so an `outline-server` instance with session resumption enabled re-attaches the parked upstream instead of opening a new one. The h1 step is for paths that block both QUIC and the h2 ALPN; it opens two keep-alive sockets per session (long-lived GET + serialised POSTs) because h1 cannot multiplex.
   - `owf_h3 -> owf_h2 -> owf_h1` (TCP + multi-target UDP; H1 `packet-up` caps at 6 concurrent flows per server; cross-transport TCP & UDP `Resume` carries the cached `SessionId` across all three HTTP versions)
   - per-uplink fallback wires via `[[outline.uplinks.fallbacks]]`: each uplink may declare further wire shapes (another `transport` + URL) that the dial loop tries when the primary fails on this uplink, e.g. `vless → ss` or `ss → vless`. After `probe.min_failures` consecutive dial failures the active wire stays on the fallback for `mode_downgrade_secs` and new sessions start there; when that pin expires, sessions return to the primary. Resume tokens (`X-Outline-Resume`) survive the wire switch through the identity-level resume cache, so a resume-enabled server re-attaches the upstream across `vless ↔ ss`. The chunk-0 failover loop tries every other wire of the same uplink before moving to another uplink. `shuffle_wires = true` shuffles the chain at process start (collision-free permutations within an `[[uplink_group]]`) and hands over to uplink failover after one full pass without a successful wire (any successful wire resets the pass); `shuffle_timer = "1h"` rerolls `active_wire` on a per-uplink interval (`30s` / `5m` / `1h30m` / `2d` / bare seconds) with an independent randomised initial phase (`[0.25×, 1×]`) and `±20%` per-tick jitter so uplinks never reroll in lockstep, and suppresses probe-driven early failback to the primary so the reroll stays in effect. `carrier_downgrade = false` disables the carrier cascade inside a wire, so a failure moves straight to the next wire (for DPI that drops the upstream regardless of HTTP version). See "Per-uplink fallback transports" in [docs/UPLINK-CONFIGURATIONS.md](docs/UPLINK-CONFIGURATIONS.md).
-- client-side session resumption across carriers: WebSocket upgrades and XHTTP requests carry `X-Outline-Resume-Capable: 1`; the `X-Outline-Session` ID the server returns is cached per uplink (and per (uplink, target) inside the VLESS UDP mux) and sent as `X-Outline-Resume: <hex>` on the next dial, so an `outline-server` instance with resumption enabled re-attaches the parked upstream and skips the connect to the target. Covers TCP over WS, SS-UDP over WS and VLESS over XHTTP (h1 / h2 / h3, packet-up and stream-one; the token comes back on the response that carries the first downlink chunk). OWF (`transport = "owf"`) implements the same cross-transport resumption for both TCP and multi-target UDP natively inside `OPEN` (`RESUME_CAPABLE`, `HAS_RESUME`, `down_acked`, `HAS_HOME_AFFINITY`) and `OPEN_OK` (`SESSION_ISSUED`, `RESUME_HIT`) without `X-Outline-*` headers or `"ORSM"` / `"ORDR"` frames. A server without resumption ignores the headers / flags; the wire is otherwise unchanged.
+- client-side session resumption across XHTTP carriers: requests carry `X-Outline-Resume-Capable: 1`; the `X-Outline-Session` ID the server returns is cached per uplink (and per (uplink, target) inside the VLESS UDP mux) and sent as `X-Outline-Resume: <hex>` on the next dial, so an `outline-server` instance with resumption enabled re-attaches the parked upstream and skips the connect to the target. OWF (`transport = "owf"`) implements the same cross-transport resumption for both TCP and multi-target UDP natively inside `OPEN` / `OPEN_OK`, without `X-Outline-*` headers or `"ORSM"` / `"ORDR"` frames.
 
 ### Encryption
 
@@ -153,16 +146,16 @@ tun2udp + tun2tcp"]
 - runtime failover
 - `auto_failback = false` by default: the active uplink changes only on failure, never back to a recovered primary on its own
 - `single_exit` (auto-enabled by default when `mode = "active_active"` and `shared_resume = true`, opt-out via `single_exit = false`): distributes new flows weighted-randomly across all healthy uplinks (`weight × penalty_weight × loss_factor`, ignoring small RTT differences and RTT-hysteresis on live sticky routes) while routing every flow's egress through a single pinned cluster node via `X-Outline-Home-Affinity` (or `OPEN` `HAS_HOME_AFFINITY` on OWF). Fails over to another node if the pinned exit host dies (without `auto_failback`), and supports manual/scheduled exit switching. Per-uplink `allow_exit = false` (default `true`) keeps an uplink ingress-only (relaying traffic over the mesh to an allowed exit): it is excluded from cold start, failover, `reselect`, and `reselect_sync` as long as any `allow_exit = true` uplink is healthy, serves as a soft emergency fallback exit if all allowed exits fail, and automatically fails back to an allowed exit once one recovers (at least one uplink in a `single_exit` group must keep `allow_exit = true`). See [docs/UPLINK-CONFIGURATIONS.md](docs/UPLINK-CONFIGURATIONS.md)
-- warm-standby WebSocket pools for TCP and UDP
+- warm-standby XHTTP pools for TCP and UDP
 - active-uplink selection persisted across restarts (TOML state file, debounced async writes)
 - scheduled weighted re-selection of the strict active uplink (`active_passive` with `global`/`per_uplink`) or the pinned exit host (`active_active` with `single_exit`): wall-clock `reselect_at` slots or a fixed `reselect_interval`; the rotation always excludes the current active (and uplinks sharing the current exit `primary_host` under `single_exit`) and weights candidates by health/penalty like `health_weighted_selection`; `POST /control/reselect` triggers it on demand. See "Scheduled re-selection" in [docs/UPLINK-CONFIGURATIONS.md](docs/UPLINK-CONFIGURATIONS.md).
 - deterministic variant of that rotation (`reselect_sync = true`, requires `reselect_at`): the slot order is derived from group name, uplink names, local day and slot index instead of a random draw, so independent nodes with the same group config pick the same uplink — one egress address for clients that reach either node — without exchanging any messages.
 
 ### Health probing
 
-- WebSocket connectivity probes (TCP + TLS + WS handshake; no ping/pong — servers rarely answer WebSocket ping control frames)
-- HTTP probes over `websocket-stream`
-- DNS probes over `websocket-packet`
+- carrier connectivity probes through the selected XHTTP/OWF carrier (the probe configuration key remains `ws`)
+- HTTP probes over XHTTP
+- DNS probes over XHTTP
 - TLS handshake-only probes against a configured SNI through the tunnel; they catch upstream filtering that silently drops `ServerHello` for specific SNIs, which the plain HTTP probe cannot see
 - probe concurrency limits
 - a separate dial limit for probes
@@ -204,7 +197,7 @@ Paths are relative to `bins/outline-client/`; shared crates live at the workspac
 - [`src/proxy/`](src/proxy) — SOCKS5 TCP/UDP ingress (dispatcher, TCP failover, UDP relay)
 - [`src/http/`](src/http) — metrics endpoint and control plane
 - [`../../crates/outline-uplink/`](../../crates/outline-uplink) — uplink selection, probing, failover, standby pools
-- [`../../crates/outline-transport/`](../../crates/outline-transport) — WebSocket / HTTP/2 / HTTP/3 / XHTTP / VLESS transports and the cross-transport `ResumeCache`
+- [`../../crates/outline-transport/`](../../crates/outline-transport) — HTTP/2 / HTTP/3 / XHTTP / VLESS transports and the cross-transport `ResumeCache`
 - [`../../crates/outline-net/`](../../crates/outline-net) — DNS cache and socket helpers (fwmark, DSCP, keepalive, buffer sizing)
 - [`../../crates/outline-tun/`](../../crates/outline-tun) — TUN relay engines (TCP and UDP)
 - [`../../crates/shadowsocks-crypto/`](../../crates/shadowsocks-crypto) — Shadowsocks AEAD helpers
@@ -255,7 +248,7 @@ Nightly builds live in `.github/workflows/client-nightly-release.yml`; unified s
 
 | Feature | Default | Effect |
 |---|---|---|
-| `h3` | yes | HTTP/3 carriers (`ws_h3`, `xhttp_h3`): quinn + sockudo-ws/http3 |
+| `h3` | yes | HTTP/3 carrier (`xhttp_h3`): quinn + h3 |
 | `metrics` | yes | Prometheus `/metrics` endpoint and transport-layer metrics (prometheus + serde_json) |
 | `control` | yes | authenticated control-plane listener (`[control]`) |
 | `socks5` | yes | SOCKS5 ingress (`src/proxy`); off in the Android build |
@@ -311,10 +304,10 @@ One-shot run with CLI overrides:
 ```bash
 cargo run --release -p outline-client -- \
   --listen [::]:1080 \
-  --tcp-ws-url wss://example.com/SECRET/tcp \
-  --tcp-mode h3 \
-  --udp-ws-url wss://example.com/SECRET/udp \
-  --udp-mode h3 \
+  --tcp-xhttp-url https://example.com/SECRET/xhttp \
+  --tcp-mode xhttp_h3 \
+  --udp-xhttp-url https://example.com/SECRET/xhttp-udp \
+  --udp-mode xhttp_h3 \
   --method chacha20-ietf-poly1305 \
   --password 'Secret0'
 ```
@@ -546,17 +539,17 @@ h3_downgrade_secs = 60
 name = "primary"
 group = "main"
 transport = "ss"
-tcp_ws_url = "wss://example.com/SECRET/tcp"
+tcp_xhttp_url = "https://example.com/SECRET/xhttp"
 weight = 1.0
-tcp_mode = "h3"
+tcp_mode = "xhttp_h3"
 # fwmark = 100
 # dscp = 59
 # direct_dscp = 46   # top-level; marks `direct` routes
 # disable_udp_gso = true
 # ipv6_first = true
 # ipv4_only = true
-udp_ws_url = "wss://example.com/SECRET/udp"
-udp_mode = "h3"
+udp_xhttp_url = "https://example.com/SECRET/xhttp-udp"
+udp_mode = "xhttp_h3"
 method = "chacha20-ietf-poly1305"
 password = "Secret0"
 
@@ -564,26 +557,22 @@ password = "Secret0"
 name = "backup"
 group = "main"
 transport = "ss"
-tcp_ws_url = "wss://backup.example.com/SECRET/tcp"
+tcp_xhttp_url = "https://backup.example.com/SECRET/xhttp"
 weight = 0.8
-tcp_mode = "h2"
-udp_ws_url = "wss://backup.example.com/SECRET/udp"
-udp_mode = "h2"
+tcp_mode = "xhttp_h2"
+udp_xhttp_url = "https://backup.example.com/SECRET/xhttp-udp"
+udp_mode = "xhttp_h2"
 method = "chacha20-ietf-poly1305"
 password = "Secret0"
 
-# VLESS-over-WebSocket uplink. Shares the WSS dial path with the "ss"
-# transport; `vless_id` replaces the Shadowsocks cipher/password. The VLESS
-# server exposes one WS path (`ws_path_vless`) shared by TCP and UDP, so the
-# client takes a single `vless_ws_url`/`vless_mode` pair — using
-# `tcp_ws_url`/`udp_ws_url` with `transport = "vless"` is rejected at parse
-# time.
+# VLESS over XHTTP uses one path for TCP and UDP; `vless_id` replaces the
+# Shadowsocks cipher/password.
 [[outline.uplinks]]
 name = "vless-edge"
 group = "main"
 transport = "vless"
-vless_ws_url = "wss://vless.example.com/SECRET/vless"
-vless_mode = "h2"
+vless_xhttp_url = "https://vless.example.com/SECRET/xhttp"
+vless_mode = "xhttp_h2"
 vless_id = "11111111-2222-3333-4444-555555555555"
 weight = 0.5
 
@@ -597,7 +586,7 @@ weight = 0.5
 [[outline.uplinks]]
 name = "vless-share"
 group = "main"
-link = "vless://11111111-2222-3333-4444-555555555555@vless.example.com:443?type=ws&security=tls&path=%2FSECRET%2Fvless&alpn=h2#vless-edge"
+link = "vless://11111111-2222-3333-4444-555555555555@vless.example.com:443?type=xhttp&security=tls&path=%2FSECRET%2Fxhttp&alpn=h2#vless-edge"
 weight = 0.5
 
 # OWF uplink configured from a canonical owf:// share link (see
@@ -622,13 +611,13 @@ via = "main"
 
 ### Config behavior
 
-- `transport` accepts `ss` (default; alias `shadowsocks`), `vless`, or `owf`. `ws` / `websocket` are deprecated aliases for `ss` and will be removed. VLESS uses the same carrier fields as `ss` (`ipv6_first`, `fwmark`, `dscp`, …) but takes its own URL/mode pair — `vless_ws_url` or `vless_xhttp_url` plus `vless_mode` — and authenticates with one `vless_id` instead of Shadowsocks `method` + `password`; `tcp_ws_url` / `udp_ws_url` with `transport = "vless"` are rejected at parse time. VLESS UDP opens one session per destination inside the uplink, bounded by `vless_udp_max_sessions` (default `256`, LRU eviction), with idle eviction after `vless_udp_session_idle_secs` (default `60`, `0` disables) checked every `vless_udp_janitor_interval_secs` (default `15`). These three keys live in `[outline.load_balancing]` or on each `[[uplink_group]]`. `owf` uses `owf_url`, `owf_secret` (43-char unpadded base64url 32-byte key), `owf_mode` (`xhttp_h3`, `xhttp_h2`, or `xhttp_h1`, default `xhttp_h3`), and optional `owf_cookie_name` (default `"sid"`) for TCP and multi-target UDP with always-on padding.
-- `link = "owf://..."` / `"vless://..."` / `"ss://..."` configures an `owf`, `vless`, or `ss` uplink from a single share-link URI (`transport` is inferred from the scheme). For `owf://`, see [docs/UPLINK-CONFIGURATIONS.md](docs/UPLINK-CONFIGURATIONS.md#share-link-uri-owf) (`?pad=` / `?padding=` are rejected because padding is always active; `?fp=chrome|firefox|safari` selects the TLS/HTTP fingerprint profile). For `vless://`, see [docs/UPLINK-CONFIGURATIONS.md](docs/UPLINK-CONFIGURATIONS.md#5-vless-share-link-uris). The value is also accepted by `--vless-link` (alias `--link`, env `OUTLINE_VLESS_LINK`) and by the `/control/uplinks` payload (`link`, alias `share_link`). Mixing `link` with explicit wire fields is rejected.
+- `transport` accepts `ss` (default; alias `shadowsocks`), `vless`, or `owf`. VLESS uses the same carrier fields as `ss` (`ipv6_first`, `fwmark`, `dscp`, …) but takes its own URL/mode pair, `vless_xhttp_url` plus `vless_mode`, and authenticates with one `vless_id` instead of Shadowsocks `method` + `password`. VLESS UDP opens one session per destination inside the uplink, bounded by `vless_udp_max_sessions` (default `256`, LRU eviction), with idle eviction after `vless_udp_session_idle_secs` (default `60`, `0` disables) checked every `vless_udp_janitor_interval_secs` (default `15`). These three keys live in `[outline.load_balancing]` or on each `[[uplink_group]]`. `owf` uses `owf_url`, `owf_secret` (43-char unpadded base64url 32-byte key), `owf_mode` (`xhttp_h3`, `xhttp_h2`, or `xhttp_h1`, default `xhttp_h3`), and optional `owf_cookie_name` (default `"sid"`) for TCP and multi-target UDP with always-on padding.
+- `link = "owf://..."` / `"vless://..."` / `"ss://..."` configures an `owf`, `vless`, or `ss` uplink from a single share-link URI (`transport` is inferred from the scheme). For `owf://`, see [docs/UPLINK-CONFIGURATIONS.md](docs/UPLINK-CONFIGURATIONS.md#share-link-uri-owf) (`?pad=` / `?padding=` are rejected because padding is always active; `?fp=chrome|firefox|safari` selects the TLS/HTTP fingerprint profile). For `vless://`, see [docs/UPLINK-CONFIGURATIONS.md](docs/UPLINK-CONFIGURATIONS.md#3-vless-share-link-uris). The value is also accepted by `--vless-link` (alias `--link`, env `OUTLINE_VLESS_LINK`) and by the `/control/uplinks` payload (`link`, alias `share_link`). Mixing `link` with explicit wire fields is rejected.
 - At least one ingress is required: `--listen` / `[socks5].listen` and/or `[tun]`. Without either, the process exits with an error instead of binding `127.0.0.1:1080`.
-- `tcp_mode` / `udp_mode` (`transport = "ss"`) and `vless_mode` (`transport = "vless"`) select the carrier: `ws_h1` / `ws_h2` / `ws_h3` (WebSocket Upgrade) or `xhttp_h1` / `xhttp_h2` / `xhttp_h3` (XHTTP; SS takes the URL from `tcp_xhttp_url` / `udp_xhttp_url`, VLESS from `vless_xhttp_url`). The old values `http1` / `h1`, `h2`, `h3` are accepted as aliases of `ws_h1`, `ws_h2`, `ws_h3`; `quic` is rejected (raw QUIC uplinks were removed). Per-shape config blocks, fallback chains and resume behaviour: [docs/UPLINK-CONFIGURATIONS.md](docs/UPLINK-CONFIGURATIONS.md).
+- `tcp_mode` / `udp_mode` (`transport = "ss"`) and `vless_mode` (`transport = "vless"`) accept `xhttp_h1`, `xhttp_h2`, or `xhttp_h3`. SS uses `tcp_xhttp_url` / `udp_xhttp_url`; VLESS uses `vless_xhttp_url`. Legacy `*_ws_url` fields, `ws_h*` modes, the old `http1` / `h1` / `h2` / `h3` aliases, and `type=ws` share links are rejected at load; `type=xhttp` is the only SS/VLESS share-link type. Per-shape config blocks, fallback chains and resume behaviour: [docs/UPLINK-CONFIGURATIONS.md](docs/UPLINK-CONFIGURATIONS.md).
 - `ipv6_first` (default `false`) makes the uplink prefer IPv6 addresses over IPv4 for TCP, UDP, H1, H2 and H3 connections.
 - `ipv4_only` (default `false`) drops AAAA records when resolving the uplink's servers. Set it on hosts without IPv6 connectivity, where IPv6 attempts fail with `NetworkUnreachable (OS 101)` and make the uplink flap. With `ipv4_only = true`, `ipv6_first` is ignored. Inherited from `[outline]` by `[[outline.uplinks]]` and `[[outline.uplinks.fallbacks]]` unless overridden.
-- `disable_udp_gso` (default `false`, `[[outline.uplinks]]` and `[[outline.uplinks.fallbacks]]`) keeps the uplink's QUIC sockets (`ws_h3` / `xhttp_h3`) off UDP GSO, so quinn sends one datagram per `sendmsg`. Set it on an uplink whose egress rejects segmented sends — typically one that `fwmark` routes onto a VLAN of a NIC without TX checksum offload: there every GSO send fails with `EIO` and each new QUIC connection loses its first handshake flight (~1 s extra per dial). TCP carriers are not affected. Inherited by fallbacks unless overridden. See "Egress without UDP GSO" in [docs/UPLINK-CONFIGURATIONS.md](docs/UPLINK-CONFIGURATIONS.md).
+- `disable_udp_gso` (default `false`, `[[outline.uplinks]]` and `[[outline.uplinks.fallbacks]]`) keeps the uplink's QUIC sockets (`xhttp_h3`) off UDP GSO, so quinn sends one datagram per `sendmsg`. Set it on an uplink whose egress rejects segmented sends — typically one that `fwmark` routes onto a VLAN of a NIC without TX checksum offload: there every GSO send fails with `EIO` and each new QUIC connection loses its first handshake flight (~1 s extra per dial). TCP carriers are not affected. Inherited by fallbacks unless overridden. See "Egress without UDP GSO" in [docs/UPLINK-CONFIGURATIONS.md](docs/UPLINK-CONFIGURATIONS.md).
 - `method` also accepts `2022-blake3-aes-128-gcm`, `2022-blake3-aes-256-gcm` and `2022-blake3-chacha20-poly1305`; for these, `password` must be a base64-encoded PSK of exactly the cipher's key length.
 - `[[socks5.users]]` enables local SOCKS5 username/password auth for several users; each entry needs both `username` and `password`. `[socks5] username` + `password`, or `--socks5-username` / `--socks5-password`, configure a single user.
 - The same SOCKS5 listener accepts standard `UDP ASSOCIATE` and `hev-socks5` `UDP-in-TCP` (`CMD=0x05`); no extra switch is needed.
@@ -638,20 +627,20 @@ via = "main"
 - `auto_failback` (default `false`, `[outline.load_balancing]` or per `[[uplink_group]]`): whether traffic returns to a recovered higher-priority uplink.
   - `false`: the active uplink is replaced only when it fails. Once on a backup, the proxy stays there until the backup fails. Use this to avoid the connection resets a proactive return causes.
   - `true`: while the current active is healthy and a candidate with a higher `weight` (or equal weight and lower config index) exists, traffic returns to that candidate after it has passed `min_failures` consecutive probe cycles. Priority is `weight`, not EWMA RTT: under load the active uplink's EWMA rises while an idle backup looks faster, and comparing EWMA would switch on that. Failback only moves toward higher weight (`1.0 → 1.5 → 2.0`); moving to a lower-weight uplink requires a probe-confirmed failover.
-- `mode_downgrade_secs` (per group, default `60`, alias `h3_downgrade_secs`): how long an uplink that failed on its advanced carrier (e.g. an H3 application error such as `H3_INTERNAL_ERROR`) stays capped one rank lower (`ws_h3 → ws_h2`, `xhttp_h3 → xhttp_h2`) before the configured carrier is retried. Applies to `ss`, `vless`, and `owf`. `0` disables the downgrade.
-- `carrier_degraded_failover_secs` (per group, default `3 × mode_downgrade_secs`): carrier-quality failover for strict (`active_passive`) selection. An uplink whose probes pass on its TCP fallback counts as healthy, so without this knob it would keep the active slot while every dial is capped below the configured carrier (`ws_h3 → ws_h2`, TCP over TCP). When the active uplink has run below its configured carrier under one unbroken downgrade window for at least this many seconds, and the group has a probe-healthy candidate of equal or higher `weight` whose carrier is not degraded and whose probe-success streak has reached `min_failures`, selection soft-switches to that candidate. A single flap cannot trigger it: one window expires after `mode_downgrade_secs`, so only failures that keep extending the window cross the threshold. `0` disables. Works with either `auto_failback` value; a lower-weight candidate never takes the slot on carrier quality alone.
+- `mode_downgrade_secs` (per group, default `60`, alias `h3_downgrade_secs`): how long an uplink that failed on its H3 carrier (for example, an H3 application error such as `H3_INTERNAL_ERROR`) stays capped at `xhttp_h2` before the configured carrier is retried. Applies to `ss`, `vless`, and `owf`. `0` disables the downgrade.
+- `carrier_degraded_failover_secs` (per group, default `3 × mode_downgrade_secs`): carrier-quality failover for strict (`active_passive`) selection. An uplink whose probes pass on its H2/H1 fallback counts as healthy, so without this setting it would keep the active slot while every dial is capped below the configured H3 carrier. When the active uplink has run below its configured carrier under one unbroken downgrade window for at least this many seconds, and the group has a probe-healthy candidate of equal or higher `weight` whose carrier is not degraded and whose probe-success streak has reached `min_failures`, selection soft-switches to that candidate. A single flap cannot trigger it: one window expires after `mode_downgrade_secs`, so only failures that keep extending the window cross the threshold. `0` disables. Works with either `auto_failback` value; a lower-weight candidate never takes the slot on carrier quality alone.
 - `state_path` (optional): TOML file where the active-uplink selection is persisted across restarts. Default: the config path with the extension replaced by `.state.toml` (`config.toml` → `config.state.toml`). If the file cannot be written (e.g. the config lives in `/etc/` under `ProtectSystem=strict`), the process logs a warning at startup and runs without persistence. The bundled units set `STATE_PATH=/var/lib/outline-client/_default/state.toml` (template: `/var/lib/outline-client/<instance>/state.toml`). Only the active uplink name is stored; EWMA and penalties are rebuilt within one probe cycle after restart.
 - Each `[[uplink_group]]` has its own probe loop, standby pool, sticky-routes store, active-uplink state and load-balancing policy; groups do not share runtime state.
 - `[outline.probe]` is a template: each group inherits it, and `[uplink_group.probe]` overrides individual fields. Probe sub-tables (`ws` / `http` / `dns` / `tcp` / `tls`) are replaced as a whole: if a group sets `[uplink_group.probe.http]`, the template's `[outline.probe.http]` is dropped for that group. Application-level probes (`http` / `tcp` / `tls`) are mutually exclusive: one runs per cycle, priority `tls → http → tcp`.
 - Uplink names must be unique across all groups: Prometheus labels use `uplink="..."` without a group qualifier.
 - The `[bypass]` section was removed. Move bypass prefixes to a `[[route]]` with `via = "direct"`; a config that still has `[bypass]` fails to load with a migration error.
-- Uplinks, the probe template and load-balancing settings live under `[outline]` (`[[outline.uplinks]]`, `[outline.probe]`, `[outline.load_balancing]`). The old flat layout (top-level `tcp_ws_url` / `[probe]` / `[[uplinks]]` / `[load_balancing]`) still loads and logs a deprecation warning. Without any uplink entry, top-level `tcp_ws_url` / `password` or the CLI flags (`--tcp-ws-url`, `--password`, …) create a single-uplink group named `default`.
+- Uplinks, the probe template and load-balancing settings live under `[outline]` (`[[outline.uplinks]]`, `[outline.probe]`, `[outline.load_balancing]`). The old flat layout (top-level `tcp_xhttp_url` / `[probe]` / `[[uplinks]]` / `[load_balancing]`) still loads and logs a deprecation warning. Without any uplink entry, top-level `tcp_xhttp_url` / `password` or the CLI flags (`--tcp-xhttp-url`, `--password`, …) create a single-uplink group named `default`.
 - CLI flags and environment variables override file settings. `--metrics-listen` enables metrics without `[metrics]`; `--tun-path` enables TUN without `[tun]`; `--control-listen` + `--control-token` enable the control plane without `[control]` — both must be given, either alone is a startup error.
 - `direct_fwmark` (optional, top level): `SO_MARK` for TCP and UDP sockets of `direct`-routed connections. Set it when bypass traffic must be marked for policy routing, e.g. so that the bypass route is not captured by the TUN interface again.
 - `direct_dscp` (optional, top level, `0..=63`): 6-bit RFC 2474 DSCP value applied (`dscp << 2`) to `IP_TOS` / `IPV6_TCLASS` on TCP and UDP sockets of `direct`-routed connections (`via = "direct"`, `bypass_when_down`, `tun.ipsec_bypass`). Orthogonal to `direct_fwmark` and requires no `CAP_NET_ADMIN` or `PrivateUsers=no`.
 - `dscp` (optional, `0..=63`, `[outline]`, `[[outline.uplinks]]`, `[[outline.uplinks.fallbacks]]`, or `--dscp` / `OUTLINE_DSCP`): 6-bit DSCP value applied to outbound TCP and UDP/QUIC sockets for the uplink wire (`0` explicitly sets CS0, out-of-range values fail config load and `/control/*` requests with `400`). Inheritance mirrors `fwmark`: `fallback` → `uplink` → `[outline]` → CLI (`shuffle_wires` keeps each wire's own `dscp`).
 - `device_id` (optional, 16 lowercase hex chars, top-level or `[outline].device_id`; `[outline].device_id` takes precedence when both are present): opaque device identifier sent in OWF `OPEN` frames (`FLAG_DEVICE_ID`) for per-device traffic/session accounting on `outline-server` (`GET /control/devices`, `outline_ss_device_payload_bytes_total`, `outline_ss_user_active_devices`). Mobile and desktop apps (`Android`, `macOS`, `Windows`) derive and inject it automatically; headless routers/CLI omit it or set an explicit 16-hex value.
-- `[dial] timeout_secs` (default `10`, clamped to `2..=120`): upper bound on one fresh carrier dial — TCP + TLS + HTTP upgrade for WS/XHTTP, or the QUIC + HTTP/3 handshake — and, at 70 % of it, on opening a stream on an established H3 connection. 10 s fits broadband and LTE. On 2G a round trip is close to a second and the certificate chain alone takes seconds, so a 10 s budget expires mid-handshake, every attempt counts as a runtime failure, and retries use up the bandwidth the handshake needed: the uplink stays "up" and carries nothing. Raise the value for such links. Cost: worst-case failover latency, because this bound is what stops a dial into a black hole from holding the `h3 → h2 → h1` chain for the OS SYN-retransmit budget (Linux ~127 s).
+- `[dial] timeout_secs` (default `10`, clamped to `2..=120`): upper bound on one fresh XHTTP dial — TCP + TLS + HTTP handshake, or QUIC + HTTP/3 handshake — and, at 70 % of it, on opening a stream on an established H3 connection. 10 s fits broadband and LTE. On 2G a round trip is close to a second and the certificate chain alone takes seconds, so a 10 s budget expires mid-handshake, every attempt counts as a runtime failure, and retries use up the bandwidth the handshake needed: the uplink stays "up" and carries nothing. Raise the value for such links. Cost: worst-case failover latency, because this bound is what stops a dial into a black hole from holding the `h3 → h2 → h1` chain for the OS SYN-retransmit budget (Linux ~127 s).
 - `[tcp_timeouts]` bounds SOCKS5 TCP sessions; values are in seconds:
 
   | Key | Default | Effect |
@@ -670,13 +659,10 @@ via = "main"
 | `--socks5-username` | `SOCKS5_USERNAME` | single SOCKS5 user |
 | `--socks5-password` | `SOCKS5_PASSWORD` | single SOCKS5 user's password |
 | `--transport` | `OUTLINE_TRANSPORT` | `ss` or `vless` |
-| `--tcp-ws-url` | `OUTLINE_TCP_WS_URL` | SS TCP WebSocket URL |
 | `--tcp-xhttp-url` | `OUTLINE_TCP_XHTTP_URL` | SS TCP XHTTP base URL |
 | `--tcp-mode` | `OUTLINE_TCP_MODE` | SS TCP carrier |
-| `--udp-ws-url` | `OUTLINE_UDP_WS_URL` | SS UDP WebSocket URL |
 | `--udp-xhttp-url` | `OUTLINE_UDP_XHTTP_URL` | SS UDP XHTTP base URL |
 | `--udp-mode` | `OUTLINE_UDP_MODE` | SS UDP carrier |
-| `--vless-ws-url` | `OUTLINE_VLESS_WS_URL` | VLESS WebSocket URL |
 | `--vless-xhttp-url` | `OUTLINE_VLESS_XHTTP_URL` | VLESS XHTTP base URL |
 | `--vless-mode` | `OUTLINE_VLESS_MODE` | VLESS carrier |
 | `--vless-link` (`--link`) | `OUTLINE_VLESS_LINK` | uplink from a `vless://` or `ss://` share link |
@@ -792,17 +778,14 @@ Instead of `fallback_direct = true` on every route, a group can set `bypass_when
 
 ## Transport modes
 
-The four uplink shapes — Shadowsocks over WebSocket, Shadowsocks over XHTTP, VLESS over WebSocket and VLESS over XHTTP — are documented with TOML examples and dial-time fallback chains in [docs/UPLINK-CONFIGURATIONS.md](docs/UPLINK-CONFIGURATIONS.md). This section covers runtime details not in that reference.
+The Shadowsocks and VLESS XHTTP shapes, plus OWF, are documented with TOML examples and dial-time fallback chains in [docs/UPLINK-CONFIGURATIONS.md](docs/UPLINK-CONFIGURATIONS.md). This section covers runtime details not in that reference.
 
 Choosing a carrier:
 
-- `ws_h1` works through any reverse proxy that passes WebSocket Upgrade;
-- `ws_h2` needs a reverse proxy and origin that support RFC 8441 (the built-in server H2 `SETTINGS` omits RFC 8441 to match stock Caddy);
-- `ws_h3` needs QUIC (UDP) reachability to the server and falls back directly to `ws_h1` on QUIC failure;
-- `xhttp_h2` / `xhttp_h3` default to `stream-one` when WebSocket Upgrade is blocked on the path; the dial falls through to `xhttp_h1` (`packet-up`) when QUIC and the h2 ALPN are blocked too (h1 has lower throughput but uses the same URL as xray);
+- `xhttp_h3` falls back through `xhttp_h2` to `xhttp_h1`; H2/H3 default to `stream-one`, while H1 uses `packet-up`;
 - `owf` (`owf_mode = "xhttp_h3"` / `"xhttp_h2"` / `"xhttp_h1"`) carries TCP and multi-target UDP (`H3 DATAGRAM` with stream `0x06 UDP` fallback) across `owf_h3 ↔ owf_h2 ↔ owf_h1` (`stream-one` on H3/H2, `packet-up` capped at 6 concurrent flows per server on H1) with cookie auth, always-on `0..=256` B padding, `EarlyShaper`, native `OPEN` / `OPEN_OK` cross-transport TCP & UDP `Resume`, and cluster `shared_resume` / `home_affinity`.
 
-QUIC endpoints. Every H3 connection (`ws_h3`, `xhttp_h3`, `owf_h3`) gets its own QUIC endpoint and UDP socket on a fresh local port, alive for exactly as long as the connection. A NAT translation stuck on a dead destination therefore affects one connection, not every later dial. Each endpoint allocates a ~2.9 MiB receive buffer on Linux with GRO; the gauge `outline_ws_h3_endpoints_active{kind}` counts live endpoints. `fwmark` and `dscp` are applied to the socket before the first `sendmsg` (and vendored `quinn-udp` preserves socket DSCP alongside per-packet ECN bits in `IP_TOS` / `IPV6_TCLASS` cmsgs).
+QUIC endpoints. Every H3 connection (`xhttp_h3`, `owf_h3`) gets its own QUIC endpoint and UDP socket on a fresh local port, alive for exactly as long as the connection. A NAT translation stuck on a dead destination therefore affects one connection, not every later dial. Each endpoint allocates a ~2.9 MiB receive buffer on Linux with GRO; the gauge `outline_ws_h3_endpoints_active{kind}` counts live endpoints. `fwmark` and `dscp` are applied to the socket before the first `sendmsg` (and vendored `quinn-udp` preserves socket DSCP alongside per-packet ECN bits in `IP_TOS` / `IPV6_TCLASS` cmsgs).
 
 A handshake still unanswered after 1 s starts a second dial from a fresh local port, and a third at 3 s; the first to finish is used. Some paths discard a whole UDP flow, so retransmitting from the same port cannot get through, while a new port is a new flow. A healthy handshake finishes in about two round trips and never starts a second dial. `outline_ws_quic_dial_hedges_total{kind,result}` counts dials that raced: `result="won"` when a later attempt finished first, `result="lost"` when the first one won anyway.
 
@@ -830,7 +813,7 @@ SOCKS5 negotiation aborts. When a local SOCKS5 client (a TUN interceptor such as
 
 ## UDP over HTTP/3 datagrams
 
-On `ws_h3` and `xhttp_h3`, client UDP (Shadowsocks / SS2022 and VLESS) can ride HTTP/3 DATAGRAM frames (RFC 9297) bound to the carrier's request stream instead of the stream itself. This removes head-of-line blocking and the double retransmission of QUIC inside QUIC. Per-protocol rules: [docs/UPLINK-CONFIGURATIONS.md](docs/UPLINK-CONFIGURATIONS.md#udp-over-http3-datagrams).
+On `xhttp_h3`, client UDP (Shadowsocks / SS2022 and VLESS) can ride HTTP/3 DATAGRAM frames (RFC 9297) bound to the carrier's request stream instead of the stream itself. This removes head-of-line blocking and the double retransmission of QUIC inside QUIC. Per-protocol rules: [docs/UPLINK-CONFIGURATIONS.md](docs/UPLINK-CONFIGURATIONS.md#udp-over-http3-datagrams).
 
 ```toml
 [quic]
@@ -840,7 +823,7 @@ On `ws_h3` and `xhttp_h3`, client UDP (Shadowsocks / SS2022 and VLESS) can ride 
 ```
 
 - Agreement. The client sends `x-outline-udp-datagram: 1`; the server echoes it to agree (server key `[server.h3] udp_datagrams`, default `true`). Without the echo UDP stays on the stream, byte for byte as before, so either side may run an older version.
-- Scope. Only `ws_h3` / `xhttp_h3`, only UDP plans, never with the Safari fingerprint profile (it advertises no `max_datagram_frame_size`).
+- Scope. Only `xhttp_h3`, only UDP plans, never with the Safari fingerprint profile (it advertises no `max_datagram_frame_size`).
 - Sizes. The choice is made per packet against the current `max_datagram_size()`; a packet that does not fit goes over the stream. The client starts at an MTU of 1200 before PMTUD, so right after connect most full-size packets still use the stream. The server's maximum UDP payload is 1452. Datagram buffers are 1 MiB on both sides.
 - Rollout. Servers first, then clients; either order works. Rollback: set `udp_datagrams = false` on the misbehaving side and restart that service (no rebuild).
 
@@ -868,13 +851,13 @@ Metrics (on `/metrics`):
 
 ## Carrier padding
 
-Optional application-layer padding for WebSocket and XHTTP dials — the client half of the server's padding feature. Each Shadowsocks chunk or VLESS frame is wrapped in a length-delimited `real_len | pad_len | real | pad` frame, so the outer TLS record size no longer follows the payload size. TLS-in-TLS classifiers use that record-size correlation.
+Optional application-layer padding for XHTTP dials — the client half of the server's padding feature. Each Shadowsocks chunk or VLESS frame is wrapped in a length-delimited `real_len | pad_len | real | pad` frame, so the outer TLS record size no longer follows the payload size. TLS-in-TLS classifiers use that record-size correlation.
 
 - Global default plus per-uplink override. `[padding]` holds the scheme parameters and the default on/off (`enabled`, default `false`); each `[[outline.uplinks]]` may set `padding = true` / `padding = false`. A dial uses the per-uplink value when set, else the global default (the same override shape as the per-uplink `fingerprint_profile`). Either keep the default off and set `padding = true` on uplinks that point at your padded server endpoints, or keep it on and set `padding = false` on a VLESS uplink aimed at a third-party server (xray / sing-box). A padded dial (SS and VLESS, TCP and UDP) must point at server endpoints that are padded too.
 - Set by config on both sides, not negotiated. On `outline-server` the matching `[[endpoint]]` must have `padded = true`; otherwise padded frames reach a plain decoder and the session fails.
 - Cover traffic. With `cover = true` an idle connection emits pad-only frames (at least 16 bytes of pad when `max_bytes >= 16`) at a jittered interval (`cover_jitter_min_ms` … `cover_jitter_max_ms`, defaults 250 / 1500) scaled by `cover_backoff_percent` (default 150, `100` = flat), bounded by `cover_window_secs` (default 10 s, `0` = unlimited) and `cover_max_frames` (default 4, `0` = unlimited) until the next real write wakes the timer.
 
-Covers SS and VLESS over WebSocket (h1/h2/h3) and over XHTTP. UDP is padded per datagram on every WS carrier — SS-UDP (split: list its path; combined: the shared base path) and VLESS-UDP. Full reference: [`docs/PADDING.md`](../../docs/PADDING.md); the `[padding]` block in `config.toml` lists the keys.
+Covers SS and VLESS over XHTTP. UDP is padded per datagram on XHTTP carriers — SS-UDP (split: list its path; combined: the shared base path) and VLESS-UDP. Full reference: [`docs/PADDING.md`](../../docs/PADDING.md); the `[padding]` block in `config.toml` lists the keys.
 
 ## Uplink selection and runtime behavior
 
@@ -928,9 +911,9 @@ Probe types:
 
 | Type | What it checks |
 |---|---|
-| `ws` | TCP + TLS + WebSocket handshake to the uplink. No ping/pong frames (many servers do not answer them). Confirms a new connection can be opened; data-path integrity is checked by `http` / `dns` |
-| `http` | HTTP `HEAD` over `websocket-stream`; status `200..400` is success |
-| `dns` | DNS exchange over `websocket-packet`; checks the UDP data path |
+| `ws` | Carrier-connectivity probe through the configured XHTTP/OWF carrier. The historical config key remains `ws`; it does not select a WebSocket transport |
+| `http` | HTTP `HEAD` over the selected carrier stream; status `200..400` is success |
+| `dns` | DNS exchange over the selected carrier's UDP path |
 | `tcp` | connect to a speak-first TCP service through the tunnel |
 | `tls` | TLS handshake against a configured SNI through the tunnel, no HTTP exchange |
 
@@ -968,14 +951,14 @@ Probe activation:
 - `[outline.probe]` alone enables no check;
 - at least one of `[outline.probe.ws]`, `.http`, `.dns`, `.tcp` or `.tls` must be present.
 
-Uplinks without a `udp_ws_url` are TCP-only: no UDP health state or standby slots are created for them, and UDP probe outcomes do not affect their UDP health metric.
+Uplinks without `udp_xhttp_url` (or an OWF/VLESS UDP path) are TCP-only: no UDP health state or standby slots are created for them, and UDP probe outcomes do not affect their UDP health metric.
 
 ## IPv6
 
 Supported:
 
 - SOCKS5 IPv6 targets
-- IPv6 literal upstream URLs such as `wss://[2001:db8::10]/SECRET/tcp`
+- IPv6 literal upstream URLs such as `https://[2001:db8::10]/SECRET/xhttp`
 - IPv6 probes
 - IPv6 listeners
 - IPv6 UDP packets in TUN mode
@@ -1010,7 +993,7 @@ The process attaches to an existing TUN device. Interface creation, addresses, r
 - zero-window persist/backoff
 - bounded buffers and retransmit budget (`[tun.tcp] max_retransmits`, default 12)
 - flow termination on timeout, overflow or relay failure
-- transport errors feed the uplink penalty system: abrupt upstream closes (e.g. QUIC `APPLICATION_CLOSE` / `H3_INTERNAL_ERROR`) go to `report_runtime_failure`, so the H3→H2 downgrade and failure penalty apply to TUN TCP flows as they do to SOCKS5 flows; clean WebSocket closes (FIN or Close frame) are not failures
+- transport errors feed the uplink penalty system: abrupt upstream closes (e.g. QUIC `APPLICATION_CLOSE` / `H3_INTERNAL_ERROR`) go to `report_runtime_failure`, so the H3→H2 downgrade and failure penalty apply to TUN TCP flows as they do to SOCKS5 flows; a clean XHTTP stream close is not a carrier failure
 
 `tun2tcp` is not equivalent to a kernel TCP stack.
 
@@ -1028,7 +1011,7 @@ When `ipsec_bypass = true`, direct UDP/4500 flows automatically emit a standard 
 
 A tunnelled TUN flow does not own its transport: it shares one carrier — a single H3/H2/H1 connection — with the other flows on that uplink. When the carrier collapses (an H3 connection-level error takes down everything multiplexed on it at once), every flow on it loses its transport at the same moment, and each application sees its connection die.
 
-The upstream sockets are still there. The server moves each one into its orphan registry, keyed by the Session ID it issued for that flow, and holds it for 30 s ([`docs/SESSION-RESUMPTION.md`](../outline-server/docs/SESSION-RESUMPTION.md)). With `[tun.tcp] carrier_migration = true` (the default), a flow whose carrier dies dials a new one, presents its own Session ID, gets the parked upstream re-attached, and closes the byte gap in both directions before continuing. On WebSocket and XHTTP, the Ack-Prefix Protocol (v1) tells the client how many uplink bytes the server actually forwarded, so it replays only the tail lost in flight, and Symmetric Downlink Replay (v2) returns the downstream bytes the dead carrier never delivered before anything from the new carrier. On OWF, the same confirmed-hit rule and bidirectional byte replay (`up_acked`, `replay_len`, `down_acked`, plus `DownlinkRing ≥ 64 KiB`) ride natively inside `OPEN` / `OPEN_OK` without `X-Outline-*` headers or `"ORSM"` / `"ORDR"` frames, and the migrating TCP flow's first write buffer sends strictly `[PAD] + OPEN + [PAD]` without `DATA`. The application sees no disconnect: no FIN, no RST, no gap, no duplicate byte.
+The upstream sockets are still there. The server moves each one into its orphan registry, keyed by the Session ID it issued for that flow, and holds it for 30 s ([`docs/SESSION-RESUMPTION.md`](../outline-server/docs/SESSION-RESUMPTION.md)). With `[tun.tcp] carrier_migration = true` (the default), a flow whose carrier dies dials a new one, presents its own Session ID, gets the parked upstream re-attached, and closes the byte gap in both directions before continuing. On XHTTP, the Ack-Prefix Protocol (v1) tells the client how many uplink bytes the server actually forwarded, so it replays only the tail lost in flight, and Symmetric Downlink Replay (v2) returns the downstream bytes the dead carrier never delivered before anything from the new carrier. On OWF, the same confirmed-hit rule and bidirectional byte replay (`up_acked`, `replay_len`, `down_acked`, plus `DownlinkRing ≥ 64 KiB`) ride natively inside `OPEN` / `OPEN_OK` without `X-Outline-*` headers or `"ORSM"` / `"ORDR"` frames, and the migrating TCP flow's first write buffer sends strictly `[PAD] + OPEN + [PAD]` without `DATA`. The application sees no disconnect: no FIN, no RST, no gap, no duplicate byte.
 
 It engages only on a confirmed resume hit. A redial that presents an ID can miss — the park expired, or the server has resumption off — and on a miss the server opens a new upstream to the destination, with the byte stream starting from zero. Continuing the flow on that would splice a new stream onto a half-finished one and hand the application corrupt data that looks valid. So the client migrates only when the server proves the re-attach by sending the v1 control frame (or `OPEN_OK` `RESUME_HIT` on OWF), which it sends only after the orphan was taken. The capability header on the upgrade response is not proof: the server echoes it on hit and miss alike. Everything else — a miss, a timeout, an unparseable frame, a replay the client can no longer reproduce byte-exact, a truncated downstream slice (`ResumeTruncated` / `REPLAY_TRUNCATED`) — falls through to the ordinary teardown.
 
@@ -1037,7 +1020,7 @@ Consequences:
 - Server-side resumption is off by default (`[session_resumption] enabled` on `outline-server`). A server without it never issues a Session ID, so its flows are never eligible and the client setting has no effect there.
 - Direct (`via = "direct"`) flows never migrate: they own a plain socket to the origin, there is no carrier to move off and nothing parked to re-attach.
 - Limits: at most 2 attempts per flow, none started later than 20 s after the first (the server's park TTL is 30 s), and the uplink replay ring is capped at 64 KiB per flow. A flow that sends one chunk larger than that loses its ring, cannot prove byte-exactness, and tears down as before instead of resuming with a hole.
-- The migration dial requests the uplink's configured carrier, not the capped one. The carrier death that triggers a migration is itself a runtime failure, which caps the uplink one rank down (`ws_h3` → `ws_h2`) for `mode_downgrade_secs`. Honouring that cap would put every rescued flow on TCP over TCP for the rest of its life — nothing moves a live flow back up — so a long download rescued from a dead H3 carrier would crawl instead of reconnecting at full speed. The dial still falls back `h3 → h2 → h1` on its own when the carrier is really broken. For the same reason the migration re-dials its own uplink rather than a re-selected one: the carrier death may have put that uplink in cooldown.
+- The migration dial requests the uplink's configured carrier, not the capped one. The carrier death that triggers a migration is itself a runtime failure, which caps the uplink one rank down (`xhttp_h3` → `xhttp_h2`) for `mode_downgrade_secs`. Honouring that cap would put every rescued flow on TCP over TCP for the rest of its life — nothing moves a live flow back up — so a long download rescued from a dead H3 carrier would crawl instead of reconnecting at full speed. The dial still falls back `h3 → h2 → h1` on its own when the carrier is really broken. For the same reason the migration re-dials its own uplink rather than a re-selected one: the carrier death may have put that uplink in cooldown.
 - Counters in `outline_ws_tun_tcp_events_total{event=…}`: `carrier_migrated`, `carrier_migration_miss`, `carrier_migration_dial_failed`, `carrier_migration_replay_evicted`, `carrier_migration_replay_ahead`, `carrier_migration_downlink_truncated`, `carrier_migration_downlink_frame_invalid`, plus one counter per reason a flow was ineligible before any dial: `carrier_migration_disabled`, `carrier_migration_abandoned`, `carrier_migration_no_session_id`, `carrier_migration_no_replay_ring`, `carrier_migration_budget_spent`, `carrier_migration_deadline_passed`. A flow blocked on a precondition never dials, so without these six "no migration was attempted" would look the same as "this build has no migration code".
 
 `carrier_migration = false` restores the old behaviour: a dead carrier becomes a FIN/RST immediately.
@@ -1086,8 +1069,8 @@ Default `false`: such PTBs are suppressed. QUIC stacks treat a PTB below the min
 
 Per-uplink `fwmark` sets `SO_MARK` on outbound sockets:
 
-- HTTP/1.1 WebSocket TCP sockets
-- HTTP/2 WebSocket TCP sockets
+- XHTTP HTTP/1.1 TCP sockets
+- XHTTP HTTP/2 TCP sockets
 - HTTP/3 QUIC UDP sockets
 - probe dials
 - warm-standby connections
@@ -1188,7 +1171,7 @@ Per-uplink open-connection accounting, for connections that leak into a non-acti
 
 Both feed the Grafana row "Inactive Uplink Leak (Global / Per-Uplink)" in `outline-client-dashboard.json`. Probe connections are not counted; the metrics cover user-traffic dials only.
 
-`outline_ws_carrier_writer_terminations_total{writer, reason}` counts WebSocket carrier writer tasks that stopped because a sink write failed. `writer` is `ss` (SS over WS) or `frame` (VLESS byte-chunk / datagram writer); `reason` is `peer_closed` when the carrier was already closed (routine, logged at `debug`) or `error` for a real write failure (logged at `warn`). A sustained `reason="error"` rate means the uplink is failing writes. Grafana row: "Carrier Writer Terminations".
+`outline_ws_carrier_writer_terminations_total{writer, reason}` counts carrier writer tasks that stopped because a sink write failed. `writer` is `ss` (Shadowsocks) or `frame` (VLESS byte-chunk / datagram writer); `reason` is `peer_closed` when the carrier was already closed (routine, logged at `debug`) or `error` for a real write failure (logged at `warn`). A sustained `reason="error"` rate means the uplink is failing writes. Grafana row: "Carrier Writer Terminations".
 
 `outline_ws_owf_stream_close_total{carrier, cause, transport, uplink}` (transport is `tcp` or `udp`; uplink is the owning uplink name such as `nuxt-msk`, or `unknown` outside a dial scope) classifies closed OWF streams: `clean_fin`, `client_cancel` (local client/gateway cancellation accompanied by sending `OwfFrame::Reset(Abort)`), `upstream_reset`, `server_reset`, `protocol_reset`, `target_rejected` and `carrier_broken`. `dropped` is reserved for an unexplained reader drop with no recorded terminal cause. TUN UDP flow teardown (idle timeout, eviction, local error) uses the same local-cancel path for OWF (`OwfUdpTransport::cancel_local_close`), so those stream closures are `client_cancel` and the server records `client_reset` instead of `carrier_broken`. Only `carrier_broken` and `protocol_reset` feed `outline_ws_owf_broken_stream_bytes{carrier, direction, uplink}` and `outline_ws_owf_broken_stream_duration_seconds{carrier, uplink}`. `outline_ws_owf_fallback_total{from, to, reason, uplink, source}` is also attributed to the dialing uplink and dial source; the `uplink` label lets Guardian correlate client confirmation with a specific server instead of the whole fleet. Dial diagnostics `outline_ws_owf_dial_total{carrier, fp, stage, uplink, source}`, `outline_ws_owf_fallback_total`, `outline_ws_owf_config_rejected_total{carrier, reason, status_class, uplink, source}`, `outline_ws_owf_h2_redials_total{reason, uplink, source}` and `outline_ws_owf_h1_post_errors_total{reason, uplink, source}` carry both `uplink` (`<name>` or `unknown`) and `source` (`traffic` or `probe`), so user-traffic failures are never mixed with background probe dials; `outline_ws_owf_h1_flow_cap_rejected_total{uplink, source}` follows the same labels. Guardian and vmalert DPI alerts use `source="traffic"`.
 
@@ -1486,24 +1469,6 @@ The CI gate (fmt, clippy, tests, feature matrix) is described in the root [`AGEN
 RUN_E2E_FAILOVER=1 cargo test -p outline-client --features test-tls --test 'e2e_*' -- --test-threads=1
 ```
 
-Manual tests against a real server exist for HTTP/1.1, HTTP/2 and HTTP/3 (`real_server_h1`, `real_server_h2`, `real_server_h3`); each is skipped unless its `RUN_REAL_SERVER_*` variable is `1`:
-
-```bash
-RUN_REAL_SERVER_H2=1 \
-OUTLINE_TCP_WS_URL='wss://example.com/SECRET/tcp' \
-OUTLINE_UDP_WS_URL='wss://example.com/SECRET/udp' \
-SHADOWSOCKS_PASSWORD='Secret0' \
-cargo test -p outline-client --test real_server_h2 -- --nocapture
-```
-
-```bash
-RUN_REAL_SERVER_H3=1 \
-OUTLINE_TCP_WS_URL='wss://example.com/SECRET/tcp' \
-OUTLINE_UDP_WS_URL='wss://example.com/SECRET/udp' \
-SHADOWSOCKS_PASSWORD='Secret0' \
-cargo test -p outline-client --test real_server_h3 -- --nocapture
-```
-
 Group isolation, fallback and direct dispatch:
 
 ```bash
@@ -1513,7 +1478,7 @@ cargo test -p outline-client --test group_routing -- --nocapture
 Warm standby:
 
 ```bash
-cargo test -p outline-client --test standby_validation -- --nocapture
+cargo test -p outline-uplink standby
 ```
 
 ## Protocol references
@@ -1522,9 +1487,7 @@ cargo test -p outline-client --test standby_validation -- --nocapture
 - [`hev-socks5-core`](https://github.com/heiher/hev-socks5-core)
 - [`hev-socks5-tunnel`](https://github.com/heiher/hev-socks5-tunnel)
 - [Shadowsocks AEAD specification](https://shadowsocks.org/doc/aead.html)
-- [RFC 8441: Bootstrapping WebSockets with HTTP/2](https://datatracker.ietf.org/doc/html/rfc8441)
-- [RFC 9220: Bootstrapping WebSockets with HTTP/3](https://datatracker.ietf.org/doc/html/rfc9220)
 
 ## Local patch tracking
 
-Patches to vendored crates (`vendor/h3`, `vendor/sockudo-ws`, `vendor/quinn-proto`, `vendor/rustls`, `vendor/hyper`) are listed in the workspace-wide [`PATCHES.md`](../../PATCHES.md), including the `h3` patch used for RFC 9220.
+Patches to vendored crates (`vendor/h3`, `vendor/quinn-proto`, `vendor/rustls`, `vendor/hyper`) are listed in the workspace-wide [`PATCHES.md`](../../PATCHES.md).

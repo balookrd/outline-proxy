@@ -26,12 +26,9 @@ use std::time::Duration;
 
 use futures_util::StreamExt;
 use parking_lot::Mutex as SyncMutex;
-use tokio::net::TcpListener;
+use tokio::io::AsyncWriteExt;
+use tokio::net::TcpStream;
 use tokio::sync::mpsc;
-use tokio_tungstenite::accept_hdr_async;
-use tokio_tungstenite::tungstenite::handshake::server::{
-    ErrorResponse, Request as HandshakeRequest, Response as HandshakeResponse,
-};
 use url::Url;
 
 use outline_uplink::{
@@ -52,7 +49,7 @@ const REMOTE_PORT: u16 = 443;
 // Mock upstream with a park model
 // ---------------------------------------------------------------------------
 
-/// What one WebSocket dial presented and what the server made of it.
+/// What one XHTTP dial presented and what the server made of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ObservedDial {
     /// Request path (`/udp`, `/udp-a`, `/udp-b`, …) to distinguish uplinks sharing a mock.
@@ -68,6 +65,7 @@ struct ObservedDial {
 #[derive(Default)]
 struct UpstreamState {
     next_id: u64,
+    resume_enabled: bool,
     /// Ids that were issued and whose connection has since closed — the only
     /// ones a resume can hit. An id whose connection is still live is NOT here,
     /// which is what makes a redial-before-retire score a miss.
@@ -79,106 +77,57 @@ struct UpstreamState {
 
 struct ResumableUdpUpstream {
     url: Url,
+    h2_url: Url,
     state: Arc<SyncMutex<UpstreamState>>,
-    dialled_tx: mpsc::UnboundedSender<()>,
     dialled_rx: tokio::sync::Mutex<mpsc::UnboundedReceiver<()>>,
-    listener_task: SyncMutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 impl ResumableUdpUpstream {
     async fn start() -> Arc<Self> {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let addr = listener.local_addr().unwrap();
         let (dialled_tx, dialled_rx) = mpsc::unbounded_channel();
-        let upstream = Arc::new(Self {
-            url: Url::parse(&format!("ws://{addr}/udp")).unwrap(),
-            state: Arc::new(SyncMutex::new(UpstreamState::default())),
-            dialled_tx,
+        let state = Arc::new(SyncMutex::new(UpstreamState {
+            resume_enabled: true,
+            ..UpstreamState::default()
+        }));
+        let notify = dialled_tx.clone();
+        let addr =
+            crate::tests::xhttp_h1::start(udp_open_handler(Arc::clone(&state), notify.clone()))
+                .await;
+        let h2_addr =
+            crate::tests::xhttp_h1::start_h2(udp_open_handler(state.clone(), notify)).await;
+        Arc::new(Self {
+            url: Url::parse(&format!("http://{addr}/udp?mode=packet-up")).unwrap(),
+            h2_url: Url::parse(&format!("http://{h2_addr}/udp?mode=packet-up")).unwrap(),
+            state,
             dialled_rx: tokio::sync::Mutex::new(dialled_rx),
-            listener_task: SyncMutex::new(None),
-        });
-        let state = Arc::clone(&upstream.state);
-        let notify = upstream.dialled_tx.clone();
-        let listener_task = tokio::spawn(async move {
-            while let Ok((stream, _)) = listener.accept().await {
-                let state = Arc::clone(&state);
-                let notify = notify.clone();
-                tokio::spawn(async move {
-                    let issued_slot: Arc<SyncMutex<Option<String>>> =
-                        Arc::new(SyncMutex::new(None));
-                    let issued_for_handshake = Arc::clone(&issued_slot);
-                    let state_for_handshake = Arc::clone(&state);
-                    #[allow(clippy::result_large_err)]
-                    let callback =
-                        move |request: &HandshakeRequest,
-                              mut response: HandshakeResponse|
-                              -> Result<HandshakeResponse, ErrorResponse> {
-                            let path = request.uri().path().to_owned();
-                            let presented = request
-                                .headers()
-                                .get("x-outline-resume")
-                                .and_then(|v| v.to_str().ok())
-                                .map(str::to_owned);
-                            let mut guard = state_for_handshake.lock();
-                            guard.next_id += 1;
-                            let issued = format!("{:032x}", guard.next_id);
-                            // The park model: a hit requires the presented id to
-                            // have been *parked*, which only happens once its own
-                            // connection closed.
-                            let hit = presented
-                                .as_ref()
-                                .is_some_and(|id| guard.parked.remove(id.as_str()));
-                            guard.live.insert(issued.clone(), ());
-                            guard.dials.push(ObservedDial {
-                                path,
-                                presented,
-                                hit,
-                                issued: issued.clone(),
-                            });
-                            drop(guard);
-                            *issued_for_handshake.lock() = Some(issued.clone());
-                            response
-                                .headers_mut()
-                                .insert("x-outline-session", issued.parse().unwrap());
-                            Ok(response)
-                        };
-                    let Ok(ws) = accept_hdr_async(stream, callback).await else {
-                        return;
-                    };
-                    let _ = notify.send(());
-                    let (_sink, mut read) = ws.split();
-                    // Drain until the client goes away; the datagram contents
-                    // are irrelevant here — this suite is about which id the
-                    // dial presents and whether the park is there to hit.
-                    while read.next().await.transpose().ok().flatten().is_some() {}
-                    // The connection is gone: park whatever it was issued, so a
-                    // later redial presenting that id can hit.
-                    if let Some(issued) = issued_slot.lock().take() {
-                        let mut guard = state.lock();
-                        guard.live.remove(&issued);
-                        guard.parked.insert(issued);
-                    }
-                });
-            }
-        });
-        *upstream.listener_task.lock() = Some(listener_task);
-        upstream
-    }
-
-    fn stop(&self) {
-        if let Some(handle) = self.listener_task.lock().take() {
-            handle.abort();
-        }
+        })
     }
 
     fn url(&self) -> Url {
         self.url.clone()
     }
 
+    fn h2_url(&self) -> Url {
+        let mut url = self.h2_url.clone();
+        url.set_query(Some("mode=packet-up&test_h2=1"));
+        url
+    }
+
     fn url_for_path(&self, path: &str) -> Url {
         let mut url = self.url.clone();
         url.set_path(path);
         url
+    }
+
+    fn h2_url_for_path(&self, path: &str) -> Url {
+        let mut url = self.h2_url.clone();
+        url.set_path(path);
+        url.set_query(Some("mode=packet-up&test_h2=1"));
+        url
+    }
+
+    fn set_resume_unavailable(&self) {
+        self.state.lock().resume_enabled = false;
     }
 
     fn dials(&self) -> Vec<ObservedDial> {
@@ -194,6 +143,72 @@ impl ResumableUdpUpstream {
                 .unwrap_or_else(|_| panic!("timed out waiting for dial #{count}"))
                 .expect("upstream accept loop ended");
         }
+    }
+}
+
+fn udp_open_handler(
+    state: Arc<SyncMutex<UpstreamState>>,
+    notify: mpsc::UnboundedSender<()>,
+) -> impl Fn(
+    outline_transport::TransportStream,
+    http::HeaderMap,
+    String,
+    crate::tests::xhttp_h1::ConnectionKill,
+) -> http::HeaderMap
++ Send
++ Sync
++ 'static {
+    move |stream, headers, request_path, kill| {
+        let presented = headers
+            .get("x-outline-resume")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        let path = request_path
+            .rsplit_once('/')
+            .map(|(base, _)| base.to_owned())
+            .unwrap_or(request_path);
+        let (issued, resume_enabled) = {
+            let mut guard = state.lock();
+            guard.next_id += 1;
+            let issued = format!("{:032x}", guard.next_id);
+            let resume_enabled = guard.resume_enabled;
+            let hit = resume_enabled
+                && presented.as_ref().is_some_and(|id| guard.parked.remove(id.as_str()));
+            guard.live.insert(issued.clone(), ());
+            guard.dials.push(ObservedDial {
+                path,
+                presented,
+                hit,
+                issued: issued.clone(),
+            });
+            (issued, resume_enabled)
+        };
+        if !resume_enabled
+            && headers.contains_key("x-outline-resume")
+            && let Ok(mut kill) = kill.try_lock()
+        {
+            drop(kill.take());
+        }
+        let _ = notify.send(());
+        let task_state = Arc::clone(&state);
+        let parked_id = issued.clone();
+        tokio::spawn(async move {
+            let (_sink, mut read) = stream.split();
+            while read.next().await.is_some() {}
+            let mut guard = task_state.lock();
+            guard.live.remove(&parked_id);
+            guard.parked.insert(parked_id);
+        });
+        let mut response = http::HeaderMap::new();
+        response.insert("x-outline-session", issued.parse().unwrap());
+        if resume_enabled && headers.contains_key("x-outline-resume-ack-prefix") {
+            response.insert("x-outline-resume-ack-prefix", http::HeaderValue::from_static("1"));
+        }
+        if resume_enabled && headers.contains_key("x-outline-resume-symmetric-replay") {
+            response
+                .insert("x-outline-resume-symmetric-replay", http::HeaderValue::from_static("1"));
+        }
+        response
     }
 }
 
@@ -358,15 +373,20 @@ async fn a_resume_presented_against_a_live_session_is_a_miss() {
     let issued = upstream.dials()[0].issued.clone();
 
     // Present that id by hand while its connection is still up.
-    let mut request =
-        tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(
-            upstream.url().as_str(),
-        )
+    let url = upstream.url();
+    let mut socket = TcpStream::connect((url.host_str().unwrap(), url.port().unwrap()))
+        .await
         .unwrap();
-    request
-        .headers_mut()
-        .insert("x-outline-resume", issued.parse().unwrap());
-    let (_ws, _response) = tokio_tungstenite::connect_async(request).await.unwrap();
+    socket
+        .write_all(
+            format!(
+                "GET /udp/test-live-resume HTTP/1.1\r\nHost: {}\r\nx-outline-resume: {issued}\r\n\r\n",
+                url.host_str().unwrap()
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
     upstream.wait_for_dials(2).await;
 
     let dials = upstream.dials();
@@ -457,16 +477,16 @@ async fn build_test_cluster_udp_manager_with_standby(
         .map(|(name, url)| UplinkConfig {
             name: (*name).to_string(),
             transport: UplinkTransport::Ss,
-            tcp_ws_url: None,
             tcp_xhttp_url: None,
-            tcp_mode: TransportMode::WsH1,
-            udp_ws_url: Some(url.clone()),
-            udp_xhttp_url: None,
-            udp_mode: TransportMode::WsH1,
-            vless_ws_url: None,
+            tcp_mode: TransportMode::XhttpH1,
+            udp_xhttp_url: Some(url.clone()),
+            udp_mode: if url.query().is_some_and(|query| query.contains("test_h2=1")) {
+                TransportMode::XhttpH2
+            } else {
+                TransportMode::XhttpH1
+            },
             vless_xhttp_url: None,
-            vless_mode: TransportMode::WsH1,
-            ss_ws_url: None,
+            vless_mode: TransportMode::XhttpH1,
             ss_xhttp_url: None,
             ss_mode: None,
             owf_secret: None,
@@ -601,7 +621,7 @@ async fn an_operator_soft_switch_with_warm_standby_udp_bypasses_pool_and_hits_re
     let upstream = ResumableUdpUpstream::start().await;
     let manager = build_test_cluster_udp_manager_with_standby(
         "tun-udp-standby-softswitch",
-        &[("ss-a", upstream.url_for_path("/udp-a")), ("ss-b", upstream.url_for_path("/udp-b"))],
+        &[("ss-a", upstream.url_for_path("/udp-a")), ("ss-b", upstream.h2_url_for_path("/udp-b"))],
         1,
     )
     .await;
@@ -814,16 +834,12 @@ fn test_owf_uplink_config(name: &str) -> UplinkConfig {
     UplinkConfig {
         name: name.to_string(),
         transport: UplinkTransport::Owf,
-        tcp_ws_url: None,
         tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH1,
-        udp_ws_url: None,
+        tcp_mode: TransportMode::XhttpH1,
         udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH1,
-        vless_ws_url: None,
+        udp_mode: TransportMode::XhttpH1,
         vless_xhttp_url: None,
-        vless_mode: TransportMode::WsH1,
-        ss_ws_url: None,
+        vless_mode: TransportMode::XhttpH1,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: Some(outline_wire::owf::OwfSecret::from_bytes([0x11; 32])),
@@ -905,16 +921,12 @@ fn udp_ss_uplink(name: &str, url: Url, weight: f64) -> UplinkConfig {
     UplinkConfig {
         name: name.to_string(),
         transport: UplinkTransport::Ss,
-        tcp_ws_url: None,
         tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH1,
-        udp_ws_url: Some(url),
-        udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH1,
-        vless_ws_url: None,
+        tcp_mode: TransportMode::XhttpH1,
+        udp_xhttp_url: Some(url),
+        udp_mode: TransportMode::XhttpH1,
         vless_xhttp_url: None,
-        vless_mode: TransportMode::WsH1,
-        ss_ws_url: None,
+        vless_mode: TransportMode::XhttpH1,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: None,
@@ -944,7 +956,14 @@ fn build_test_per_flow_shared_udp_manager(uplinks: &[(&str, Url, f64)]) -> Uplin
     build_test_per_flow_shared_udp_manager_with_configs(
         uplinks
             .iter()
-            .map(|(name, url, weight)| udp_ss_uplink(name, url.clone(), *weight))
+            .enumerate()
+            .map(|(index, (name, url, weight))| {
+                let mut config = udp_ss_uplink(name, url.clone(), *weight);
+                if index > 0 {
+                    config.udp_mode = TransportMode::XhttpH2;
+                }
+                config
+            })
             .collect(),
         false,
     )
@@ -985,16 +1004,12 @@ fn build_test_per_flow_shared_udp_manager_with_configs(
 fn udp_fallback_ws(url: Url) -> outline_uplink::FallbackTransport {
     outline_uplink::FallbackTransport {
         transport: UplinkTransport::Ss,
-        tcp_ws_url: None,
         tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH1,
-        udp_ws_url: Some(url),
-        udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH1,
-        vless_ws_url: None,
+        tcp_mode: TransportMode::XhttpH1,
+        udp_xhttp_url: Some(url),
+        udp_mode: TransportMode::XhttpH1,
         vless_xhttp_url: None,
-        vless_mode: TransportMode::WsH1,
-        ss_ws_url: None,
+        vless_mode: TransportMode::XhttpH1,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: None,
@@ -1020,9 +1035,12 @@ async fn h1_udp_offload_pins_target_wire_selected_by_picker() {
     let fallback = ResumableUdpUpstream::start().await;
     let mut src_cfg = udp_ss_uplink("a", source.url(), 10.0);
     src_cfg.weight = 10.0;
-    let mut target_cfg = udp_ss_uplink("b", primary.url(), 1.0);
+    let mut target_cfg = udp_ss_uplink("b", primary.h2_url(), 1.0);
     target_cfg.weight = 1.0;
-    target_cfg.fallbacks = vec![udp_fallback_ws(fallback.url())];
+    target_cfg.udp_mode = TransportMode::XhttpH2;
+    let mut target_fallback = udp_fallback_ws(fallback.h2_url());
+    target_fallback.udp_mode = TransportMode::XhttpH2;
+    target_cfg.fallbacks = vec![target_fallback];
     let manager =
         build_test_per_flow_shared_udp_manager_with_configs(vec![src_cfg, target_cfg], true);
     for _ in 0..2 {
@@ -1075,7 +1093,7 @@ async fn long_h1_udp_flow_offloads_to_non_h1_uplink() {
     let upstream = ResumableUdpUpstream::start().await;
     let manager = build_test_per_flow_shared_udp_manager(&[
         ("a", upstream.url(), 10.0),
-        ("b", upstream.url(), 1.0),
+        ("b", upstream.h2_url(), 1.0),
     ]);
     let engine = build_engine(manager.clone()).await;
     let key = flow_key(42101);
@@ -1105,7 +1123,7 @@ async fn long_h1_udp_flow_offloads_to_non_h1_uplink() {
 #[tokio::test]
 async fn h1_udp_offload_target_failure_falls_back_to_source() {
     let upstream = ResumableUdpUpstream::start().await;
-    let dead = Url::parse("ws://127.0.0.1:1/udp").unwrap();
+    let dead = Url::parse("http://127.0.0.1:1/udp").unwrap();
     let manager =
         build_test_per_flow_shared_udp_manager(&[("a", upstream.url(), 10.0), ("b", dead, 1.0)]);
     let engine = build_engine(manager.clone()).await;
@@ -1132,7 +1150,7 @@ async fn h1_udp_offload_target_failure_falls_back_to_source() {
 #[tokio::test]
 async fn h1_udp_offload_both_failures_closes_flow() {
     let upstream = ResumableUdpUpstream::start().await;
-    let dead = Url::parse("ws://127.0.0.1:1/udp").unwrap();
+    let dead = Url::parse("http://127.0.0.1:1/udp").unwrap();
     let manager =
         build_test_per_flow_shared_udp_manager(&[("a", upstream.url(), 10.0), ("b", dead, 1.0)]);
     let engine = build_engine(manager.clone()).await;
@@ -1141,9 +1159,9 @@ async fn h1_udp_offload_both_failures_closes_flow() {
     upstream.wait_for_dials(1).await;
     let _ = wait_until_bound(&engine, &key).await;
 
-    // Source also goes away: the fallback dial cannot connect either.
-    upstream.stop();
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    // The target is unreachable and the source reports that resumption is
+    // disabled, so the fallback redial is rejected without a third attempt.
+    upstream.set_resume_unavailable();
     manager.test_set_udp_health(0, false, 10).await;
     mark_udp_h1_offload_due(&engine, &key).await;
 
@@ -1181,7 +1199,7 @@ async fn h1_udp_offload_respects_retry_cooldown() {
     let upstream = ResumableUdpUpstream::start().await;
     let manager = build_test_per_flow_shared_udp_manager(&[
         ("a", upstream.url(), 10.0),
-        ("b", upstream.url(), 1.0),
+        ("b", upstream.h2_url(), 1.0),
     ]);
     let engine = build_engine(manager.clone()).await;
     let key = flow_key(42105);
@@ -1213,7 +1231,7 @@ async fn h1_udp_offload_triggers_by_bytes_without_age() {
     let upstream = ResumableUdpUpstream::start().await;
     let manager = build_test_per_flow_shared_udp_manager(&[
         ("a", upstream.url(), 10.0),
-        ("b", upstream.url(), 1.0),
+        ("b", upstream.h2_url(), 1.0),
     ]);
     let engine = build_engine(manager.clone()).await;
     let key = flow_key(42106);
@@ -1248,7 +1266,7 @@ fn udp_offload_snapshot_restores_owf_resume_entry_after_target_miss() {
 
     let manager = build_test_per_flow_shared_udp_manager(&[(
         "a",
-        Url::parse("ws://127.0.0.1:1/udp").unwrap(),
+        Url::parse("http://127.0.0.1:1/udp").unwrap(),
         1.0,
     )]);
     let store = UdpResumeStore::private();

@@ -40,8 +40,6 @@ use crate::{
 };
 
 use super::udp::VlessUdpWsTransport;
-#[cfg(all(test, feature = "metrics"))]
-use super::udp_mux_core::VlessUdpMuxSessionEntry;
 use super::udp_mux_core::{
     VlessUdpMuxCore, VlessUdpMuxDial, VlessUdpMuxLimits, VlessUdpMuxSession,
 };
@@ -418,33 +416,5 @@ impl VlessUdpSessionMux {
 
     pub async fn close(&self) -> Result<()> {
         self.core.close().await
-    }
-
-    #[cfg(all(test, feature = "metrics"))]
-    pub(crate) fn downgrade_latch_for_test(&self) -> bool {
-        self.core.dial.downgrade_reported.load(Ordering::Acquire)
-    }
-
-    /// Test-only entry point that simulates the latch-reset path the mux
-    /// runs whenever a per-target dial succeeds at the requested mode after
-    /// a previous downgrade. Used by `vless_udp_mux_resets_downgrade_latch_*`
-    /// to drive the recovery branch without standing up a server that can
-    /// alternate between H3-up and H3-down on demand.
-    #[cfg(all(test, feature = "metrics"))]
-    pub(crate) fn force_reset_downgrade_latch_for_test(&self) {
-        self.core.dial.downgrade_reported.store(false, Ordering::Release);
-    }
-
-    /// Test-only delegate: the downgrade-latch tests drive per-target
-    /// dials directly, without the SOCKS5 framing `send_packet` needs.
-    /// Gated like its only callers (`vless_udp_mux_*` in the crate test
-    /// module are `feature = "metrics"`), so a default-feature clippy
-    /// pass does not see it as dead code.
-    #[cfg(all(test, feature = "metrics"))]
-    pub(crate) async fn session_for(
-        &self,
-        target: &TargetAddr,
-    ) -> Result<Arc<VlessUdpMuxSessionEntry<VlessUdpWsTransport>>> {
-        self.core.session_for(target).await
     }
 }

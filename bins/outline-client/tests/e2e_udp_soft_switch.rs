@@ -34,10 +34,10 @@ type BoxError = Box<dyn std::error::Error>;
 const CLUSTER_PSK_B64: &str = "ZTJlLXVkcC1zb2Z0LXN3aXRjaC1tZXNoLXBzay0wMQ==";
 
 #[test]
-fn udp_soft_switch_ss_ws_with_warm_standby_preserves_source_port_via_mesh() -> Result<(), BoxError>
-{
+fn udp_soft_switch_ss_xhttp_with_warm_standby_preserves_source_port_via_mesh()
+-> Result<(), BoxError> {
     if !e2e_enabled() {
-        skip_notice("udp_soft_switch_ss_ws_with_warm_standby_preserves_source_port_via_mesh");
+        skip_notice("udp_soft_switch_ss_xhttp_with_warm_standby_preserves_source_port_via_mesh");
         return Ok(());
     }
 
@@ -54,6 +54,7 @@ fn udp_soft_switch_ss_ws_with_warm_standby_preserves_source_port_via_mesh() -> R
     let peers = vec![(1, srv_a_mesh), (2, srv_b_mesh)];
     let srv_a_cfg = ServerConfig::new(srv_a_addr)
         .all_paths()
+        .with_ss_xhttp_udp_path()
         .with_session_resumption(65_536)
         .with_metrics(srv_a_metrics)
         .with_cluster(1, CLUSTER_PSK_B64, srv_a_mesh, peers.clone())
@@ -65,6 +66,7 @@ fn udp_soft_switch_ss_ws_with_warm_standby_preserves_source_port_via_mesh() -> R
 
     let srv_b_cfg = ServerConfig::new(srv_b_addr)
         .all_paths()
+        .with_ss_xhttp_udp_path()
         .with_session_resumption(65_536)
         .with_metrics(srv_b_metrics)
         .with_cluster(2, CLUSTER_PSK_B64, srv_b_mesh, peers)
@@ -76,19 +78,19 @@ fn udp_soft_switch_ss_ws_with_warm_standby_preserves_source_port_via_mesh() -> R
 
     let up_a = UplinkSpec::new(
         "up-a",
-        Wire::SsWs {
-            tcp_url: format!("ws://{srv_a_addr}{PATH_SS_TCP}"),
-            udp_url: Some(format!("ws://{srv_a_addr}{PATH_SS_UDP}")),
-            mode: "ws_h1".into(),
+        Wire::SsXhttp {
+            tcp_url: format!("http://{srv_a_addr}{PATH_SS_XHTTP}"),
+            udp_url: Some(format!("http://{srv_a_addr}{PATH_SS_XHTTP_UDP}")),
+            mode: "xhttp_h1".into(),
         },
         Creds::ss(),
     );
     let up_b = UplinkSpec::new(
         "up-b",
-        Wire::SsWs {
-            tcp_url: format!("ws://{srv_b_addr}{PATH_SS_TCP}"),
-            udp_url: Some(format!("ws://{srv_b_addr}{PATH_SS_UDP}")),
-            mode: "ws_h1".into(),
+        Wire::SsXhttp {
+            tcp_url: format!("http://{srv_b_addr}{PATH_SS_XHTTP}"),
+            udp_url: Some(format!("http://{srv_b_addr}{PATH_SS_XHTTP_UDP}")),
+            mode: "xhttp_h1".into(),
         },
         Creds::ss(),
     );

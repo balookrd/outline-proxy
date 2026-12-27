@@ -1,13 +1,13 @@
 # Конфигурации аплинков и поведение fallback
 
-Описывает четыре поддерживаемых формы блока `[[outline.uplinks]]`: на
+Описывает поддерживаемые формы блока `[[outline.uplinks]]`: на
 каждую — минимальный пример конфига и цепочка fallback на этапе дозвона.
 
 В примерах конфигурации используются демонстрационные имена узлов и адреса (RFC 2606 / RFC 5737): `exit-a`…`exit-e` — условные имена выходных узлов.
 
 Каждый шаг fallback включается только если предыдущий вернул ошибку на
-этапе dial / handshake. После провала «продвинутого» режима (`ws_h3`,
-`xhttp_h3`) для аплинка открывается окно даунгрейда:
+этапе dial / handshake. После провала `xhttp_h3` для аплинка открывается
+окно даунгрейда:
 последующие дозвоны в этом окне полностью пропускают сломанный режим.
 Окно закрывается, когда явная recovery-проба подтверждает, что
 продвинутый режим снова доступен — после этого аплинк возвращается к
@@ -17,50 +17,12 @@
 
 ---
 
-## 1. Shadowsocks over WebSocket (H3)
-
-WebSocket-носитель на HTTP/1.1, /2 или /3. `ws_h3` (алиас `h3`) — лучший
-выбор, когда сервер его поддерживает: H3-дозвон — это один 1-RTT QUIC
-handshake, против TCP+TLS+HTTP для H2.
-
-```toml
-[[outline.uplinks]]
-name = "ss-ws-h3"
-group = "main"
-transport = "ss"
-tcp_ws_url = "wss://example.com/SECRET/tcp"
-udp_ws_url = "wss://example.com/SECRET/udp"
-tcp_mode = "h3"
-udp_mode = "h3"
-method = "chacha20-ietf-poly1305"
-password = "Secret0"
-weight = 1.0
-```
-
-- TCP fallback: `ws_h3 → ws_h2 → ws_h1`. Инлайн-fallback внутри
-  `connect_transport`. Каждый шаг — это новый handshake на
-  тот же `tcp_ws_url`. Провал `ws_h3` дополнительно записывает host-level
-  cap в `ws_mode_cache`, поэтому последующие дозвоны в пределах TTL
-  кэша пропускают H3 ещё до того, как сработает per-uplink окно
-  даунгрейда.
-- UDP fallback: `ws_h3 → ws_h2 → ws_h1`. Та же логика на UDP-WS пути.
-- Resume: TCP-шный Session ID принадлежит сессии, а не аплинку:
-  свежий дозвон не предъявляет `X-Outline-Resume` вовсе — сервер выдаёт
-  ему новый ID; предъявить ID может только редайл той же самой сессии
-  (mid-session retry, кластерный soft-switch). У UDP остаётся свой слот
-  в `global_resume_cache` (`<uplink>#udp`). Инлайн H3→H2→H1 fallback
-  внутри `connect_transport` пробрасывает тот `resume_request`, с
-  которым дозвон начался, через все три носителя.
-
-## 2. Shadowsocks over XHTTP
+## 1. Shadowsocks over XHTTP
 
 `tcp_mode = "xhttp_h3"` (либо `xhttp_h2` / `xhttp_h1`) пускает
-Shadowsocks-AEAD-поток по XHTTP-драйверу packet-up / stream-one вместо
-WebSocket — тот же носитель, что у VLESS, но с SS-нагрузкой. Базовый URL
-кладётся в `tcp_xhttp_url` (не `tcp_ws_url`); per-session id
-дописывается при диале одним сегментом пути. Используйте его, когда WebSocket
-Upgrade режется на сети, но обычные HTTP POST/GET проходят (CDN-шлюзы,
-captive-portal-мидлбоксы).
+Shadowsocks-AEAD-поток по XHTTP-драйверу packet-up / stream-one. Базовый
+URL задаётся в `tcp_xhttp_url`; per-session id дописывается при диале
+одним сегментом пути.
 
 ```toml
 [[outline.uplinks]]
@@ -77,13 +39,8 @@ password = "Secret0"
 weight = 1.0
 ```
 
-- Носитель против URL: `tcp_mode` выбирает семейство носителя;
-  XHTTP-режим диалит `tcp_xhttp_url`, WS-режим — `tcp_ws_url`. Указание
-  не того URL для режима (или обоих сразу) отвергается при загрузке
-  конфига. Один wire несёт одно семейство — переключение WS↔XHTTP
-  делается отдельным fallback-wire.
 - TCP fallback-цепочка: `xhttp_h3 → xhttp_h2 → xhttp_h1`, идентично
-  спуску VLESS-XHTTP (см. раздел 4). На h1-носителе stream-one
+  спуску VLESS-XHTTP (см. раздел 2). На h1-носителе stream-one
   принудительно сводится к packet-up — ровно как у VLESS.
 - Submode: packet-up (по умолчанию) или stream-one, выбирается через
   `?mode=` в `tcp_xhttp_url` — правила те же, что в таблице submode для
@@ -95,7 +52,7 @@ weight = 1.0
   и SS-UDP-датаграммы по XHTTP. В отличие от VLESS (который мультиплексит
   TCP + UDP на одном пути), у SS TCP и UDP — на разных base-путях:
   сервер принимает датаграммы на эндпоинте `kind = "xhttp_ss_udp"` —
-  то же разделение, что `ws_ss_tcp` / `ws_ss_udp` у WebSocket. У TCP-only
+   то же разделение, что `xhttp_ss_tcp` / `xhttp_ss_udp`. У TCP-only
   аплинков UDP-поля не заданы.
 
 ### Combined-путь: один URL для TCP и UDP
@@ -103,7 +60,7 @@ weight = 1.0
 TCP и UDP можно свести на один base-путь, тогда цензор видит один
 endpoint вместо двух. Задайте `ss_xhttp_url` (один URL на обе ноги) и
 `ss_mode` вместо раздельных полей `tcp_*` / `udp_*`, а на сервере объявите
-один `[[endpoint]]` с `kind = "xhttp_ss"` (`ws_ss` для WebSocket) вместо пары
+один `[[endpoint]]` с `kind = "xhttp_ss"` вместо пары
 `xhttp_ss_tcp` + `xhttp_ss_udp`. Клиент тогда кодирует
 TCP/UDP-дискриминатор в первый символ session-id — невидимо внутри TLS,
 статистически неотличимо от случайного id — и сервер направляет каждый запрос
@@ -121,32 +78,21 @@ password = "Secret0"
 weight = 1.0
 ```
 
-Для WebSocket-носителя задайте вместо этого `ss_ws_url` + WS-`ss_mode`
-(дискриминатор тогда поедет в `/{token}`-сегменте URL, который клиент
-добавляет при дайле):
-
-```toml
-ss_ws_url = "wss://ss.example.com/SECRET/ws"
-ss_mode = "ws_h2"
-```
-
-`ss_xhttp_url` и `ss_ws_url` взаимоисключающи, а `ss_mode` должен
-соответствовать выбранному носителю (XHTTP-`ss_mode` для `ss_xhttp_url`,
-WS — для `ss_ws_url`). Combined-поля также взаимоисключающи с раздельными
+`ss_mode` должен соответствовать `ss_xhttp_url`. Combined-поля также взаимоисключающи с раздельными
 `tcp_*` / `udp_*` URL — загрузка конфига отвергает их смешивание.
 
 ### Share-link URI (`ss://`)
 
 Combined-path SS-аплинк выше можно задать и одной строкой
 `ss://BASE64(method:password)@HOST:PORT?...#NAME` — это SS-аналог VLESS
-share-link (раздел 5). Вместо ручного заполнения полей `ss_*_url` / `ss_mode` /
+share-link (раздел 3). Вместо ручного заполнения полей `ss_*_url` / `ss_mode` /
 `method` / `password` укажи поле `link`:
 
 ```toml
 [[outline.uplinks]]
 name = "ss-share"
 group = "main"
-link = "ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpTZWNyZXQw@ss.example.com:443?type=ws&security=tls&path=%2Fsecret%2Fss&alpn=h2#edge"
+ link = "ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpTZWNyZXQw@ss.example.com:443?type=xhttp&security=tls&path=%2Fsecret%2Fss&alpn=h2#edge"
 weight = 1.0
 ```
 
@@ -162,10 +108,9 @@ URI в combined-path поля, поэтому поведение dial / fallback
 |------------------------------------|--------------------------------------------------|
 | `BASE64(method:password)` (userinfo) | `method` + `password` (SIP002 url-safe base64)  |
 | `HOST:PORT` (authority)            | host + port dial-URL (port обязателен)           |
-| `type=ws` (по умолчанию)           | `ss_mode = ws_h1` (с `alpn`: `ws_h2`/`ws_h3`), URL → `ss_ws_url` |
 | `type=xhttp`                       | `ss_mode = xhttp_h2` (с `alpn=h3`: `xhttp_h3`; с `alpn=h1` / `http/1.1`: `xhttp_h1`), URL → `ss_xhttp_url` |
-| `security=tls` / `reality`         | схема URL → `wss://` (ws) или `https://` (xhttp)  |
-| `security=none` (или отсутствует)  | схема URL → `ws://` / `http://`                   |
+| `security=tls` / `reality`         | схема URL → `https://`                             |
+| `security=none` (или отсутствует)  | схема URL → `http://`                              |
 | `path=...`                         | путь URL (percent-decoded; ведущий `/` добавляется) |
 | `alpn=h3` / `h2` / `h1` / `h2,h3`  | выбирает вариант режима H1/H2/H3; берётся первый токен |
 | `mode=packet-up` / `stream-one`    | пробрасывается как `?mode=` в XHTTP dial-URL      |
@@ -176,7 +121,7 @@ URI в combined-path поля, поэтому поведение dial / fallback
 Возьмём линк из примера выше:
 
 ```
-ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpTZWNyZXQw@ss.example.com:443?type=ws&security=tls&path=%2Fsecret%2Fss&alpn=h2#edge
+ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpTZWNyZXQw@ss.example.com:443?type=xhttp&security=tls&path=%2Fsecret%2Fss&alpn=h2#edge
 ```
 
 Он разбирается по частям:
@@ -185,8 +130,8 @@ ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpTZWNyZXQw@ss.example.com:443?type=ws&securit
 |-----------|-------------------------|----------------|
 | userinfo `Y2hh…cmV0MA` | base64url-decode → `chacha20-ietf-poly1305:Secret0`, split по первому `:` | `method = chacha20-ietf-poly1305`, `password = Secret0` |
 | схема `ss://` | — | `transport = "ss"` (combined-path) |
-| `type=ws` + `security=tls` | WS-носитель, TLS | схема dial-URL → `wss://`, URL → `ss_ws_url` |
-| `alpn=h2` | первый токен | `ss_mode = ws_h2` |
+| `type=xhttp` + `security=tls` | XHTTP-носитель, TLS | схема dial-URL → `https://`, URL → `ss_xhttp_url` |
+| `alpn=h2` | первый токен | `ss_mode = xhttp_h2` |
 | `ss.example.com:443` | authority | host + port dial-URL |
 | `path=%2Fsecret%2Fss` | percent-decode → `/secret/ss` | путь dial-URL |
 | `#edge` | percent-decode | `name = edge` |
@@ -197,8 +142,8 @@ ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpTZWNyZXQw@ss.example.com:443?type=ws&securit
 [[outline.uplinks]]
 name = "edge"
 transport = "ss"
-ss_ws_url = "wss://ss.example.com:443/secret/ss"   # type=ws → ss_ws_url (ss_xhttp_url остаётся пустым)
-ss_mode = "ws_h2"
+ss_xhttp_url = "https://ss.example.com:443/secret/ss"
+ss_mode = "xhttp_h2"
 method = "chacha20-ietf-poly1305"
 password = "Secret0"
 ```
@@ -227,8 +172,7 @@ ss_mode = "xhttp_h3"
 - `link` взаимоисключающ с `method`, `password`, всеми полями `ss_*` /
   `tcp_*` / `udp_*` и полями `vless_*`. Их смешивание — ошибка загрузки;
   используй либо URI, либо явные поля.
-- `type=quic` не поддерживается — raw QUIC убран как носитель; используй
-  носитель `ws` или `xhttp`.
+- `type=ws` и `type=quic` не поддерживаются; используй `type=xhttp`.
 - `sni=` и `host=` принимаются только если совпадают с host из authority
   (транспортный стек использует host из URL и для SNI, и для HTTP-заголовка
   `Host`) — как и в VLESS share-link.
@@ -240,42 +184,14 @@ ss_mode = "xhttp_h3"
 Для раздельной двухпутёвой раскладки SS (отдельные `tcp_*` и `udp_*` URL)
 единой строки-ссылки нет — используй длинную TOML-форму выше.
 
-## 3. VLESS over WebSocket (H3)
-
-WebSocket-носитель с VLESS-фреймингом. VLESS-сервер открывает один
-WS-путь (`[[endpoint]]` с `kind = "ws_vless"`), общий для TCP и UDP — VLESS UDP едет по той
-же WS-сессии, что и TCP, с mux.cool / XUDP фреймингом.
-
-```toml
-[[outline.uplinks]]
-name = "vless-ws-h3"
-group = "main"
-transport = "vless"
-vless_ws_url = "wss://vless.example.com/SECRET/vless"
-vless_mode = "h3"
-vless_id = "11111111-2222-3333-4444-555555555555"
-weight = 1.0
-```
-
-- TCP fallback: `ws_h3 → ws_h2 → ws_h1`. Инлайн-fallback в
-  `connect_transport`, аналогично SS-over-WS.
-- UDP fallback: `ws_h3 → ws_h2 → ws_h1`. UDP мультиплексируется в
-  той же WS-сессии, что и TCP, так что носитель общий, и маркер
-  даунгрейда распространяется на оба направления.
-- Resume: TCP-шный Session ID — per-session (предъявляется только
-  когда редайлится сама эта сессия). UDP едет по той же WS-сессии и
-  неявно следует за переподключениями TCP (отдельного UDP-токена resume
-  нет).
-
-## 4. VLESS over XHTTP (H3)
+## 2. VLESS over XHTTP (H3)
 
 `vless_mode = "xhttp_h3"` выбирает XHTTP packet-up поверх QUIC +
 HTTP/3. Драйвер открывает один долгоживущий GET (downlink) и
 пайплайнит POST'ы (uplink), упорядоченные через `X-Xhttp-Seq`. Базовый
-URL пишется в `vless_xhttp_url` (НЕ `vless_ws_url`); session id
+URL пишется в `vless_xhttp_url`; session id
 дописывается на этапе дозвона одним path-сегментом после базового
-пути. Используйте его, когда WebSocket Upgrade блокируется на сети (CDN-шлюзы,
-captive-portal middleboxes).
+пути.
 
 ```toml
 [[outline.uplinks]]
@@ -330,10 +246,9 @@ response body), второй — под строго сериализованн�
   Защитный `packet-up only` bail во внутреннем h1-драйвере
   сохранён для прямых вызовов в обход публичного `connect_xhttp`.
 
-## 5. VLESS share-link URIs
+## 3. VLESS share-link URIs
 
-VLESS-формы выше (разделы 3–4, включая варианты носителя `ws_h1` /
-`ws_h2` / `ws_h3`) можно сконфигурировать одной строкой
+VLESS-форму выше (раздел 2) можно сконфигурировать одной строкой
 `vless://UUID@HOST:PORT?...#NAME` — это share-link формат клиентов
 Xray / V2Ray. Используйте поле `link` вместо ручного заполнения
 тройки `vless_id` / `vless_*_url` / `vless_mode`:
@@ -342,7 +257,7 @@ Xray / V2Ray. Используйте поле `link` вместо ручного
 [[outline.uplinks]]
 name = "vless-share"
 group = "main"
-link = "vless://11111111-2222-3333-4444-555555555555@vless.example.com:443?type=ws&security=tls&path=%2Fsecret%2Fvless&alpn=h3&encryption=none#edge"
+link = "vless://11111111-2222-3333-4444-555555555555@vless.example.com:443?type=xhttp&security=tls&path=%2Fsecret%2Fxhttp&alpn=h3&encryption=none#edge"
 weight = 1.0
 ```
 
@@ -358,10 +273,9 @@ resume полностью совпадает с соответствующим �
 |------------------------------------|----------------------------------------------------|
 | `UUID` (userinfo)                  | `vless_id`                                         |
 | `HOST:PORT` (authority)            | host + port dial-URL (порт обязателен)             |
-| `type=ws`                          | `vless_mode = ws_h1` (с `alpn`: `ws_h2`/`ws_h3`), URL → `vless_ws_url` |
 | `type=xhttp`                       | `vless_mode = xhttp_h2` (с `alpn=h3`: `xhttp_h3`; с `alpn=h1` / `http/1.1`: `xhttp_h1`), URL → `vless_xhttp_url` |
-| `security=tls` / `reality`         | scheme URL → `wss://` (ws) или `https://` (xhttp) |
-| `security=none` (или отсутствует)  | scheme URL → `ws://` / `http://`                   |
+| `security=tls` / `reality`         | scheme URL → `https://`                            |
+| `security=none` (или отсутствует)  | scheme URL → `http://`                             |
 | `path=...`                         | path URL (percent-decoded; ведущий `/` добавляется автоматически) |
 | `alpn=h3` / `h2` / `h1` / `h2,h3`  | выбирает H1/H2/H3-вариант режима; учитывается первый токен |
 | `mode=packet-up` / `stream-one`    | пробрасывается как `?mode=` в XHTTP dial-URL       |
@@ -373,7 +287,7 @@ resume полностью совпадает с соответствующим �
 Возьмём линк из примера выше:
 
 ```
-vless://11111111-2222-3333-4444-555555555555@vless.example.com:443?type=ws&security=tls&path=%2Fsecret%2Fvless&alpn=h3&encryption=none#edge
+vless://11111111-2222-3333-4444-555555555555@vless.example.com:443?type=xhttp&security=tls&path=%2Fsecret%2Fxhttp&alpn=h3&encryption=none#edge
 ```
 
 Он разбирается по частям:
@@ -382,10 +296,10 @@ vless://11111111-2222-3333-4444-555555555555@vless.example.com:443?type=ws&secur
 |-----------|-------------------------|----------------|
 | userinfo `11111111-…-555555555555` | проверенный UUID | `vless_id = 11111111-2222-3333-4444-555555555555` |
 | схема `vless://` | — | `transport = "vless"` |
-| `type=ws` + `security=tls` | WS-носитель, TLS | схема dial-URL → `wss://`, URL → `vless_ws_url` |
-| `alpn=h3` | первый токен | `vless_mode = ws_h3` |
+| `type=xhttp` + `security=tls` | XHTTP-носитель, TLS | схема dial-URL → `https://`, URL → `vless_xhttp_url` |
+| `alpn=h3` | первый токен | `vless_mode = xhttp_h3` |
 | `vless.example.com:443` | authority | host + port dial-URL |
-| `path=%2Fsecret%2Fvless` | percent-decode → `/secret/vless` | путь dial-URL |
+| `path=%2Fsecret%2Fxhttp` | percent-decode → `/secret/xhttp` | путь dial-URL |
 | `encryption=none` | — | принимается, поля нет (других режимов у VLESS нет) |
 | `#edge` | percent-decode | `name = edge` |
 
@@ -395,8 +309,8 @@ vless://11111111-2222-3333-4444-555555555555@vless.example.com:443?type=ws&secur
 [[outline.uplinks]]
 name = "edge"
 transport = "vless"
-vless_ws_url = "wss://vless.example.com:443/secret/vless"   # type=ws → vless_ws_url (vless_xhttp_url остаётся пустым)
-vless_mode = "ws_h3"
+vless_xhttp_url = "https://vless.example.com:443/secret/xhttp"
+vless_mode = "xhttp_h3"
 vless_id = "11111111-2222-3333-4444-555555555555"
 ```
 
@@ -416,8 +330,8 @@ vless_mode = "xhttp_h3"
 ### Ограничения и конфликты
 
 - В URI обязателен явный `:port` — у схемы нет дефолта.
-- `link` взаимно исключителен с `vless_id`, `vless_ws_url`,
-  `vless_xhttp_url` и `vless_mode`. Смешение приводит к ошибке на
+- `link` взаимно исключителен с `vless_id`, `vless_xhttp_url` и
+  `vless_mode`. Смешение приводит к ошибке на
   этапе загрузки конфига; используйте либо URI, либо явные поля.
 - `flow=...` (xtls-rprx-vision) и любые `encryption=`, отличные от
   `none`, отклоняются — на клиенте этих режимов нет.
@@ -585,12 +499,11 @@ owf_cookie_name = "sid"
 
 ## Цепочки fallback по конфигурациям
 
-| Конфигурация          | TCP цепочка               | UDP цепочка                              | TCP resume        | UDP resume                  |
-|-----------------------|---------------------------|------------------------------------------|-------------------|-----------------------------|
-| OWF / H3              | `owf_h3 ↔ owf_h2 ↔ owf_h1` | `owf_h3 ↔ owf_h2 ↔ owf_h1`              | да (в `OPEN`)     | да (в `OPEN` + парковка)    |
-| SS / WS / H3          | `ws_h3 → ws_h2 → ws_h1`   | `ws_h3 → ws_h2 → ws_h1`                  | да (per-session)  | да (`#udp`)                 |
-| VLESS / WS / H3       | `ws_h3 → ws_h2 → ws_h1`   | `ws_h3 → ws_h2 → ws_h1`                  | да (per-session)  | вместе с TCP-носителем      |
-| VLESS / XHTTP / H3    | `xhttp_h3 → xhttp_h2 → xhttp_h1` | `xhttp_h3 → xhttp_h2 → xhttp_h1` | да (per-session) | вместе с TCP-носителем      |
+| Конфигурация | TCP цепочка                       | UDP цепочка                       | TCP resume       | UDP resume               |
+|--------------|-----------------------------------|-----------------------------------|------------------|--------------------------|
+| OWF          | `owf_h3 ↔ owf_h2 ↔ owf_h1`        | `owf_h3 ↔ owf_h2 ↔ owf_h1`        | да (в `OPEN`)    | да (в `OPEN` + парковка) |
+| SS / XHTTP   | `xhttp_h3 → xhttp_h2 → xhttp_h1`  | `xhttp_h3 → xhttp_h2 → xhttp_h1`  | да (per-session) | да (`#udp`)              |
+| VLESS / XHTTP| `xhttp_h3 → xhttp_h2 → xhttp_h1`  | `xhttp_h3 → xhttp_h2 → xhttp_h1`  | да (per-session) | вместе с TCP-носителем   |
 
 ## Структура секции `[outline]`
 
@@ -602,32 +515,32 @@ owf_cookie_name = "sid"
 ### Inline-форма для одного аплинка
 
 Если поля `transport`,
-`tcp_ws_url`, `udp_ws_url`, `vless_ws_url`, `vless_xhttp_url`,
+`tcp_xhttp_url`, `udp_xhttp_url`, `vless_xhttp_url`,
 `tcp_mode` / `udp_mode` / `vless_mode`, `link`,
 `method`, `password`, `fwmark`, `ipv6_first`, `ipv4_only`, `device_id` написаны прямо под
 `[outline]` (или, для обратной совместимости, на верхнем уровне) —
-описан один неявный аплинк. CLI-флаги (`--tcp-ws-url`, `--password`, …)
+описан один неявный аплинк. CLI-флаги (`--tcp-xhttp-url`, `--password`, …)
 работают именно с этой формой. Не сочетается с `[[outline.uplinks]]` /
 `[[uplink_group]]`.
 
 ```toml
 [outline]
-transport = "ss"                  # "ss" (по умолчанию; alias "shadowsocks"); "ws"/"websocket" deprecated | "vless"
-tcp_ws_url = "wss://example.com/SECRET/tcp"
-udp_ws_url = "wss://example.com/SECRET/udp"
-tcp_mode = "h3"
-udp_mode = "h3"
+transport = "ss"                  # "ss" (по умолчанию; alias "shadowsocks") | "vless" | "owf"
+tcp_xhttp_url = "https://example.com/SECRET/xhttp"
+udp_xhttp_url = "https://example.com/SECRET/xhttp-udp"
+tcp_mode = "xhttp_h3"
+udp_mode = "xhttp_h3"
 method = "chacha20-ietf-poly1305"
 password = "Secret0"
 ```
 
 `outline.transport` принимает:
 
-| значение          | форма канала                                                                       |
-|-------------------|------------------------------------------------------------------------------------|
-| `ss`              | Shadowsocks AEAD-фрейминг внутри WebSocket- или XHTTP-носителя (по умолчанию; alias `shadowsocks`) |
-| `ws` / `websocket`| устаревшие алиасы для `ss`, пока принимаются; будут удалены в одном из следующих релизов |
-| `vless`           | VLESS поверх WebSocket или XHTTP (h1/h2/h3) — см. §§ 3–4                           |
+| значение | форма канала                                                               |
+|----------|----------------------------------------------------------------------------|
+| `ss`     | Shadowsocks AEAD-фрейминг поверх XHTTP (по умолчанию; alias `shadowsocks`) |
+| `vless`  | VLESS поверх XHTTP (h1/h2/h3) — см. раздел 2                               |
+| `owf`    | OWF поверх XHTTP (h1/h2/h3)                                                |
 
 ### Несколько аплинков с группами
 
@@ -687,9 +600,9 @@ password = "Secret0"
 | `loss_downgrade_ratio`               | `0.0`              | [0,1] | порог потерь, выше которого активный QUIC/H3-носитель считается деградированным для понижения H3→H2; `0.0` выключает проверку независимо от `loss_downgrade_secs` |
 | `loss_downgrade_secs`                | не задано (выкл.)  | с     | сколько секунд `loss_downgrade_ratio` должен превышаться непрерывно на активном H3-wire, прежде чем все H3-wire'ы этого аплинка (для того же транспорта) будут закапаны в H2 с экспоненциальным backoff и парковкой `h3_recovery`-проб до конца окна; `0` эквивалентно отсутствию |
 | `global_udp_strict_health`           | `false`            | bool  | в `routing_scope = "global"` дополнительно гейтить активный аплинк по UDP-здоровью; по умолчанию мягко — UDP-провалы информативные |
-| `udp_ws_keepalive_secs`              | `60`               | с     | период WS Ping на простаивающих UDP-WS-сокетах (`0` отключает; на H3-carrier игнорируется — живость держит QUIC keep-alive, а WS Ping/Pong на тихом H3-datagram-стриме рискует `H3_INTERNAL_ERROR`) |
-| `tcp_ws_keepalive_secs`              | `60`               | с     | период WS Ping на простаивающих VLESS-over-WS TCP-сессиях (`0` отключает; SS-over-WS игнорирует) |
-| `tcp_ws_standby_keepalive_secs`      | `20`               | с     | период WS Ping на warm-standby TCP-сокетах (`0` отключает)                                       |
+| `udp_ws_keepalive_secs`              | `60`               | с     | интервал keepalive для VLESS UDP-сессий; `0` отключает, на H3 использует QUIC keep-alive |
+| `tcp_ws_keepalive_secs`              | `60`               | с     | интервал keepalive для VLESS TCP-сессий; `0` отключает |
+| `tcp_ws_standby_keepalive_secs`      | `20`               | с     | интервал keepalive для простаивающих TCP-соединений warm-standby; `0` отключает |
 | `tcp_active_keepalive_secs`          | `20`               | с     | период SS2022 0-байтного keepalive на активных SOCKS TCP-сессиях (`0` отключает; SS1 игнорирует) |
 | `tcp_mid_session_retry_buffer_bytes` | `262144`           | bytes | размер ring-буфера на сессию для Ack-Prefix mid-session retry (`0` отключает retry; см. раздел «Mid-session retry» ниже) |
 | `tcp_mid_session_retry_budget`       | `1`                | int   | максимум попыток redial mid-session на одну сессию (`0` отключает retry — эквивалент `tcp_mid_session_retry_buffer_bytes = 0`) |
@@ -792,7 +705,7 @@ TCP-сессии на новый активный аплинк, а не рвёт
 клиента — сервер переприкрепляет припаркованный upstream через
 mesh-релей. Откат к жёсткому RST-teardown выше — когда switch был
 операторским *сливом*, группа не кластерная, mid-session retry выключен
-(нет replay-ринга), новый активный аплинк не WS-семейства, либо
+(нет replay-ринга), новый активный аплинк не поддерживает миграцию, либо
 resume-редайл провалился.
 
 Гейт — опубликованный `SwitchIntent` (`try_soft_switch_migrate` в
@@ -1133,8 +1046,8 @@ reselect_sync = true
 - Опциональное opt-in расширение поверх v1.x. Закрывает
   byte-loss gap в downstream-направлении (server→client),
   который v1 оставляет открытым: байты, которые сервер эмитнул
-  в WebSocket, но клиент никогда не наблюдал до того как нижний
-  TCP умер, replay'ятся на следующем resume-hit'е, в порядке,
+  в XHTTP-ответ, но клиент не успел получить до обрыва носителя,
+  replay'ятся на следующем resume-hit'е, в порядке,
   ДО того как пойдут свежие upstream-байты. Обязателен для SSH
   и других протоколов, рассматривающих байтовый поток как
   единый упорядоченный лог; для протоколов с собственным
@@ -1517,7 +1430,7 @@ false`: один аплинк *закреплён* активным, и `strict_
 (дефолт не задано, выключено) — это механизм, который заставляет
 закреплённый strict-активный аплинк реально уступить из-за потерь —
 аналог `carrier_degraded_failover_secs` (который реагирует на тихий
-даунгрейд носителя, например `ws_h3 → ws_h2`), но для сигнала потерь.
+даунгрейд носителя, например `xhttp_h3 → xhttp_h2`), но для сигнала потерь.
 Оба параметра должны быть заданы, чтобы проверка заработала, и каждый
 отключает её независимо: `loss_failover_ratio = 0.0` (дефолт)
 полностью выключает проверку, и `loss_failover_secs` не заданный (или
@@ -1892,17 +1805,12 @@ SNI не попадают под тот же фильтр, нужны други
 
 Записывается в двух слоях:
 
-1. Per-host кэши (короткий TTL, по одному на ось).
-   - `ws_mode_cache` — выставляется при падении h3/h2 WS handshake.
-     Клампает последующие дозвоны к тому же хосту до записанного
-     потолка (`WsH2` после падения `WsH3`, `WsH1` после падения
-     `WsH2`).
-   - `xhttp_mode_cache` — sibling-кэш для оси h-версии XHTTP.
+1. Per-host кэш режима и отдельный кэш подрежима (короткий TTL).
+   - `xhttp_mode_cache` — кэш версии XHTTP.
      Выставляется при падении dial'а `xhttp_h3` или `xhttp_h2`;
      клампает последующие дозвоны до `XhttpH2` / `XhttpH1`
-     соответственно. Независим от WS-кэша, чтобы `record_failure`
-     одной цепочки не затирал cap другой, когда несколько аплинков
-     делят один `(host, port)`, но используют разные транспорты.
+     соответственно. OWF хранит отдельную область кэша, чтобы
+     состояние его носителя не влияло на XHTTP-аплинки к тому же хосту.
    - `xhttp_submode_cache` — ортогональная ось: per-host
      отслеживание падений stream-one. Выставляется при падении
      dial'а `?mode=stream-one` на `xhttp_h2` / `xhttp_h3`; на
@@ -1910,7 +1818,7 @@ SNI не попадают под тот же фильтр, нужны други
      Независим от h-версионного кэша — фейл stream-one не
      обновляет h-версионный cap и наоборот.
 
-   Все три кэша ключатся по назначению `host:port` (dial-URL,
+    Кэши ключатся по назначению `host:port` (dial-URL,
    не local interface), поэтому переживают границы аплинков,
    смотрящих на один и тот же upstream, и смену локального маршрута
    / `fwmark`. Общий knob `mode_downgrade_secs` управляет TTL для
@@ -1924,13 +1832,13 @@ SNI не попадают под тот же фильтр, нужны други
    `effective_tcp_mode` / `effective_udp_mode` возвращают cap
    (а не configured режим) — пробы, refill standby и прямые дозвоны
    перестают долбиться в сломанный продвинутый режим. Family-aware:
-   `WsH3` коллапсирует в `WsH2`, `XhttpH3` — в `XhttpH2`,
+    `XhttpH3` коллапсирует в `XhttpH2`,
    `XhttpH2` — в `XhttpH1`. Многоступенчатые XHTTP-даунгрейды
    (`XhttpH3 → XhttpH2 → XhttpH1`) сходятся за несколько dial'ов —
    каждое наблюдение silent-fallback'а понижает cap на один rank
    внутри активного окна и никогда не повышает обратно.
-   Сбрасывается успешной H3-recovery пробой (WS-путь) или
-   естественным истечением TTL (XHTTP-путь — recovery пробы нет).
+    Кэп восстанавливается после успешного дозвона в сконфигурированный
+    режим или после истечения TTL.
    Cap публикуется через snapshot (`tcp_mode_capped_to` /
    `udp_mode_capped_to`), а поля `tcp_mode_effective` /
    `udp_mode_effective` в `/control/topology` показывают носитель,
@@ -1963,8 +1871,8 @@ TCP. Каждый дозвон рекламирует `X-Outline-Resume-Capable:
   soft-switch-миграция. На hit'е сервер выдаёт новый ID, который
   заменяет старый на сессии.
 - В пределах одного дозвона токен (какой бы ни был — `None` на свежем
-  дозвоне) пробрасывается через инлайн-смену носителя: `h3 → h2 → h1`
-  на WS-пути, `xhttp_h3 → xhttp_h2 → xhttp_h1` на XHTTP-пути.
+  дозвоне) пробрасывается через смену носителя:
+  `xhttp_h3 → xhttp_h2 → xhttp_h1`.
 
 `outline_ws_resume_lookup_total{transport="tcp",result}` считает `hit`
 для редайла, который нёс ID, и `miss` для дозвона без него.
@@ -1987,7 +1895,7 @@ UDP-слота нет вовсе — UDP следует за жизненным 
 
 ## UDP по HTTP/3 datagram
 
-`ws_h3` и `xhttp_h3` умеют возить клиентский UDP фреймами HTTP/3 DATAGRAM (RFC 9297) вместо потока носителя. Датаграмма привязана к потоку запроса, на котором держится сессия (поток CONNECT у WebSocket, GET или поток stream-one у xhttp), поэтому авторизация, NAT, resume и срок жизни аплинка остаются прежними. На проводе датаграмма — это QUIC varint от `stream_id >> 2` и далее payload; внутри шифрованного QUIC она неотличима от данных потока, отпечаток не меняется.
+`xhttp_h3` умеет передавать клиентский UDP фреймами HTTP/3 DATAGRAM (RFC 9297) вместо потока носителя. Датаграмма привязана к GET или потоку stream-one, на котором держится сессия, поэтому авторизация, NAT, resume и срок жизни аплинка остаются прежними. На проводе датаграмма — это QUIC varint от `stream_id >> 2` и далее payload; внутри шифрованного QUIC она неотличима от данных потока, отпечаток не меняется.
 
 ### Переключатели и согласование
 
@@ -1996,7 +1904,7 @@ UDP-слота нет вовсе — UDP следует за жизненным 
 | Клиент | `[quic] udp_datagrams` | `true` |
 | Сервер | `[server.h3] udp_datagrams` | `true` |
 
-Клиент предлагает датаграммы заголовком запроса `x-outline-udp-datagram: 1`; сервер соглашается, вернув заголовок в ответе. Клиент предлагает, только если включён `[quic] udp_datagrams`, носитель — `ws_h3` или `xhttp_h3`, план — UDP, а браузерный профиль dial'а объявляет `max_datagram_frame_size` (Chromium, Firefox, без профиля). Safari-профиль его не объявляет и не предлагает никогда. Сервер соглашается, только если его переключатель включён, клиент прислал заголовок и у соединения есть размер датаграммы. Обе стороны шлют в SETTINGS HTTP/3 `H3_DATAGRAM=1` (сервер ещё `ENABLE_CONNECT_PROTOCOL=1`). Без согласия на проводе ничего не меняется.
+Клиент предлагает датаграммы заголовком запроса `x-outline-udp-datagram: 1`; сервер соглашается, вернув заголовок в ответе. Клиент предлагает их, только если включён `[quic] udp_datagrams`, носитель — `xhttp_h3`, план — UDP, а браузерный профиль dial'а объявляет `max_datagram_frame_size` (Chromium, Firefox, без профиля). Safari-профиль его не объявляет и не предлагает никогда. Сервер соглашается, только если его переключатель включён, клиент прислал заголовок и у соединения есть размер датаграммы. Обе стороны объявляют в HTTP/3 SETTINGS `H3_DATAGRAM=1`. Без согласия на проводе ничего не меняется.
 
 ### Размеры и откат на поток
 
@@ -2004,7 +1912,7 @@ UDP-слота нет вовсе — UDP следует за жизненным 
 
 ### По протоколам
 
-- Shadowsocks / SS2022: одна датаграмма — один UDP-пакет в том же зашифрованном виде, что и бинарный кадр WebSocket.
+- Shadowsocks / SS2022: одна датаграмма — один зашифрованный UDP-пакет.
 - VLESS: только обычная команда UDP; mux и XUDP остаются в потоке. Первый пакет (заголовок VLESS) всегда идёт по потоку, клиент шлёт датаграммы только после заголовка ответа. Сервер шлёт датаграммы вниз только после первой датаграммы вверх, поэтому датаграмма не обгоняет заголовок. Одна запись `len||payload` на датаграмму.
 - xhttp: датаграммы привязаны к GET (`packet-up`) или к потоку stream-one и несут голый пакет без записи xhttp. Переподключённый GET пересчитывает согласование; у VLESS нисходящий трафик ждёт на потоке до следующей датаграммы вверх.
 - Покрывающий трафик (padding): пока идут датаграммы, сервер придерживает cover-кадры; сам cover датаграммой не ходит.
@@ -2021,11 +1929,10 @@ UDP-слота нет вовсе — UDP следует за жизненным 
 
 ## Диверсификация браузерного фингерпринта
 
-WS / XHTTP-дозвоны могут подмешивать браузерные заголовки
+XHTTP-дозвоны могут подмешивать браузерные заголовки
 идентификации (`User-Agent`, `Accept-*`, семейство Sec-CH-UA,
-Sec-Fetch-*), чтобы простое DPI-правило вида «WS-upgrade без
-User-Agent» больше не отделяло клиент от реального браузерного
-трафика. В каталоге шесть профилей: Chrome 159 (macOS, Linux, Android),
+Sec-Fetch-*), чтобы DPI мог сопоставлять HTTP-запросы клиента с
+браузерным трафиком. В каталоге шесть профилей: Chrome 159 (macOS, Linux, Android),
 Firefox 162 (macOS, Linux), Safari 27 (macOS). Клиента под Windows нет,
 поэтому нет и пула Windows.
 
@@ -2046,21 +1953,17 @@ Firefox 161 (2026-12-07) и Chrome 159 / Firefox 162 (прогон монито�
 Заголовки повторяют тот запрос, который носитель делает на самом деле, —
 так, как его шлют Chrome 156, Firefox 159 (замер 2026-10-30) и Safari 27.0.1
 (2026-10-31; запросы same-origin), отдельно для HTTP/1.1, HTTP/2 и HTTP/3:
-GET-даунлинк xhttp — это `fetch()` GET, его POST-аплинк — `fetch()` POST, а
-носители `ws_*` открывают WebSocket. Поэтому WebSocket Chrome несёт
-`Pragma`/`Cache-Control: no-cache`, `Origin` и `Sec-WebSocket-Extensions`, но
-без client hints, `Sec-Fetch-*` и `Accept`; fetch — `Accept: */*`, `Referer`,
-`Priority` (и `Origin` у POST); Firefox добавляет `te: trailers` на h2 и шлёт
-`Sec-Fetch-Dest: empty` у WebSocket. У Safari своя таблица на каждый вид
-запроса (GET и POST различаются порядком), `Priority: u=3, i`,
-`Accept-Encoding` с `zstd`, а WebSocket по h2 он открывает как extended
-CONNECT. На HTTP/3 Chromium шлёт ровно свои h2-заголовки; fetch у Firefox —
+GET-даунлинк XHTTP — это `fetch()` GET, его POST-аплинк — `fetch()` POST.
+Fetch передаёт `Accept: */*`, `Referer`, `Priority` (и `Origin` у POST);
+Firefox добавляет `te: trailers` на h2. У Safari своя таблица на каждый вид
+запроса (GET и POST различаются порядком), `Priority: u=3, i` и
+`Accept-Encoding` с `zstd`. На HTTP/3 Chromium шлёт ровно свои
+h2-заголовки; fetch у Firefox —
 его набор h2 без `te: trailers` и с `alt-used: <authority>`. Остаются два
 допущения: h3 у Safari не замерен и берёт его таблицы h2, а `alt-used`
 замерен на нестандартном порту (для 443 authority пишется без порта).
-Имена заголовков HTTP/1.1 уходят в регистре браузера на каждом носителе
-(`ws_h1` пишет запрос сам, `xhttp_h1` — через вендоренный hyper, см.
-`PATCHES.ru.md`). Тело POST у xhttp бинарное, поэтому `Content-Type` нет —
+Имена HTTP/1.1-заголовков уходят в регистре браузера через вендоренный
+hyper (см. `PATCHES.ru.md`). Тело POST у XHTTP бинарное, поэтому `Content-Type` нет —
 как у всех трёх браузеров (замерено). При `random` или переопределениях по
 wire тёплые и простаивающие H3-носители считаются по (сервер, семейство), так
 что на сервер может приходиться до одного тёплого набора на семейство.
@@ -2227,13 +2130,13 @@ fingerprint_profile = "stable"  # по умолчанию для всех апл
 [[outline.uplinks]]
 name = "cdn-fronted"
 group = "main"
-tcp_ws_url = "wss://cdn.example.com/secret/tcp"
+tcp_xhttp_url = "https://cdn.example.com/secret/xhttp"
 # наследует "stable" с верхнего уровня
 
 [[outline.uplinks]]
 name = "xray-shaped"
 group = "main"
-tcp_ws_url = "wss://xray.example.com/secret/tcp"
+tcp_xhttp_url = "https://xray.example.com/secret/xhttp"
 fingerprint_profile = "off"      # явный opt-out ради byte-identity
 ```
 
@@ -2259,14 +2162,12 @@ loops) ничего не наследуют, потому что единств�
 - Транспортные параметры QUIC: `crate::quic`, через вендоренные патчи
   `quinn-proto`.
 
-С браузерами не выровнены: resumed / 0-RTT hello. Список ALPN задаётся
-носителем (`h2, http/1.1` или `http/1.1`), а не профилем, поэтому профиль
-Firefox на носителе только с `http/1.1` отличается от Firefox, который и для
-WebSocket предлагает `h2, http/1.1`.
+С браузерами не выровнены: resumed / 0-RTT hello. Список ALPN следует
+выбранной версии HTTP, а не браузерному профилю.
 
 ## Выход без UDP GSO (`disable_udp_gso`)
 
-QUIC-носители (`ws_h3`, `xhttp_h3`) позволяют quinn склеивать исходящие
+Носитель `xhttp_h3` позволяет quinn склеивать исходящие
 датаграммы в один `sendmsg` с `UDP_SEGMENT` (GSO), если хост это умеет. Ядро
 принимает такую отправку, только если выходное устройство считает контрольную
 сумму UDP аппаратно, иначе отклоняет всю пачку с `EIO`. После этого quinn
@@ -2312,7 +2213,7 @@ fallback-транспортов, которые dial-loop пробует по п
 primary-транспорт этого аплинка не смог дозвониться. Типичный
 сценарий: VLESS-эндпоинт блокируется на сетевом пути; вместо демоута
 аплинка целиком и failover'а на другой аплинк в группе loop падает
-на WS- или VLESS-wire этого же аплинка, сохраняя
+на SS- или VLESS-wire этого же аплинка, сохраняя
 identity / weight / group-привязку оператора.
 
 ```toml
@@ -2329,17 +2230,17 @@ password        = "BASE64=="
 
   [[outline.uplinks.fallbacks]]
   transport   = "ss"
-  tcp_ws_url  = "wss://ws.example.com/tcp"
-  udp_ws_url  = "wss://ws.example.com/udp"
-  tcp_mode    = "ws_h2"
-  udp_mode    = "ws_h1"
+  tcp_xhttp_url = "https://ss.example.com/xhttp"
+  udp_xhttp_url = "https://ss.example.com/xhttp-udp"
+  tcp_mode      = "xhttp_h2"
+  udp_mode      = "xhttp_h1"
   # method / password / fwmark / disable_udp_gso / ipv6_first / ipv4_only / fingerprint_profile
   # наследуются от родительского аплинка, если не указаны явно.
 
   [[outline.uplinks.fallbacks]]
   transport       = "vless"
-  vless_ws_url    = "wss://vless.example.com/SECRET/vless"
-  vless_mode      = "ws_h2"
+  vless_xhttp_url = "https://vless.example.com/SECRET/xhttp"
+  vless_mode      = "xhttp_h2"
   vless_id        = "11111111-2222-3333-4444-555555555555"
 ```
 
@@ -2351,10 +2252,10 @@ top-level `[[outline.uplinks]]` минус атрибуты идентичнос
 
 | Поле | Обязательно для | Заметки |
 |---|---|---|
-| `transport` | если не задан `link` | `ss` / `vless` / `owf` (`ss` также принимает deprecated-алиасы `ws` / `websocket`). Рядом с `link` его можно не писать — транспорт даёт схема URI; значение, противоречащее схеме, отбивается при загрузке. Ограничений по уникальности нет — same-transport-as-parent и duplicate-transport entries разрешены явно. Самая распространённая кросс-family форма: VLESS primary на `xhttp_h*` плюс VLESS fallback на `ws_h*` (тот же `transport = "vless"`, другое семейство носителей, другой dial URL), либо `owf://` primary с `vless://` fallback на период выкатки Фазы 4; два VLESS fallback'а на разные хосты тоже работают. Dial-loop и per-wire mode tracking трактуют каждый fallback как собственный wire независимо от `transport`. |
-| `link` | — | Share-link URI этого wire (`owf://…`, `vless://…` либо `ss://…`), тот же формат, что в «Share-link URI (`owf://`)», разделе 5 и «Share-link URI (`ss://`)». Разворачивается в wire-поля своего транспорта плюс креды, которые несёт, поэтому fallback'у со ссылкой другие поля не нужны. Взаимоисключающ с явными wire-полями (`tcp_*`, `udp_*`, `vless_*`, `ss_*`, `owf_*`, `vless_id`; `method` / `password` конфликтуют только с `ss://`-ссылкой). `#NAME` игнорируется — идентичность принадлежит родительскому аплинку. Для split-раскладки `tcp_*` / `udp_*` формы одной ссылкой нет — там остаётся длинная форма. |
-| `tcp_ws_url`, `udp_ws_url`, `tcp_mode`, `udp_mode` | `transport = "ss"` | `tcp_ws_url` обязателен; `udp_ws_url` опционален (UDP-fallback opt-in). |
-| `vless_ws_url`, `vless_xhttp_url`, `vless_mode`, `vless_id` | `transport = "vless"` | URL должен соответствовать `vless_mode` (xhttp\_\* → `vless_xhttp_url`; ws\_\* → `vless_ws_url`). `vless_id` per-wire и не наследуется от родителя — у разных VLESS-эндпоинтов разные uuid'ы. |
+| `transport` | если не задан `link` | `ss` / `vless` / `owf`. Рядом с `link` его можно не писать — транспорт задаёт схема URI; противоречащее ей значение отклоняется при загрузке. Повторять транспорт родителя в fallback можно. Поддерживаются, например, `owf://` primary с `vless://` fallback и несколько VLESS fallback на разные хосты. Каждый fallback считается отдельным wire. |
+| `link` | — | Share-link URI этого wire (`owf://…`, `vless://…` или `ss://…`), в форматах разделов 1 и 3 и раздела «Share-link URI (`owf://`)». Разворачивается в поля wire и credentials; другие поля для такого fallback не нужны. Взаимоисключающ с явными wire-полями (`tcp_*`, `udp_*`, `vless_*`, `ss_*`, `owf_*`, `vless_id`; `method` / `password` конфликтуют только с `ss://`). `#NAME` игнорируется — имя задаёт родительский аплинк. Для раздельных SS TCP/UDP URL одной ссылки нет. |
+| `tcp_xhttp_url`, `udp_xhttp_url`, `tcp_mode`, `udp_mode` | `transport = "ss"` | `tcp_xhttp_url` обязателен; `udp_xhttp_url` опционален. |
+| `vless_xhttp_url`, `vless_mode`, `vless_id` | `transport = "vless"` | `vless_xhttp_url` задаёт XHTTP-эндпоинт; `vless_id` относится к wire и не наследуется от родителя. |
 | `method`, `password` | наследуются | По умолчанию — значение родителя. Переопределите тут, если fallback использует другой shared secret. Wire, заданный `ss://`-ссылкой, берёт их из URI и к родительским никогда не откатывается. |
 | `fwmark`, `disable_udp_gso`, `ipv6_first`, `ipv4_only`, `fingerprint_profile` | наследуются | То же самое: дефолтятся к родителю, можно переопределить per-fallback. При `ipv4_only = true` фильтруются IPv6-адреса и параметр `ipv6_first` игнорируется. `link` на наследование не влияет — это свойства дайла, а не wire-форма. |
 
@@ -2369,10 +2270,10 @@ weight = 1.0
 link   = "vless://00000000-0000-0000-0000-000000000000@cdn.example.com:443?type=xhttp&security=tls&alpn=h3&mode=stream-one&path=%2FSECRET%2Fxhttp"
 
   [[outline.uplinks.fallbacks]]
-  link = "vless://00000000-0000-0000-0000-000000000000@cdn.example.com:443?type=ws&security=tls&alpn=h3&path=%2FSECRET%2Fws"
+  link = "vless://00000000-0000-0000-0000-000000000000@cdn.example.com:443?type=xhttp&security=tls&alpn=h3&path=%2FSECRET%2Fxhttp"
 
   [[outline.uplinks.fallbacks]]
-  link = "ss://BASE64URL@cdn.example.com:443?type=ws&security=tls&alpn=h3&path=%2FSECRET%2Fss"
+  link = "ss://BASE64URL@cdn.example.com:443?type=xhttp&security=tls&alpn=h3&path=%2FSECRET%2Fss"
 ```
 
 Креды едут внутри каждой ссылки, поэтому `method` / `password` родителя для
@@ -2574,20 +2475,20 @@ shuffle_wires   = true
   раньше времени — ротация по wires успевает пройти круг перед
   uplink-failover. После исчерпания круга гейт отпускается и флип
   срабатывает.
-- Вертикальный каскад носителей до wire-rotation: для WS-family
-  и VLESS-XHTTP wires шаг wire-advance тоже гейтится на
+- Вертикальный каскад носителей до wire-rotation: для XHTTP-wires
+  шаг wire-advance гейтится на
   effective mode активного wire — пока активный wire не на дне
-  своей family. Пока активный wire на `ws_h3` / `ws_h2` /
-  `xhttp_h3` / `xhttp_h2`, runtime / probe / dial failures
+  своей family. Пока активный wire на `xhttp_h3` / `xhttp_h2`,
+  runtime / probe / dial failures
   направляются в существующую машинерию `extend_mode_downgrade`
-  (cap wire'а на ранг ниже: `ws_h3 → ws_h2 → ws_h1`,
-  `xhttp_h3 → xhttp_h2 → xhttp_h1`), а не в per-wire advance
-  counter. Только когда wire достигает `ws_h1` / `xhttp_h1` —
+  (cap wire'а на ранг ниже: `xhttp_h3 → xhttp_h2 → xhttp_h1`),
+  а не в per-wire advance counter. Только когда wire достигает
+  `xhttp_h1` —
   следующая ошибка на активном wire вызывает
   собственно wire-rotation step. Это даёт оператору
   `min_failures × carrier_ranks` бюджет на каждом wire перед
   переходом на следующий, что соответствует обещанному в общей
-  доке каскаду `h3 → h2 → http1` на активном плече.
+  доке каскаду `h3 → h2 → h1` на активном плече.
   Каскад per-wire: кэп wire 0 живёт в primary-слоте descent
   (его читает `effective_tcp_mode`), кэп fallback-wire — в
   `fallback_mode_downgrades[wire - 1]` (его читает
@@ -2804,10 +2705,9 @@ probe-цикле (~30 секунд при `min_failures = 2`) молча отм�
   редайлят посреди потока (mid-session retry, кластерный soft-switch),
   предъявляет тот токен `X-Outline-Resume`, который выдали *ей* на
   умершем wire'е — на каком бы wire'е она ни оказалась. Поэтому сессия,
-  установленная на primary VLESS-wire и переехавшая на fallback WS-wire,
+  установленная на primary VLESS-wire и переехавшая на fallback wire,
   всё так же переприкрепляет свой припаркованный upstream на сервере.
-  Работает для любой комбинации, где оба wire'а несут WS-resume header
-  (WS, VLESS-WS, VLESS-XHTTP).
+  Работает для wire-комбинаций, которые поддерживают XHTTP resume.
 - Чего больше не шарится — так это самого токена: per-uplink слота
   resume нет, поэтому дозвон физически не может предъявить токен,
   выданный другой сессии (на hit'е это переприкрепило бы upstream той
@@ -2901,22 +2801,21 @@ probe-цикле (~30 секунд при `min_failures = 2`) молча отм�
 
 - UDP-фильтр кандидатов (`supports_transport_for_scope`)
   консультируется с `UplinkConfig::supports_udp_any()`, так что
-  аплинк, у которого primary — TCP-only (например, WS-аплинк без
-  `udp_ws_url`), но fallback UDP-capable, всё равно попадает в
+  аплинк, у которого primary — TCP-only (например, SS без
+  `udp_xhttp_url`), но fallback UDP-capable, всё равно попадает в
   UDP-выдачу.
 
 #### Поддерживаемые wire-формы VLESS-fallback'а
 
-- Обе формы работают как VLESS-fallback: `ws_h1` /
-  `ws_h2` / `ws_h3` (WS-семейство) и `xhttp_h1` / `xhttp_h2` /
-  `xhttp_h3` (XHTTP-семейство). Каждый fallback-wire отслеживается
+- VLESS-fallback использует `xhttp_h1`, `xhttp_h2` или `xhttp_h3`.
+  Каждый fallback-wire отслеживается
   независимо — его слот per-wire mode-downgrade отдельный от
   primary, поэтому даунгрейд носителя fallback-wire'а кэпит только
   его слот, не загрязняя mode-tracking primary.
 
 ### Inline-стенограмма `[outline]`
 
-Inline-форма (`tcp_ws_url` и т. п. прямо на `[outline]`) не
+Inline-форма (`tcp_xhttp_url` и т. п. прямо на `[outline]`) не
 поддерживает fallback'и — для них объявите явный массив
 `[[outline.uplinks]]`.
 
@@ -2925,7 +2824,7 @@ Inline-форма (`tcp_ws_url` и т. п. прямо на `[outline]`) не
 Независимо от data-path проб прокси раз в 6 часов (плюс один раз при
 старте и после перезагрузки конфига) выполняет фоновую проверку: открывает
 прямое TLS-соединение к собственному endpoint'у каждого аплинка — ко
-всем `wss://` / `https://` хостам по primary и fallback wire'ам,
+всем `https://` хостам по primary и fallback wire'ам,
 дедуплицированным по `(host, port)` и с `fwmark` аплинка — и читает поле
 `notAfter` листового сертификата. Соединение принимает сертификат
 независимо от валидности (поэтому уже протухший серт всё равно

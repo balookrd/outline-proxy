@@ -20,19 +20,15 @@ pub(super) use crate::http::control::config_edit::table_to_json;
 pub(crate) struct UplinkPayload {
     pub(crate) name: Option<String>,
     pub(crate) transport: Option<String>,
-    pub(crate) tcp_ws_url: Option<String>,
     pub(crate) tcp_xhttp_url: Option<String>,
     pub(crate) tcp_mode: Option<String>,
-    pub(crate) udp_ws_url: Option<String>,
     pub(crate) udp_xhttp_url: Option<String>,
     pub(crate) udp_mode: Option<String>,
-    pub(crate) vless_ws_url: Option<String>,
     pub(crate) vless_xhttp_url: Option<String>,
     pub(crate) vless_mode: Option<String>,
     /// `transport = "ss"` combined-path mode: one URL for both legs (server
     /// splits by a hidden session-id / token bit). `ss_xhttp_url` = XHTTP,
     /// `ss_ws_url` = WS; `ss_mode` is the single carrier mode.
-    pub(crate) ss_ws_url: Option<String>,
     pub(crate) ss_xhttp_url: Option<String>,
     pub(crate) ss_mode: Option<String>,
     pub(crate) owf_url: Option<String>,
@@ -94,16 +90,12 @@ pub(crate) struct FallbackPayload {
     /// semantics as `UplinkPayload::link`, applied to a single fallback wire.
     #[serde(alias = "share_link")]
     pub(crate) link: Option<String>,
-    pub(crate) tcp_ws_url: Option<String>,
     pub(crate) tcp_xhttp_url: Option<String>,
     pub(crate) tcp_mode: Option<String>,
-    pub(crate) udp_ws_url: Option<String>,
     pub(crate) udp_xhttp_url: Option<String>,
     pub(crate) udp_mode: Option<String>,
-    pub(crate) vless_ws_url: Option<String>,
     pub(crate) vless_xhttp_url: Option<String>,
     pub(crate) vless_mode: Option<String>,
-    pub(crate) ss_ws_url: Option<String>,
     pub(crate) ss_xhttp_url: Option<String>,
     pub(crate) ss_mode: Option<String>,
     pub(crate) owf_url: Option<String>,
@@ -203,16 +195,12 @@ pub(super) fn payload_to_table(payload: &UplinkPayload) -> Table {
     }
     set_str(&mut tbl, "name", payload.name.as_deref());
     set_str(&mut tbl, "transport", payload.transport.as_deref());
-    set_str(&mut tbl, "tcp_ws_url", payload.tcp_ws_url.as_deref());
     set_str(&mut tbl, "tcp_xhttp_url", payload.tcp_xhttp_url.as_deref());
     set_str(&mut tbl, "tcp_mode", payload.tcp_mode.as_deref());
-    set_str(&mut tbl, "udp_ws_url", payload.udp_ws_url.as_deref());
     set_str(&mut tbl, "udp_xhttp_url", payload.udp_xhttp_url.as_deref());
     set_str(&mut tbl, "udp_mode", payload.udp_mode.as_deref());
-    set_str(&mut tbl, "vless_ws_url", payload.vless_ws_url.as_deref());
     set_str(&mut tbl, "vless_xhttp_url", payload.vless_xhttp_url.as_deref());
     set_str(&mut tbl, "vless_mode", payload.vless_mode.as_deref());
-    set_str(&mut tbl, "ss_ws_url", payload.ss_ws_url.as_deref());
     set_str(&mut tbl, "ss_xhttp_url", payload.ss_xhttp_url.as_deref());
     set_str(&mut tbl, "ss_mode", payload.ss_mode.as_deref());
     set_str(&mut tbl, "owf_url", payload.owf_url.as_deref());
@@ -326,17 +314,13 @@ fn owf_url_matches_link(owf_url: &str, link: &str) -> bool {
         && link_url.path() == explicit_url.path()
 }
 
-fn fallback_candidate_urls(fb: &FallbackPayload) -> [(&'static str, Option<&str>); 9] {
+fn fallback_candidate_urls(fb: &FallbackPayload) -> [(&'static str, Option<&str>); 5] {
     [
         ("owf_url", fb.owf_url.as_deref()),
         ("vless_xhttp_url", fb.vless_xhttp_url.as_deref()),
-        ("vless_ws_url", fb.vless_ws_url.as_deref()),
         ("ss_xhttp_url", fb.ss_xhttp_url.as_deref()),
-        ("ss_ws_url", fb.ss_ws_url.as_deref()),
         ("tcp_xhttp_url", fb.tcp_xhttp_url.as_deref()),
-        ("tcp_ws_url", fb.tcp_ws_url.as_deref()),
         ("udp_xhttp_url", fb.udp_xhttp_url.as_deref()),
-        ("udp_ws_url", fb.udp_ws_url.as_deref()),
     ]
 }
 
@@ -510,16 +494,12 @@ fn fallbacks_to_array_with_existing(
         };
         set_str(&mut sub, "transport", fb.transport.as_deref());
         set_url(&mut sub, "link", fb.link.as_deref());
-        set_url(&mut sub, "tcp_ws_url", fb.tcp_ws_url.as_deref());
         set_url(&mut sub, "tcp_xhttp_url", fb.tcp_xhttp_url.as_deref());
         set_str(&mut sub, "tcp_mode", fb.tcp_mode.as_deref());
-        set_url(&mut sub, "udp_ws_url", fb.udp_ws_url.as_deref());
         set_url(&mut sub, "udp_xhttp_url", fb.udp_xhttp_url.as_deref());
         set_str(&mut sub, "udp_mode", fb.udp_mode.as_deref());
-        set_url(&mut sub, "vless_ws_url", fb.vless_ws_url.as_deref());
         set_url(&mut sub, "vless_xhttp_url", fb.vless_xhttp_url.as_deref());
         set_str(&mut sub, "vless_mode", fb.vless_mode.as_deref());
-        set_url(&mut sub, "ss_ws_url", fb.ss_ws_url.as_deref());
         set_url(&mut sub, "ss_xhttp_url", fb.ss_xhttp_url.as_deref());
         set_str(&mut sub, "ss_mode", fb.ss_mode.as_deref());
         set_url(&mut sub, "owf_url", fb.owf_url.as_deref());
@@ -580,17 +560,13 @@ pub(super) fn merge_patch_into_table(tbl: &mut Table, patch: &UplinkPayload) {
     if let Some(raw_link) = patch.link.as_deref() {
         for key in [
             "transport",
-            "tcp_ws_url",
             "tcp_xhttp_url",
             "tcp_mode",
-            "udp_ws_url",
             "udp_xhttp_url",
             "udp_mode",
-            "vless_ws_url",
             "vless_xhttp_url",
             "vless_mode",
             "vless_id",
-            "ss_ws_url",
             "ss_xhttp_url",
             "ss_mode",
             "owf_url",
@@ -620,28 +596,21 @@ pub(super) fn merge_patch_into_table(tbl: &mut Table, patch: &UplinkPayload) {
         tbl.remove("link");
         let stale_keys: &[&str] = match tr {
             "owf" => &[
-                "tcp_ws_url",
                 "tcp_xhttp_url",
                 "tcp_mode",
-                "udp_ws_url",
                 "udp_xhttp_url",
                 "udp_mode",
-                "vless_ws_url",
                 "vless_xhttp_url",
                 "vless_mode",
                 "vless_id",
-                "ss_ws_url",
                 "ss_xhttp_url",
                 "ss_mode",
             ],
             "vless" => &[
-                "tcp_ws_url",
                 "tcp_xhttp_url",
                 "tcp_mode",
-                "udp_ws_url",
                 "udp_xhttp_url",
                 "udp_mode",
-                "ss_ws_url",
                 "ss_xhttp_url",
                 "ss_mode",
                 "owf_url",
@@ -650,7 +619,6 @@ pub(super) fn merge_patch_into_table(tbl: &mut Table, patch: &UplinkPayload) {
                 "owf_cookie_name",
             ],
             "ss" => &[
-                "vless_ws_url",
                 "vless_xhttp_url",
                 "vless_mode",
                 "vless_id",
@@ -677,20 +645,12 @@ pub(super) fn merge_patch_into_table(tbl: &mut Table, patch: &UplinkPayload) {
     {
         set_str(tbl, "transport", Some(v));
     }
-    if let Some(v) = patch.tcp_ws_url.as_deref() {
-        let old = tbl.get("tcp_ws_url").and_then(Item::as_str).map(str::to_owned);
-        set_url(tbl, "tcp_ws_url", Some(v), old.as_deref());
-    }
     if let Some(v) = patch.tcp_xhttp_url.as_deref() {
         let old = tbl.get("tcp_xhttp_url").and_then(Item::as_str).map(str::to_owned);
         set_url(tbl, "tcp_xhttp_url", Some(v), old.as_deref());
     }
     if let Some(v) = patch.tcp_mode.as_deref() {
         set_str(tbl, "tcp_mode", Some(v));
-    }
-    if let Some(v) = patch.udp_ws_url.as_deref() {
-        let old = tbl.get("udp_ws_url").and_then(Item::as_str).map(str::to_owned);
-        set_url(tbl, "udp_ws_url", Some(v), old.as_deref());
     }
     if let Some(v) = patch.udp_xhttp_url.as_deref() {
         let old = tbl.get("udp_xhttp_url").and_then(Item::as_str).map(str::to_owned);
@@ -699,20 +659,12 @@ pub(super) fn merge_patch_into_table(tbl: &mut Table, patch: &UplinkPayload) {
     if let Some(v) = patch.udp_mode.as_deref() {
         set_str(tbl, "udp_mode", Some(v));
     }
-    if let Some(v) = patch.vless_ws_url.as_deref() {
-        let old = tbl.get("vless_ws_url").and_then(Item::as_str).map(str::to_owned);
-        set_url(tbl, "vless_ws_url", Some(v), old.as_deref());
-    }
     if let Some(v) = patch.vless_xhttp_url.as_deref() {
         let old = tbl.get("vless_xhttp_url").and_then(Item::as_str).map(str::to_owned);
         set_url(tbl, "vless_xhttp_url", Some(v), old.as_deref());
     }
     if let Some(v) = patch.vless_mode.as_deref() {
         set_str(tbl, "vless_mode", Some(v));
-    }
-    if let Some(v) = patch.ss_ws_url.as_deref() {
-        let old = tbl.get("ss_ws_url").and_then(Item::as_str).map(str::to_owned);
-        set_url(tbl, "ss_ws_url", Some(v), old.as_deref());
     }
     if let Some(v) = patch.ss_xhttp_url.as_deref() {
         let old = tbl.get("ss_xhttp_url").and_then(Item::as_str).map(str::to_owned);

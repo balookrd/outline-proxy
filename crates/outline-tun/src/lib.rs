@@ -32,7 +32,7 @@ pub(crate) mod wire;
 mod writer;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub use config::{TunConfig, TunTcpConfig, empty_sniff_override};
 pub use engine::{PreopenedTunFd, spawn_tun_loop};

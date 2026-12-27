@@ -55,16 +55,12 @@ fn apply_link<'a>(
         raw_link,
         section.transport,
         LinkConflictFields {
-            tcp_ws_url: section.tcp_ws_url.is_some(),
             tcp_xhttp_url: section.tcp_xhttp_url.is_some(),
             tcp_mode: section.tcp_mode.is_some(),
-            udp_ws_url: section.udp_ws_url.is_some(),
             udp_xhttp_url: section.udp_xhttp_url.is_some(),
             udp_mode: section.udp_mode.is_some(),
-            vless_ws_url: section.vless_ws_url.is_some(),
             vless_xhttp_url: section.vless_xhttp_url.is_some(),
             vless_mode: section.vless_mode.is_some(),
-            ss_ws_url: section.ss_ws_url.is_some(),
             ss_xhttp_url: section.ss_xhttp_url.is_some(),
             ss_mode: section.ss_mode.is_some(),
             owf_url: section.owf_url.is_some(),
@@ -79,10 +75,8 @@ fn apply_link<'a>(
 
     let mut expanded = section.clone();
     expanded.transport = Some(expansion.transport);
-    expanded.vless_ws_url = expansion.vless_ws_url;
     expanded.vless_xhttp_url = expansion.vless_xhttp_url;
     expanded.vless_mode = expansion.vless_mode;
-    expanded.ss_ws_url = expansion.ss_ws_url;
     expanded.ss_xhttp_url = expansion.ss_xhttp_url;
     expanded.ss_mode = expansion.ss_mode;
     expanded.owf_url = expansion.owf_url;
@@ -137,13 +131,10 @@ fn resolve_fallback(
     let fingerprint_profile = section.fingerprint_profile.or(parent.fingerprint_profile);
     let password_inherited = section.password.clone().unwrap_or_else(|| parent.password.clone());
 
-    let mut tcp_ws_url = section.tcp_ws_url.clone();
     let mut tcp_xhttp_url = section.tcp_xhttp_url.clone();
     let mut tcp_mode = section.tcp_mode;
-    let mut udp_ws_url = section.udp_ws_url.clone();
     let mut udp_xhttp_url = section.udp_xhttp_url.clone();
     let mut udp_mode = section.udp_mode;
-    let mut vless_ws_url = section.vless_ws_url.clone();
     let mut vless_xhttp_url = section.vless_xhttp_url.clone();
     let mut vless_mode = section.vless_mode;
     let mut owf_url = section.owf_url.clone();
@@ -168,14 +159,13 @@ fn resolve_fallback(
     // fields. Cross-population is rejected at parse time so misconfiguration
     // surfaces as a clear error rather than a confusing dial-time failure.
     let (final_password, final_vless_id, final_owf_secret) = match transport {
-        // Combined fallback: ONE URL (`ss_xhttp_url` | `ss_ws_url`) + `ss_mode`
+        // Combined fallback: ONE XHTTP URL (`ss_xhttp_url`) + `ss_mode`
         // carries both legs, mirroring the primary `resolve_primary_wire_shape`.
         // The combined fields are read back by `FallbackTransport`'s
         // `is_combined_ss` / dial helpers at dial time; the split mode fields
         // are set to `ss_mode` so the per-wire mode tracking stays consistent.
-        UplinkTransport::Ss if section.ss_xhttp_url.is_some() || section.ss_ws_url.is_some() => {
-            if section.vless_ws_url.is_some()
-                || section.vless_xhttp_url.is_some()
+        UplinkTransport::Ss if section.ss_xhttp_url.is_some() => {
+            if section.vless_xhttp_url.is_some()
                 || section.vless_mode.is_some()
                 || section.vless_id.is_some()
             {
@@ -183,44 +173,22 @@ fn resolve_fallback(
                     "uplink {parent_name}: fallbacks[{idx}] (transport=ss) must not set vless fields"
                 );
             }
-            if section.ss_xhttp_url.is_some() && section.ss_ws_url.is_some() {
+            if tcp_xhttp_url.is_some() || udp_xhttp_url.is_some() || udp_xhttp_url.is_some() {
                 bail!(
-                    "uplink {parent_name}: fallbacks[{idx}] `ss_xhttp_url` and `ss_ws_url` are \
-                     mutually exclusive — pick one combined carrier"
-                );
-            }
-            if tcp_ws_url.is_some()
-                || tcp_xhttp_url.is_some()
-                || udp_ws_url.is_some()
-                || udp_xhttp_url.is_some()
-            {
-                bail!(
-                    "uplink {parent_name}: fallbacks[{idx}] combined `ss_xhttp_url`/`ss_ws_url` is \
+                    "uplink {parent_name}: fallbacks[{idx}] combined `ss_xhttp_url` is \
                      mutually exclusive with the split `tcp_*`/`udp_*` URL fields"
                 );
             }
             let m = section.ss_mode.ok_or_else(|| {
                 anyhow!(
                     "uplink {parent_name}: fallbacks[{idx}] combined \
-                     `ss_xhttp_url`/`ss_ws_url` requires `ss_mode`"
+                     `ss_xhttp_url` requires `ss_mode`"
                 )
             })?;
             #[cfg(not(feature = "h3"))]
-            if matches!(m, TransportMode::XhttpH3 | TransportMode::WsH3) {
+            if m == TransportMode::XhttpH3 {
                 bail!(
                     "uplink {parent_name}: fallbacks[{idx}] ss_mode={m} requires the `h3` feature"
-                );
-            }
-            if section.ss_xhttp_url.is_some() && !m.is_xhttp() {
-                bail!(
-                    "uplink {parent_name}: fallbacks[{idx}] `ss_xhttp_url` requires an XHTTP \
-                     `ss_mode` (xhttp_h1/h2/h3), got {m}"
-                );
-            }
-            if section.ss_ws_url.is_some() && m.is_xhttp() {
-                bail!(
-                    "uplink {parent_name}: fallbacks[{idx}] `ss_ws_url` requires a WS `ss_mode` \
-                     (ws_h1/h2/h3), got {m}"
                 );
             }
             tcp_mode = Some(m);
@@ -235,10 +203,10 @@ fn resolve_fallback(
             (password_inherited, None, None)
         },
         UplinkTransport::Ss => {
-            if vless_ws_url.is_some() || vless_xhttp_url.is_some() || vless_mode.is_some() {
+            if vless_xhttp_url.is_some() || vless_mode.is_some() {
                 bail!(
                     "uplink {parent_name}: fallbacks[{idx}] (transport=ss) must not set \
-                     `vless_ws_url`/`vless_xhttp_url`/`vless_mode`"
+                      `vless_xhttp_url`/`vless_mode`"
                 );
             }
             if section.vless_id.is_some() {
@@ -252,65 +220,29 @@ fn resolve_fallback(
             if section.ss_mode.is_some() {
                 bail!(
                     "uplink {parent_name}: fallbacks[{idx}] `ss_mode` requires a combined \
-                     `ss_xhttp_url` / `ss_ws_url`"
+                     `ss_xhttp_url`"
                 );
             }
             let mode = tcp_mode.unwrap_or_default();
             let udp_mode_val = udp_mode.unwrap_or_default();
             #[cfg(not(feature = "h3"))]
             for m in [mode, udp_mode_val] {
-                if matches!(m, TransportMode::XhttpH3 | TransportMode::WsH3) {
+                if m == TransportMode::XhttpH3 {
                     bail!(
                         "uplink {parent_name}: fallbacks[{idx}] mode={m} requires the \
                          `h3` feature"
                     );
                 }
             }
-            // Carrier ↔ URL cross-check, mirroring the primary wire: an XHTTP
-            // mode dials `tcp_xhttp_url`, a WS mode dials `tcp_ws_url`.
-            if mode.is_xhttp() {
-                if tcp_ws_url.is_some() {
-                    bail!(
-                        "uplink {parent_name}: fallbacks[{idx}] (transport=ss mode={mode}) \
-                         dials `tcp_xhttp_url`; remove `tcp_ws_url`"
-                    );
-                }
-                if tcp_xhttp_url.is_none() {
-                    bail!(
-                        "uplink {parent_name}: fallbacks[{idx}] (transport=ss mode={mode}) \
-                         requires `tcp_xhttp_url`"
-                    );
-                }
-            } else {
-                if tcp_xhttp_url.is_some() {
-                    bail!(
-                        "uplink {parent_name}: fallbacks[{idx}] (transport=ss mode={mode}) \
-                         dials `tcp_ws_url`; remove `tcp_xhttp_url`"
-                    );
-                }
-                if tcp_ws_url.is_none() {
-                    bail!(
-                        "uplink {parent_name}: fallbacks[{idx}] (transport=ss mode={mode}) \
-                         requires `tcp_ws_url`"
-                    );
-                }
+            if tcp_xhttp_url.is_none() {
+                bail!(
+                    "uplink {parent_name}: fallbacks[{idx}] (transport=ss mode={mode}) \
+                     requires `tcp_xhttp_url`"
+                );
             }
             // UDP carrier ↔ URL cross-check. UDP is optional for SS, so
             // only the wrong-URL-for-mode pairing is rejected (no URL is
             // required — a TCP-only fallback leaves both unset).
-            if udp_mode_val.is_xhttp() {
-                if udp_ws_url.is_some() {
-                    bail!(
-                        "uplink {parent_name}: fallbacks[{idx}] (transport=ss udp_mode={udp_mode_val}) \
-                         dials `udp_xhttp_url`; remove `udp_ws_url`"
-                    );
-                }
-            } else if udp_xhttp_url.is_some() {
-                bail!(
-                    "uplink {parent_name}: fallbacks[{idx}] (transport=ss udp_mode={udp_mode_val}) \
-                     dials `udp_ws_url`; remove `udp_xhttp_url`"
-                );
-            }
             tcp_mode = Some(mode);
             udp_mode = Some(udp_mode_val);
             vless_mode = Some(TransportMode::default());
@@ -325,50 +257,35 @@ fn resolve_fallback(
             (password_inherited, None, None)
         },
         UplinkTransport::Vless => {
-            if section.ss_xhttp_url.is_some()
-                || section.ss_ws_url.is_some()
-                || section.ss_mode.is_some()
-            {
+            if section.ss_xhttp_url.is_some() || section.ss_mode.is_some() {
                 bail!(
                     "uplink {parent_name}: fallbacks[{idx}] (transport=vless) must not set the \
-                     combined SS fields `ss_xhttp_url`/`ss_ws_url`/`ss_mode`"
+                     combined SS fields `ss_xhttp_url`/`ss_mode`"
                 );
             }
-            if tcp_ws_url.is_some()
-                || tcp_xhttp_url.is_some()
+            if tcp_xhttp_url.is_some()
                 || tcp_mode.is_some()
-                || udp_ws_url.is_some()
                 || udp_xhttp_url.is_some()
                 || udp_mode.is_some()
             {
                 bail!(
                     "uplink {parent_name}: fallbacks[{idx}] (transport=vless) must not set \
-                     `tcp_ws_url`/`tcp_xhttp_url`/`tcp_mode`/`udp_ws_url`/`udp_xhttp_url`/`udp_mode`; \
-                     use `vless_ws_url`/`vless_xhttp_url`/`vless_mode`"
+                      `tcp_xhttp_url`/`tcp_mode`/`udp_xhttp_url`/`udp_mode`; \
+                      use `vless_xhttp_url`/`vless_mode`"
                 );
             }
             let mode = vless_mode.unwrap_or_default();
             #[cfg(not(feature = "h3"))]
-            if matches!(mode, TransportMode::XhttpH3 | TransportMode::WsH3) {
+            if mode == TransportMode::XhttpH3 {
                 bail!(
                     "uplink {parent_name}: fallbacks[{idx}] mode={mode} requires the \
                      `h3` feature"
                 );
             }
-            let needs_xhttp_url = matches!(
-                mode,
-                TransportMode::XhttpH1 | TransportMode::XhttpH2 | TransportMode::XhttpH3
-            );
-            if needs_xhttp_url && vless_xhttp_url.is_none() {
+            if vless_xhttp_url.is_none() {
                 bail!(
                     "uplink {parent_name}: fallbacks[{idx}] (transport=vless mode={mode}) \
                      requires `vless_xhttp_url`"
-                );
-            }
-            if !needs_xhttp_url && vless_ws_url.is_none() {
-                bail!(
-                    "uplink {parent_name}: fallbacks[{idx}] (transport=vless mode={mode}) \
-                     requires `vless_ws_url`"
                 );
             }
             // VLESS uuid is per-wire-credential and *not* inherited from
@@ -390,15 +307,11 @@ fn resolve_fallback(
         },
         UplinkTransport::Owf => {
             if section.ss_xhttp_url.is_some()
-                || section.ss_ws_url.is_some()
                 || section.ss_mode.is_some()
-                || tcp_ws_url.is_some()
                 || tcp_xhttp_url.is_some()
                 || tcp_mode.is_some()
-                || udp_ws_url.is_some()
                 || udp_xhttp_url.is_some()
                 || udp_mode.is_some()
-                || vless_ws_url.is_some()
                 || vless_xhttp_url.is_some()
                 || vless_mode.is_some()
                 || section.vless_id.is_some()
@@ -470,39 +383,29 @@ fn resolve_fallback(
     // mirroring the post-validation shape `UplinkConfig` carries.
     match transport {
         UplinkTransport::Ss => {
-            vless_ws_url = None;
             vless_xhttp_url = None;
             owf_url = None;
         },
         UplinkTransport::Vless => {
-            tcp_ws_url = None;
             tcp_xhttp_url = None;
-            udp_ws_url = None;
             udp_xhttp_url = None;
             owf_url = None;
         },
         UplinkTransport::Owf => {
-            tcp_ws_url = None;
             tcp_xhttp_url = None;
-            udp_ws_url = None;
             udp_xhttp_url = None;
-            vless_ws_url = None;
             vless_xhttp_url = None;
         },
     }
 
     Ok(FallbackTransport {
         transport,
-        tcp_ws_url,
         tcp_xhttp_url,
         tcp_mode: tcp_mode.unwrap_or_default(),
-        udp_ws_url,
         udp_xhttp_url,
         udp_mode: udp_mode.unwrap_or_default(),
-        vless_ws_url,
         vless_xhttp_url,
         vless_mode: vless_mode.unwrap_or_default(),
-        ss_ws_url: section.ss_ws_url.clone(),
         ss_xhttp_url: section.ss_xhttp_url.clone(),
         ss_mode: section.ss_mode,
         vless_id: final_vless_id,

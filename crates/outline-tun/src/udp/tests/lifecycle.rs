@@ -271,7 +271,7 @@ fn ss2022_server_packet(
     packet
 }
 
-fn ss2022_test_uplink_manager(udp_ws_url: url::Url) -> outline_uplink::UplinkManager {
+fn ss2022_test_uplink_manager(udp_xhttp_url: url::Url) -> outline_uplink::UplinkManager {
     use outline_uplink::{
         CipherKind, LoadBalancingConfig, LoadBalancingMode, OverflowPolicy, ProbeConfig,
         RoutingScope, TransportMode, UplinkConfig, UplinkManager, UplinkTransport,
@@ -282,16 +282,12 @@ fn ss2022_test_uplink_manager(udp_ws_url: url::Url) -> outline_uplink::UplinkMan
     let uplink = UplinkConfig {
         name: "ss2022-uso".to_string(),
         transport: UplinkTransport::Ss,
-        tcp_ws_url: None,
         tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH1,
-        udp_ws_url: Some(udp_ws_url),
-        udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH1,
-        vless_ws_url: None,
+        tcp_mode: TransportMode::XhttpH1,
+        udp_xhttp_url: Some(udp_xhttp_url),
+        udp_mode: TransportMode::XhttpH1,
         vless_xhttp_url: None,
-        vless_mode: TransportMode::WsH1,
-        ss_ws_url: None,
+        vless_mode: TransportMode::XhttpH1,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: None,
@@ -401,14 +397,13 @@ fn ss2022_test_uplink_manager(udp_ws_url: url::Url) -> outline_uplink::UplinkMan
 async fn uso_coalescing_drains_ss2022_burst_with_concurrent_uplink_sends_without_loss() {
     use futures_util::{SinkExt, StreamExt};
     use outline_routing::{RouteTarget, RoutingTable, RoutingTableConfig, SharedRoutingTable};
+    use outline_transport::CarrierFrame;
     use outline_uplink::{CipherKind, UplinkRegistry};
     use std::collections::BTreeSet;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
-    use tokio::net::TcpListener;
     use tokio::sync::oneshot;
-    use tokio_tungstenite::{accept_async, tungstenite::Message};
 
     const BURST_COUNT: usize = 64;
     const SEG_SIZE: usize = 1200;
@@ -424,81 +419,99 @@ async fn uso_coalescing_drains_ss2022_burst_with_concurrent_uplink_sends_without
         .derive_master_key("AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=")
         .unwrap();
 
-    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-    let ws_addr = listener.local_addr().unwrap();
-    let ws_url = url::Url::parse(&format!("ws://{ws_addr}/udp")).unwrap();
-
     let (ready_tx, ready_rx) = oneshot::channel::<()>();
     let (done_tx, done_rx) = oneshot::channel::<()>();
-    let server_task = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
-        let ws = accept_async(stream).await.unwrap();
-        let (mut sink, mut read) = ws.split();
-
-        let first = loop {
-            match read.next().await.unwrap().unwrap() {
-                Message::Binary(bytes) => break bytes,
-                _ => continue,
-            }
+    let (uplink_count_tx, uplink_count_rx) = oneshot::channel::<usize>();
+    let ready_slot = Arc::new(std::sync::Mutex::new(Some(ready_tx)));
+    let done_slot = Arc::new(std::sync::Mutex::new(Some(done_rx)));
+    let count_slot = Arc::new(std::sync::Mutex::new(Some(uplink_count_tx)));
+    let addr = crate::tests::xhttp_h1::start(move |stream, _headers, _path, _kill| {
+        let ready_tx = ready_slot.lock().unwrap().take();
+        let done_rx = done_slot.lock().unwrap().take();
+        let uplink_count_tx = count_slot.lock().unwrap().take();
+        let (Some(ready_tx), Some(done_rx), Some(uplink_count_tx)) =
+            (ready_tx, done_rx, uplink_count_tx)
+        else {
+            tokio::spawn(async move {
+                let (_sink, mut read) = stream.split();
+                while read.next().await.is_some() {}
+            });
+            return http::HeaderMap::new();
         };
-        let enc_hdr: [u8; 16] = first[..16].try_into().unwrap();
-        let sep_hdr =
-            shadowsocks_crypto::decrypt_udp_separate_header(cipher, &master_key, &enc_hdr).unwrap();
-        let client_session_id = u64::from_be_bytes(sep_hdr[..8].try_into().unwrap());
-        let _ = ready_tx.send(());
-
-        // Drain the concurrent uplink sends and verify every SS2022 header decrypts.
-        let uplink_key = master_key.clone();
-        let uplink_count = Arc::new(AtomicUsize::new(1));
-        let drain_count = Arc::clone(&uplink_count);
-        let uplink_drain = tokio::spawn(async move {
-            while let Some(msg) = read.next().await {
-                if let Ok(Message::Binary(bytes)) = msg {
-                    let hdr: [u8; 16] = bytes[..16].try_into().unwrap();
-                    let sep =
-                        shadowsocks_crypto::decrypt_udp_separate_header(cipher, &uplink_key, &hdr)
-                            .unwrap();
-                    assert_eq!(u64::from_be_bytes(sep[..8].try_into().unwrap()), client_session_id);
-                    drain_count.fetch_add(1, Ordering::Relaxed);
+        let master_key = master_key.clone();
+        tokio::spawn(async move {
+            let (mut sink, mut read) = stream.split();
+            let first = loop {
+                match read.next().await.unwrap().unwrap() {
+                    CarrierFrame::Binary(bytes) => break bytes,
+                    _ => continue,
                 }
-            }
-        });
+            };
+            let enc_hdr: [u8; 16] = first[..16].try_into().unwrap();
+            let sep_hdr =
+                shadowsocks_crypto::decrypt_udp_separate_header(cipher, &master_key, &enc_hdr)
+                    .unwrap();
+            let client_session_id = u64::from_be_bytes(sep_hdr[..8].try_into().unwrap());
+            let _ = ready_tx.send(());
 
-        let target_wire = TargetAddr::IpV4(REMOTE_IP, REMOTE_PORT).to_wire_bytes().unwrap();
-        let server_session_id = 0xfeed_beef_cafe_0001u64;
-        for seq in 0..BURST_COUNT {
-            let mut payload = vec![0xABu8; SEG_SIZE];
-            payload[..4].copy_from_slice(&(seq as u32).to_be_bytes());
-            let pkt = ss2022_server_packet(
+            let uplink_key = master_key.clone();
+            let uplink_count = Arc::new(AtomicUsize::new(1));
+            let drain_count = Arc::clone(&uplink_count);
+            let uplink_drain = tokio::spawn(async move {
+                while let Some(msg) = read.next().await {
+                    if let Ok(CarrierFrame::Binary(bytes)) = msg {
+                        let hdr: [u8; 16] = bytes[..16].try_into().unwrap();
+                        let sep = shadowsocks_crypto::decrypt_udp_separate_header(
+                            cipher,
+                            &uplink_key,
+                            &hdr,
+                        )
+                        .unwrap();
+                        assert_eq!(
+                            u64::from_be_bytes(sep[..8].try_into().unwrap()),
+                            client_session_id
+                        );
+                        drain_count.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            });
+
+            let target_wire = TargetAddr::IpV4(REMOTE_IP, REMOTE_PORT).to_wire_bytes().unwrap();
+            let server_session_id = 0xfeed_beef_cafe_0001u64;
+            for seq in 0..BURST_COUNT {
+                let mut payload = vec![0xABu8; SEG_SIZE];
+                payload[..4].copy_from_slice(&(seq as u32).to_be_bytes());
+                let pkt = ss2022_server_packet(
+                    cipher,
+                    &master_key,
+                    server_session_id,
+                    seq as u64,
+                    client_session_id,
+                    &target_wire,
+                    &payload,
+                );
+                sink.send(CarrierFrame::Binary(pkt.into())).await.unwrap();
+            }
+            let mut tail_payload = vec![0xCDu8; TAIL_SIZE];
+            tail_payload[..TAIL_MARKER.len()].copy_from_slice(TAIL_MARKER);
+            let tail_pkt = ss2022_server_packet(
                 cipher,
                 &master_key,
                 server_session_id,
-                seq as u64,
+                BURST_COUNT as u64,
                 client_session_id,
                 &target_wire,
-                &payload,
+                &tail_payload,
             );
-            sink.feed(Message::Binary(pkt.into())).await.unwrap();
-        }
-        let mut tail_payload = vec![0xCDu8; TAIL_SIZE];
-        tail_payload[..TAIL_MARKER.len()].copy_from_slice(TAIL_MARKER);
-        let tail_pkt = ss2022_server_packet(
-            cipher,
-            &master_key,
-            server_session_id,
-            BURST_COUNT as u64,
-            client_session_id,
-            &target_wire,
-            &tail_payload,
-        );
-        sink.feed(Message::Binary(tail_pkt.into())).await.unwrap();
-        sink.flush().await.unwrap();
-
-        let _ = done_rx.await;
-        uplink_drain.abort();
-        drop(sink);
-        uplink_count.load(Ordering::Relaxed)
-    });
+            sink.send(CarrierFrame::Binary(tail_pkt.into())).await.unwrap();
+            let _ = done_rx.await;
+            uplink_drain.abort();
+            let _ = uplink_count_tx.send(uplink_count.load(Ordering::Relaxed));
+        });
+        http::HeaderMap::new()
+    })
+    .await;
+    let ws_url = url::Url::parse(&format!("http://{addr}/udp?mode=packet-up")).unwrap();
 
     let (writer, capture) = TempTunCapture::new();
     let manager = ss2022_test_uplink_manager(ws_url);
@@ -629,7 +642,7 @@ async fn uso_coalescing_drains_ss2022_burst_with_concurrent_uplink_sends_without
 
     let _ = done_tx.send(());
     drop(engine);
-    let uplink_received = tokio::time::timeout(Duration::from_secs(5), server_task)
+    let uplink_received = tokio::time::timeout(Duration::from_secs(5), uplink_count_rx)
         .await
         .expect("timed out waiting for server task shutdown")
         .unwrap();

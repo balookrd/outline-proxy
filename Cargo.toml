@@ -88,7 +88,6 @@ tikv-jemalloc-ctl = { version = "0.7", default-features = false }
 tikv-jemallocator = { version = "0.7", default-features = false }
 tokio = "1.48"
 tokio-rustls = { version = "0.26", default-features = false }
-tokio-tungstenite = "0.29"
 toml = "1"
 toml_edit = "0.25"
 tower = "0.5"

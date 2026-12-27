@@ -1,5 +1,7 @@
 // ClientHello parsing / JA4 / handshake helpers shared by the TLS test modules.
 pub(crate) mod client_hello;
+#[path = "transport_stream.rs"]
+mod transport_stream;
 
 use super::*;
 use shadowsocks_crypto::CipherKind;

@@ -1,8 +1,7 @@
 //! (D) Mid-session Ack-Prefix resume handshake across real binaries. A
 //! `MidSessionBreaker` splices the client to a live, resumption-capable server;
-//! once data is flowing it severs the carrier — it feeds the client a corrupt
-//! downlink frame (read as an upstream runtime failure, the mid-session-retry
-//! trigger) and sends the server a WS Close so it parks the orphaned session.
+//! once data is flowing it finishes the XHTTP uplink with a FIN POST so the
+//! server parks the orphaned session, then closes the downlink to trigger retry.
 //! The client then engages the Ack-Prefix mid-session retry and re-dials; the
 //! server answers with a resume HIT, emitting the Ack-Prefix control frame.
 //! This exercises the full cross-binary resume negotiation: capability
@@ -24,6 +23,46 @@ use std::time::Duration;
 use harness::*;
 
 type BoxError = Box<dyn std::error::Error>;
+
+#[test]
+fn parses_xhttp_post_target_for_fin_request() {
+    let header = b"POST /ssx/0123456789abcdef/7 HTTP/1.1\r\n\
+Host: 127.0.0.1:8080\r\n\
+Content-Length: 42\r\n\r\n";
+
+    assert_eq!(
+        harness::fault_injection::parse_xhttp_post_header(header),
+        Some(harness::fault_injection::XhttpPostTarget {
+            host: "127.0.0.1:8080".into(),
+            sequence: 7,
+            uri_prefix: "/ssx/0123456789abcdef/".into(),
+            body_len: 42,
+        })
+    );
+}
+
+#[test]
+fn tracks_post_sequence_across_fragmented_requests_and_bodies() {
+    let mut tracker = harness::fault_injection::XhttpPostTracker::default();
+    tracker.observe(
+        b"POST /ssx/0123456789abcdef/7 HTTP/1.1\r\n\
+Host: 127.0.0.1:8080\r\nContent-Length: 3\r\n\r\nx",
+    );
+    tracker.observe(
+        b"yzPOST /ssx/0123456789abcdef/8 HTTP/1.1\r\n\
+Host: 127.0.0.1:8080\r\nContent-Length: 0\r\n\r\n",
+    );
+
+    assert_eq!(
+        tracker.latest,
+        Some(harness::fault_injection::XhttpPostTarget {
+            host: "127.0.0.1:8080".into(),
+            sequence: 8,
+            uri_prefix: "/ssx/0123456789abcdef/".into(),
+            body_len: 0,
+        })
+    );
+}
 
 fn run_mid_session_resume(
     primary: impl FnOnce(std::net::SocketAddr) -> (Wire, Creds),
@@ -93,6 +132,25 @@ fn run_mid_session_resume(
     // accept the client's resume re-dial. Keep `conn` alive so the session is
     // active at cut time.
     breaker.cut();
+    let parked_before_downlink_close = poll_until(
+        || {
+            breaker.fin_posts_acked() > 0
+                && server
+                    .logs()
+                    .map(|logs| logs.contains("tcp upstream parked in orphan registry"))
+                    .unwrap_or(false)
+        },
+        Duration::from_secs(5),
+    );
+    assert!(
+        parked_before_downlink_close,
+        "FIN POST was not acknowledged and parked before downlink close \
+         (acked FINs: {})\nclient log:\n{}\nserver log:\n{}",
+        breaker.fin_posts_acked(),
+        client.logs().unwrap_or_default(),
+        server.logs().unwrap_or_default(),
+    );
+    breaker.close_downlink();
 
     // The resume handshake must complete: (1) the client detects the upstream
     // runtime failure on the live session and engages the Ack-Prefix mid-session
@@ -133,17 +191,17 @@ fn run_mid_session_resume(
 }
 
 #[test]
-fn mid_session_resume_ss_ws_h1() -> Result<(), BoxError> {
+fn mid_session_resume_ss_xhttp_h1() -> Result<(), BoxError> {
     if !e2e_enabled() {
-        skip_notice("mid_session_resume_ss_ws_h1");
+        skip_notice("mid_session_resume_ss_xhttp_h1");
         return Ok(());
     }
     run_mid_session_resume(|front| {
         (
-            Wire::SsWs {
-                tcp_url: format!("ws://{front}{PATH_SS_TCP}"),
+            Wire::SsXhttp {
+                tcp_url: format!("http://{front}{PATH_SS_XHTTP}"),
                 udp_url: None,
-                mode: "ws_h1".into(),
+                mode: "xhttp_h1".into(),
             },
             Creds::ss(),
         )

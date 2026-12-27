@@ -143,7 +143,7 @@ lock-файлов вместе с vendored-крейтами, которые об
 - **rustls — только `aws-lc-rs`.** Ровно один CryptoProvider в графе: два
   (`ring` + `aws_lc_rs`) ломают `rustls` default-provider (паника
   «exactly one of aws-lc-rs and ring»). Любая зависимость, тянущая rustls
-  (`tokio-rustls`, `rcgen`, `quinn`, `tokio-tungstenite`, `sockudo-ws`), должна
+  (`tokio-rustls`, `rcgen`, `quinn`), должна
   быть на aws-lc-rs: `default-features = false` + явный `aws_lc_rs`
   (`rustls-aws-lc-rs` у quinn). Проверка: `cargo tree -i 'rustls@0.23' -e features
   | grep 'rustls feature "ring"'` — пусто. Крейт `ring` полностью удалён из

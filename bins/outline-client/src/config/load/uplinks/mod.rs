@@ -31,16 +31,12 @@ impl TryFrom<ResolvedUplinkInput> for UplinkConfig {
             name,
             name_is_default,
             transport,
-            tcp_ws_url,
             tcp_xhttp_url,
             tcp_mode,
-            udp_ws_url,
             udp_xhttp_url,
             udp_mode,
-            vless_ws_url,
             vless_xhttp_url,
             vless_mode,
-            ss_ws_url,
             ss_xhttp_url,
             ss_mode,
             owf_url,
@@ -92,16 +88,12 @@ impl TryFrom<ResolvedUplinkInput> for UplinkConfig {
         let wire = resolve_primary_wire_shape(PrimaryWireInput {
             name: &name,
             transport,
-            tcp_ws_url,
             tcp_xhttp_url,
             tcp_mode,
-            udp_ws_url,
             udp_xhttp_url,
             udp_mode,
-            vless_ws_url,
             vless_xhttp_url,
             vless_mode,
-            ss_ws_url,
             ss_xhttp_url,
             ss_mode,
             owf_url,
@@ -135,16 +127,12 @@ impl TryFrom<ResolvedUplinkInput> for UplinkConfig {
         let parent = UplinkConfig {
             name,
             transport: wire.transport,
-            tcp_ws_url: wire.tcp_ws_url,
             tcp_xhttp_url: wire.tcp_xhttp_url,
             tcp_mode: wire.tcp_mode,
-            udp_ws_url: wire.udp_ws_url,
             udp_xhttp_url: wire.udp_xhttp_url,
             udp_mode: wire.udp_mode,
-            vless_ws_url: wire.vless_ws_url,
             vless_xhttp_url: wire.vless_xhttp_url,
             vless_mode: wire.vless_mode,
-            ss_ws_url: wire.ss_ws_url,
             ss_xhttp_url: wire.ss_xhttp_url,
             ss_mode: wire.ss_mode,
             owf_secret: credentials.owf_secret,
@@ -243,13 +231,10 @@ fn apply_wire_permutation(uplink: &mut UplinkConfig, permutation: &[usize]) {
 fn primary_to_fallback_shape(uplink: &UplinkConfig) -> FallbackTransport {
     FallbackTransport {
         transport: uplink.transport,
-        tcp_ws_url: uplink.tcp_ws_url.clone(),
         tcp_xhttp_url: uplink.tcp_xhttp_url.clone(),
         tcp_mode: uplink.tcp_mode,
-        udp_ws_url: uplink.udp_ws_url.clone(),
         udp_xhttp_url: uplink.udp_xhttp_url.clone(),
         udp_mode: uplink.udp_mode,
-        vless_ws_url: uplink.vless_ws_url.clone(),
         vless_xhttp_url: uplink.vless_xhttp_url.clone(),
         vless_mode: uplink.vless_mode,
         // Combined-path SS fields ride along with the wire so a primary
@@ -257,7 +242,6 @@ fn primary_to_fallback_shape(uplink: &UplinkConfig) -> FallbackTransport {
         // shuffle demotes it into the fallback list. Dropping them here
         // would resurface as `is_combined_ss() == false` →
         // `tcp_dial_url() == None` after the round-trip.
-        ss_ws_url: uplink.ss_ws_url.clone(),
         ss_xhttp_url: uplink.ss_xhttp_url.clone(),
         ss_mode: uplink.ss_mode,
         vless_id: uplink.vless_id,
@@ -281,13 +265,10 @@ fn primary_to_fallback_shape(uplink: &UplinkConfig) -> FallbackTransport {
 /// whichever wire landed at chain[0] as the new primary.
 fn apply_fallback_shape_to_primary(uplink: &mut UplinkConfig, wire: FallbackTransport) {
     uplink.transport = wire.transport;
-    uplink.tcp_ws_url = wire.tcp_ws_url;
     uplink.tcp_xhttp_url = wire.tcp_xhttp_url;
     uplink.tcp_mode = wire.tcp_mode;
-    uplink.udp_ws_url = wire.udp_ws_url;
     uplink.udp_xhttp_url = wire.udp_xhttp_url;
     uplink.udp_mode = wire.udp_mode;
-    uplink.vless_ws_url = wire.vless_ws_url;
     uplink.vless_xhttp_url = wire.vless_xhttp_url;
     uplink.vless_mode = wire.vless_mode;
     // Combined-path SS URL + mode. Without these a combined SS fallback
@@ -295,7 +276,6 @@ fn apply_fallback_shape_to_primary(uplink: &mut UplinkConfig, wire: FallbackTran
     // so `is_combined_ss()` turns false and both `tcp_dial_url()` and
     // `udp_dial_url()` return None — the "missing tcp dial URL" failure the
     // shuffle surfaces only on the restarts that land this wire at index 0.
-    uplink.ss_ws_url = wire.ss_ws_url;
     uplink.ss_xhttp_url = wire.ss_xhttp_url;
     uplink.ss_mode = wire.ss_mode;
     uplink.vless_id = wire.vless_id;

@@ -2,8 +2,8 @@
 //! (E) TLS-bearing carriers and the QUIC family, end-to-end through the real
 //! binaries. The client binary, built with `--features test-tls`, trusts the
 //! harness CA via `OUTLINE_WS_TEST_TLS_CA_DER`, so it can dial a self-signed
-//! server over `wss://` WebSocket-over-H2 (TLS on the TCP listener) and `wss://`
-//! WebSocket-over-H3 (QUIC). Plus a TLS→cleartext sub-uplink failover, proving wires
+//! server over XHTTP/H2 (TLS on the TCP listener) and XHTTP/H3 (QUIC). Plus a
+//! TLS→cleartext sub-uplink failover, proving wires
 //! of different security levels interoperate in one uplink.
 //!
 //! Run with: `cargo test -p outline-client --features test-tls
@@ -103,17 +103,17 @@ fn run_tls_dial_with(
 }
 
 #[test]
-fn tls_wss_h2_ss_dial_works() -> Result<(), BoxError> {
+fn tls_xhttp_h2_ss_dial_works() -> Result<(), BoxError> {
     if !e2e_enabled() {
-        skip_notice("tls_wss_h2_ss_dial_works");
+        skip_notice("tls_xhttp_h2_ss_dial_works");
         return Ok(());
     }
     run_tls_dial(|tcp, _h3| {
         (
-            Wire::SsWs {
-                tcp_url: format!("wss://127.0.0.1:{}{PATH_SS_TCP}", tcp.port()),
+            Wire::SsXhttp {
+                tcp_url: format!("https://127.0.0.1:{}{PATH_SS_XHTTP}", tcp.port()),
                 udp_url: None,
-                mode: "ws_h2".into(),
+                mode: "xhttp_h2".into(),
             },
             Creds::ss(),
         )
@@ -121,49 +121,39 @@ fn tls_wss_h2_ss_dial_works() -> Result<(), BoxError> {
 }
 
 #[test]
-fn tls_ws_h3_ss_dial_works() -> Result<(), BoxError> {
+fn tls_xhttp_h3_ss_dial_works() -> Result<(), BoxError> {
     if !e2e_enabled() {
-        skip_notice("tls_ws_h3_ss_dial_works");
+        skip_notice("tls_xhttp_h3_ss_dial_works");
         return Ok(());
     }
     run_tls_dial(|_tcp, h3| {
         (
-            Wire::SsWs {
-                // WS-over-H3 rides QUIC on the H3 UDP port.
-                tcp_url: format!("wss://127.0.0.1:{}{PATH_SS_TCP}", h3.port()),
+            Wire::SsXhttp {
+                tcp_url: format!("https://127.0.0.1:{}{PATH_SS_XHTTP}", h3.port()),
                 udp_url: None,
-                mode: "ws_h3".into(),
+                mode: "xhttp_h3".into(),
             },
             Creds::ss(),
         )
     })
 }
 
-/// With browser profiles on (`fingerprint_profile = "random"`: a fresh
-/// profile per dial), every carrier sends its browser-shaped request headers
-/// to the real server — WebSocket upgrades offer `permessage-deflate` like
-/// Chrome and Firefox, which the server must decline (the client implements
-/// no extension and rejects a handshake that accepts one) — and data flows.
+/// With browser profiles on (`fingerprint_profile = "random"`: a fresh profile
+/// per dial), each XHTTP carrier sends browser-shaped request headers and data
+/// flows to the real server.
 #[test]
 fn tls_carriers_work_with_browser_profiles() -> Result<(), BoxError> {
     if !e2e_enabled() {
         skip_notice("tls_carriers_work_with_browser_profiles");
         return Ok(());
     }
-    for mode in ["ws_h1", "ws_h2", "ws_h3", "xhttp_h1", "xhttp_h2", "xhttp_h3"] {
+    for mode in ["xhttp_h1", "xhttp_h2", "xhttp_h3"] {
         run_tls_dial_with(Some("random"), 3, |tcp, h3| {
             let port = if mode.ends_with("h3") { h3.port() } else { tcp.port() };
-            let wire = if mode.starts_with("ws") {
-                Wire::SsWs {
-                    tcp_url: format!("wss://127.0.0.1:{port}{PATH_SS_TCP}"),
-                    udp_url: None,
-                    mode: mode.into(),
-                }
-            } else {
-                Wire::SsXhttp {
-                    tcp_url: format!("https://127.0.0.1:{port}{PATH_SS_XHTTP}"),
-                    mode: mode.into(),
-                }
+            let wire = Wire::SsXhttp {
+                tcp_url: format!("https://127.0.0.1:{port}{PATH_SS_XHTTP}"),
+                udp_url: None,
+                mode: mode.into(),
             };
             (wire, Creds::ss())
         })
@@ -172,15 +162,15 @@ fn tls_carriers_work_with_browser_profiles() -> Result<(), BoxError> {
     Ok(())
 }
 
-/// Primary wire is cleartext `ws://` WS-over-H1 pointed at a dead endpoint; the
-/// fallback is `wss://` WS-over-H2 on the live TLS server. The active wire must
+/// Primary wire is cleartext `http://` XHTTP/H1 pointed at a dead endpoint; the
+/// fallback is `https://` XHTTP/H2 on the live TLS server. The active wire must
 /// roll over from the cleartext primary to the TLS fallback — exercising the
 /// `test-tls` CA trust on the fallback and proving wires of different security
 /// levels interoperate within one uplink.
 #[test]
-fn tls_failover_cleartext_ws_to_wss_h2() -> Result<(), BoxError> {
+fn tls_failover_cleartext_xhttp_to_tls_h2() -> Result<(), BoxError> {
     if !e2e_enabled() {
-        skip_notice("tls_failover_cleartext_ws_to_wss_h2");
+        skip_notice("tls_failover_cleartext_xhttp_to_tls_h2");
         return Ok(());
     }
     let dir = TestDir::new()?;
@@ -204,18 +194,18 @@ fn tls_failover_cleartext_ws_to_wss_h2() -> Result<(), BoxError> {
     let dead = RejectingListener::start()?;
     let uplink = UplinkSpec::new(
         "up-a",
-        Wire::SsWs {
-            tcp_url: format!("ws://127.0.0.1:{}{PATH_SS_TCP}", dead.addr().port()),
+        Wire::SsXhttp {
+            tcp_url: format!("http://127.0.0.1:{}{PATH_SS_XHTTP}", dead.addr().port()),
             udp_url: None,
-            mode: "ws_h1".into(),
+            mode: "xhttp_h1".into(),
         },
         Creds::ss(),
     )
     .with_fallback(
-        Wire::SsWs {
-            tcp_url: format!("wss://127.0.0.1:{}{PATH_SS_TCP}", tcp_addr.port()),
+        Wire::SsXhttp {
+            tcp_url: format!("https://127.0.0.1:{}{PATH_SS_XHTTP}", tcp_addr.port()),
             udp_url: None,
-            mode: "ws_h2".into(),
+            mode: "xhttp_h2".into(),
         },
         Creds::ss(),
     );
@@ -302,7 +292,7 @@ fn reserve_h3_addr_for(browser: DatagramBrowser) -> Result<SocketAddr, BoxError>
     Err("no UDP port hashed onto the wanted browser profile".into())
 }
 
-/// SOCKS5 UDP echo over `mode` (`ws_h3` / `xhttp_h3`) with the client pinned to
+/// SOCKS5 UDP echo over `mode` (`xhttp_h3` / `xhttp_h3`) with the client pinned to
 /// `browser`. Sends a burst on one association so the datagram path has time to
 /// engage (the first packets can ride the stream while the response header is
 /// still in flight), and returns the client's `outline_ws_udp_h3_datagrams_total`
@@ -327,9 +317,9 @@ fn run_udp_datagram_case(mode: &str, browser: DatagramBrowser) -> Result<f64, Bo
 
     let port = h3_addr.port();
     let wire = if mode.starts_with("ws") {
-        Wire::SsWs {
-            tcp_url: format!("wss://127.0.0.1:{port}{PATH_SS_TCP}"),
-            udp_url: Some(format!("wss://127.0.0.1:{port}{PATH_SS_UDP}")),
+        Wire::SsXhttp {
+            tcp_url: format!("https://127.0.0.1:{port}{PATH_SS_XHTTP}"),
+            udp_url: Some(format!("https://127.0.0.1:{port}{PATH_SS_XHTTP}")),
             mode: mode.into(),
         }
     } else {
@@ -396,7 +386,7 @@ fn run_udp_datagram_case(mode: &str, browser: DatagramBrowser) -> Result<f64, Bo
     Ok(total)
 }
 
-/// Chromium advertises `max_datagram_frame_size`, so SS-UDP over `ws_h3` and
+/// Chromium advertises `max_datagram_frame_size`, so SS-UDP over `xhttp_h3` and
 /// `xhttp_h3` negotiates datagrams with the real server and the client counts
 /// packets handed to QUIC as datagrams.
 #[test]
@@ -405,7 +395,7 @@ fn tls_udp_h3_datagrams_chromium() -> Result<(), BoxError> {
         skip_notice("tls_udp_h3_datagrams_chromium");
         return Ok(());
     }
-    for mode in ["ws_h3", "xhttp_h3"] {
+    for mode in ["xhttp_h3", "xhttp_h3"] {
         let sent = run_udp_datagram_case(mode, DatagramBrowser::Chromium)?;
         assert!(sent > 0.0, "{mode}: echo worked but no packet travelled as an H3 datagram");
     }
@@ -422,7 +412,7 @@ fn tls_udp_h3_datagrams_safari_none() -> Result<(), BoxError> {
         skip_notice("tls_udp_h3_datagrams_safari_none");
         return Ok(());
     }
-    for mode in ["ws_h3", "xhttp_h3"] {
+    for mode in ["xhttp_h3", "xhttp_h3"] {
         let sent = run_udp_datagram_case(mode, DatagramBrowser::Safari)?;
         assert_eq!(sent, 0.0, "{mode}: Safari profile must never send H3 datagrams");
     }

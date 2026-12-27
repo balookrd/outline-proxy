@@ -19,14 +19,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use futures_util::StreamExt;
+use http::{HeaderMap, HeaderValue};
 use parking_lot::Mutex as SyncMutex;
 use socks5_proto::TargetAddr;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Mutex, mpsc};
-use tokio_tungstenite::tungstenite::handshake::server::{
-    ErrorResponse, Request as HandshakeRequest, Response as HandshakeResponse,
-};
-use tokio_tungstenite::{MaybeTlsStream, accept_hdr_async};
 use url::Url;
 
 use outline_transport::{
@@ -126,20 +123,19 @@ struct LiveConnection {
     downstream: mpsc::UnboundedSender<Vec<u8>>,
     /// Dropping this end makes the handler return, which drops the socket — and
     /// with `SO_LINGER = 0` that is a RST on the wire.
-    kill: tokio::sync::oneshot::Sender<()>,
+    kill: Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
 }
 
-/// A Shadowsocks-over-WebSocket upstream that speaks session resumption.
+/// A Shadowsocks-over-XHTTP/H1 upstream that speaks session resumption.
 struct ResumableUpstream {
     addr: SocketAddr,
+    h2_addr: SocketAddr,
     state: Arc<MockState>,
     uplink_rx: Mutex<mpsc::UnboundedReceiver<(usize, Vec<u8>)>>,
 }
 
 impl ResumableUpstream {
     async fn start() -> Arc<Self> {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let addr = listener.local_addr().unwrap();
         let (uplink_tx, uplink_rx) = mpsc::unbounded_channel();
         let state = Arc::new(MockState {
             policy: SyncMutex::new(ResumePolicy::default()),
@@ -150,34 +146,23 @@ impl ResumableUpstream {
             live: Mutex::new(None),
         });
         let accept_state = Arc::clone(&state);
-        tokio::spawn(async move {
-            loop {
-                let Ok((stream, _)) = listener.accept().await else {
-                    return;
-                };
-                // Arm the RST *now*: once the socket is inside the WebSocket we
-                // no longer have a handle to set it on.
-                let _ = socket2::SockRef::from(&stream).set_linger(Some(Duration::ZERO));
-                let ordinal = accept_state.accepted.fetch_add(1, Ordering::SeqCst) + 1;
-                let conn_state = Arc::clone(&accept_state);
-                tokio::spawn(async move {
-                    let _ = serve_connection(stream, ordinal, Arc::clone(&conn_state)).await;
-                    // The carrier is gone: from here this session counts as
-                    // parked, and only from here may a resume presenting its id
-                    // hit. Marked on every return path, error included.
-                    conn_state.finished.lock().insert(ordinal);
-                });
-            }
-        });
+        let addr =
+            crate::tests::xhttp_h1::start(resumable_open_handler(Arc::clone(&accept_state))).await;
+        let h2_addr = crate::tests::xhttp_h1::start_h2(resumable_open_handler(accept_state)).await;
         Arc::new(Self {
             addr,
+            h2_addr,
             state,
             uplink_rx: Mutex::new(uplink_rx),
         })
     }
 
     fn url(&self) -> Url {
-        Url::parse(&format!("ws://{}/tcp", self.addr)).unwrap()
+        Url::parse(&format!("http://{}/tcp?mode=packet-up", self.addr)).unwrap()
+    }
+
+    fn h2_url(&self) -> Url {
+        Url::parse(&format!("http://{}/tcp?mode=packet-up", self.h2_addr)).unwrap()
     }
 
     fn set_policy(&self, policy: ResumePolicy) {
@@ -267,7 +252,59 @@ impl ResumableUpstream {
     /// Kill the newest carrier the way a collapsing H3 connection does: RST.
     async fn kill_carrier(&self) {
         let live = self.state.live.lock().await.take();
-        drop(live.expect("no live connection to kill").kill);
+        let live = live.expect("no live connection to kill");
+        drop(live.kill.lock().await.take());
+    }
+}
+
+fn resumable_open_handler(
+    accept_state: Arc<MockState>,
+) -> impl Fn(TransportStream, HeaderMap, String, crate::tests::xhttp_h1::ConnectionKill) -> HeaderMap
++ Send
++ Sync
++ 'static {
+    move |stream, headers, _session_id, kill| {
+        let ordinal = accept_state.accepted.fetch_add(1, Ordering::SeqCst) + 1;
+        let observed = ObservedRequest {
+            resume_id: headers
+                .get("x-outline-resume")
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned),
+            down_acked: headers
+                .get("x-outline-resume-down-acked")
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.parse().ok()),
+        };
+        if observed.resume_id.is_some() {
+            let parked = accept_state.live.try_lock().ok().and_then(|mut live| live.take());
+            if let Some(parked) = parked
+                && let Ok(mut kill) = parked.kill.try_lock()
+            {
+                drop(kill.take());
+            }
+        }
+        accept_state.requests.lock().push(observed.clone());
+        let echo_capabilities = accept_state.policy.lock().echo_capabilities;
+        let conn_state = Arc::clone(&accept_state);
+        tokio::spawn(async move {
+            let _ =
+                serve_connection(stream, ordinal, observed, kill, Arc::clone(&conn_state)).await;
+            conn_state.finished.lock().insert(ordinal);
+        });
+
+        let mut response_headers = HeaderMap::new();
+        response_headers.insert(
+            "x-outline-session",
+            HeaderValue::from_str(&format!("{ordinal:032x}")).unwrap(),
+        );
+        if echo_capabilities && headers.contains_key("x-outline-resume-ack-prefix") {
+            response_headers.insert("x-outline-resume-ack-prefix", HeaderValue::from_static("1"));
+        }
+        if echo_capabilities && headers.contains_key("x-outline-resume-symmetric-replay") {
+            response_headers
+                .insert("x-outline-resume-symmetric-replay", HeaderValue::from_static("1"));
+        }
+        response_headers
     }
 }
 
@@ -292,58 +329,13 @@ async fn wait_until_parked(state: &MockState, minted_by: usize) -> bool {
 }
 
 async fn serve_connection(
-    stream: TcpStream,
+    transport: TransportStream,
     ordinal: usize,
+    observed: ObservedRequest,
+    kill_tx: crate::tests::xhttp_h1::ConnectionKill,
     state: Arc<MockState>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let observed = Arc::new(SyncMutex::new(ObservedRequest { resume_id: None, down_acked: None }));
-    let echo_capabilities = state.policy.lock().echo_capabilities;
-
-    let capture = Arc::clone(&observed);
-    // `ErrorResponse` is tungstenite's `Callback` signature, not ours.
-    #[allow(clippy::result_large_err)]
-    let handshake = move |request: &HandshakeRequest,
-                          mut response: HandshakeResponse|
-          -> Result<HandshakeResponse, ErrorResponse> {
-        let header = |name: &str| {
-            request
-                .headers()
-                .get(name)
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_owned)
-        };
-        {
-            let mut capture = capture.lock();
-            capture.resume_id = header("x-outline-resume");
-            capture.down_acked = header("x-outline-resume-down-acked").and_then(|v| v.parse().ok());
-        }
-        // Every session gets an id, exactly like a resumption-enabled server.
-        let session = format!("{ordinal:032x}");
-        response
-            .headers_mut()
-            .insert("x-outline-session", session.parse().unwrap());
-        if echo_capabilities {
-            // NB: the real server echoes these whenever it *understands* the
-            // protocol — hit or miss. They are a capability statement, never a
-            // confirmation, which is the whole reason the client must wait for
-            // the control frame instead.
-            if request.headers().contains_key("x-outline-resume-ack-prefix") {
-                response
-                    .headers_mut()
-                    .insert("x-outline-resume-ack-prefix", "1".parse().unwrap());
-            }
-            if request.headers().contains_key("x-outline-resume-symmetric-replay") {
-                response
-                    .headers_mut()
-                    .insert("x-outline-resume-symmetric-replay", "1".parse().unwrap());
-            }
-        }
-        Ok(response)
-    };
-
-    let ws = accept_hdr_async(MaybeTlsStream::Plain(stream), handshake).await?;
-    state.requests.lock().push(observed.lock().clone());
-    let resume_id = observed.lock().resume_id.clone();
+    let resume_id = observed.resume_id.clone();
     // The park-before-resume barrier, modelled: a resume for a session whose
     // carrier is still up waits — bounded — for the park to land, then re-checks.
     // If the client never retired that carrier, this is a `miss-unknown` and the
@@ -353,8 +345,7 @@ async fn serve_connection(
         None => false,
     };
 
-    let ws = TransportStream::new_http1(ws);
-    let (sink, source) = ws.split();
+    let (sink, source) = transport.split();
     let cipher = CipherKind::Chacha20IetfPoly1305;
     let master_key = cipher.derive_master_key("Secret0").unwrap();
     let lifetime = UpstreamTransportGuard::new("test", "tcp");
@@ -407,14 +398,10 @@ async fn serve_connection(
     }
 
     let (downstream_tx, mut downstream_rx) = mpsc::unbounded_channel::<Vec<u8>>();
-    let (kill_tx, mut kill_rx) = tokio::sync::oneshot::channel::<()>();
     *state.live.lock().await = Some(LiveConnection { downstream: downstream_tx, kill: kill_tx });
 
     loop {
         tokio::select! {
-            // The killer end was dropped: return, which drops the socket. With
-            // `SO_LINGER = 0` the kernel sends a RST.
-            _ = &mut kill_rx => return Ok(()),
             inbound = reader.read_chunk() => match inbound {
                 Ok(chunk) => state.uplink_tx.send((ordinal, chunk.to_vec()))?,
                 Err(_) => return Ok(()),
@@ -1341,16 +1328,12 @@ async fn force_failover_to_second_uplink(manager: &outline_uplink::UplinkManager
 fn wire_fallback(url: Url) -> outline_uplink::FallbackTransport {
     outline_uplink::FallbackTransport {
         transport: outline_uplink::UplinkTransport::Ss,
-        tcp_ws_url: Some(url),
-        tcp_xhttp_url: None,
-        tcp_mode: outline_uplink::TransportMode::WsH1,
-        udp_ws_url: None,
+        tcp_xhttp_url: Some(url),
+        tcp_mode: outline_uplink::TransportMode::XhttpH1,
         udp_xhttp_url: None,
-        udp_mode: outline_uplink::TransportMode::WsH1,
-        vless_ws_url: None,
+        udp_mode: outline_uplink::TransportMode::XhttpH1,
         vless_xhttp_url: None,
-        vless_mode: outline_uplink::TransportMode::WsH1,
-        ss_ws_url: None,
+        vless_mode: outline_uplink::TransportMode::XhttpH1,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: None,
@@ -1373,16 +1356,12 @@ fn uplink_with_wire_fallback(primary_url: Url, fallback_url: Url) -> outline_upl
     outline_uplink::UplinkConfig {
         name: "primary".to_string(),
         transport: outline_uplink::UplinkTransport::Ss,
-        tcp_ws_url: Some(primary_url),
-        tcp_xhttp_url: None,
-        tcp_mode: outline_uplink::TransportMode::WsH1,
-        udp_ws_url: None,
+        tcp_xhttp_url: Some(primary_url),
+        tcp_mode: outline_uplink::TransportMode::XhttpH1,
         udp_xhttp_url: None,
-        udp_mode: outline_uplink::TransportMode::WsH1,
-        vless_ws_url: None,
+        udp_mode: outline_uplink::TransportMode::XhttpH1,
         vless_xhttp_url: None,
-        vless_mode: outline_uplink::TransportMode::WsH1,
-        ss_ws_url: None,
+        vless_mode: outline_uplink::TransportMode::XhttpH1,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: None,
@@ -1576,16 +1555,12 @@ async fn owf_uplink_accepts_migration_redial_and_retires_writer_without_fin() {
     let owf_uplink = outline_uplink::UplinkConfig {
         name: "owf".to_string(),
         transport: outline_uplink::UplinkTransport::Owf,
-        tcp_ws_url: None,
         tcp_xhttp_url: None,
-        tcp_mode: outline_uplink::TransportMode::WsH1,
-        udp_ws_url: None,
+        tcp_mode: outline_uplink::TransportMode::XhttpH1,
         udp_xhttp_url: None,
-        udp_mode: outline_uplink::TransportMode::WsH1,
-        vless_ws_url: None,
+        udp_mode: outline_uplink::TransportMode::XhttpH1,
         vless_xhttp_url: None,
-        vless_mode: outline_uplink::TransportMode::WsH1,
-        ss_ws_url: None,
+        vless_mode: outline_uplink::TransportMode::XhttpH1,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: Some(outline_wire::owf::OwfSecret::from_bytes([0x11; 32])),
@@ -1643,9 +1618,13 @@ async fn build_test_per_flow_shared_manager(
     build_test_per_flow_shared_manager_with_configs(
         uplinks
             .iter()
-            .map(|(name, url, weight)| {
+            .enumerate()
+            .map(|(index, (name, url, weight))| {
                 let mut cfg = super::test_uplink_config(name, Some(url.clone()), None);
                 cfg.weight = *weight;
+                if index > 0 {
+                    cfg.tcp_mode = outline_transport::TransportMode::XhttpH2;
+                }
                 cfg
             })
             .collect(),
@@ -1690,7 +1669,7 @@ async fn h1_offload_reader_timer_migrates_long_flow_to_other_uplink() {
     let upstream = ResumableUpstream::start().await;
     let manager = build_test_per_flow_shared_manager(&[
         ("a", upstream.url(), 10.0),
-        ("b", upstream.url(), 1.0),
+        ("b", upstream.h2_url(), 1.0),
     ])
     .await;
     let (writer, mut capture) = TunCapture::new().await;
@@ -1758,7 +1737,7 @@ async fn h1_offload_reader_timer_migrates_long_flow_to_other_uplink() {
 #[tokio::test]
 async fn h1_offload_target_failure_falls_back_to_source_and_keeps_flow() {
     let upstream = ResumableUpstream::start().await;
-    let dead = Url::parse("ws://127.0.0.1:1/").unwrap();
+    let dead = Url::parse("http://127.0.0.1:1/").unwrap();
     let manager =
         build_test_per_flow_shared_manager(&[("a", upstream.url(), 10.0), ("b", dead, 1.0)]).await;
     let (writer, mut capture) = TunCapture::new().await;
@@ -1807,7 +1786,7 @@ async fn h1_offload_target_failure_falls_back_to_source_and_keeps_flow() {
 #[tokio::test]
 async fn h1_offload_both_failures_tears_down_without_third_attempt() {
     let upstream = ResumableUpstream::start().await;
-    let dead = Url::parse("ws://127.0.0.1:1/").unwrap();
+    let dead = Url::parse("http://127.0.0.1:1/").unwrap();
     let manager =
         build_test_per_flow_shared_manager(&[("a", upstream.url(), 10.0), ("b", dead, 1.0)]).await;
     let (writer, mut capture) = TunCapture::new().await;
@@ -1886,7 +1865,7 @@ async fn h1_offload_respects_retry_cooldown() {
     let upstream = ResumableUpstream::start().await;
     let manager = build_test_per_flow_shared_manager(&[
         ("a", upstream.url(), 10.0),
-        ("b", upstream.url(), 1.0),
+        ("b", upstream.h2_url(), 1.0),
     ])
     .await;
     let (writer, mut capture) = TunCapture::new().await;
@@ -1953,7 +1932,7 @@ async fn h1_offload_triggers_by_bytes_without_age() {
     let upstream = ResumableUpstream::start().await;
     let manager = build_test_per_flow_shared_manager(&[
         ("a", upstream.url(), 10.0),
-        ("b", upstream.url(), 1.0),
+        ("b", upstream.h2_url(), 1.0),
     ])
     .await;
     let (writer, mut capture) = TunCapture::new().await;
@@ -1999,9 +1978,12 @@ async fn h1_offload_pins_target_wire_selected_by_picker() {
     let fallback = ResumableUpstream::start().await;
     let mut src_cfg = super::test_uplink_config("a", Some(source.url()), None);
     src_cfg.weight = 10.0;
-    let mut target_cfg = super::test_uplink_config("b", Some(primary.url()), None);
+    let mut target_cfg = super::test_uplink_config("b", Some(primary.h2_url()), None);
     target_cfg.weight = 1.0;
-    target_cfg.fallbacks = vec![wire_fallback(fallback.url())];
+    target_cfg.tcp_mode = outline_transport::TransportMode::XhttpH2;
+    let mut target_fallback = wire_fallback(fallback.h2_url());
+    target_fallback.tcp_mode = outline_transport::TransportMode::XhttpH2;
+    target_cfg.fallbacks = vec![target_fallback];
     let manager = build_test_per_flow_shared_manager_with_configs(vec![src_cfg, target_cfg], true);
     // Prime the target's active wire to its fallback (wire 1); the picker must
     // return (1, 1) and the migration dial must reach the fallback upstream.

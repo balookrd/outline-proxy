@@ -4,6 +4,45 @@ mod sniff;
 mod soft_switch;
 mod wire_fallback;
 
+use std::time::Duration;
+
+use futures_util::StreamExt;
+use shadowsocks_crypto::{CipherKind, decrypt_udp_packet};
+use socks5_proto::TargetAddr;
+use tokio::sync::mpsc;
+
+pub(super) async fn start_ss_udp_mock() -> (url::Url, mpsc::UnboundedReceiver<(TargetAddr, Vec<u8>)>)
+{
+    let (tx, rx) = mpsc::unbounded_channel();
+    let addr = crate::tests::xhttp_h1::start(move |stream, _headers, _session_id, _kill| {
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            let (_sink, mut read) = stream.split();
+            let cipher = CipherKind::Chacha20IetfPoly1305;
+            let master_key = cipher.derive_master_key("Secret0").unwrap();
+            while let Some(Ok(outline_transport::CarrierFrame::Binary(bytes))) = read.next().await {
+                if let Ok(plain) = decrypt_udp_packet(cipher, &master_key, &bytes[..])
+                    && let Ok((target, consumed)) = TargetAddr::from_wire_bytes(&plain)
+                {
+                    let _ = tx.send((target, plain[consumed..].to_vec()));
+                }
+            }
+        });
+        http::HeaderMap::new()
+    })
+    .await;
+    (url::Url::parse(&format!("http://{addr}/udp?mode=packet-up")).unwrap(), rx)
+}
+
+pub(super) async fn recv_ss_udp(
+    rx: &mut mpsc::UnboundedReceiver<(TargetAddr, Vec<u8>)>,
+) -> (TargetAddr, Vec<u8>) {
+    tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .expect("timed out waiting for upstream UDP datagram")
+        .expect("upstream channel closed")
+}
+
 use super::parse_udp_packet;
 use super::resegment_udp_gso;
 use super::wire::{build_gso_udp_packet, build_ipv4_udp_packet, build_ipv6_udp_packet};

@@ -12,16 +12,12 @@ pub(in crate::config::load) struct ResolvedUplinkInput {
     pub(super) name: String,
     pub(super) name_is_default: bool,
     pub(super) transport: Option<UplinkTransport>,
-    pub(super) tcp_ws_url: Option<Url>,
     pub(super) tcp_xhttp_url: Option<Url>,
     pub(super) tcp_mode: Option<TransportMode>,
-    pub(super) udp_ws_url: Option<Url>,
     pub(super) udp_xhttp_url: Option<Url>,
     pub(super) udp_mode: Option<TransportMode>,
-    pub(super) vless_ws_url: Option<Url>,
     pub(super) vless_xhttp_url: Option<Url>,
     pub(super) vless_mode: Option<TransportMode>,
-    pub(super) ss_ws_url: Option<Url>,
     pub(super) ss_xhttp_url: Option<Url>,
     pub(super) ss_mode: Option<TransportMode>,
     pub(super) owf_url: Option<Url>,
@@ -79,28 +75,16 @@ impl ResolvedUplinkInput {
             transport: args
                 .transport
                 .or_else(|| outline.and_then(|section| section.transport)),
-            tcp_ws_url: args
-                .tcp_ws_url
-                .clone()
-                .or_else(|| outline.and_then(|section| section.tcp_ws_url.clone())),
             tcp_xhttp_url: args
                 .tcp_xhttp_url
                 .clone()
                 .or_else(|| outline.and_then(|section| section.tcp_xhttp_url.clone())),
             tcp_mode: args.tcp_mode.or_else(|| outline.and_then(|section| section.tcp_mode)),
-            udp_ws_url: args
-                .udp_ws_url
-                .clone()
-                .or_else(|| outline.and_then(|section| section.udp_ws_url.clone())),
             udp_xhttp_url: args
                 .udp_xhttp_url
                 .clone()
                 .or_else(|| outline.and_then(|section| section.udp_xhttp_url.clone())),
             udp_mode: args.udp_mode.or_else(|| outline.and_then(|section| section.udp_mode)),
-            vless_ws_url: args
-                .vless_ws_url
-                .clone()
-                .or_else(|| outline.and_then(|section| section.vless_ws_url.clone())),
             vless_xhttp_url: args
                 .vless_xhttp_url
                 .clone()
@@ -110,7 +94,6 @@ impl ResolvedUplinkInput {
                 .or_else(|| outline.and_then(|section| section.vless_mode)),
             // Combined-path SS fields are TOML-only (like fallbacks /
             // fingerprint overrides); the CLI builds a single split uplink.
-            ss_ws_url: outline.and_then(|section| section.ss_ws_url.clone()),
             ss_xhttp_url: outline.and_then(|section| section.ss_xhttp_url.clone()),
             ss_mode: outline.and_then(|section| section.ss_mode),
             owf_url: outline.and_then(|section| section.owf_url.clone()),
@@ -168,16 +151,12 @@ impl ResolvedUplinkInput {
             name: uplink.name.clone().unwrap_or_else(|| format!("uplink-{}", index + 1)),
             name_is_default: uplink.name.is_none(),
             transport: uplink.transport,
-            tcp_ws_url: uplink.tcp_ws_url.clone(),
             tcp_xhttp_url: uplink.tcp_xhttp_url.clone(),
             tcp_mode: uplink.tcp_mode,
-            udp_ws_url: uplink.udp_ws_url.clone(),
             udp_xhttp_url: uplink.udp_xhttp_url.clone(),
             udp_mode: uplink.udp_mode,
-            vless_ws_url: uplink.vless_ws_url.clone(),
             vless_xhttp_url: uplink.vless_xhttp_url.clone(),
             vless_mode: uplink.vless_mode,
-            ss_ws_url: uplink.ss_ws_url.clone(),
             ss_xhttp_url: uplink.ss_xhttp_url.clone(),
             ss_mode: uplink.ss_mode,
             owf_url: uplink.owf_url.clone(),
@@ -210,14 +189,11 @@ impl ResolvedUplinkInput {
 }
 
 pub(in crate::config::load) fn cli_uplink_override_requested(args: &Args) -> bool {
-    args.tcp_ws_url.is_some()
-        || args.tcp_xhttp_url.is_some()
+    args.tcp_xhttp_url.is_some()
         || args.transport.is_some()
         || args.tcp_mode.is_some()
-        || args.udp_ws_url.is_some()
         || args.udp_xhttp_url.is_some()
         || args.udp_mode.is_some()
-        || args.vless_ws_url.is_some()
         || args.vless_xhttp_url.is_some()
         || args.vless_mode.is_some()
         || args.vless_link.is_some()

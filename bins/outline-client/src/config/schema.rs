@@ -39,16 +39,12 @@ where
 pub(crate) struct ConfigFile {
     pub(super) socks5: Option<Socks5Section>,
     pub(super) transport: Option<UplinkTransport>,
-    pub(super) tcp_ws_url: Option<Url>,
-    /// `transport = "ss"` only. Base URL for SS-over-XHTTP; dialed instead
-    /// of `tcp_ws_url` when `tcp_mode` is `xhttp_h1` / `xhttp_h2` /
-    /// `xhttp_h3`. Mirrors `vless_xhttp_url` for the SS payload.
+    /// `transport = "ss"` only. Base URL for SS-over-XHTTP.
+    /// Mirrors `vless_xhttp_url` for the SS payload.
     pub(super) tcp_xhttp_url: Option<Url>,
     pub(super) tcp_mode: Option<TransportMode>,
-    pub(super) udp_ws_url: Option<Url>,
     pub(super) udp_xhttp_url: Option<Url>,
     pub(super) udp_mode: Option<TransportMode>,
-    pub(super) vless_ws_url: Option<Url>,
     /// Base URL for VLESS-over-XHTTP packet-up. The session id is
     /// appended at dial time (one path segment after the base path).
     /// Required when `vless_mode` is `xhttp_h1` / `xhttp_h2` / `xhttp_h3`.
@@ -56,9 +52,8 @@ pub(crate) struct ConfigFile {
     pub(super) vless_mode: Option<TransportMode>,
     /// `transport = "ss"` only. Combined-path mode: ONE URL for both TCP and
     /// UDP legs (server splits them by a hidden session-id / token bit).
-    /// `ss_xhttp_url` = XHTTP carrier, `ss_ws_url` = WS carrier; `ss_mode` is
-    /// the single carrier mode. Mutually exclusive with split `tcp_*`/`udp_*`.
-    pub(super) ss_ws_url: Option<Url>,
+    /// `ss_mode` selects the XHTTP mode for both legs.
+    /// Mutually exclusive with split `tcp_*`/`udp_*`.
     pub(super) ss_xhttp_url: Option<Url>,
     pub(super) ss_mode: Option<TransportMode>,
     #[serde(default, deserialize_with = "deserialize_opt_owf_url")]
@@ -232,23 +227,18 @@ pub(super) struct Socks5UserSection {
 #[serde(deny_unknown_fields)]
 pub(crate) struct OutlineSection {
     pub(super) transport: Option<UplinkTransport>,
-    pub(super) tcp_ws_url: Option<Url>,
-    /// `transport = "ss"` only. Base URL for SS-over-XHTTP; dialed instead
-    /// of `tcp_ws_url` when `tcp_mode` is `xhttp_h1` / `xhttp_h2` /
-    /// `xhttp_h3`. Mirrors `vless_xhttp_url` for the SS payload.
+    /// `transport = "ss"` only. Base URL for SS-over-XHTTP.
+    /// Mirrors `vless_xhttp_url` for the SS payload.
     pub(super) tcp_xhttp_url: Option<Url>,
     pub(super) tcp_mode: Option<TransportMode>,
-    pub(super) udp_ws_url: Option<Url>,
     pub(super) udp_xhttp_url: Option<Url>,
     pub(super) udp_mode: Option<TransportMode>,
-    pub(super) vless_ws_url: Option<Url>,
     /// Base URL for VLESS-over-XHTTP packet-up. The session id is
     /// appended at dial time (one path segment after the base path).
     /// Required when `vless_mode` is `xhttp_h1` / `xhttp_h2` / `xhttp_h3`.
     pub(super) vless_xhttp_url: Option<Url>,
     pub(super) vless_mode: Option<TransportMode>,
     /// `transport = "ss"` combined-path mode — see `ConfigFile::ss_xhttp_url`.
-    pub(super) ss_ws_url: Option<Url>,
     pub(super) ss_xhttp_url: Option<Url>,
     pub(super) ss_mode: Option<TransportMode>,
     #[serde(default, deserialize_with = "deserialize_opt_owf_url")]
@@ -468,26 +458,20 @@ pub(super) struct TunTcpSection {
 pub(crate) struct UplinkSection {
     pub(crate) name: Option<String>,
     pub(crate) transport: Option<UplinkTransport>,
-    pub(crate) tcp_ws_url: Option<Url>,
-    /// `transport = "ss"` only. Base URL for SS-over-XHTTP; dialed instead
-    /// of `tcp_ws_url` when `tcp_mode` is `xhttp_h1` / `xhttp_h2` /
-    /// `xhttp_h3`. Mirrors `vless_xhttp_url` for the SS payload.
+    /// `transport = "ss"` only. Base URL for SS-over-XHTTP.
+    /// Mirrors `vless_xhttp_url` for the SS payload.
     pub(crate) tcp_xhttp_url: Option<Url>,
     pub(crate) tcp_mode: Option<TransportMode>,
-    pub(crate) udp_ws_url: Option<Url>,
     pub(crate) udp_xhttp_url: Option<Url>,
     pub(crate) udp_mode: Option<TransportMode>,
-    pub(crate) vless_ws_url: Option<Url>,
     /// Base URL for VLESS-over-XHTTP packet-up. See top-level field
     /// of the same name on `ConfigFile` for semantics.
     pub(crate) vless_xhttp_url: Option<Url>,
     pub(crate) vless_mode: Option<TransportMode>,
     /// `transport = "ss"` only. Combined-path mode: ONE URL carries both the
     /// TCP and UDP legs (the server splits them by a hidden discriminator in
-    /// the session-id / WS token). `ss_xhttp_url` picks the XHTTP carrier,
-    /// `ss_ws_url` the WS carrier; `ss_mode` is the single carrier mode for
+    /// the session id). `ss_mode` is the single XHTTP mode for
     /// both legs. Mutually exclusive with the split `tcp_*` / `udp_*` fields.
-    pub(crate) ss_ws_url: Option<Url>,
     pub(crate) ss_xhttp_url: Option<Url>,
     pub(crate) ss_mode: Option<TransportMode>,
     #[serde(default, deserialize_with = "deserialize_opt_owf_url")]
@@ -629,20 +613,15 @@ pub(crate) struct FallbackSection {
     /// its URI scheme (`ss://` → `ss`, `vless://` → `vless`); a value written
     /// next to a `link` must agree with the scheme.
     pub(crate) transport: Option<UplinkTransport>,
-    pub(crate) tcp_ws_url: Option<Url>,
-    /// `transport = "ss"` only. Base URL for SS-over-XHTTP; dialed instead
-    /// of `tcp_ws_url` when `tcp_mode` is `xhttp_h1` / `xhttp_h2` /
-    /// `xhttp_h3`. Mirrors `vless_xhttp_url` for the SS payload.
+    /// `transport = "ss"` only. Base URL for SS-over-XHTTP.
+    /// Mirrors `vless_xhttp_url` for the SS payload.
     pub(crate) tcp_xhttp_url: Option<Url>,
     pub(crate) tcp_mode: Option<TransportMode>,
-    pub(crate) udp_ws_url: Option<Url>,
     pub(crate) udp_xhttp_url: Option<Url>,
     pub(crate) udp_mode: Option<TransportMode>,
-    pub(crate) vless_ws_url: Option<Url>,
     pub(crate) vless_xhttp_url: Option<Url>,
     pub(crate) vless_mode: Option<TransportMode>,
     /// `transport = "ss"` combined-path mode — see `ConfigFile::ss_xhttp_url`.
-    pub(crate) ss_ws_url: Option<Url>,
     pub(crate) ss_xhttp_url: Option<Url>,
     pub(crate) ss_mode: Option<TransportMode>,
     #[serde(default, deserialize_with = "deserialize_opt_owf_url")]

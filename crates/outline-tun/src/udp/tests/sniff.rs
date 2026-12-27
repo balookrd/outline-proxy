@@ -6,13 +6,8 @@
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
-use futures_util::StreamExt;
-use shadowsocks_crypto::{CipherKind, decrypt_udp_packet};
 use socks5_proto::TargetAddr;
-use tokio::net::TcpListener;
 use tokio::sync::{Mutex, mpsc};
-use tokio_tungstenite::accept_async;
-use tokio_tungstenite::tungstenite::Message;
 use url::Url;
 
 use crate::SharedTunWriter;
@@ -34,29 +29,8 @@ struct TestUdpUpstream {
 
 impl TestUdpUpstream {
     async fn start() -> Self {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let (tx, rx) = mpsc::unbounded_channel();
-        tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            let ws = accept_async(stream).await.unwrap();
-            let (_sink, mut read) = ws.split();
-            let cipher = CipherKind::Chacha20IetfPoly1305;
-            let master_key = cipher.derive_master_key("Secret0").unwrap();
-            while let Some(Ok(message)) = read.next().await {
-                if let Message::Binary(bytes) = message
-                    && let Ok(plain) = decrypt_udp_packet(cipher, &master_key, &bytes[..])
-                    && let Ok((target, consumed)) = TargetAddr::from_wire_bytes(&plain)
-                {
-                    let payload = plain[consumed..].to_vec();
-                    let _ = tx.send((target, payload));
-                }
-            }
-        });
-        Self {
-            url: Url::parse(&format!("ws://{addr}/udp")).unwrap(),
-            decoded_rx: Mutex::new(rx),
-        }
+        let (url, rx) = super::start_ss_udp_mock().await;
+        Self { url, decoded_rx: Mutex::new(rx) }
     }
 
     async fn expect_decoded(&self) -> (TargetAddr, Vec<u8>) {

@@ -1,4 +1,4 @@
-//! (F) UDP sub-uplink wire failover. A single SS-over-WS uplink whose primary
+//! (F) UDP sub-uplink wire failover. A single SS-over-XHTTP uplink whose primary
 //! UDP wire points at a dead endpoint must roll the UDP transport over to its
 //! fallback UDP wire while a SOCKS5 UDP ASSOCIATE datagram round-trips intact.
 //! Confirmed via `udp_active_wire` advancing 0→1 in the control topology. The
@@ -15,9 +15,9 @@ use harness::*;
 type BoxError = Box<dyn std::error::Error>;
 
 #[test]
-fn udp_wire_failover_ss_ws() -> Result<(), BoxError> {
+fn udp_wire_failover_ss_xhttp() -> Result<(), BoxError> {
     if !e2e_enabled() {
-        skip_notice("udp_wire_failover_ss_ws");
+        skip_notice("udp_wire_failover_ss_xhttp");
         return Ok(());
     }
 
@@ -25,7 +25,10 @@ fn udp_wire_failover_ss_ws() -> Result<(), BoxError> {
     let echo = EchoUpstream::start()?;
 
     let server_addr = reserve_addr()?;
-    let server_cfg = ServerConfig::new(server_addr).all_paths().render();
+    let server_cfg = ServerConfig::new(server_addr)
+        .all_paths()
+        .with_ss_xhttp_udp_path()
+        .render();
     let server_cfg_path = write_file(dir.path(), "server.toml", &server_cfg)?;
     let mut server =
         ServerProcess::start(&server_cfg_path, &dir.path().join("server.log"), server_addr)?;
@@ -35,18 +38,18 @@ fn udp_wire_failover_ss_ws() -> Result<(), BoxError> {
     let dead = RejectingListener::start()?;
     let uplink = UplinkSpec::new(
         "up-a",
-        Wire::SsWs {
-            tcp_url: format!("ws://{server_addr}{PATH_SS_TCP}"),
-            udp_url: Some(format!("ws://{}{PATH_SS_UDP}", dead.addr())),
-            mode: "ws_h1".into(),
+        Wire::SsXhttp {
+            tcp_url: format!("http://{server_addr}{PATH_SS_XHTTP}"),
+            udp_url: Some(format!("http://{}{PATH_SS_XHTTP_UDP}", dead.addr())),
+            mode: "xhttp_h1".into(),
         },
         Creds::ss(),
     )
     .with_fallback(
-        Wire::SsWs {
-            tcp_url: format!("ws://{server_addr}{PATH_SS_TCP}"),
-            udp_url: Some(format!("ws://{server_addr}{PATH_SS_UDP}")),
-            mode: "ws_h1".into(),
+        Wire::SsXhttp {
+            tcp_url: format!("http://{server_addr}{PATH_SS_XHTTP}"),
+            udp_url: Some(format!("http://{server_addr}{PATH_SS_XHTTP_UDP}")),
+            mode: "xhttp_h1".into(),
         },
         Creds::ss(),
     );

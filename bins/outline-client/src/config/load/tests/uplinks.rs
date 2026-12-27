@@ -15,20 +15,44 @@ use outline_uplink::{TransportMode, UplinkConfig, UplinkTransport};
 use super::super::super::schema::{FallbackSection, UplinkSection};
 use super::super::uplinks::{ResolvedUplinkInput, parse_human_duration};
 
-fn ws_uplink_section(name: &str, url: &str, fallbacks: Vec<FallbackSection>) -> UplinkSection {
+#[test]
+fn removed_websocket_uplink_fields_are_rejected() {
+    let error = toml::from_str::<UplinkSection>(
+        r#"
+        transport = "ss"
+        tcp_ws_url = "https://example.com/tcp"
+        tcp_xhttp_url = "https://example.com/tcp"
+        vless_mode = "ws_h3"
+        "#,
+    )
+    .unwrap_err();
+
+    assert!(error.to_string().contains("unknown field `tcp_ws_url`"), "{error}");
+}
+
+#[test]
+fn removed_websocket_uplink_modes_are_rejected() {
+    let error = toml::from_str::<UplinkSection>(
+        r#"
+        transport = "vless"
+        vless_mode = "ws_h3"
+        "#,
+    )
+    .unwrap_err();
+
+    assert!(error.to_string().contains("ws_h3"), "{error}");
+}
+
+fn xhttp_uplink_section(name: &str, url: &str, fallbacks: Vec<FallbackSection>) -> UplinkSection {
     UplinkSection {
         name: Some(name.to_string()),
         transport: Some(UplinkTransport::Ss),
-        tcp_ws_url: Some(Url::parse(url).unwrap()),
-        tcp_xhttp_url: None,
-        tcp_mode: Some(TransportMode::WsH1),
-        udp_ws_url: Some(Url::parse(&(url.to_string() + "/udp")).unwrap()),
-        udp_xhttp_url: None,
-        udp_mode: Some(TransportMode::WsH1),
-        vless_ws_url: None,
+        tcp_xhttp_url: Some(Url::parse(url).unwrap()),
+        tcp_mode: Some(TransportMode::XhttpH1),
+        udp_xhttp_url: Some(Url::parse(&(url.to_string() + "/udp")).unwrap()),
+        udp_mode: Some(TransportMode::XhttpH1),
         vless_xhttp_url: None,
         vless_mode: None,
-        ss_ws_url: None,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_url: None,
@@ -64,16 +88,12 @@ fn vless_uplink_section(
     UplinkSection {
         name: Some(name.to_string()),
         transport: Some(UplinkTransport::Vless),
-        tcp_ws_url: None,
         tcp_xhttp_url: None,
         tcp_mode: None,
-        udp_ws_url: None,
         udp_xhttp_url: None,
         udp_mode: None,
-        vless_ws_url: None,
         vless_xhttp_url: Some(Url::parse(xhttp_url).unwrap()),
         vless_mode: Some(TransportMode::XhttpH1),
-        ss_ws_url: None,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_url: None,
@@ -104,16 +124,12 @@ fn vless_uplink_section(
 fn empty_fallback() -> FallbackSection {
     FallbackSection {
         transport: Some(UplinkTransport::Ss),
-        tcp_ws_url: None,
         tcp_xhttp_url: None,
         tcp_mode: None,
-        udp_ws_url: None,
         udp_xhttp_url: None,
         udp_mode: None,
-        vless_ws_url: None,
         vless_xhttp_url: None,
         vless_mode: None,
-        ss_ws_url: None,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_url: None,
@@ -154,21 +170,18 @@ fn resolve_and_shuffle(section: UplinkSection) -> Result<UplinkConfig, anyhow::E
 // ── Happy paths ─────────────────────────────────────────────────────────────
 
 #[test]
-fn vless_primary_with_two_ws_fallbacks_inherits_password_and_fwmark() {
+fn vless_primary_with_two_xhttp_fallbacks_inherits_password_and_fwmark() {
     let ws_fb = FallbackSection {
         transport: Some(UplinkTransport::Ss),
-        tcp_ws_url: Some(Url::parse("wss://ws.example.com/tcp").unwrap()),
-        tcp_xhttp_url: None,
-        udp_ws_url: Some(Url::parse("wss://ws.example.com/udp").unwrap()),
-        udp_xhttp_url: None,
-        tcp_mode: Some(TransportMode::WsH2),
-        udp_mode: Some(TransportMode::WsH1),
+        tcp_xhttp_url: Some(Url::parse("https://ws.example.com/tcp").unwrap()),
+        udp_xhttp_url: Some(Url::parse("https://ws.example.com/udp").unwrap()),
+        tcp_mode: Some(TransportMode::XhttpH2),
+        udp_mode: Some(TransportMode::XhttpH1),
         ..empty_fallback()
     };
     let ws_fb_2 = FallbackSection {
         transport: Some(UplinkTransport::Ss),
-        tcp_ws_url: Some(Url::parse("wss://ws2.example.com/tcp").unwrap()),
-        tcp_xhttp_url: None,
+        tcp_xhttp_url: Some(Url::parse("https://ws2.example.com/tcp").unwrap()),
         ..empty_fallback()
     };
     let cfg = resolve(vless_uplink_section(
@@ -181,8 +194,8 @@ fn vless_primary_with_two_ws_fallbacks_inherits_password_and_fwmark() {
     assert_eq!(cfg.fallbacks.len(), 2);
     let ws = &cfg.fallbacks[0];
     assert_eq!(ws.transport, UplinkTransport::Ss);
-    assert_eq!(ws.tcp_mode, TransportMode::WsH2);
-    assert_eq!(ws.udp_mode, TransportMode::WsH1);
+    assert_eq!(ws.tcp_mode, TransportMode::XhttpH2);
+    assert_eq!(ws.udp_mode, TransportMode::XhttpH1);
     assert_eq!(ws.password, "secret", "password inherited from parent");
     assert_eq!(ws.fwmark, Some(99), "fwmark inherited from parent");
     assert!(ws.ipv6_first, "ipv6_first inherited (parent set true)");
@@ -198,8 +211,7 @@ fn vless_primary_with_two_ws_fallbacks_inherits_password_and_fwmark() {
 fn fallback_can_override_inherited_password_and_fwmark() {
     let fb = FallbackSection {
         transport: Some(UplinkTransport::Ss),
-        tcp_ws_url: Some(Url::parse("wss://fb.example.com/tcp").unwrap()),
-        tcp_xhttp_url: None,
+        tcp_xhttp_url: Some(Url::parse("https://fb.example.com/tcp").unwrap()),
         password: Some("override-secret".to_string()),
         fwmark: Some(7),
         dscp: None,
@@ -222,8 +234,7 @@ fn fallback_can_override_inherited_password_and_fwmark() {
 fn fallback_inherits_ipv4_only_from_parent() {
     let ws_fb = FallbackSection {
         transport: Some(UplinkTransport::Ss),
-        tcp_ws_url: Some(Url::parse("wss://fb.example.com/tcp").unwrap()),
-        tcp_xhttp_url: None,
+        tcp_xhttp_url: Some(Url::parse("https://fb.example.com/tcp").unwrap()),
         ..empty_fallback()
     };
     let mut uplink =
@@ -240,8 +251,7 @@ fn fallback_inherits_ipv4_only_from_parent() {
 fn fallback_can_override_inherited_ipv4_only() {
     let ws_fb = FallbackSection {
         transport: Some(UplinkTransport::Ss),
-        tcp_ws_url: Some(Url::parse("wss://fb.example.com/tcp").unwrap()),
-        tcp_xhttp_url: None,
+        tcp_xhttp_url: Some(Url::parse("https://fb.example.com/tcp").unwrap()),
         ipv4_only: Some(false),
         ..empty_fallback()
     };
@@ -268,12 +278,11 @@ fn fallback_can_override_inherited_ipv4_only() {
 // identity is now the operator's responsibility.
 
 #[test]
-fn allows_vless_xhttp_primary_with_vless_ws_fallback() {
+fn allows_vless_xhttp_primary_with_vless_xhttp_fallback() {
     let ws_fb = FallbackSection {
         transport: Some(UplinkTransport::Vless),
-        vless_ws_url: Some(Url::parse("wss://vless-ws.example.com/v").unwrap()),
-        vless_mode: Some(TransportMode::WsH3),
-        ss_ws_url: None,
+        vless_xhttp_url: Some(Url::parse("https://vless-ws.example.com/v").unwrap()),
+        vless_mode: Some(TransportMode::XhttpH3),
         ss_xhttp_url: None,
         ss_mode: None,
         owf_url: None,
@@ -291,26 +300,24 @@ fn allows_vless_xhttp_primary_with_vless_ws_fallback() {
     .unwrap();
     assert_eq!(cfg.fallbacks.len(), 1);
     assert_eq!(cfg.fallbacks[0].transport, UplinkTransport::Vless);
-    assert_eq!(cfg.fallbacks[0].vless_mode, TransportMode::WsH3);
+    assert_eq!(cfg.fallbacks[0].vless_mode, TransportMode::XhttpH3);
     // Distinct dial URL from primary's xhttp endpoint.
     assert_eq!(
-        cfg.fallbacks[0].vless_ws_url.as_ref().unwrap().as_str(),
-        "wss://vless-ws.example.com/v",
+        cfg.fallbacks[0].vless_xhttp_url.as_ref().unwrap().as_str(),
+        "https://vless-ws.example.com/v",
     );
 }
 
 #[test]
-fn allows_two_ws_fallbacks_at_distinct_endpoints() {
+fn allows_two_xhttp_fallbacks_at_distinct_endpoints() {
     let ws_fb_1 = FallbackSection {
         transport: Some(UplinkTransport::Ss),
-        tcp_ws_url: Some(Url::parse("wss://a.example.com/tcp").unwrap()),
-        tcp_xhttp_url: None,
+        tcp_xhttp_url: Some(Url::parse("https://a.example.com/tcp").unwrap()),
         ..empty_fallback()
     };
     let ws_fb_2 = FallbackSection {
         transport: Some(UplinkTransport::Ss),
-        tcp_ws_url: Some(Url::parse("wss://b.example.com/tcp").unwrap()),
-        tcp_xhttp_url: None,
+        tcp_xhttp_url: Some(Url::parse("https://b.example.com/tcp").unwrap()),
         ..empty_fallback()
     };
     let cfg = resolve(vless_uplink_section(
@@ -320,12 +327,18 @@ fn allows_two_ws_fallbacks_at_distinct_endpoints() {
     ))
     .unwrap();
     assert_eq!(cfg.fallbacks.len(), 2);
-    assert_eq!(cfg.fallbacks[0].tcp_ws_url.as_ref().unwrap().host_str(), Some("a.example.com"));
-    assert_eq!(cfg.fallbacks[1].tcp_ws_url.as_ref().unwrap().host_str(), Some("b.example.com"));
+    assert_eq!(
+        cfg.fallbacks[0].tcp_xhttp_url.as_ref().unwrap().host_str(),
+        Some("a.example.com")
+    );
+    assert_eq!(
+        cfg.fallbacks[1].tcp_xhttp_url.as_ref().unwrap().host_str(),
+        Some("b.example.com")
+    );
 }
 
 #[test]
-fn rejects_ws_fallback_missing_tcp_ws_url() {
+fn rejects_xhttp_fallback_missing_tcp_xhttp_url() {
     let bad = FallbackSection {
         transport: Some(UplinkTransport::Ss),
         // tcp_ws_url omitted — required
@@ -335,7 +348,7 @@ fn rejects_ws_fallback_missing_tcp_ws_url() {
         resolve(vless_uplink_section("edge", "https://cdn.example.com/SECRET/xhttp", vec![bad]))
             .unwrap_err()
             .to_string();
-    assert!(err.contains("requires `tcp_ws_url`"), "got: {err}");
+    assert!(err.contains("requires `tcp_xhttp_url`"), "got: {err}");
 }
 
 #[test]
@@ -344,7 +357,6 @@ fn rejects_vless_fallback_missing_vless_id() {
         transport: Some(UplinkTransport::Vless),
         vless_xhttp_url: Some(Url::parse("https://other.example.com/x").unwrap()),
         vless_mode: Some(TransportMode::XhttpH1),
-        ss_ws_url: None,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_url: None,
@@ -354,7 +366,7 @@ fn rejects_vless_fallback_missing_vless_id() {
         // vless_id omitted — required and not inherited
         ..empty_fallback()
     };
-    let err = resolve(ws_uplink_section("edge", "wss://primary.example.com/tcp", vec![bad]))
+    let err = resolve(xhttp_uplink_section("edge", "https://primary.example.com/tcp", vec![bad]))
         .unwrap_err()
         .to_string();
     assert!(
@@ -365,7 +377,8 @@ fn rejects_vless_fallback_missing_vless_id() {
 
 #[test]
 fn no_fallbacks_yields_empty_list() {
-    let cfg = resolve(ws_uplink_section("edge", "wss://primary.example.com/tcp", vec![])).unwrap();
+    let cfg =
+        resolve(xhttp_uplink_section("edge", "https://primary.example.com/tcp", vec![])).unwrap();
     assert!(cfg.fallbacks.is_empty());
 }
 
@@ -373,48 +386,46 @@ fn no_fallbacks_yields_empty_list() {
 
 #[test]
 fn shuffle_wires_defaults_to_false_when_unset() {
-    let cfg = resolve(ws_uplink_section("edge", "wss://primary.example.com/tcp", vec![])).unwrap();
+    let cfg =
+        resolve(xhttp_uplink_section("edge", "https://primary.example.com/tcp", vec![])).unwrap();
     assert!(!cfg.shuffle_wires);
 }
 
 #[test]
 fn shuffle_wires_off_preserves_operator_ordering() {
-    // Three distinct WS fallback URLs let us assert ordering after resolve.
+    // Three distinct XHTTP fallback URLs let us assert ordering after resolve.
     let fb_a = FallbackSection {
         transport: Some(UplinkTransport::Ss),
-        tcp_ws_url: Some(Url::parse("wss://fb-a.example.com/tcp").unwrap()),
-        tcp_xhttp_url: None,
+        tcp_xhttp_url: Some(Url::parse("https://fb-a.example.com/tcp").unwrap()),
         ..empty_fallback()
     };
     let fb_b = FallbackSection {
         transport: Some(UplinkTransport::Ss),
-        tcp_ws_url: Some(Url::parse("wss://fb-b.example.com/tcp").unwrap()),
-        tcp_xhttp_url: None,
+        tcp_xhttp_url: Some(Url::parse("https://fb-b.example.com/tcp").unwrap()),
         ..empty_fallback()
     };
     let fb_c = FallbackSection {
         transport: Some(UplinkTransport::Ss),
-        tcp_ws_url: Some(Url::parse("wss://fb-c.example.com/tcp").unwrap()),
-        tcp_xhttp_url: None,
+        tcp_xhttp_url: Some(Url::parse("https://fb-c.example.com/tcp").unwrap()),
         ..empty_fallback()
     };
     let mut section =
-        ws_uplink_section("edge", "wss://primary.example.com/tcp", vec![fb_a, fb_b, fb_c]);
+        xhttp_uplink_section("edge", "https://primary.example.com/tcp", vec![fb_a, fb_b, fb_c]);
     section.shuffle_wires = Some(false);
     let cfg = resolve(section).unwrap();
     assert!(!cfg.shuffle_wires);
-    assert_eq!(cfg.tcp_ws_url.as_ref().unwrap().as_str(), "wss://primary.example.com/tcp");
+    assert_eq!(cfg.tcp_xhttp_url.as_ref().unwrap().as_str(), "https://primary.example.com/tcp");
     let fb_urls: Vec<_> = cfg
         .fallbacks
         .iter()
-        .map(|f| f.tcp_ws_url.as_ref().unwrap().as_str().to_string())
+        .map(|f| f.tcp_xhttp_url.as_ref().unwrap().as_str().to_string())
         .collect();
     assert_eq!(
         fb_urls,
         vec![
-            "wss://fb-a.example.com/tcp",
-            "wss://fb-b.example.com/tcp",
-            "wss://fb-c.example.com/tcp",
+            "https://fb-a.example.com/tcp",
+            "https://fb-b.example.com/tcp",
+            "https://fb-c.example.com/tcp",
         ]
     );
 }
@@ -428,36 +439,33 @@ fn shuffle_wires_on_keeps_full_wire_set_intact() {
     // ordering, which is intentionally random.
     let fb_a = FallbackSection {
         transport: Some(UplinkTransport::Ss),
-        tcp_ws_url: Some(Url::parse("wss://fb-a.example.com/tcp").unwrap()),
-        tcp_xhttp_url: None,
+        tcp_xhttp_url: Some(Url::parse("https://fb-a.example.com/tcp").unwrap()),
         ..empty_fallback()
     };
     let fb_b = FallbackSection {
         transport: Some(UplinkTransport::Ss),
-        tcp_ws_url: Some(Url::parse("wss://fb-b.example.com/tcp").unwrap()),
-        tcp_xhttp_url: None,
+        tcp_xhttp_url: Some(Url::parse("https://fb-b.example.com/tcp").unwrap()),
         ..empty_fallback()
     };
     let fb_c = FallbackSection {
         transport: Some(UplinkTransport::Ss),
-        tcp_ws_url: Some(Url::parse("wss://fb-c.example.com/tcp").unwrap()),
-        tcp_xhttp_url: None,
+        tcp_xhttp_url: Some(Url::parse("https://fb-c.example.com/tcp").unwrap()),
         ..empty_fallback()
     };
     let expected: std::collections::BTreeSet<String> = [
-        "wss://primary.example.com/tcp",
-        "wss://fb-a.example.com/tcp",
-        "wss://fb-b.example.com/tcp",
-        "wss://fb-c.example.com/tcp",
+        "https://primary.example.com/tcp",
+        "https://fb-a.example.com/tcp",
+        "https://fb-b.example.com/tcp",
+        "https://fb-c.example.com/tcp",
     ]
     .iter()
     .map(|s| s.to_string())
     .collect();
 
     for _ in 0..32 {
-        let mut section = ws_uplink_section(
+        let mut section = xhttp_uplink_section(
             "edge",
-            "wss://primary.example.com/tcp",
+            "https://primary.example.com/tcp",
             vec![fb_a.clone(), fb_b.clone(), fb_c.clone()],
         );
         section.shuffle_wires = Some(true);
@@ -472,9 +480,9 @@ fn shuffle_wires_on_keeps_full_wire_set_intact() {
         let mut wires: std::collections::BTreeSet<String> = cfg
             .fallbacks
             .iter()
-            .map(|f| f.tcp_ws_url.as_ref().unwrap().as_str().to_string())
+            .map(|f| f.tcp_xhttp_url.as_ref().unwrap().as_str().to_string())
             .collect();
-        wires.insert(cfg.tcp_ws_url.as_ref().unwrap().as_str().to_string());
+        wires.insert(cfg.tcp_xhttp_url.as_ref().unwrap().as_str().to_string());
         assert_eq!(wires, expected, "shuffle must preserve the wire set exactly");
     }
 }
@@ -486,27 +494,25 @@ fn shuffle_wires_on_eventually_promotes_a_fallback_to_primary() {
     // primary moved off slot 0 is (1/3)^64 ≈ 3.4e-31 — negligible.
     let fb_a = FallbackSection {
         transport: Some(UplinkTransport::Ss),
-        tcp_ws_url: Some(Url::parse("wss://fb-a.example.com/tcp").unwrap()),
-        tcp_xhttp_url: None,
+        tcp_xhttp_url: Some(Url::parse("https://fb-a.example.com/tcp").unwrap()),
         ..empty_fallback()
     };
     let fb_b = FallbackSection {
         transport: Some(UplinkTransport::Ss),
-        tcp_ws_url: Some(Url::parse("wss://fb-b.example.com/tcp").unwrap()),
-        tcp_xhttp_url: None,
+        tcp_xhttp_url: Some(Url::parse("https://fb-b.example.com/tcp").unwrap()),
         ..empty_fallback()
     };
 
     let mut saw_primary_displaced = false;
     for _ in 0..64 {
-        let mut section = ws_uplink_section(
+        let mut section = xhttp_uplink_section(
             "edge",
-            "wss://primary.example.com/tcp",
+            "https://primary.example.com/tcp",
             vec![fb_a.clone(), fb_b.clone()],
         );
         section.shuffle_wires = Some(true);
         let cfg = resolve_and_shuffle(section).unwrap();
-        if cfg.tcp_ws_url.as_ref().unwrap().as_str() != "wss://primary.example.com/tcp" {
+        if cfg.tcp_xhttp_url.as_ref().unwrap().as_str() != "https://primary.example.com/tcp" {
             saw_primary_displaced = true;
             break;
         }
@@ -519,12 +525,12 @@ fn shuffle_wires_on_eventually_promotes_a_fallback_to_primary() {
 
 #[test]
 fn shuffle_wires_on_with_no_fallbacks_is_a_no_op() {
-    let mut section = ws_uplink_section("edge", "wss://primary.example.com/tcp", vec![]);
+    let mut section = xhttp_uplink_section("edge", "https://primary.example.com/tcp", vec![]);
     section.shuffle_wires = Some(true);
     let cfg = resolve_and_shuffle(section).unwrap();
     assert!(cfg.shuffle_wires);
     assert!(cfg.fallbacks.is_empty());
-    assert_eq!(cfg.tcp_ws_url.as_ref().unwrap().as_str(), "wss://primary.example.com/tcp");
+    assert_eq!(cfg.tcp_xhttp_url.as_ref().unwrap().as_str(), "https://primary.example.com/tcp");
 }
 
 #[test]
@@ -583,8 +589,8 @@ fn shuffle_keeps_combined_ss_primary_dialable_when_demoted_to_fallback() {
     // primary->fallback shape extraction used to null the combined fields.
     let vless_fb = FallbackSection {
         transport: Some(UplinkTransport::Vless),
-        vless_ws_url: Some(Url::parse("wss://edge-a.example.com/vless").unwrap()),
-        vless_mode: Some(TransportMode::WsH3),
+        vless_xhttp_url: Some(Url::parse("https://edge-a.example.com/vless").unwrap()),
+        vless_mode: Some(TransportMode::XhttpH3),
         vless_id: Some("d9ac06ee-c80b-4938-894b-328fff73222e".to_string()),
         ..empty_fallback()
     };
@@ -637,20 +643,18 @@ fn shuffle_wires_per_group_avoids_collisions_in_the_same_group() {
     // sure the dedup actually kicks in instead of relying on luck.
     let fb_a = FallbackSection {
         transport: Some(UplinkTransport::Ss),
-        tcp_ws_url: Some(Url::parse("wss://fb-a.example.com/tcp").unwrap()),
-        tcp_xhttp_url: None,
+        tcp_xhttp_url: Some(Url::parse("https://fb-a.example.com/tcp").unwrap()),
         ..empty_fallback()
     };
     let fb_b = FallbackSection {
         transport: Some(UplinkTransport::Ss),
-        tcp_ws_url: Some(Url::parse("wss://fb-b.example.com/tcp").unwrap()),
-        tcp_xhttp_url: None,
+        tcp_xhttp_url: Some(Url::parse("https://fb-b.example.com/tcp").unwrap()),
         ..empty_fallback()
     };
     let make_section = |name: &str| {
-        let mut s = ws_uplink_section(
+        let mut s = xhttp_uplink_section(
             name,
-            "wss://primary.example.com/tcp",
+            "https://primary.example.com/tcp",
             vec![fb_a.clone(), fb_b.clone()],
         );
         s.group = Some("main".to_string());
@@ -671,11 +675,11 @@ fn shuffle_wires_per_group_avoids_collisions_in_the_same_group() {
         let orderings: Vec<Vec<String>> = resolved
             .iter()
             .map(|u| {
-                let mut v = vec![u.tcp_ws_url.as_ref().unwrap().as_str().to_string()];
+                let mut v = vec![u.tcp_xhttp_url.as_ref().unwrap().as_str().to_string()];
                 v.extend(
                     u.fallbacks
                         .iter()
-                        .map(|fb| fb.tcp_ws_url.as_ref().unwrap().as_str().to_string()),
+                        .map(|fb| fb.tcp_xhttp_url.as_ref().unwrap().as_str().to_string()),
                 );
                 v
             })
@@ -697,20 +701,18 @@ fn shuffle_wires_per_group_isolates_groups() {
     // and groups don't share state.
     let fb_a = FallbackSection {
         transport: Some(UplinkTransport::Ss),
-        tcp_ws_url: Some(Url::parse("wss://fb-a.example.com/tcp").unwrap()),
-        tcp_xhttp_url: None,
+        tcp_xhttp_url: Some(Url::parse("https://fb-a.example.com/tcp").unwrap()),
         ..empty_fallback()
     };
     let fb_b = FallbackSection {
         transport: Some(UplinkTransport::Ss),
-        tcp_ws_url: Some(Url::parse("wss://fb-b.example.com/tcp").unwrap()),
-        tcp_xhttp_url: None,
+        tcp_xhttp_url: Some(Url::parse("https://fb-b.example.com/tcp").unwrap()),
         ..empty_fallback()
     };
     let make_section = |name: &str, group: &str| {
-        let mut s = ws_uplink_section(
+        let mut s = xhttp_uplink_section(
             name,
-            "wss://primary.example.com/tcp",
+            "https://primary.example.com/tcp",
             vec![fb_a.clone(), fb_b.clone()],
         );
         s.group = Some(group.to_string());
@@ -740,21 +742,17 @@ fn shuffle_wires_per_group_isolates_groups() {
 // ── SS-over-XHTTP ─────────────────────────────────────────────────────────────
 
 /// Build an SS uplink that dials over XHTTP: `tcp_mode = xhttp_*` with a
-/// matching `tcp_xhttp_url` and no `tcp_ws_url`.
+/// matching `tcp_xhttp_url`.
 fn ss_xhttp_uplink_section(name: &str, xhttp_url: &str, mode: TransportMode) -> UplinkSection {
     UplinkSection {
         name: Some(name.to_string()),
         transport: Some(UplinkTransport::Ss),
-        tcp_ws_url: None,
         tcp_xhttp_url: Some(Url::parse(xhttp_url).unwrap()),
         tcp_mode: Some(mode),
-        udp_ws_url: None,
         udp_xhttp_url: None,
         udp_mode: None,
-        vless_ws_url: None,
         vless_xhttp_url: None,
         vless_mode: None,
-        ss_ws_url: None,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_url: None,
@@ -792,9 +790,8 @@ fn ss_xhttp_primary_parses_and_dials_xhttp_url() {
     .expect("ss-over-xhttp uplink should parse");
     assert_eq!(cfg.transport, UplinkTransport::Ss);
     assert_eq!(cfg.tcp_dial_mode(), TransportMode::XhttpH2);
-    // The XHTTP mode must select `tcp_xhttp_url`, not `tcp_ws_url`.
     assert_eq!(cfg.tcp_dial_url().map(|u| u.as_str()), Some("https://cdn.example.com/ss"));
-    assert!(cfg.tcp_ws_url.is_none());
+    assert_eq!(cfg.tcp_xhttp_url.as_ref().map(Url::as_str), Some("https://cdn.example.com/ss"));
 }
 
 #[test]
@@ -807,33 +804,17 @@ fn ss_xhttp_mode_requires_tcp_xhttp_url() {
 }
 
 #[test]
-fn ss_xhttp_mode_rejects_tcp_ws_url() {
-    let mut section =
-        ss_xhttp_uplink_section("ss-xhttp", "https://cdn.example.com/ss", TransportMode::XhttpH2);
-    section.tcp_ws_url = Some(Url::parse("wss://cdn.example.com/ws").unwrap());
-    let err = resolve(section).expect_err("xhttp mode with tcp_ws_url must fail");
-    assert!(err.to_string().contains("tcp_ws_url"), "unexpected error: {err}");
-}
-
-#[test]
-fn ss_ws_mode_rejects_tcp_xhttp_url() {
-    // A WS-family `tcp_mode` must not carry an XHTTP URL.
-    let mut section = ws_uplink_section("ss-ws", "wss://cdn.example.com/ws", Vec::new());
-    section.tcp_xhttp_url = Some(Url::parse("https://cdn.example.com/ss").unwrap());
-    let err = resolve(section).expect_err("ws mode with tcp_xhttp_url must fail");
-    assert!(err.to_string().contains("tcp_xhttp_url"), "unexpected error: {err}");
-}
-
-#[test]
-fn ss_xhttp_fallback_after_ss_ws_primary_parses() {
+fn ss_xhttp_fallback_after_ss_xhttp_primary_parses() {
     let xhttp_fb = FallbackSection {
         transport: Some(UplinkTransport::Ss),
         tcp_xhttp_url: Some(Url::parse("https://cdn.example.com/ss").unwrap()),
         tcp_mode: Some(TransportMode::XhttpH2),
         ..empty_fallback()
     };
-    let cfg = resolve(ws_uplink_section("ss", "wss://main.example.com/tcp", vec![xhttp_fb]))
-        .expect("ss-ws primary with ss-xhttp fallback should parse");
+    let mut section =
+        ss_xhttp_uplink_section("ss", "https://main.example.com/tcp", TransportMode::XhttpH1);
+    section.fallbacks = Some(vec![xhttp_fb]);
+    let cfg = resolve(section).expect("ss-xhttp primary with fallback should parse");
     assert_eq!(cfg.fallbacks.len(), 1);
     let fb = &cfg.fallbacks[0];
     assert_eq!(fb.tcp_dial_mode(), TransportMode::XhttpH2);
@@ -850,16 +831,6 @@ fn ss_udp_xhttp_parses_and_dials_udp_xhttp_url() {
     assert_eq!(cfg.udp_dial_mode(), TransportMode::XhttpH2);
     assert_eq!(cfg.udp_dial_url().map(|u| u.as_str()), Some("https://cdn.example.com/ss-udp"));
     assert!(cfg.supports_udp(), "udp_xhttp_url should enable UDP");
-}
-
-#[test]
-fn ss_udp_xhttp_mode_rejects_udp_ws_url() {
-    let mut section =
-        ss_xhttp_uplink_section("ss-xhttp", "https://cdn.example.com/ss", TransportMode::XhttpH2);
-    section.udp_mode = Some(TransportMode::XhttpH2);
-    section.udp_ws_url = Some(Url::parse("wss://cdn.example.com/udp").unwrap());
-    let err = resolve(section).expect_err("udp xhttp mode with udp_ws_url must fail");
-    assert!(err.to_string().contains("udp_ws_url"), "unexpected error: {err}");
 }
 
 #[test]
@@ -880,34 +851,23 @@ fn combined_ss_xhttp_url_dials_one_url_for_both_legs() {
     assert_eq!(cfg.udp_dial_mode(), TransportMode::XhttpH2);
 }
 
+#[cfg(not(feature = "h3"))]
 #[test]
-fn combined_ss_ws_url_uses_ws_carrier() {
-    let mut section = ss_xhttp_uplink_section(
-        "combined-ws",
-        "https://cdn.example.com/ss",
-        TransportMode::XhttpH2,
-    );
-    section.tcp_xhttp_url = None;
-    section.tcp_mode = None;
-    section.ss_ws_url = Some(Url::parse("wss://cdn.example.com/ws").unwrap());
-    section.ss_mode = Some(TransportMode::WsH2);
-    let cfg = resolve(section).expect("combined ss_ws_url should resolve");
-    assert!(cfg.is_combined_ss());
-    let expected = Url::parse("wss://cdn.example.com/ws").unwrap();
-    assert_eq!(cfg.tcp_dial_url(), Some(&expected));
-    assert_eq!(cfg.udp_dial_url(), Some(&expected));
-}
-
-#[test]
-fn combined_ss_xhttp_url_requires_xhttp_ss_mode() {
+fn combined_ss_xhttp_h3_requires_the_h3_feature() {
     let mut section =
-        ss_xhttp_uplink_section("bad", "https://cdn.example.com/ss", TransportMode::XhttpH2);
+        ss_xhttp_uplink_section("combined", "https://cdn.example.com/ss", TransportMode::XhttpH3);
     section.tcp_xhttp_url = None;
     section.tcp_mode = None;
-    section.ss_xhttp_url = Some(Url::parse("https://cdn.example.com/ssc").unwrap());
-    section.ss_mode = Some(TransportMode::WsH2); // WS mode for an XHTTP URL
-    let err = resolve(section).expect_err("carrier mismatch must fail");
-    assert!(err.to_string().contains("requires an XHTTP"), "unexpected error: {err}");
+    section.ss_xhttp_url = Some(Url::parse("https://cdn.example.com/combined").unwrap());
+    section.ss_mode = Some(TransportMode::XhttpH3);
+
+    let error = resolve(section).expect_err("combined SS XHTTP H3 must be rejected without h3");
+    assert!(
+        error
+            .to_string()
+            .contains("ss_mode=xhttp_h3 requires the `h3` feature"),
+        "unexpected error: {error}",
+    );
 }
 
 #[test]
@@ -919,20 +879,18 @@ fn combined_ss_url_rejects_split_url_fields() {
     section.ss_mode = Some(TransportMode::XhttpH2);
     let err = resolve(section).expect_err("split + combined must fail");
     assert!(
-        err.to_string().contains("mutually exclusive with the split"),
+        err.to_string().contains("mutually exclusive with split"),
         "unexpected error: {err}"
     );
 }
 
 #[test]
-fn combined_ss_fallback_does_not_require_tcp_ws_url() {
-    // Repro of the production bug: a combined SS fallback (`ss_ws_url` +
-    // `ss_mode`) was validated as a split wire and wrongly demanded
-    // `tcp_ws_url`. It must resolve to a combined wire instead.
+fn combined_ss_fallback_does_not_require_tcp_xhttp_url() {
+    // A combined SS fallback must not be validated as a split wire.
     let fb = FallbackSection {
         transport: Some(UplinkTransport::Ss),
-        ss_ws_url: Some(Url::parse("wss://fb.example.com/ws").unwrap()),
-        ss_mode: Some(TransportMode::WsH3),
+        ss_xhttp_url: Some(Url::parse("https://fb.example.com/xhttp").unwrap()),
+        ss_mode: Some(TransportMode::XhttpH3),
         owf_url: None,
         owf_mode: None,
         owf_secret: None,
@@ -945,10 +903,10 @@ fn combined_ss_fallback_does_not_require_tcp_ws_url() {
     let cfg = resolve(section).expect("combined ss fallback should resolve");
     let wire = &cfg.fallbacks[0];
     assert!(wire.is_combined_ss(), "fallback should be combined");
-    let expected = Url::parse("wss://fb.example.com/ws").unwrap();
+    let expected = Url::parse("https://fb.example.com/xhttp").unwrap();
     assert_eq!(wire.tcp_dial_url(), Some(&expected));
     assert_eq!(wire.udp_dial_url(), Some(&expected));
-    assert_eq!(wire.tcp_dial_mode(), TransportMode::WsH3);
+    assert_eq!(wire.tcp_dial_mode(), TransportMode::XhttpH3);
 }
 
 #[test]
@@ -964,7 +922,7 @@ fn combined_ss_xhttp_fallback_resolves() {
         owf_cookie_name: None,
         ..empty_fallback()
     };
-    let mut section = ws_uplink_section("p", "wss://cdn.example.com/ws", Vec::new());
+    let mut section = xhttp_uplink_section("p", "https://cdn.example.com/ws", Vec::new());
     section.fallbacks = Some(vec![fb]);
     let cfg = resolve(section).expect("combined ss-xhttp fallback should resolve");
     let wire = &cfg.fallbacks[0];
@@ -982,11 +940,11 @@ const SS_USERINFO: &str = "Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpzZWNyZXQ";
 /// An uplink section carrying nothing but a share-link `link` field, mirroring
 /// the minimal `[[outline.uplinks]] link = "…"` shape.
 fn link_only_section(name: &str, link: &str) -> UplinkSection {
-    let mut section = ws_uplink_section(name, "wss://placeholder.example.com/ws", Vec::new());
+    let mut section = xhttp_uplink_section(name, "https://placeholder.example.com/ws", Vec::new());
     section.transport = None;
-    section.tcp_ws_url = None;
+    section.tcp_xhttp_url = None;
     section.tcp_mode = None;
-    section.udp_ws_url = None;
+    section.udp_xhttp_url = None;
     section.udp_mode = None;
     section.method = None;
     section.password = None;
@@ -995,11 +953,11 @@ fn link_only_section(name: &str, link: &str) -> UplinkSection {
 }
 
 #[test]
-fn ss_share_link_expands_into_combined_ws_uplink() {
+fn ss_share_link_expands_into_combined_xhttp_uplink() {
     let cfg = resolve(link_only_section(
         "ss-share",
         &format!(
-            "ss://{SS_USERINFO}@ss.example.com:443?type=ws&security=tls&path=%2Fsecret%2Fss&alpn=h2#edge"
+            "ss://{SS_USERINFO}@ss.example.com:443?type=xhttp&security=tls&path=%2Fsecret%2Fss&alpn=h2#edge"
         ),
     ))
     .expect("ss share link should resolve");
@@ -1008,11 +966,11 @@ fn ss_share_link_expands_into_combined_ws_uplink() {
     assert!(cfg.is_combined_ss());
     assert_eq!(cfg.cipher, CipherKind::Chacha20IetfPoly1305);
     assert_eq!(cfg.password, "secret");
-    assert_eq!(cfg.ss_mode, Some(TransportMode::WsH2));
-    let expected = Url::parse("wss://ss.example.com:443/secret/ss").unwrap();
+    assert_eq!(cfg.ss_mode, Some(TransportMode::XhttpH2));
+    let expected = Url::parse("https://ss.example.com:443/secret/ss").unwrap();
     assert_eq!(cfg.tcp_dial_url(), Some(&expected));
     assert_eq!(cfg.udp_dial_url(), Some(&expected));
-    assert_eq!(cfg.tcp_dial_mode(), TransportMode::WsH2);
+    assert_eq!(cfg.tcp_dial_mode(), TransportMode::XhttpH2);
 }
 
 #[test]
@@ -1034,7 +992,7 @@ fn ss_share_link_xhttp_targets_ss_xhttp_url() {
 fn ss_share_link_rejects_explicit_credentials() {
     let mut section = link_only_section(
         "ss-share",
-        &format!("ss://{SS_USERINFO}@ss.example.com:443?type=ws&security=tls"),
+        &format!("ss://{SS_USERINFO}@ss.example.com:443?type=xhttp&security=tls"),
     );
     section.password = Some("override".to_string());
     let err = resolve(section).expect_err("explicit password must conflict with ss:// link");
@@ -1045,7 +1003,7 @@ fn ss_share_link_rejects_explicit_credentials() {
 fn ss_share_link_rejects_transport_vless() {
     let mut section = link_only_section(
         "ss-share",
-        &format!("ss://{SS_USERINFO}@ss.example.com:443?type=ws&security=tls"),
+        &format!("ss://{SS_USERINFO}@ss.example.com:443?type=xhttp&security=tls"),
     );
     section.transport = Some(UplinkTransport::Vless);
     let err = resolve(section).expect_err("ss:// link with transport=vless must error");
@@ -1074,11 +1032,11 @@ fn parse_human_duration_error_message_uses_the_given_key() {
 fn fallback_without_transport_is_rejected() {
     let fb = FallbackSection {
         transport: None,
-        tcp_ws_url: Some(Url::parse("wss://fb.example.com/tcp").unwrap()),
-        tcp_mode: Some(TransportMode::WsH1),
+        tcp_xhttp_url: Some(Url::parse("https://fb.example.com/tcp").unwrap()),
+        tcp_mode: Some(TransportMode::XhttpH1),
         ..empty_fallback()
     };
-    let err = resolve(ws_uplink_section("ss", "wss://main.example.com/tcp", vec![fb]))
+    let err = resolve(xhttp_uplink_section("ss", "https://main.example.com/tcp", vec![fb]))
         .expect_err("fallback without transport must fail");
     assert!(format!("{err:#}").contains("transport"), "unexpected error: {err}");
 }
@@ -1103,7 +1061,7 @@ fn ss_share_link_fallback_expands_into_combined_ss_wire() {
     // link's own credentials must be what lands on it. `#edge` in the link is
     // ignored: identity belongs to the parent uplink.
     let fb = link_only_fallback(&format!(
-        "ss://{SS_USERINFO}@ss.example.com:443?type=ws&security=tls&path=%2Fsecret%2Fss&alpn=h3#edge"
+        "ss://{SS_USERINFO}@ss.example.com:443?type=xhttp&security=tls&path=%2Fsecret%2Fss&alpn=h3#edge"
     ));
     let cfg = resolve(vless_uplink_section("parent", "https://cdn.example.com/xhttp", vec![fb]))
         .expect("ss share link in a fallback should resolve");
@@ -1112,11 +1070,11 @@ fn ss_share_link_fallback_expands_into_combined_ss_wire() {
     assert_eq!(cfg.fallbacks.len(), 1);
     let wire = &cfg.fallbacks[0];
     assert_eq!(wire.transport, UplinkTransport::Ss);
-    assert_eq!(wire.ss_mode, Some(TransportMode::WsH3));
+    assert_eq!(wire.ss_mode, Some(TransportMode::XhttpH3));
     assert_eq!(wire.cipher, CipherKind::Chacha20IetfPoly1305);
     assert_eq!(wire.password, "secret");
-    let expected = Url::parse("wss://ss.example.com:443/secret/ss").unwrap();
-    assert_eq!(wire.ss_ws_url.as_ref(), Some(&expected));
+    let expected = Url::parse("https://ss.example.com:443/secret/ss").unwrap();
+    assert_eq!(wire.ss_xhttp_url.as_ref(), Some(&expected));
 }
 
 #[test]
@@ -1131,30 +1089,30 @@ fn ss_xhttp_share_link_fallback_targets_ss_xhttp_url() {
     assert_eq!(wire.ss_mode, Some(TransportMode::XhttpH3));
     let expected = Url::parse("https://ss.example.com:443/xhttp?mode=stream-one").unwrap();
     assert_eq!(wire.ss_xhttp_url.as_ref(), Some(&expected));
-    assert!(wire.ss_ws_url.is_none());
 }
 
 #[test]
 fn vless_share_link_fallback_expands_into_vless_wire() {
     let fb = link_only_fallback(&format!(
-        "vless://{VLESS_UUID}@vless.example.com:443?type=ws&security=tls&path=%2Fsecret%2Fvless&alpn=h3"
+        "vless://{VLESS_UUID}@vless.example.com:443?type=xhttp&security=tls&path=%2Fsecret%2Fvless&alpn=h3"
     ));
     let cfg = resolve(vless_uplink_section("edge", "https://cdn.example.com/xhttp", vec![fb]))
         .expect("vless share link in a fallback should resolve");
 
     let wire = &cfg.fallbacks[0];
     assert_eq!(wire.transport, UplinkTransport::Vless);
-    assert_eq!(wire.vless_mode, TransportMode::WsH3);
+    assert_eq!(wire.vless_mode, TransportMode::XhttpH3);
     assert!(wire.vless_id.is_some(), "vless_id must come from the link");
-    let expected = Url::parse("wss://vless.example.com:443/secret/vless").unwrap();
-    assert_eq!(wire.vless_ws_url.as_ref(), Some(&expected));
+    let expected = Url::parse("https://vless.example.com:443/secret/vless").unwrap();
+    assert_eq!(wire.vless_xhttp_url.as_ref(), Some(&expected));
 }
 
 #[test]
 fn share_link_fallback_rejects_explicit_wire_field() {
-    let mut fb =
-        link_only_fallback(&format!("ss://{SS_USERINFO}@ss.example.com:443?type=ws&security=tls"));
-    fb.ss_ws_url = Some(Url::parse("wss://other.example.com/ss").unwrap());
+    let mut fb = link_only_fallback(&format!(
+        "ss://{SS_USERINFO}@ss.example.com:443?type=xhttp&security=tls"
+    ));
+    fb.ss_xhttp_url = Some(Url::parse("https://other.example.com/ss").unwrap());
     let err = resolve(vless_uplink_section("edge", "https://cdn.example.com/xhttp", vec![fb]))
         .expect_err("explicit ss_ws_url must conflict with the link");
     let msg = format!("{err:#}");
@@ -1164,8 +1122,9 @@ fn share_link_fallback_rejects_explicit_wire_field() {
 
 #[test]
 fn share_link_fallback_rejects_mismatched_transport() {
-    let mut fb =
-        link_only_fallback(&format!("ss://{SS_USERINFO}@ss.example.com:443?type=ws&security=tls"));
+    let mut fb = link_only_fallback(&format!(
+        "ss://{SS_USERINFO}@ss.example.com:443?type=xhttp&security=tls"
+    ));
     fb.transport = Some(UplinkTransport::Vless);
     let err = resolve(vless_uplink_section("edge", "https://cdn.example.com/xhttp", vec![fb]))
         .expect_err("ss:// link with transport=vless must error");
@@ -1175,8 +1134,9 @@ fn share_link_fallback_rejects_mismatched_transport() {
 #[test]
 fn share_link_fallback_keeps_inherited_non_wire_fields() {
     // `vless_uplink_section` sets fwmark = 99 / ipv6_first = true on the parent.
-    let fb =
-        link_only_fallback(&format!("ss://{SS_USERINFO}@ss.example.com:443?type=ws&security=tls"));
+    let fb = link_only_fallback(&format!(
+        "ss://{SS_USERINFO}@ss.example.com:443?type=xhttp&security=tls"
+    ));
     let cfg = resolve(vless_uplink_section("edge", "https://cdn.example.com/xhttp", vec![fb]))
         .expect("link fallback should inherit non-wire fields");
 
@@ -1191,16 +1151,12 @@ fn uplink_section_inherits_ipv4_only_from_outline() {
 
     let outline = OutlineSection {
         transport: None,
-        tcp_ws_url: None,
         tcp_xhttp_url: None,
         tcp_mode: None,
-        udp_ws_url: None,
         udp_xhttp_url: None,
         udp_mode: None,
-        vless_ws_url: None,
         vless_xhttp_url: None,
         vless_mode: None,
-        ss_ws_url: None,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_url: None,
@@ -1220,7 +1176,7 @@ fn uplink_section_inherits_ipv4_only_from_outline() {
         load_balancing: None,
     };
 
-    let section = ws_uplink_section("primary", "wss://example.com/ss", Vec::new());
+    let section = xhttp_uplink_section("primary", "https://example.com/ss", Vec::new());
     let cfg: UplinkConfig = ResolvedUplinkInput::from_section(0, &section, Some(&outline))
         .try_into()
         .unwrap();
@@ -1250,16 +1206,12 @@ fn uplink_and_fallback_dscp_inheritance_boundaries_and_validation() {
 
     let outline = OutlineSection {
         transport: None,
-        tcp_ws_url: None,
         tcp_xhttp_url: None,
         tcp_mode: None,
-        udp_ws_url: None,
         udp_xhttp_url: None,
         udp_mode: None,
-        vless_ws_url: None,
         vless_xhttp_url: None,
         vless_mode: None,
-        ss_ws_url: None,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_url: None,
@@ -1281,15 +1233,15 @@ fn uplink_and_fallback_dscp_inheritance_boundaries_and_validation() {
 
     let mut fb_inherited = empty_fallback();
     fb_inherited.transport = Some(UplinkTransport::Ss);
-    fb_inherited.tcp_ws_url = Some(Url::parse("wss://fb1.example.com/tcp").unwrap());
+    fb_inherited.tcp_xhttp_url = Some(Url::parse("https://fb1.example.com/tcp").unwrap());
 
     let mut fb_zero = empty_fallback();
     fb_zero.transport = Some(UplinkTransport::Ss);
-    fb_zero.tcp_ws_url = Some(Url::parse("wss://fb2.example.com/tcp").unwrap());
+    fb_zero.tcp_xhttp_url = Some(Url::parse("https://fb2.example.com/tcp").unwrap());
     fb_zero.dscp = Some(0);
 
     let mut section =
-        ws_uplink_section("primary", "wss://example.com/ss", vec![fb_inherited, fb_zero]);
+        xhttp_uplink_section("primary", "https://example.com/ss", vec![fb_inherited, fb_zero]);
     section.dscp = Some(63);
 
     let cfg: UplinkConfig = ResolvedUplinkInput::from_section(0, &section, Some(&outline))
@@ -1428,7 +1380,7 @@ fn owf_share_link_rejects_conflicting_fields_and_mismatched_transport() {
 
 #[test]
 fn vless_and_ss_share_links_reject_explicit_owf_fields() {
-    let vless_link = format!("vless://{VLESS_UUID}@vless.example.com:443?type=ws&security=tls");
+    let vless_link = format!("vless://{VLESS_UUID}@vless.example.com:443?type=xhttp&security=tls");
     let mut vless_with_url = link_only_section("vless-owf-url", &vless_link);
     vless_with_url.owf_url = Some(Url::parse("https://example.com/sync").unwrap());
     assert!(format!("{:#}", resolve(vless_with_url).unwrap_err()).contains("owf_url"));
@@ -1437,7 +1389,7 @@ fn vless_and_ss_share_links_reject_explicit_owf_fields() {
     vless_with_secret.owf_secret = Some(OWF_SECRET_B64.to_string());
     assert!(format!("{:#}", resolve(vless_with_secret).unwrap_err()).contains("owf_secret"));
 
-    let ss_link = format!("ss://{SS_USERINFO}@ss.example.com:443?type=ws&security=tls");
+    let ss_link = format!("ss://{SS_USERINFO}@ss.example.com:443?type=xhttp&security=tls");
     let mut ss_with_url = link_only_section("ss-owf-url", &ss_link);
     ss_with_url.owf_url = Some(Url::parse("https://example.com/sync").unwrap());
     assert!(format!("{:#}", resolve(ss_with_url).unwrap_err()).contains("owf_url"));
@@ -1454,7 +1406,8 @@ fn owf_fallback_rejects_padding_false() {
     fb.owf_url = Some(Url::parse("https://fb.example.com:443/api/v1/sync").unwrap());
     fb.owf_secret = Some(OWF_SECRET_B64.to_string());
 
-    let mut section = ws_uplink_section("owf-fb-pad", "wss://primary.example.com:443/ws", vec![fb]);
+    let mut section =
+        xhttp_uplink_section("owf-fb-pad", "https://primary.example.com:443/ws", vec![fb]);
     section.padding = Some(false);
 
     let err = resolve(section).unwrap_err();
@@ -1476,10 +1429,10 @@ fn validate_owf_dial_url_rejects_encoded_controls_and_invalid_fp() {
         "https://example.com:443/api/v1/sync?fp=chrome&fp=firefox",
     ] {
         let mut section =
-            ws_uplink_section("owf-bad-url", "wss://primary.example.com:443/ws", Vec::new());
-        section.tcp_ws_url = None;
+            xhttp_uplink_section("owf-bad-url", "https://primary.example.com:443/ws", Vec::new());
+        section.tcp_xhttp_url = None;
         section.tcp_mode = None;
-        section.udp_ws_url = None;
+        section.udp_xhttp_url = None;
         section.udp_mode = None;
         section.method = None;
         section.password = None;
@@ -1503,10 +1456,10 @@ fn validate_owf_dial_url_rejects_dot_segments_encoded_slashes_and_braces() {
         "https://example.com:443/api/{id}/sync",
     ] {
         let mut section =
-            ws_uplink_section("owf-bad-path", "wss://primary.example.com:443/ws", Vec::new());
-        section.tcp_ws_url = None;
+            xhttp_uplink_section("owf-bad-path", "https://primary.example.com:443/ws", Vec::new());
+        section.tcp_xhttp_url = None;
         section.tcp_mode = None;
-        section.udp_ws_url = None;
+        section.udp_xhttp_url = None;
         section.udp_mode = None;
         section.method = None;
         section.password = None;
@@ -1528,10 +1481,10 @@ fn validate_owf_dial_url_rejects_plaintext_http_for_non_loopback_hosts() {
         "http://[2001:db8::1]:8080/api/v1/sync",
     ] {
         let mut section =
-            ws_uplink_section("owf-plaintext", "wss://primary.example.com:443/ws", Vec::new());
-        section.tcp_ws_url = None;
+            xhttp_uplink_section("owf-plaintext", "https://primary.example.com:443/ws", Vec::new());
+        section.tcp_xhttp_url = None;
         section.tcp_mode = None;
-        section.udp_ws_url = None;
+        section.udp_xhttp_url = None;
         section.udp_mode = None;
         section.method = None;
         section.password = None;
@@ -1550,10 +1503,10 @@ fn validate_owf_dial_url_rejects_plaintext_http_for_non_loopback_hosts() {
         "http://localhost:8080/api/v1/sync",
     ] {
         let mut section =
-            ws_uplink_section("owf-loopback", "wss://primary.example.com:443/ws", Vec::new());
-        section.tcp_ws_url = None;
+            xhttp_uplink_section("owf-loopback", "https://primary.example.com:443/ws", Vec::new());
+        section.tcp_xhttp_url = None;
         section.tcp_mode = None;
-        section.udp_ws_url = None;
+        section.udp_xhttp_url = None;
         section.udp_mode = None;
         section.method = None;
         section.password = None;

@@ -12,17 +12,12 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures_util::StreamExt;
 use outline_routing::{
     RouteRule, RouteTarget, RoutingTable, RoutingTableConfig, SharedRoutingTable,
 };
 use outline_uplink::UplinkRegistry;
-use shadowsocks_crypto::{CipherKind, decrypt_udp_packet};
 use socks5_proto::TargetAddr;
-use tokio::net::TcpListener;
 use tokio::sync::{Mutex, mpsc};
-use tokio_tungstenite::accept_async;
-use tokio_tungstenite::tungstenite::Message;
 use url::Url;
 
 use crate::quic_sniff::test_vectors::{build_initial, client_hello};
@@ -53,44 +48,13 @@ struct TestUdpUpstream {
 
 impl TestUdpUpstream {
     async fn start() -> Self {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let (tx, rx) = mpsc::unbounded_channel();
-        tokio::spawn(async move {
-            while let Ok((stream, _)) = listener.accept().await {
-                let tx = tx.clone();
-                tokio::spawn(async move {
-                    let Ok(ws) = accept_async(stream).await else {
-                        return;
-                    };
-                    let (_sink, mut read) = ws.split();
-                    let cipher = CipherKind::Chacha20IetfPoly1305;
-                    let master_key = cipher.derive_master_key("Secret0").unwrap();
-                    while let Some(Ok(message)) = read.next().await {
-                        if let Message::Binary(bytes) = message
-                            && let Ok(plain) = decrypt_udp_packet(cipher, &master_key, &bytes[..])
-                            && let Ok((target, consumed)) = TargetAddr::from_wire_bytes(&plain)
-                        {
-                            let payload = plain[consumed..].to_vec();
-                            let _ = tx.send((target, payload));
-                        }
-                    }
-                });
-            }
-        });
-        Self {
-            url: Url::parse(&format!("ws://{addr}/udp")).unwrap(),
-            decoded_rx: Mutex::new(rx),
-        }
+        let (url, rx) = super::start_ss_udp_mock().await;
+        Self { url, decoded_rx: Mutex::new(rx) }
     }
 
     async fn expect_decoded(&self) -> (TargetAddr, Vec<u8>) {
-        tokio::time::timeout(Duration::from_secs(5), async {
-            self.decoded_rx.lock().await.recv().await
-        })
-        .await
-        .expect("timed out waiting for upstream UDP datagram")
-        .expect("upstream channel closed")
+        let mut rx = self.decoded_rx.lock().await;
+        super::recv_ss_udp(&mut rx).await
     }
 
     /// Assert nothing reaches the upstream within `window` — the observable

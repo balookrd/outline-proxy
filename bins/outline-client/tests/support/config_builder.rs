@@ -8,7 +8,7 @@
 //! Conventions shared by all e2e tests:
 //! * SS1 cipher (`chacha20-ietf-poly1305`) — plain string password, no PSK.
 //! * One server (with [`ServerConfig::all_paths`]) multiplexes SS / VLESS over
-//!   WS / XHTTP on a single TCP port (+ an optional H3 UDP port).
+//!   XHTTP on a single TCP port (+ an optional H3 UDP port).
 //! * A single client group named `"default"`, so no `[[route]]` is needed.
 //! * Host `127.0.0.1` for both cleartext and TLS — the test leaf cert carries
 //!   `127.0.0.1` as an IP SAN alongside `localhost`.
@@ -21,16 +21,10 @@ pub const TEST_METHOD: &str = "chacha20-ietf-poly1305";
 pub const TEST_PASSWORD: &str = "e2e-test-password";
 pub const TEST_VLESS_ID: &str = "11111111-2222-3333-4444-555555555555";
 
-pub const PATH_SS_TCP: &str = "/tcp";
-pub const PATH_SS_UDP: &str = "/udp";
 pub const PATH_SS_XHTTP: &str = "/ssx";
-pub const PATH_VLESS_WS: &str = "/vlessws";
 pub const PATH_VLESS_XHTTP: &str = "/vlessx";
-/// Combined SS-over-WS base path: TCP and UDP legs share it, the server splits
-/// them by a hidden token bit. Distinct from every split / vless path so it can
-/// coexist with `all_paths()`.
-pub const PATH_SS_WS_COMBINED: &str = "/sscomb";
 pub const PATH_SS_XHTTP_COMBINED: &str = "/ssxcomb";
+pub const PATH_SS_XHTTP_UDP: &str = "/ssxu";
 
 // ── Server config ────────────────────────────────────────────────────────────
 
@@ -95,12 +89,9 @@ impl ServerConfig {
         });
     }
 
-    /// Enable every cleartext path + a user that carries both an SS password
-    /// and a VLESS id, so one server serves all four protocol×carrier shapes.
+    /// Enable cleartext XHTTP paths + a user that carries both an SS password
+    /// and a VLESS id.
     pub fn all_paths(mut self) -> Self {
-        self.push_endpoint(PATH_SS_TCP, "ws_ss_tcp");
-        self.push_endpoint(PATH_SS_UDP, "ws_ss_udp");
-        self.push_endpoint(PATH_VLESS_WS, "ws_vless");
         self.push_endpoint(PATH_SS_XHTTP, "xhttp_ss_tcp");
         self.push_endpoint(PATH_VLESS_XHTTP, "xhttp_vless");
         self.user_password = Some(TEST_PASSWORD.into());
@@ -114,7 +105,7 @@ impl ServerConfig {
     }
 
     /// Add an H3/QUIC listener. ALPN typically `["h3", "vless", "ss"]`
-    /// (HTTP/3+WS, raw-VLESS-over-QUIC, raw-SS-over-QUIC). Requires TLS.
+    /// (HTTP/3, raw-VLESS-over-QUIC, raw-SS-over-QUIC). Requires TLS.
     pub fn with_h3(mut self, listen: SocketAddr, alpn: &[&str]) -> Self {
         self.h3 = Some((listen, alpn.iter().map(|s| s.to_string()).collect()));
         self
@@ -147,21 +138,17 @@ impl ServerConfig {
         self
     }
 
-    /// Add a combined SS-over-WS base path ([`PATH_SS_WS_COMBINED`]): TCP and
-    /// UDP legs share it, the server splits them by a hidden token bit. Distinct
-    /// from every `all_paths()` path so the two coexist (validation only
-    /// requires the combined path differ from the split / vless ones). Pad both
-    /// legs by listing the combined path in [`Self::with_padding`].
-    pub fn with_combined_ss_ws_path(mut self) -> Self {
-        self.push_endpoint(PATH_SS_WS_COMBINED, "ws_ss");
-        self
-    }
-
     /// Add a combined SS-over-XHTTP base path ([`PATH_SS_XHTTP_COMBINED`]): the
     /// TCP and UDP legs share it (the server's `xhttp_ss` kind registers both
     /// the TCP and the UDP route on one path).
     pub fn with_combined_ss_xhttp_path(mut self) -> Self {
         self.push_endpoint(PATH_SS_XHTTP_COMBINED, "xhttp_ss");
+        self
+    }
+
+    /// Add a split SS-over-XHTTP UDP path ([`PATH_SS_XHTTP_UDP`]).
+    pub fn with_ss_xhttp_udp_path(mut self) -> Self {
+        self.push_endpoint(PATH_SS_XHTTP_UDP, "xhttp_ss_udp");
         self
     }
 
@@ -172,7 +159,7 @@ impl ServerConfig {
     /// `[[endpoint]] padded`, not from a list in `[padding]` itself.
     ///
     /// Every `path` must already be a registered endpoint (added by
-    /// [`Self::all_paths`] / [`Self::with_combined_ss_ws_path`]) — panics
+    /// [`Self::all_paths`] / [`Self::with_combined_ss_xhttp_path`]) — panics
     /// otherwise, since a stray path here would silently render a `[padding]`
     /// block that ends up padding nothing.
     pub fn with_padding(mut self, paths: &[&str], cover: bool) -> Self {
@@ -184,7 +171,7 @@ impl ServerConfig {
                 .unwrap_or_else(|| {
                     panic!(
                         "with_padding: {path:?} is not a registered endpoint — call \
-                         all_paths()/with_combined_ss_ws_path() first"
+                         all_paths()/with_combined_ss_xhttp_path() first"
                     )
                 });
             ep.padded = true;
@@ -269,35 +256,17 @@ impl ServerConfig {
 // ── Wire shapes ──────────────────────────────────────────────────────────────
 
 /// One carrier shape: dial URL(s) + `*_mode`. `transport()` and the rendered
-/// keys follow the client validator's gating (`wire_shape.rs`): SS-WS uses
-/// `tcp_ws_url`, SS-XHTTP uses `tcp_xhttp_url`, VLESS uses a single
-/// `vless_ws_url` / `vless_xhttp_url`.
+/// keys follow the client validator's gating (`wire_shape.rs`) and use XHTTP.
 #[derive(Clone)]
 pub enum Wire {
-    SsWs {
-        tcp_url: String,
-        udp_url: Option<String>,
-        mode: String,
-    },
     SsXhttp {
         tcp_url: String,
-        mode: String,
-    },
-    /// Combined SS-over-WS: ONE URL carries both the TCP and UDP legs (the
-    /// client encodes the leg in a hidden token bit; the server splits them).
-    /// Renders `ss_ws_url` + `ss_mode`; mutually exclusive with the split
-    /// `tcp_*` / `udp_*` fields.
-    SsWsCombined {
-        url: String,
+        udp_url: Option<String>,
         mode: String,
     },
     /// Combined SS-over-XHTTP: one URL carries both legs. Renders
     /// `ss_xhttp_url` + `ss_mode`.
     SsXhttpCombined {
-        url: String,
-        mode: String,
-    },
-    VlessWs {
         url: String,
         mode: String,
     },
@@ -310,39 +279,24 @@ pub enum Wire {
 impl Wire {
     pub fn transport(&self) -> &'static str {
         match self {
-            Wire::SsWs { .. }
-            | Wire::SsXhttp { .. }
-            | Wire::SsWsCombined { .. }
-            | Wire::SsXhttpCombined { .. } => "ss",
-            Wire::VlessWs { .. } | Wire::VlessXhttp { .. } => "vless",
+            Wire::SsXhttp { .. } | Wire::SsXhttpCombined { .. } => "ss",
+            Wire::VlessXhttp { .. } => "vless",
         }
     }
 
     fn render_fields(&self, out: &mut String) {
         match self {
-            Wire::SsWs { tcp_url, udp_url, mode } => {
-                let _ = writeln!(out, "tcp_ws_url = \"{tcp_url}\"");
-                let _ = writeln!(out, "tcp_mode = \"{mode}\"");
-                if let Some(u) = udp_url {
-                    let _ = writeln!(out, "udp_ws_url = \"{u}\"");
-                    let _ = writeln!(out, "udp_mode = \"{mode}\"");
-                }
-            },
-            Wire::SsXhttp { tcp_url, mode } => {
+            Wire::SsXhttp { tcp_url, udp_url, mode } => {
                 let _ = writeln!(out, "tcp_xhttp_url = \"{tcp_url}\"");
                 let _ = writeln!(out, "tcp_mode = \"{mode}\"");
-            },
-            Wire::SsWsCombined { url, mode } => {
-                let _ = writeln!(out, "ss_ws_url = \"{url}\"");
-                let _ = writeln!(out, "ss_mode = \"{mode}\"");
+                if let Some(u) = udp_url {
+                    let _ = writeln!(out, "udp_xhttp_url = \"{u}\"");
+                    let _ = writeln!(out, "udp_mode = \"{mode}\"");
+                }
             },
             Wire::SsXhttpCombined { url, mode } => {
                 let _ = writeln!(out, "ss_xhttp_url = \"{url}\"");
                 let _ = writeln!(out, "ss_mode = \"{mode}\"");
-            },
-            Wire::VlessWs { url, mode } => {
-                let _ = writeln!(out, "vless_ws_url = \"{url}\"");
-                let _ = writeln!(out, "vless_mode = \"{mode}\"");
             },
             Wire::VlessXhttp { url, mode } => {
                 let _ = writeln!(out, "vless_xhttp_url = \"{url}\"");

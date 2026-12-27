@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use url::Url;
 
 use outline_transport::TransportMode;
@@ -116,16 +116,12 @@ pub(super) fn validate_owf_dial_url(url: &Url, context: &str) -> Result<()> {
 pub(super) struct PrimaryWireInput<'a> {
     pub(super) name: &'a str,
     pub(super) transport: Option<UplinkTransport>,
-    pub(super) tcp_ws_url: Option<Url>,
     pub(super) tcp_xhttp_url: Option<Url>,
     pub(super) tcp_mode: Option<TransportMode>,
-    pub(super) udp_ws_url: Option<Url>,
     pub(super) udp_xhttp_url: Option<Url>,
     pub(super) udp_mode: Option<TransportMode>,
-    pub(super) vless_ws_url: Option<Url>,
     pub(super) vless_xhttp_url: Option<Url>,
     pub(super) vless_mode: Option<TransportMode>,
-    pub(super) ss_ws_url: Option<Url>,
     pub(super) ss_xhttp_url: Option<Url>,
     pub(super) ss_mode: Option<TransportMode>,
     pub(super) owf_url: Option<Url>,
@@ -145,16 +141,12 @@ pub(super) struct PrimaryWireInput<'a> {
 pub(super) struct PrimaryWireShape {
     pub(super) link_name: Option<String>,
     pub(super) transport: UplinkTransport,
-    pub(super) tcp_ws_url: Option<Url>,
     pub(super) tcp_xhttp_url: Option<Url>,
     pub(super) tcp_mode: TransportMode,
-    pub(super) udp_ws_url: Option<Url>,
     pub(super) udp_xhttp_url: Option<Url>,
     pub(super) udp_mode: TransportMode,
-    pub(super) vless_ws_url: Option<Url>,
     pub(super) vless_xhttp_url: Option<Url>,
     pub(super) vless_mode: TransportMode,
-    pub(super) ss_ws_url: Option<Url>,
     pub(super) ss_xhttp_url: Option<Url>,
     pub(super) ss_mode: Option<TransportMode>,
     pub(super) owf_url: Option<Url>,
@@ -176,16 +168,12 @@ pub(super) struct PrimaryWireShape {
 /// link: an `ss://` URI carries the credentials itself, while a `vless://`
 /// uplink may legitimately keep them for its SS fallbacks to inherit.
 pub(super) struct LinkConflictFields {
-    pub(super) tcp_ws_url: bool,
     pub(super) tcp_xhttp_url: bool,
     pub(super) tcp_mode: bool,
-    pub(super) udp_ws_url: bool,
     pub(super) udp_xhttp_url: bool,
     pub(super) udp_mode: bool,
-    pub(super) vless_ws_url: bool,
     pub(super) vless_xhttp_url: bool,
     pub(super) vless_mode: bool,
-    pub(super) ss_ws_url: bool,
     pub(super) ss_xhttp_url: bool,
     pub(super) ss_mode: bool,
     pub(super) owf_url: bool,
@@ -201,10 +189,8 @@ pub(super) struct LinkConflictFields {
 pub(super) struct LinkExpansion {
     pub(super) link_name: Option<String>,
     pub(super) transport: UplinkTransport,
-    pub(super) vless_ws_url: Option<Url>,
     pub(super) vless_xhttp_url: Option<Url>,
     pub(super) vless_mode: Option<TransportMode>,
-    pub(super) ss_ws_url: Option<Url>,
     pub(super) ss_xhttp_url: Option<Url>,
     pub(super) ss_mode: Option<TransportMode>,
     pub(super) owf_url: Option<Url>,
@@ -260,16 +246,12 @@ pub(super) fn expand_share_link(
                 (conflicts.owf_secret, "owf_secret"),
                 (conflicts.owf_cookie_name, "owf_cookie_name"),
                 (conflicts.vless_id, "vless_id"),
-                (conflicts.vless_ws_url, "vless_ws_url"),
                 (conflicts.vless_xhttp_url, "vless_xhttp_url"),
                 (conflicts.vless_mode, "vless_mode"),
-                (conflicts.ss_ws_url, "ss_ws_url"),
                 (conflicts.ss_xhttp_url, "ss_xhttp_url"),
                 (conflicts.ss_mode, "ss_mode"),
-                (conflicts.tcp_ws_url, "tcp_ws_url"),
                 (conflicts.tcp_xhttp_url, "tcp_xhttp_url"),
                 (conflicts.tcp_mode, "tcp_mode"),
-                (conflicts.udp_ws_url, "udp_ws_url"),
                 (conflicts.udp_xhttp_url, "udp_xhttp_url"),
                 (conflicts.udp_mode, "udp_mode"),
             ],
@@ -294,10 +276,8 @@ pub(super) fn expand_share_link(
         Ok(LinkExpansion {
             link_name: parsed.name,
             transport: UplinkTransport::Owf,
-            vless_ws_url: None,
             vless_xhttp_url: None,
             vless_mode: None,
-            ss_ws_url: None,
             ss_xhttp_url: None,
             ss_mode: None,
             owf_url: Some(parsed.owf_url),
@@ -321,10 +301,8 @@ pub(super) fn expand_share_link(
             "an `ss://`",
             &[
                 (conflicts.vless_id, "vless_id"),
-                (conflicts.vless_ws_url, "vless_ws_url"),
                 (conflicts.vless_xhttp_url, "vless_xhttp_url"),
                 (conflicts.vless_mode, "vless_mode"),
-                (conflicts.ss_ws_url, "ss_ws_url"),
                 (conflicts.ss_xhttp_url, "ss_xhttp_url"),
                 (conflicts.ss_mode, "ss_mode"),
                 (conflicts.owf_url, "owf_url"),
@@ -333,10 +311,8 @@ pub(super) fn expand_share_link(
                 (conflicts.owf_cookie_name, "owf_cookie_name"),
                 (conflicts.method, "method"),
                 (conflicts.password, "password"),
-                (conflicts.tcp_ws_url, "tcp_ws_url"),
                 (conflicts.tcp_xhttp_url, "tcp_xhttp_url"),
                 (conflicts.tcp_mode, "tcp_mode"),
-                (conflicts.udp_ws_url, "udp_ws_url"),
                 (conflicts.udp_xhttp_url, "udp_xhttp_url"),
                 (conflicts.udp_mode, "udp_mode"),
             ],
@@ -350,10 +326,8 @@ pub(super) fn expand_share_link(
         Ok(LinkExpansion {
             link_name: parsed.name,
             transport: UplinkTransport::Ss,
-            vless_ws_url: None,
             vless_xhttp_url: None,
             vless_mode: None,
-            ss_ws_url: parsed.ss_ws_url,
             ss_xhttp_url: parsed.ss_xhttp_url,
             ss_mode: Some(parsed.mode),
             owf_url: None,
@@ -372,20 +346,16 @@ pub(super) fn expand_share_link(
             "a",
             &[
                 (conflicts.vless_id, "vless_id"),
-                (conflicts.vless_ws_url, "vless_ws_url"),
                 (conflicts.vless_xhttp_url, "vless_xhttp_url"),
                 (conflicts.vless_mode, "vless_mode"),
-                (conflicts.ss_ws_url, "ss_ws_url"),
                 (conflicts.ss_xhttp_url, "ss_xhttp_url"),
                 (conflicts.ss_mode, "ss_mode"),
                 (conflicts.owf_url, "owf_url"),
                 (conflicts.owf_mode, "owf_mode"),
                 (conflicts.owf_secret, "owf_secret"),
                 (conflicts.owf_cookie_name, "owf_cookie_name"),
-                (conflicts.tcp_ws_url, "tcp_ws_url"),
                 (conflicts.tcp_xhttp_url, "tcp_xhttp_url"),
                 (conflicts.tcp_mode, "tcp_mode"),
-                (conflicts.udp_ws_url, "udp_ws_url"),
                 (conflicts.udp_xhttp_url, "udp_xhttp_url"),
                 (conflicts.udp_mode, "udp_mode"),
             ],
@@ -399,10 +369,8 @@ pub(super) fn expand_share_link(
         Ok(LinkExpansion {
             link_name: parsed.name,
             transport: UplinkTransport::Vless,
-            vless_ws_url: parsed.vless_ws_url,
             vless_xhttp_url: parsed.vless_xhttp_url,
             vless_mode: Some(parsed.mode),
-            ss_ws_url: None,
             ss_xhttp_url: None,
             ss_mode: None,
             owf_url: None,
@@ -420,49 +388,51 @@ pub(super) fn resolve_primary_wire_shape(input: PrimaryWireInput<'_>) -> Result<
     let PrimaryWireInput {
         name,
         transport,
-        tcp_ws_url,
         tcp_xhttp_url,
         tcp_mode,
-        udp_ws_url,
         udp_xhttp_url,
         udp_mode,
-        mut vless_ws_url,
-        mut vless_xhttp_url,
-        mut vless_mode,
-        mut ss_ws_url,
-        mut ss_xhttp_url,
-        mut ss_mode,
-        mut owf_url,
-        mut owf_mode,
-        mut owf_secret,
-        mut owf_cookie_name,
-        mut vless_id,
-        mut cipher,
-        mut password,
+        vless_xhttp_url,
+        vless_mode,
+        ss_xhttp_url,
+        ss_mode,
+        owf_url,
+        owf_mode,
+        owf_secret,
+        owf_cookie_name,
+        vless_id,
+        cipher,
+        password,
         link,
     } = input;
 
-    // `link = "owf://..."` / `"vless://..."` / `"ss://..."` populates the
-    // matching transport fields from a single share-link URI. We do this
-    // before the transport-default fold so a bare `link` entry implies its
-    // transport (`owf`, `vless`, or `ss`) without the user saying so twice.
+    let declared_transport = transport;
     let mut link_name = None;
-    let transport = if let Some(raw_link) = link.as_deref() {
+    let mut transport = transport.unwrap_or_default();
+    let mut vless_xhttp_url = vless_xhttp_url;
+    let mut vless_mode = vless_mode;
+    let mut ss_xhttp_url = ss_xhttp_url;
+    let mut ss_mode = ss_mode;
+    let mut owf_url = owf_url;
+    let mut owf_mode = owf_mode;
+    let mut owf_secret = owf_secret;
+    let mut owf_cookie_name = owf_cookie_name;
+    let mut vless_id = vless_id;
+    let mut cipher = cipher;
+    let mut password = password;
+
+    if let Some(raw_link) = link.as_deref() {
         let expansion = expand_share_link(
             &format!("uplink {name}"),
             raw_link,
-            transport,
+            declared_transport,
             LinkConflictFields {
-                tcp_ws_url: tcp_ws_url.is_some(),
                 tcp_xhttp_url: tcp_xhttp_url.is_some(),
                 tcp_mode: tcp_mode.is_some(),
-                udp_ws_url: udp_ws_url.is_some(),
                 udp_xhttp_url: udp_xhttp_url.is_some(),
                 udp_mode: udp_mode.is_some(),
-                vless_ws_url: vless_ws_url.is_some(),
                 vless_xhttp_url: vless_xhttp_url.is_some(),
                 vless_mode: vless_mode.is_some(),
-                ss_ws_url: ss_ws_url.is_some(),
                 ss_xhttp_url: ss_xhttp_url.is_some(),
                 ss_mode: ss_mode.is_some(),
                 owf_url: owf_url.is_some(),
@@ -475,10 +445,9 @@ pub(super) fn resolve_primary_wire_shape(input: PrimaryWireInput<'_>) -> Result<
             },
         )?;
         link_name = expansion.link_name;
-        vless_ws_url = expansion.vless_ws_url;
+        transport = expansion.transport;
         vless_xhttp_url = expansion.vless_xhttp_url;
         vless_mode = expansion.vless_mode;
-        ss_ws_url = expansion.ss_ws_url;
         ss_xhttp_url = expansion.ss_xhttp_url;
         ss_mode = expansion.ss_mode;
         owf_url = expansion.owf_url;
@@ -492,54 +461,24 @@ pub(super) fn resolve_primary_wire_shape(input: PrimaryWireInput<'_>) -> Result<
         if expansion.password.is_some() {
             password = expansion.password;
         }
-        expansion.transport
-    } else {
-        transport.unwrap_or_default()
-    };
+    }
 
-    // Combined-path SS: `ss_xhttp_url` / `ss_ws_url` carry BOTH legs on one
-    // URL, with `ss_mode` as the single carrier mode. Validate the shape here
-    // (mutual exclusion + carrier consistency) before the per-transport gate;
-    // a combined uplink then short-circuits the split SS branch below.
-    let combined_ss =
-        matches!(transport, UplinkTransport::Ss) && (ss_xhttp_url.is_some() || ss_ws_url.is_some());
+    let combined_ss = transport == UplinkTransport::Ss && ss_xhttp_url.is_some();
     if combined_ss {
-        if ss_xhttp_url.is_some() && ss_ws_url.is_some() {
+        if tcp_xhttp_url.is_some() || udp_xhttp_url.is_some() {
             bail!(
-                "uplink {name}: `ss_xhttp_url` and `ss_ws_url` are mutually exclusive — pick one combined carrier"
+                "uplink {name}: combined `ss_xhttp_url` is mutually exclusive with split TCP/UDP URLs"
             );
         }
-        if tcp_ws_url.is_some()
-            || tcp_xhttp_url.is_some()
-            || udp_ws_url.is_some()
-            || udp_xhttp_url.is_some()
-        {
-            bail!(
-                "uplink {name}: combined `ss_xhttp_url`/`ss_ws_url` is mutually exclusive with the split `tcp_*`/`udp_*` URL fields — remove the split URLs"
-            );
+        if ss_mode.is_none() {
+            bail!("uplink {name}: `ss_xhttp_url` requires `ss_mode`");
         }
-        let m = ss_mode.ok_or_else(|| {
-            anyhow!("uplink {name}: combined `ss_xhttp_url`/`ss_ws_url` requires `ss_mode`")
-        })?;
         #[cfg(not(feature = "h3"))]
-        if matches!(m, TransportMode::XhttpH3 | TransportMode::WsH3) {
-            bail!(
-                "uplink {name}: ss_mode={m} requires the `h3` feature; \
-                 rebuild with `--features h3` or pick a non-h3 mode"
-            );
+        if ss_mode == Some(TransportMode::XhttpH3) {
+            bail!("uplink {name}: ss_mode=xhttp_h3 requires the `h3` feature");
         }
-        if ss_xhttp_url.is_some() && !m.is_xhttp() {
-            bail!(
-                "uplink {name}: `ss_xhttp_url` requires an XHTTP `ss_mode` (xhttp_h1/h2/h3), got {m}"
-            );
-        }
-        if ss_ws_url.is_some() && m.is_xhttp() {
-            bail!("uplink {name}: `ss_ws_url` requires a WS `ss_mode` (ws_h1/h2/h3), got {m}");
-        }
-    } else if ss_mode.is_some() || ss_xhttp_url.is_some() || ss_ws_url.is_some() {
-        bail!(
-            "uplink {name}: `ss_xhttp_url` / `ss_ws_url` / `ss_mode` are combined-path SS fields — valid only for transport=ss, and `ss_mode` requires one of the ss URLs"
-        );
+    } else if ss_mode.is_some() || ss_xhttp_url.is_some() {
+        bail!("uplink {name}: combined SS fields are valid only for transport=ss");
     }
 
     if transport != UplinkTransport::Owf
@@ -548,226 +487,110 @@ pub(super) fn resolve_primary_wire_shape(input: PrimaryWireInput<'_>) -> Result<
             || owf_secret.is_some()
             || owf_cookie_name.is_some())
     {
-        bail!(
-            "uplink {name}: `owf_url`/`owf_mode`/`owf_secret`/`owf_cookie_name` are only valid for transport=owf"
-        );
+        bail!("uplink {name}: OWF fields are only valid for transport=owf");
     }
 
-    // Per-transport field gating: each transport owns a disjoint subset of
-    // the WS/socket fields. Cross-population is rejected at parse time so
-    // misconfiguration surfaces as a clear error rather than a confusing
-    // dial failure later.
-    let (
-        tcp_ws_url,
-        tcp_xhttp_url,
-        tcp_mode,
-        udp_ws_url,
-        udp_xhttp_url,
-        udp_mode,
-        vless_ws_url,
-        vless_xhttp_url,
-        vless_mode,
-    ) = match transport {
-        UplinkTransport::Ss if combined_ss => {
-            // Validated above: exactly one `ss_*_url`, `ss_mode` set + carrier
-            // consistent, split fields empty. Both legs ride `ss_mode`; the
-            // split URL fields stay None and the combined URLs pass through to
-            // `PrimaryWireShape` (read back via `combined_ss_url`).
-            let m = ss_mode.expect("combined_ss implies ss_mode (validated above)");
-            (None, None, m, None, None, m, None, None, TransportMode::default())
-        },
-        UplinkTransport::Ss => {
-            if vless_ws_url.is_some() || vless_xhttp_url.is_some() || vless_mode.is_some() {
-                bail!(
-                    "uplink {name}: `vless_ws_url`/`vless_xhttp_url`/`vless_mode` are only valid for transport=vless"
-                );
-            }
-            let mode = tcp_mode.unwrap_or_default();
-            let udp_mode = udp_mode.unwrap_or_default();
-            // `xhttp_h3` / `ws_h3` need the QUIC + h3 stack behind the
-            // optional `h3` feature on this binary (slim builds omit it).
-            // Both the TCP and UDP carriers are checked.
-            #[cfg(not(feature = "h3"))]
-            for m in [mode, udp_mode] {
-                if matches!(m, TransportMode::XhttpH3 | TransportMode::WsH3) {
+    let (tcp_xhttp_url, tcp_mode, udp_xhttp_url, udp_mode, vless_xhttp_url, vless_mode) =
+        match transport {
+            UplinkTransport::Ss if combined_ss => {
+                let mode = ss_mode.expect("combined SS mode validated above");
+                (None, mode, None, mode, None, TransportMode::default())
+            },
+            UplinkTransport::Ss => {
+                if vless_xhttp_url.is_some() || vless_mode.is_some() {
+                    bail!("uplink {name}: VLESS fields are only valid for transport=vless");
+                }
+                if ss_mode.is_some() {
+                    bail!("uplink {name}: `ss_mode` requires combined `ss_xhttp_url`");
+                }
+                let tcp_mode = tcp_mode.unwrap_or_default();
+                let udp_mode = udp_mode.unwrap_or_default();
+                #[cfg(not(feature = "h3"))]
+                if tcp_mode == TransportMode::XhttpH3 || udp_mode == TransportMode::XhttpH3 {
+                    bail!("uplink {name}: mode=xhttp_h3 requires the `h3` feature");
+                }
+                if tcp_xhttp_url.is_none() {
+                    bail!("uplink {name}: transport=ss requires `tcp_xhttp_url`");
+                }
+                (tcp_xhttp_url, tcp_mode, udp_xhttp_url, udp_mode, None, TransportMode::default())
+            },
+            UplinkTransport::Vless => {
+                if tcp_xhttp_url.is_some()
+                    || tcp_mode.is_some()
+                    || udp_xhttp_url.is_some()
+                    || udp_mode.is_some()
+                {
+                    bail!("uplink {name}: TCP/UDP split fields are not valid for transport=vless");
+                }
+                if ss_xhttp_url.is_some() || ss_mode.is_some() {
+                    bail!("uplink {name}: combined SS fields are not valid for transport=vless");
+                }
+                let mode = vless_mode.unwrap_or_default();
+                #[cfg(not(feature = "h3"))]
+                if mode == TransportMode::XhttpH3 {
+                    bail!("uplink {name}: mode=xhttp_h3 requires the `h3` feature");
+                }
+                if vless_xhttp_url.is_none() {
                     bail!(
-                        "uplink {name}: mode={m} requires the `h3` feature; \
-                         rebuild with `--features h3` (the default profile already enables it) \
-                         or pick a non-h3 mode"
+                        "uplink {name}: transport=vless with mode={mode} requires `vless_xhttp_url`"
                     );
                 }
-            }
-            // Carrier ↔ URL cross-check: an XHTTP mode dials `*_xhttp_url`,
-            // a WS mode dials `*_ws_url`. TCP requires the matching URL;
-            // reject the other so a misconfig surfaces here, not at dial time.
-            let (tcp_ws_url, tcp_xhttp_url) = if mode.is_xhttp() {
-                if tcp_ws_url.is_some() {
-                    bail!(
-                        "uplink {name}: transport=ss with mode={mode} dials `tcp_xhttp_url`; remove `tcp_ws_url`"
-                    );
+                (
+                    None,
+                    TransportMode::default(),
+                    None,
+                    TransportMode::default(),
+                    vless_xhttp_url,
+                    mode,
+                )
+            },
+            UplinkTransport::Owf => {
+                if tcp_xhttp_url.is_some()
+                    || tcp_mode.is_some()
+                    || udp_xhttp_url.is_some()
+                    || udp_mode.is_some()
+                    || vless_xhttp_url.is_some()
+                    || vless_mode.is_some()
+                    || ss_xhttp_url.is_some()
+                    || ss_mode.is_some()
+                {
+                    bail!("uplink {name}: TCP/UDP/SS/VLESS fields are not valid for transport=owf");
                 }
-                let xhttp = tcp_xhttp_url.ok_or_else(|| {
-                    anyhow!("uplink {name}: transport=ss with mode={mode} requires `tcp_xhttp_url`")
-                })?;
-                (None, Some(xhttp))
-            } else {
-                if tcp_xhttp_url.is_some() {
-                    bail!(
-                        "uplink {name}: transport=ss with mode={mode} dials `tcp_ws_url`; remove `tcp_xhttp_url`"
-                    );
+                let Some(url) = owf_url.as_ref() else {
+                    bail!("uplink {name}: transport=owf requires `owf_url`");
+                };
+                validate_owf_dial_url(url, &format!("uplink {name}"))?;
+                let cleartext = url.scheme() == "http";
+                let mode = owf_mode.unwrap_or(if cleartext {
+                    TransportMode::XhttpH2
+                } else {
+                    TransportMode::XhttpH3
+                });
+                if cleartext && mode == TransportMode::XhttpH3 {
+                    bail!("uplink {name}: owf_mode=xhttp_h3 requires an https:// `owf_url`");
                 }
-                let ws = tcp_ws_url.ok_or_else(|| {
-                    anyhow!("uplink {name}: transport=ss with mode={mode} requires `tcp_ws_url`")
-                })?;
-                (Some(ws), None)
-            };
-            // UDP is optional for SS (a TCP-only uplink leaves both unset),
-            // so we only reject the wrong-URL-for-mode pairing — we do not
-            // require a UDP URL.
-            let (udp_ws_url, udp_xhttp_url) = if udp_mode.is_xhttp() {
-                if udp_ws_url.is_some() {
-                    bail!(
-                        "uplink {name}: transport=ss with udp_mode={udp_mode} dials `udp_xhttp_url`; remove `udp_ws_url`"
-                    );
+                #[cfg(not(feature = "h3"))]
+                if mode == TransportMode::XhttpH3 {
+                    bail!("uplink {name}: owf_mode=xhttp_h3 requires the `h3` feature");
                 }
-                (None, udp_xhttp_url)
-            } else {
-                if udp_xhttp_url.is_some() {
-                    bail!(
-                        "uplink {name}: transport=ss with udp_mode={udp_mode} dials `udp_ws_url`; remove `udp_xhttp_url`"
-                    );
-                }
-                (udp_ws_url, None)
-            };
-            (
-                tcp_ws_url,
-                tcp_xhttp_url,
-                mode,
-                udp_ws_url,
-                udp_xhttp_url,
-                udp_mode,
-                None,
-                None,
-                TransportMode::default(),
-            )
-        },
-        UplinkTransport::Vless => {
-            if tcp_ws_url.is_some()
-                || tcp_xhttp_url.is_some()
-                || tcp_mode.is_some()
-                || udp_ws_url.is_some()
-                || udp_xhttp_url.is_some()
-                || udp_mode.is_some()
-            {
-                bail!(
-                    "uplink {name}: `tcp_ws_url`/`tcp_xhttp_url`/`tcp_mode`/`udp_ws_url`/`udp_xhttp_url`/`udp_mode` are not valid for transport=vless; use `vless_ws_url`/`vless_xhttp_url`/`vless_mode` instead (the VLESS server exposes a single path for both TCP and UDP)"
-                );
-            }
-            let mode = vless_mode.unwrap_or_default();
-            // `xhttp_h3` and `ws_h3` both need the QUIC + h3 stack that lives
-            // behind the optional `h3` feature on this binary.
-            #[cfg(not(feature = "h3"))]
-            if matches!(mode, TransportMode::XhttpH3 | TransportMode::WsH3) {
-                bail!(
-                    "uplink {name}: mode={mode} requires the `h3` feature; \
-                     rebuild with `--features h3` (the default profile already enables it) \
-                     or pick a non-h3 mode"
-                );
-            }
-            // Cross-check: the URL field carrying the dial target must match
-            // the chosen mode. Forgetting either is a common mistake; surface
-            // it as a clear error rather than a confusing dial-time failure.
-            let needs_xhttp_url = matches!(
-                mode,
-                TransportMode::XhttpH1 | TransportMode::XhttpH2 | TransportMode::XhttpH3
-            );
-            let needs_ws_url = !needs_xhttp_url;
-            if needs_ws_url && vless_ws_url.is_none() {
-                bail!("uplink {name}: transport=vless with mode={mode} requires `vless_ws_url`");
-            }
-            if needs_xhttp_url && vless_xhttp_url.is_none() {
-                bail!("uplink {name}: transport=vless with mode={mode} requires `vless_xhttp_url`");
-            }
-            (
-                None,
-                None,
-                TransportMode::default(),
-                None,
-                None,
-                TransportMode::default(),
-                vless_ws_url,
-                vless_xhttp_url,
-                mode,
-            )
-        },
-        UplinkTransport::Owf => {
-            if tcp_ws_url.is_some()
-                || tcp_xhttp_url.is_some()
-                || tcp_mode.is_some()
-                || udp_ws_url.is_some()
-                || udp_xhttp_url.is_some()
-                || udp_mode.is_some()
-                || vless_ws_url.is_some()
-                || vless_xhttp_url.is_some()
-                || vless_mode.is_some()
-            {
-                bail!(
-                    "uplink {name}: `tcp_*`/`udp_*`/`vless_*` fields are not valid for transport=owf; use `owf_url`/`owf_mode`/`owf_secret`"
-                );
-            }
-            let Some(ref u) = owf_url else {
-                bail!("uplink {name}: transport=owf requires `owf_url`");
-            };
-            validate_owf_dial_url(u, &format!("uplink {name}"))?;
-            let is_cleartext = u.scheme() == "http";
-            let default_owf_mode = if is_cleartext {
-                TransportMode::XhttpH2
-            } else {
-                TransportMode::XhttpH3
-            };
-            let mode = owf_mode.unwrap_or(default_owf_mode);
-            if !matches!(
-                mode,
-                TransportMode::XhttpH3 | TransportMode::XhttpH2 | TransportMode::XhttpH1
-            ) {
-                bail!(
-                    "uplink {name}: transport=owf only supports owf_mode `xhttp_h3`, `xhttp_h2`, or `xhttp_h1`, got {mode}"
-                );
-            }
-            if is_cleartext && mode == TransportMode::XhttpH3 {
-                bail!("uplink {name}: owf_mode=xhttp_h3 requires an https:// `owf_url`");
-            }
-            #[cfg(not(feature = "h3"))]
-            if mode == TransportMode::XhttpH3 {
-                bail!(
-                    "uplink {name}: owf_mode={mode} requires the `h3` feature; \
-                     rebuild with `--features h3` (the default profile already enables it) \
-                     or pick `xhttp_h2`"
-                );
-            }
-            owf_mode = Some(mode);
-            (
-                None,
-                None,
-                TransportMode::default(),
-                None,
-                None,
-                TransportMode::default(),
-                None,
-                None,
-                TransportMode::default(),
-            )
-        },
-    };
+                owf_mode = Some(mode);
+                (
+                    None,
+                    TransportMode::default(),
+                    None,
+                    TransportMode::default(),
+                    None,
+                    TransportMode::default(),
+                )
+            },
+        };
 
     let owf_mode = owf_mode.unwrap_or(TransportMode::XhttpH3);
     let owf_cookie_name =
         owf_cookie_name.unwrap_or_else(|| outline_wire::owf::DEFAULT_COOKIE_NAME.to_owned());
     if transport == UplinkTransport::Owf {
         if !outline_wire::owf::is_valid_cookie_name(&owf_cookie_name) {
-            bail!(
-                "uplink {name}: invalid `owf_cookie_name` {owf_cookie_name:?}: must be a non-empty RFC 6265 token"
-            );
+            bail!("uplink {name}: invalid `owf_cookie_name` {owf_cookie_name:?}");
         }
         if owf_cookie_name == outline_wire::owf::RESERVED_ROOT_AUTH_COOKIE_NAME {
             bail!(
@@ -780,16 +603,12 @@ pub(super) fn resolve_primary_wire_shape(input: PrimaryWireInput<'_>) -> Result<
     Ok(PrimaryWireShape {
         link_name,
         transport,
-        tcp_ws_url,
         tcp_xhttp_url,
         tcp_mode,
-        udp_ws_url,
         udp_xhttp_url,
         udp_mode,
-        vless_ws_url,
         vless_xhttp_url,
         vless_mode,
-        ss_ws_url,
         ss_xhttp_url,
         ss_mode,
         owf_url,

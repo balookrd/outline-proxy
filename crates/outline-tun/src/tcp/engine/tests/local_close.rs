@@ -60,7 +60,7 @@ async fn flow_with_carrier(
     carrier: UpstreamCarrier,
     peer: TcpStream,
 ) -> TeardownFixture {
-    let manager = build_test_manager("ws://127.0.0.1:1/".parse().unwrap()).await;
+    let manager = build_test_manager("http://127.0.0.1:1/".parse().unwrap()).await;
     let (writer, _capture) = TunCapture::new().await;
     let engine = TunTcpEngine::new(
         writer,

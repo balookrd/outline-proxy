@@ -20,16 +20,16 @@ name = "core"
 [[outline.uplinks]]
 name = "u1"
 group = "core"
-transport = "ws"
-tcp_ws_url = "wss://1.2.3.4:8388/tcp"
+transport = "ss"
+tcp_xhttp_url = "https://1.2.3.4:8388/tcp"
 method = "chacha20-ietf-poly1305"
 password = "secret-password-1"
 
 [[outline.uplinks]]
 name = "u2"
 group = "core"
-transport = "ws"
-tcp_ws_url = "wss://5.6.7.8:8388/tcp"
+transport = "ss"
+tcp_xhttp_url = "https://5.6.7.8:8388/tcp"
 method = "chacha20-ietf-poly1305"
 password = "secret-password-2"
 "#
@@ -59,9 +59,8 @@ fn insert_appends_uplink_table() {
     let arr = get_or_init_outline_uplinks(&mut doc).unwrap();
     let payload = UplinkPayload {
         name: Some("u3".into()),
-        transport: Some("ws".into()),
-        tcp_ws_url: Some("wss://9.9.9.9:8388/tcp".into()),
-        tcp_xhttp_url: None,
+        transport: Some("ss".into()),
+        tcp_xhttp_url: Some("https://9.9.9.9:8388/tcp".into()),
         method: Some("chacha20-ietf-poly1305".into()),
         password: Some("secret-password-3".into()),
         ..Default::default()
@@ -120,16 +119,15 @@ fn enrich_round_trip_returns_uplink_fields() {
     let json = table_to_json(arr.get(idx).unwrap()).expect("table_to_json");
     assert_eq!(json["name"], "u1");
     assert_eq!(json["group"], "core");
-    assert_eq!(json["tcp_ws_url"], "wss://1.2.3.4:8388/tcp");
+    assert_eq!(json["tcp_xhttp_url"], "https://1.2.3.4:8388/tcp");
 }
 
 #[test]
 fn payload_round_trip_validates_as_section() {
     let payload = UplinkPayload {
         name: Some("u9".into()),
-        transport: Some("ws".into()),
-        tcp_ws_url: Some("wss://1.1.1.1:8388/tcp".into()),
-        tcp_xhttp_url: None,
+        transport: Some("ss".into()),
+        tcp_xhttp_url: Some("https://1.1.1.1:8388/tcp".into()),
         method: Some("chacha20-ietf-poly1305".into()),
         password: Some("some-long-password".into()),
         ..Default::default()
@@ -171,7 +169,6 @@ fn vless_xhttp_payload_round_trips_through_table() {
         transport: Some("vless".into()),
         vless_xhttp_url: Some("https://example.com/SECRET/xhttp".into()),
         vless_mode: Some("xhttp_h3".into()),
-        ss_ws_url: None,
         ss_xhttp_url: None,
         ss_mode: None,
         vless_id: Some("11111111-2222-3333-4444-555555555555".into()),
@@ -184,6 +181,16 @@ fn vless_xhttp_payload_round_trips_through_table() {
     let section = payload_to_section(&payload, Some("core")).unwrap();
     assert!(section.vless_xhttp_url.is_some());
     validate_uplink_section(&section, 0).unwrap();
+}
+
+#[test]
+fn patch_payload_rejects_removed_websocket_url_field() {
+    let error = serde_json::from_value::<UplinkPayload>(serde_json::json!({
+        "tcp_ws_url": "https://example.com/tcp"
+    }))
+    .unwrap_err();
+
+    assert!(error.to_string().contains("unknown field `tcp_ws_url`"), "{error}");
 }
 
 #[test]
@@ -207,7 +214,6 @@ vless_id = "11111111-2222-3333-4444-555555555555"
     let patch = UplinkPayload {
         vless_xhttp_url: Some("https://new.example.com/B/xhttp".into()),
         vless_mode: Some("xhttp_h3".into()),
-        ss_ws_url: None,
         ss_xhttp_url: None,
         ss_mode: None,
         ..Default::default()
@@ -230,7 +236,7 @@ fn vless_share_link_payload_round_trips_through_validation() {
         transport: Some("vless".into()),
         link: Some(
             "vless://11111111-2222-3333-4444-555555555555@vless.example.com:443\
-             ?type=ws&security=tls&path=%2Fsecret%2Fvless&alpn=h3#share"
+             ?type=xhttp&security=tls&path=%2Fsecret%2Fvless&alpn=h3#share"
                 .into(),
         ),
         ..Default::default()
@@ -248,7 +254,7 @@ fn validation_rejects_link_alongside_explicit_vless_fields() {
         name: Some("conflict".into()),
         transport: Some("vless".into()),
         link: Some(
-            "vless://11111111-2222-3333-4444-555555555555@host:443?type=ws&security=tls".into(),
+            "vless://11111111-2222-3333-4444-555555555555@host:443?type=xhttp&security=tls".into(),
         ),
         vless_id: Some("11111111-2222-3333-4444-555555555555".into()),
         ..Default::default()
@@ -266,9 +272,8 @@ fn validation_rejects_link_alongside_explicit_vless_fields() {
 fn validation_rejects_missing_password_for_ws() {
     let payload = UplinkPayload {
         name: Some("u9".into()),
-        transport: Some("ws".into()),
-        tcp_ws_url: Some("wss://1.1.1.1:8388/tcp".into()),
-        tcp_xhttp_url: None,
+        transport: Some("ss".into()),
+        tcp_xhttp_url: Some("https://1.1.1.1:8388/tcp".into()),
         method: Some("chacha20-ietf-poly1305".into()),
         // password intentionally missing
         ..Default::default()
@@ -286,7 +291,6 @@ fn payload_with_fallbacks_round_trips_through_section() {
         transport: Some("vless".into()),
         vless_xhttp_url: Some("https://cdn.example.com/SECRET/xhttp".into()),
         vless_mode: Some("xhttp_h3".into()),
-        ss_ws_url: None,
         ss_xhttp_url: None,
         ss_mode: None,
         vless_id: Some("00000000-0000-0000-0000-000000000000".into()),
@@ -294,21 +298,17 @@ fn payload_with_fallbacks_round_trips_through_section() {
         password: Some("some-long-password".into()),
         fallbacks: Some(vec![
             FallbackPayload {
-                transport: Some("ws".into()),
-                tcp_ws_url: Some("wss://ws.example.com/tcp".into()),
-                tcp_xhttp_url: None,
-                tcp_mode: Some("ws_h2".into()),
-                udp_ws_url: Some("wss://ws.example.com/udp".into()),
-                udp_xhttp_url: None,
-                udp_mode: Some("ws_h1".into()),
+                transport: Some("ss".into()),
+                tcp_xhttp_url: Some("https://ws.example.com/tcp".into()),
+                tcp_mode: Some("xhttp_h2".into()),
+                udp_xhttp_url: Some("https://ws.example.com/udp".into()),
+                udp_mode: Some("xhttp_h1".into()),
                 ..Default::default()
             },
             FallbackPayload {
-                transport: Some("ws".into()),
-                tcp_ws_url: Some("wss://ws2.example.com/tcp".into()),
-                tcp_xhttp_url: None,
-                udp_ws_url: Some("wss://ws2.example.com/udp".into()),
-                udp_xhttp_url: None,
+                transport: Some("ss".into()),
+                tcp_xhttp_url: Some("https://ws2.example.com/tcp".into()),
+                udp_xhttp_url: Some("https://ws2.example.com/udp".into()),
                 ..Default::default()
             },
         ]),
@@ -318,7 +318,7 @@ fn payload_with_fallbacks_round_trips_through_section() {
     let fbs = section.fallbacks.as_ref().expect("fallbacks must round-trip");
     assert_eq!(fbs.len(), 2);
     assert_eq!(format!("{:?}", fbs[0].transport), "Some(Ss)");
-    assert_eq!(fbs[0].tcp_ws_url.as_ref().unwrap().as_str(), "wss://ws.example.com/tcp");
+    assert_eq!(fbs[0].tcp_xhttp_url.as_ref().unwrap().as_str(), "https://ws.example.com/tcp");
     assert_eq!(format!("{:?}", fbs[1].transport), "Some(Ss)");
     // Validation walks the same pipeline as the TOML loader.
     validate_uplink_section(&section, 0).unwrap();
@@ -334,17 +334,15 @@ fn rendered_toml_inserted_into_document_includes_fallbacks_array() {
     let payload = UplinkPayload {
         name: Some("edge".into()),
         transport: Some("vless".into()),
-        vless_ws_url: Some("wss://primary.example.com/v".into()),
-        vless_mode: Some("ws_h2".into()),
-        ss_ws_url: None,
+        vless_xhttp_url: Some("https://primary.example.com/v".into()),
+        vless_mode: Some("xhttp_h2".into()),
         ss_xhttp_url: None,
         ss_mode: None,
         vless_id: Some("00000000-0000-0000-0000-000000000000".into()),
         fallbacks: Some(vec![FallbackPayload {
-            transport: Some("ws".into()),
-            tcp_ws_url: Some("wss://ws.example.com/tcp".into()),
-            tcp_xhttp_url: None,
-            tcp_mode: Some("ws_h1".into()),
+            transport: Some("ss".into()),
+            tcp_xhttp_url: Some("https://ws.example.com/tcp".into()),
+            tcp_mode: Some("xhttp_h1".into()),
             ..Default::default()
         }]),
         ..Default::default()
@@ -362,8 +360,8 @@ name = "core"
         rendered.contains("[[outline.uplinks.fallbacks]]"),
         "rendered TOML must contain fallbacks array-of-tables:\n{rendered}",
     );
-    assert!(rendered.contains("transport = \"ws\""));
-    assert!(rendered.contains("tcp_ws_url = \"wss://ws.example.com/tcp\""));
+    assert!(rendered.contains("transport = \"ss\""));
+    assert!(rendered.contains("tcp_xhttp_url = \"https://ws.example.com/tcp\""));
 }
 
 #[test]
@@ -376,15 +374,15 @@ name = "core"
 name = "edge"
 group = "core"
 transport = "vless"
-vless_ws_url = "wss://primary.example.com/v"
-vless_mode = "ws_h2"
+vless_xhttp_url = "https://primary.example.com/v"
+vless_mode = "xhttp_h2"
 vless_id = "00000000-0000-0000-0000-000000000000"
 method = "chacha20-ietf-poly1305"
 password = "some-long-password"
 
 [[outline.uplinks.fallbacks]]
-transport = "ws"
-tcp_ws_url = "wss://old.example.com:8388/tcp"
+transport = "ss"
+tcp_xhttp_url = "https://old.example.com:8388/tcp"
 "#
     .parse::<DocumentMut>()
     .unwrap();
@@ -393,10 +391,9 @@ tcp_ws_url = "wss://old.example.com:8388/tcp"
     let tbl = arr.get_mut(idx).unwrap();
     let patch = UplinkPayload {
         fallbacks: Some(vec![FallbackPayload {
-            transport: Some("ws".into()),
-            tcp_ws_url: Some("wss://newws.example.com/tcp".into()),
-            tcp_xhttp_url: None,
-            tcp_mode: Some("ws_h1".into()),
+            transport: Some("ss".into()),
+            tcp_xhttp_url: Some("https://newws.example.com/tcp".into()),
+            tcp_mode: Some("xhttp_h1".into()),
             ..Default::default()
         }]),
         ..Default::default()
@@ -406,7 +403,7 @@ tcp_ws_url = "wss://old.example.com:8388/tcp"
     // nested ArrayOfTables without a parent path, so we ask the
     // document (which knows the path) to render the patched state.
     let rendered = doc.to_string();
-    assert!(rendered.contains("wss://newws.example.com/tcp"));
+    assert!(rendered.contains("https://newws.example.com/tcp"));
     assert!(
         !rendered.contains("old.example.com"),
         "patch must replace the existing fallbacks list:\n{rendered}",
@@ -423,15 +420,15 @@ name = "core"
 name = "edge"
 group = "core"
 transport = "vless"
-vless_ws_url = "wss://primary.example.com/v"
-vless_mode = "ws_h2"
+vless_xhttp_url = "https://primary.example.com/v"
+vless_mode = "xhttp_h2"
 vless_id = "00000000-0000-0000-0000-000000000000"
 method = "chacha20-ietf-poly1305"
 password = "some-long-password"
 
 [[outline.uplinks.fallbacks]]
-transport = "ws"
-tcp_ws_url = "wss://old.example.com:8388/tcp"
+transport = "ss"
+tcp_xhttp_url = "https://old.example.com:8388/tcp"
 "#
     .parse::<DocumentMut>()
     .unwrap();
@@ -460,15 +457,15 @@ name = "core"
 name = "edge"
 group = "core"
 transport = "vless"
-vless_ws_url = "wss://primary.example.com/v"
-vless_mode = "ws_h2"
+vless_xhttp_url = "https://primary.example.com/v"
+vless_mode = "xhttp_h2"
 vless_id = "00000000-0000-0000-0000-000000000000"
 method = "chacha20-ietf-poly1305"
 password = "some-long-password"
 
 [[outline.uplinks.fallbacks]]
-transport = "ws"
-tcp_ws_url = "wss://kept.example.com:8388/tcp"
+transport = "ss"
+tcp_xhttp_url = "https://kept.example.com:8388/tcp"
 "#
     .parse::<DocumentMut>()
     .unwrap();
@@ -490,10 +487,9 @@ tcp_ws_url = "wss://kept.example.com:8388/tcp"
 }
 
 #[test]
-fn payload_accepts_vless_xhttp_primary_with_vless_ws_fallback() {
-    // The validator no longer rejects same-transport fallbacks: the most
-    // common shape is a VLESS-XHTTP primary that wants a VLESS-WS
-    // fallback (same `transport = "vless"`, different carrier family).
+fn payload_accepts_vless_xhttp_primary_with_vless_xhttp_fallback() {
+    // The validator accepts same-transport fallbacks: a VLESS-XHTTP
+    // primary can use a VLESS-XHTTP fallback at a distinct endpoint.
     // This test pins that the CRUD pipeline accepts the configuration
     // end-to-end and produces an UplinkConfig with the fallback wired.
     let payload = UplinkPayload {
@@ -501,7 +497,6 @@ fn payload_accepts_vless_xhttp_primary_with_vless_ws_fallback() {
         transport: Some("vless".into()),
         vless_xhttp_url: Some("https://cdn.example.com/SECRET/xhttp".into()),
         vless_mode: Some("xhttp_h3".into()),
-        ss_ws_url: None,
         ss_xhttp_url: None,
         ss_mode: None,
         vless_id: Some("00000000-0000-0000-0000-000000000000".into()),
@@ -509,9 +504,8 @@ fn payload_accepts_vless_xhttp_primary_with_vless_ws_fallback() {
         password: Some("some-long-password".into()),
         fallbacks: Some(vec![FallbackPayload {
             transport: Some("vless".into()),
-            vless_ws_url: Some("wss://vless-ws.example.com/v".into()),
-            vless_mode: Some("ws_h3".into()),
-            ss_ws_url: None,
+            vless_xhttp_url: Some("https://vless-fallback.example.com/v".into()),
+            vless_mode: Some("xhttp_h3".into()),
             ss_xhttp_url: None,
             ss_mode: None,
             vless_id: Some("11111111-2222-3333-4444-555555555555".into()),
@@ -523,8 +517,8 @@ fn payload_accepts_vless_xhttp_primary_with_vless_ws_fallback() {
     let cfg = validate_uplink_section(&section, 0).unwrap();
     assert_eq!(cfg.fallbacks.len(), 1);
     assert!(matches!(cfg.fallbacks[0].transport, outline_uplink::UplinkTransport::Vless));
-    // Different carrier family from primary's xhttp_h3.
-    assert!(matches!(cfg.fallbacks[0].vless_mode, outline_uplink::TransportMode::WsH3));
+    // The fallback preserves its explicitly configured XHTTP mode.
+    assert!(matches!(cfg.fallbacks[0].vless_mode, outline_uplink::TransportMode::XhttpH3));
 }
 
 // ── Share links in fallback payloads ────────────────────────────────────────
@@ -541,7 +535,7 @@ fn fallback_payload_accepts_share_link_without_transport() {
         fallbacks: Some(vec![FallbackPayload {
             link: Some(
                 "ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpzZWNyZXQ@ss.example.com:443\
-                 ?type=ws&security=tls&path=%2Fss&alpn=h3"
+                 ?type=xhttp&security=tls&path=%2Fss&alpn=h3"
                     .into(),
             ),
             ..Default::default()
@@ -563,13 +557,13 @@ fn rendered_fallback_toml_carries_link_and_omits_absent_transport() {
         name: Some("edge".into()),
         link: Some(
             "vless://11111111-2222-3333-4444-555555555555@vless.example.com:443\
-             ?type=ws&security=tls&path=%2Fv&alpn=h3"
+             ?type=xhttp&security=tls&path=%2Fv&alpn=h3"
                 .into(),
         ),
         fallbacks: Some(vec![FallbackPayload {
             link: Some(
                 "ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpzZWNyZXQ@ss.example.com:443\
-                 ?type=ws&security=tls&path=%2Fss&alpn=h3"
+                 ?type=xhttp&security=tls&path=%2Fss&alpn=h3"
                     .into(),
             ),
             ..Default::default()
@@ -609,15 +603,15 @@ name = "core"
 name = "edge"
 group = "core"
 transport = "vless"
-vless_ws_url = "wss://primary.example.com/v"
-vless_mode = "ws_h2"
+vless_xhttp_url = "https://primary.example.com/v"
+vless_mode = "xhttp_h2"
 vless_id = "00000000-0000-0000-0000-000000000000"
 method = "chacha20-ietf-poly1305"
 password = "some-long-password"
 
 [[outline.uplinks.fallbacks]]
-transport = "ws"
-tcp_ws_url = "wss://old.example.com:8388/tcp"
+transport = "ss"
+tcp_xhttp_url = "https://old.example.com:8388/tcp"
 "#
     .parse::<DocumentMut>()
     .unwrap();
@@ -628,7 +622,7 @@ tcp_ws_url = "wss://old.example.com:8388/tcp"
         fallbacks: Some(vec![FallbackPayload {
             link: Some(
                 "ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpzZWNyZXQ@ss.example.com:443\
-                 ?type=ws&security=tls&path=%2Fss&alpn=h3"
+                 ?type=xhttp&security=tls&path=%2Fss&alpn=h3"
                     .into(),
             ),
             ..Default::default()
@@ -699,24 +693,24 @@ name = "core"
 [[outline.uplinks]]
 name = "a"
 group = "core"
-transport = "ws"
-tcp_ws_url = "wss://a.example.com:8388/tcp"
+transport = "ss"
+tcp_xhttp_url = "https://a.example.com:8388/tcp"
 method = "chacha20-ietf-poly1305"
 password = "pw-a"
 
 [[outline.uplinks]]
 name = "b"
 group = "core"
-transport = "ws"
-tcp_ws_url = "wss://b.example.com:8388/tcp"
+transport = "ss"
+tcp_xhttp_url = "https://b.example.com:8388/tcp"
 method = "chacha20-ietf-poly1305"
 password = "pw-b"
 
 [[outline.uplinks]]
 name = "c"
 group = "core"
-transport = "ws"
-tcp_ws_url = "wss://c.example.com:8388/tcp"
+transport = "ss"
+tcp_xhttp_url = "https://c.example.com:8388/tcp"
 method = "chacha20-ietf-poly1305"
 password = "pw-c"
 "#
@@ -751,24 +745,24 @@ name = "alt"
 [[outline.uplinks]]
 name = "a"
 group = "core"
-transport = "ws"
-tcp_ws_url = "wss://a.example.com:8388/tcp"
+transport = "ss"
+tcp_xhttp_url = "https://a.example.com:8388/tcp"
 method = "chacha20-ietf-poly1305"
 password = "pw-a"
 
 [[outline.uplinks]]
 name = "b"
 group = "core"
-transport = "ws"
-tcp_ws_url = "wss://b.example.com:8388/tcp"
+transport = "ss"
+tcp_xhttp_url = "https://b.example.com:8388/tcp"
 method = "chacha20-ietf-poly1305"
 password = "pw-b"
 
 [[outline.uplinks]]
 name = "z"
 group = "alt"
-transport = "ws"
-tcp_ws_url = "wss://z.example.com:8388/tcp"
+transport = "ss"
+tcp_xhttp_url = "https://z.example.com:8388/tcp"
 method = "chacha20-ietf-poly1305"
 password = "pw-z"
 "#
@@ -816,8 +810,8 @@ fn reorder_same_position_is_noop() {
 fn shuffle_wires_and_timer_and_padding_round_trip() {
     let payload = UplinkPayload {
         name: Some("u-shuffle".into()),
-        transport: Some("ws".into()),
-        tcp_ws_url: Some("wss://1.2.3.4:8388/tcp".into()),
+        transport: Some("ss".into()),
+        tcp_xhttp_url: Some("https://1.2.3.4:8388/tcp".into()),
         method: Some("chacha20-ietf-poly1305".into()),
         password: Some("secret-password".into()),
         shuffle_wires: Some(true),
@@ -850,8 +844,8 @@ name = "core"
 [[outline.uplinks]]
 name = "u-rot"
 group = "core"
-transport = "ws"
-tcp_ws_url = "wss://1.2.3.4:8388/tcp"
+transport = "ss"
+tcp_xhttp_url = "https://1.2.3.4:8388/tcp"
 method = "chacha20-ietf-poly1305"
 password = "secret-password"
 shuffle_wires = false
@@ -894,8 +888,8 @@ padding = false
 fn invalid_shuffle_timer_fails_validation() {
     let payload = UplinkPayload {
         name: Some("u-bad-timer".into()),
-        transport: Some("ws".into()),
-        tcp_ws_url: Some("wss://1.2.3.4:8388/tcp".into()),
+        transport: Some("ss".into()),
+        tcp_xhttp_url: Some("https://1.2.3.4:8388/tcp".into()),
         method: Some("chacha20-ietf-poly1305".into()),
         password: Some("secret-password".into()),
         shuffle_timer: Some("invalid-duration".into()),
@@ -919,8 +913,8 @@ name = "core"
 name = "edge"
 group = "core"
 transport = "vless"
-vless_ws_url = "wss://primary.example.com/v"
-vless_mode = "ws_h3"
+vless_xhttp_url = "https://primary.example.com/v"
+vless_mode = "xhttp_h3"
 vless_id = "00000000-0000-0000-0000-000000000000"
 method = "chacha20-ietf-poly1305"
 password = "some-long-password"
@@ -933,9 +927,9 @@ password = "some-long-password"
     let patch = UplinkPayload {
         disable_udp_gso: Some(true),
         fallbacks: Some(vec![FallbackPayload {
-            transport: Some("ws".into()),
-            tcp_ws_url: Some("wss://fallback.example.com/tcp".into()),
-            tcp_mode: Some("ws_h3".into()),
+            transport: Some("ss".into()),
+            tcp_xhttp_url: Some("https://fallback.example.com/tcp".into()),
+            tcp_mode: Some("xhttp_h3".into()),
             disable_udp_gso: Some(false),
             ..Default::default()
         }]),
@@ -963,13 +957,13 @@ fn redact_uplink_config_json_hides_sensitive_fields() {
     let mut config = serde_json::json!({
         "name": "secret-uplink",
         "group": "core",
-        "transport": "ws",
+        "transport": "ss",
         "password": "super-secret-password",
         "vless_id": "c19be163-9a92-4dc5-9bea-91922544e9a6",
         "link": "vless://c19be163-9a92-4dc5-9bea-91922544e9a6@example.com:443?type=ws",
         "ss_link": "ss://YWVzLTEyOC1nY206dGVzdA@1.2.3.4:8388",
         "raw_ss_link": "ss://YWVzLTEyOC1nY206dGVzdA#tag",
-        "tcp_ws_url": "wss://user:pass@example.com/ws",
+        "tcp_xhttp_url": "https://user:pass@example.com/ws",
         "fallbacks": [
             {
                 "password": "fallback-password",
@@ -983,7 +977,7 @@ fn redact_uplink_config_json_hides_sensitive_fields() {
     assert_eq!(config["password"], "[REDACTED]");
     assert_eq!(config["vless_id"], "[REDACTED]");
     assert_eq!(config["link"], "vless://[REDACTED]@example.com:443?type=ws");
-    assert_eq!(config["tcp_ws_url"], "wss://[REDACTED]@example.com/ws");
+    assert_eq!(config["tcp_xhttp_url"], "https://[REDACTED]@example.com/ws");
     assert_eq!(config["fallbacks"][0]["password"], "[REDACTED]");
     assert_eq!(config["fallbacks"][0]["link"], "vless://[REDACTED]@example.com:443");
 }
@@ -999,20 +993,20 @@ fn uplink_and_fallback_dscp_round_trip_and_clear_null() {
     let create: UplinkPayload = serde_json::from_value(serde_json::json!({
         "name": "edge",
         "transport": "vless",
-        "vless_ws_url": "wss://primary.example.com/v",
+        "vless_xhttp_url": "https://primary.example.com/v",
         "vless_id": "00000000-0000-0000-0000-000000000000",
         "method": "chacha20-ietf-poly1305",
         "password": "some-long-password",
         "dscp": 59,
         "fallbacks": [
             {
-                "transport": "ws",
-                "tcp_ws_url": "wss://fb1.example.com/tcp",
+                "transport": "ss",
+                "tcp_xhttp_url": "https://fb1.example.com/tcp",
                 "dscp": 0
             },
             {
-                "transport": "ws",
-                "tcp_ws_url": "wss://fb2.example.com/tcp",
+                "transport": "ss",
+                "tcp_xhttp_url": "https://fb2.example.com/tcp",
                 "dscp": 63
             }
         ]
@@ -1620,8 +1614,8 @@ listen = "127.0.0.1:1080"
 name = "ss-u"
 group = "default"
 transport = "ss"
-tcp_ws_url = "wss://ss.example.com:443/ws"
-udp_ws_url = "wss://ss.example.com:443/ws"
+tcp_xhttp_url = "https://ss.example.com:443/ws"
+udp_xhttp_url = "https://ss.example.com:443/ws"
 method = "chacha20-ietf-poly1305"
 password = "secret"
 padding = false
@@ -1655,7 +1649,7 @@ padding = false
         "switching SS->OWF with transport+link must clear stale fields and padding=false: {ok_resp}"
     );
     let after = tokio::fs::read_to_string(&cfg_path).await.unwrap();
-    assert!(!after.contains("tcp_ws_url"), "{after}");
+    assert!(!after.contains("tcp_xhttp_url"), "{after}");
     assert!(!after.contains("padding = false"), "{after}");
 }
 

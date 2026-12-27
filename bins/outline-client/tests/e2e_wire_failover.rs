@@ -110,28 +110,28 @@ fn run_wire_failover_case(
 }
 
 #[test]
-fn wire_failover_ss_ws_h1_to_ss_ws_h1() -> Result<(), BoxError> {
+fn wire_failover_ss_xhttp_h1_to_ss_xhttp_h1() -> Result<(), BoxError> {
     if !e2e_enabled() {
-        skip_notice("wire_failover_ss_ws_h1_to_ss_ws_h1");
+        skip_notice("wire_failover_ss_xhttp_h1_to_ss_xhttp_h1");
         return Ok(());
     }
     run_wire_failover_case(
         |dead| {
             (
-                Wire::SsWs {
-                    tcp_url: format!("ws://{dead}{PATH_SS_TCP}"),
+                Wire::SsXhttp {
+                    tcp_url: format!("http://{dead}{PATH_SS_XHTTP}"),
                     udp_url: None,
-                    mode: "ws_h1".into(),
+                    mode: "xhttp_h1".into(),
                 },
                 Creds::ss(),
             )
         },
         |srv| {
             (
-                Wire::SsWs {
-                    tcp_url: format!("ws://{srv}{PATH_SS_TCP}"),
+                Wire::SsXhttp {
+                    tcp_url: format!("http://{srv}{PATH_SS_XHTTP}"),
                     udp_url: None,
-                    mode: "ws_h1".into(),
+                    mode: "xhttp_h1".into(),
                 },
                 Creds::ss(),
             )
@@ -140,17 +140,17 @@ fn wire_failover_ss_ws_h1_to_ss_ws_h1() -> Result<(), BoxError> {
 }
 
 #[test]
-fn wire_failover_cross_protocol_vless_ws_to_ss_xhttp() -> Result<(), BoxError> {
+fn wire_failover_cross_protocol_vless_xhttp_to_ss_xhttp() -> Result<(), BoxError> {
     if !e2e_enabled() {
-        skip_notice("wire_failover_cross_protocol_vless_ws_to_ss_xhttp");
+        skip_notice("wire_failover_cross_protocol_vless_xhttp_to_ss_xhttp");
         return Ok(());
     }
     run_wire_failover_case(
         |dead| {
             (
-                Wire::VlessWs {
-                    url: format!("ws://{dead}{PATH_VLESS_WS}"),
-                    mode: "ws_h1".into(),
+                Wire::VlessXhttp {
+                    url: format!("http://{dead}{PATH_VLESS_XHTTP}"),
+                    mode: "xhttp_h1".into(),
                 },
                 Creds::vless(),
             )
@@ -159,6 +159,7 @@ fn wire_failover_cross_protocol_vless_ws_to_ss_xhttp() -> Result<(), BoxError> {
             (
                 Wire::SsXhttp {
                     tcp_url: format!("http://{srv}{PATH_SS_XHTTP}"),
+                    udp_url: None,
                     mode: "xhttp_h1".into(),
                 },
                 Creds::ss(),
@@ -168,9 +169,9 @@ fn wire_failover_cross_protocol_vless_ws_to_ss_xhttp() -> Result<(), BoxError> {
 }
 
 #[test]
-fn wire_failover_cross_protocol_ss_xhttp_to_vless_ws() -> Result<(), BoxError> {
+fn wire_failover_cross_protocol_ss_xhttp_to_vless_xhttp() -> Result<(), BoxError> {
     if !e2e_enabled() {
-        skip_notice("wire_failover_cross_protocol_ss_xhttp_to_vless_ws");
+        skip_notice("wire_failover_cross_protocol_ss_xhttp_to_vless_xhttp");
         return Ok(());
     }
     run_wire_failover_case(
@@ -178,6 +179,7 @@ fn wire_failover_cross_protocol_ss_xhttp_to_vless_ws() -> Result<(), BoxError> {
             (
                 Wire::SsXhttp {
                     tcp_url: format!("http://{dead}{PATH_SS_XHTTP}"),
+                    udp_url: None,
                     mode: "xhttp_h1".into(),
                 },
                 Creds::ss(),
@@ -185,9 +187,9 @@ fn wire_failover_cross_protocol_ss_xhttp_to_vless_ws() -> Result<(), BoxError> {
         },
         |srv| {
             (
-                Wire::VlessWs {
-                    url: format!("ws://{srv}{PATH_VLESS_WS}"),
-                    mode: "ws_h1".into(),
+                Wire::VlessXhttp {
+                    url: format!("http://{srv}{PATH_VLESS_XHTTP}"),
+                    mode: "xhttp_h1".into(),
                 },
                 Creds::vless(),
             )
@@ -204,20 +206,20 @@ fn wire_failover_same_protocol_carrier_h2c_to_h1() -> Result<(), BoxError> {
     run_wire_failover_case(
         |dead| {
             (
-                Wire::SsWs {
-                    tcp_url: format!("ws://{dead}{PATH_SS_TCP}"),
+                Wire::SsXhttp {
+                    tcp_url: format!("http://{dead}{PATH_SS_XHTTP}"),
                     udp_url: None,
-                    mode: "ws_h2".into(),
+                    mode: "xhttp_h2".into(),
                 },
                 Creds::ss(),
             )
         },
         |srv| {
             (
-                Wire::SsWs {
-                    tcp_url: format!("ws://{srv}{PATH_SS_TCP}"),
+                Wire::SsXhttp {
+                    tcp_url: format!("http://{srv}{PATH_SS_XHTTP}"),
                     udp_url: None,
-                    mode: "ws_h1".into(),
+                    mode: "xhttp_h1".into(),
                 },
                 Creds::ss(),
             )
@@ -245,18 +247,18 @@ fn wire_failover_no_advance_when_primary_healthy() -> Result<(), BoxError> {
     let dead = RejectingListener::start()?;
     let uplink = UplinkSpec::new(
         "up-a",
-        Wire::SsWs {
-            tcp_url: format!("ws://{server_addr}{PATH_SS_TCP}"),
+        Wire::SsXhttp {
+            tcp_url: format!("http://{server_addr}{PATH_SS_XHTTP}"),
             udp_url: None,
-            mode: "ws_h1".into(),
+            mode: "xhttp_h1".into(),
         },
         Creds::ss(),
     )
     .with_fallback(
-        Wire::SsWs {
-            tcp_url: format!("ws://{}{PATH_SS_TCP}", dead.addr()),
+        Wire::SsXhttp {
+            tcp_url: format!("http://{}{PATH_SS_XHTTP}", dead.addr()),
             udp_url: None,
-            mode: "ws_h1".into(),
+            mode: "xhttp_h1".into(),
         },
         Creds::ss(),
     );
@@ -348,27 +350,27 @@ fn dead_primary_wire_does_not_flap_to_a_sibling_uplink() -> Result<(), BoxError>
     let dead = RejectingListener::start()?;
     let exit_a = UplinkSpec::new(
         "exit-a",
-        Wire::SsWs {
-            tcp_url: format!("ws://{}{PATH_SS_TCP}", dead.addr()),
+        Wire::SsXhttp {
+            tcp_url: format!("http://{}{PATH_SS_XHTTP}", dead.addr()),
             udp_url: None,
-            mode: "ws_h1".into(),
+            mode: "xhttp_h1".into(),
         },
         Creds::ss(),
     )
     .with_fallback(
-        Wire::SsWs {
-            tcp_url: format!("ws://{server_a_addr}{PATH_SS_TCP}"),
+        Wire::SsXhttp {
+            tcp_url: format!("http://{server_a_addr}{PATH_SS_XHTTP}"),
             udp_url: None,
-            mode: "ws_h1".into(),
+            mode: "xhttp_h1".into(),
         },
         Creds::ss(),
     );
     let exit_c = UplinkSpec::new(
         "exit-c",
-        Wire::SsWs {
-            tcp_url: format!("ws://{server_b_addr}{PATH_SS_TCP}"),
+        Wire::SsXhttp {
+            tcp_url: format!("http://{server_b_addr}{PATH_SS_XHTTP}"),
             udp_url: None,
-            mode: "ws_h1".into(),
+            mode: "xhttp_h1".into(),
         },
         Creds::ss(),
     );

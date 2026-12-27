@@ -7,7 +7,7 @@
 
 # outline-client
 
-`outline-client` — клиентский бинарь монорепо `outline-proxy`. Он принимает локальный SOCKS5-трафик и, опционально, пакеты с существующего TUN-устройства и отправляет их на сервер `outline-server` (или другой Outline-совместимый / VLESS-сервер) по WebSocket поверх HTTP/1.1, HTTP/2 или HTTP/3 либо по XHTTP поверх тех же трёх версий HTTP.
+`outline-client` — клиентский бинарь монорепо `outline-proxy`. Он принимает локальный SOCKS5-трафик и, опционально, пакеты с существующего TUN-устройства и отправляет их на сервер `outline-server` (или другой Outline-совместимый / VLESS-сервер) по XHTTP поверх HTTP/1.1, HTTP/2 или HTTP/3 либо по OWF.
 
 Документ описывает сборку, настройку и запуск клиента на Linux. Серверная сторона описана в [`bins/outline-server/README.ru.md`](../outline-server/README.ru.md), справочник по формам аплинков — [docs/UPLINK-CONFIGURATIONS.ru.md](docs/UPLINK-CONFIGURATIONS.ru.md).
 
@@ -16,7 +16,6 @@
 - SOCKS5 `CONNECT`
 - SOCKS5 `UDP ASSOCIATE` и `hev-socks5` `UDP-in-TCP` (`CMD=0x05`)
 - несколько аплинков с failover и балансировкой
-- WebSocket поверх HTTP/1.1, RFC 8441 (`ws-over-h2`) и RFC 9220 (`ws-over-h3`)
 - XHTTP (`xhttp_h1` / `xhttp_h2` / `xhttp_h3`) для Shadowsocks и VLESS
 - OWF (`transport = "owf"`): TCP и multi-target UDP (`H3 DATAGRAM` + fallback в потоковый кадр `0x06 UDP`) на лестнице `owf_h3 ↔ owf_h2 ↔ owf_h1` (`stream-one` на H3/H2, `packet-up` с лимитом 6 одновременных потоков на сервер на H1) с cookie-аутентификацией, всегда активным паддингом, `EarlyShaper`, встроенным `OPEN` / `OPEN_OK` кросс-транспортным TCP и UDP `Resume` (`retire_for_migration`) и кластерным `shared_resume` / `home_affinity`
 - VLESS-аплинки (UUID-аутентификация, per-destination UDP session-mux)
@@ -32,7 +31,7 @@
 
 1. Принимает локальный SOCKS5 и опциональный TUN-трафик.
 2. Выбирает аплинк по health-пробам, EWMA RTT, sticky-маршрутизации, гистерезису, штрафам за сбои и warm standby.
-3. Дозванивается до аплинка в заданном режиме носителя (`ws_h1` / `ws_h2` / `ws_h3` или `xhttp_h1` / `xhttp_h2` / `xhttp_h3`) и при неудаче дозвона откатывается на более старую версию HTTP.
+3. Дозванивается до аплинка в режиме XHTTP (`xhttp_h1` / `xhttp_h2` / `xhttp_h3`) или OWF и при неудаче дозвона откатывается на более старую версию HTTP.
 4. Шифрует payload через Shadowsocks AEAD или формирует VLESS-кадры с UUID-аутентификацией перед отправкой в upstream.
 5. Экспортирует метрики Prometheus по runtime, аплинкам, пробам, TUN и `tun2tcp`.
 
@@ -56,7 +55,7 @@ flowchart LR
         LB["Скоринг и маршрутизация
 EWMA RTT + weight + penalty
 sticky + hysteresis"]
-        WS["WS transport connectors
+        XH["XHTTP transport connectors
 HTTP/1.1 / HTTP/2 / HTTP/3"]
         SS["Shadowsocks AEAD"]
         VL["VLESS framing
@@ -70,13 +69,13 @@ tun2udp + tun2tcp"]
     S --> U
     TT --> U
     U --> LB
-    LB -->|"*_ws_mode = http1/h2/h3"| WS
-    WS -->|"outline"| SS
-    WS -->|"vless"| VL
+    LB -->|"xhttp_h1 / xhttp_h2 / xhttp_h3"| XH
+    XH -->|"outline"| SS
+    XH -->|"vless"| VL
 
     subgraph Upstream["Upstream аплинки"]
-        O1["outline-over-ws (A/B)"]
-        O4["vless-over-ws edge"]
+        O1["outline-over-xhttp (A/B)"]
+        O4["vless-over-xhttp edge"]
     end
 
     SS --> O1
@@ -110,20 +109,14 @@ tun2udp + tun2tcp"]
 
 ### Outline-транспорты
 
-- `ws://` и `wss://`
-- HTTP/1.1 Upgrade
-- RFC 8441 WebSocket over HTTP/2
-- RFC 9220 WebSocket over HTTP/3 / QUIC
-- XHTTP (`xhttp_h1` / `xhttp_h2` / `xhttp_h3`) для SS (`tcp_xhttp_url` / `udp_xhttp_url`) и VLESS (`vless_xhttp_url`); парные эндпоинты — XHTTP-эндпоинты `outline-server`. На H2 и H3 по умолчанию используется `stream-one` (один двунаправленный POST), если в query-строке явно не задан `?mode=packet-up`; носитель h1 поддерживает только `packet-up` (GET плюс последовательные POST'ы) и на `stream-one` завершается ошибкой. Используйте, когда WebSocket Upgrade режется на пути (CDN, captive-portal middlebox'ы).
+- XHTTP (`xhttp_h1` / `xhttp_h2` / `xhttp_h3`) для SS (`tcp_xhttp_url` / `udp_xhttp_url`) и VLESS (`vless_xhttp_url`); парные эндпоинты — XHTTP-эндпоинты `outline-server`. На H2 и H3 по умолчанию используется `stream-one` (один двунаправленный POST), если в query-строке явно не задан `?mode=packet-up`; носитель h1 поддерживает `packet-up` (GET плюс последовательные POST'ы) и переводит `stream-one` в `packet-up`.
 - VLESS-аплинки (`transport = "vless"`, UUID-аутентификация, per-destination UDP session-mux с лимитом `vless_udp_max_sessions`)
 - OWF-аплинки (`transport = "owf"`): работают в паре с серверным `[[endpoint]] kind = "owf"`, настраиваются через `owf_url`, `owf_secret`, `owf_mode` (`xhttp_h3`, `xhttp_h2` или `xhttp_h1`, по умолчанию `xhttp_h3`) и опциональный `owf_cookie_name` (по умолчанию `"sid"`). Передают TCP и multi-target UDP (RFC 9297 `H3 DATAGRAM` на H3 с fallback'ом в потоковый кадр `0x06 UDP`) по полной лестнице `owf_h3 ↔ owf_h2 ↔ owf_h1` (`stream-one` на H3/H2, `packet-up` с лимитом 6 одновременных потоков на сервер на H1) со всегда активным паддингом `0..=256` Б, `EarlyShaper`, встроенным `OPEN` / `OPEN_OK` кросс-транспортным TCP и UDP `Resume` и кластерным `shared_resume` / `home_affinity`.
 - fallback носителя при неудаче дозвона:
-  - `ws_h3 -> ws_h1` (прямой спуск при отказе QUIC, так как H2 `SETTINGS` сервера выровнен со штатным Caddy без RFC 8441)
-  - `ws_h2 -> ws_h1`
-  - `xhttp_h3 -> xhttp_h2 -> xhttp_h1` (`xhttp_h1` поддерживает только `packet-up`; явный `stream-one` останавливается на `xhttp_h2`). Через каждую смену носителя переносится тот же токен `X-Outline-Resume`, поэтому сервер `outline-server` с включённым возобновлением сессий подхватывает запаркованный upstream вместо нового. Шаг h1 — для путей, режущих и QUIC, и ALPN h2; он открывает два keep-alive сокета на сессию (долгоживущий GET + сериализованные POST'ы), потому что h1 не мультиплексирует.
+  - `xhttp_h3 -> xhttp_h2 -> xhttp_h1` (`xhttp_h1` поддерживает `packet-up` и переводит `stream-one` в `packet-up`). Через каждую смену носителя переносится тот же токен `X-Outline-Resume`, поэтому сервер `outline-server` с включённым возобновлением сессий подхватывает запаркованный upstream вместо нового. Шаг h1 — для путей, режущих и QUIC, и ALPN h2; он открывает два keep-alive сокета на сессию (долгоживущий GET + сериализованные POST'ы), потому что h1 не мультиплексирует.
   - `owf_h3 -> owf_h2 -> owf_h1` (TCP и multi-target UDP; H1 `packet-up` ограничен 6 одновременными потоками на сервер; кросс-транспортный TCP и UDP `Resume` переносит закешированный `SessionId` через все три версии HTTP)
   - fallback-wire'ы на аплинк через `[[outline.uplinks.fallbacks]]`: аплинк может объявить дополнительные wire-формы (другой `transport` + URL), которые dial-цикл пробует после провала primary на этом аплинке, например `vless → ss` или `ss → vless`. После `probe.min_failures` подряд проваленных дозвонов активный wire остаётся на fallback на `mode_downgrade_secs`, и новые сессии стартуют с него; по истечении пина сессии возвращаются на primary. Resume-токены (`X-Outline-Resume`) переживают смену wire через identity-level resume-cache, поэтому сервер с включённым возобновлением подхватывает upstream и при переходе `vless ↔ ss`. Цикл chunk-0 failover пробует все остальные wire'ы того же аплинка, прежде чем перейти на другой аплинк. `shuffle_wires = true` перемешивает цепочку при старте процесса (перестановки без совпадений внутри `[[uplink_group]]`) и передаёт управление uplink-failover'у после одного полного прохода без успешного wire (любой успешный wire сбрасывает проход); `shuffle_timer = "1h"` перевыбирает `active_wire` с заданным интервалом (`30s` / `5m` / `1h30m` / `2d` / голые секунды) с независимой случайной начальной фазой (`[0.25×, 1×]`) и джиттером `±20%` на каждый тик, чтобы аплинки не шаффлились синхронно, и подавляет probe-driven ранний возврат на primary, чтобы перевыбор действовал. `carrier_downgrade = false` отключает каскад носителей внутри wire: сбой сразу переводит на следующий wire (против DPI, который режет upstream независимо от версии HTTP). См. «Внутри-аплинковые fallback-транспорты» в [docs/UPLINK-CONFIGURATIONS.ru.md](docs/UPLINK-CONFIGURATIONS.ru.md).
-- клиентское возобновление сессии между носителями: WebSocket Upgrade и XHTTP-запросы несут `X-Outline-Resume-Capable: 1`; Session ID из ответа сервера (`X-Outline-Session`) кэшируется по аплинку (а внутри VLESS UDP mux — по паре (uplink, target)) и предъявляется как `X-Outline-Resume: <hex>` при следующем дозвоне, так что сервер `outline-server` с включённым возобновлением подхватывает запаркованный upstream и пропускает connect к цели. Покрытие: TCP поверх WS, SS-UDP поверх WS и VLESS поверх XHTTP (h1 / h2 / h3, packet-up и stream-one; токен возвращается в том ответе, что несёт первый downlink-чанк). OWF (`transport = "owf"`) реализует то же кросс-транспортное возобновление для TCP и multi-target UDP нативно внутри кадров `OPEN` (`RESUME_CAPABLE`, `HAS_RESUME`, `down_acked`, `HAS_HOME_AFFINITY`) и `OPEN_OK` (`SESSION_ISSUED`, `RESUME_HIT`) без заголовков `X-Outline-*` и кадров `«ORSM»` / `«ORDR»`. Сервер без возобновления игнорирует заголовки / флаги, остальной wire не меняется.
+- клиентское возобновление сессии между XHTTP-носителями: запросы несут `X-Outline-Resume-Capable: 1`; Session ID из ответа сервера (`X-Outline-Session`) кэшируется по аплинку (а внутри VLESS UDP mux — по паре (uplink, target)) и предъявляется как `X-Outline-Resume: <hex>` при следующем дозвоне, так что сервер `outline-server` с включённым возобновлением подхватывает запаркованный upstream и пропускает connect к цели. Покрытие: TCP и UDP через XHTTP (h1 / h2 / h3, packet-up и stream-one; токен возвращается в том ответе, что несёт первый downlink-чанк). OWF (`transport = "owf"`) реализует то же кросс-транспортное возобновление для TCP и multi-target UDP нативно внутри кадров `OPEN` и `OPEN_OK`, без заголовков `X-Outline-*` и кадров `«ORSM»` / `«ORDR»`.
 
 ### Шифрование
 
@@ -153,16 +146,16 @@ tun2udp + tun2tcp"]
 - runtime failover
 - `auto_failback = false` по умолчанию: активный аплинк меняется только при сбое и сам на восстановившийся primary не возвращается
 - `single_exit` (автоматически включён по умолчанию при `mode = "active_active"` и `shared_resume = true`, отключается через `single_exit = false`): распределяет новые потоки взвешенно-случайно по всем здоровым аплинкам (`weight × penalty_weight × loss_factor`, игнорируя малые различия RTT и RTT-гистерезис для живых sticky-маршрутов), направляя выход всех потоков через один закреплённый узел кластера с помощью `X-Outline-Home-Affinity` (или флага `HAS_HOME_AFFINITY` в кадре `OPEN` на OWF). При падении выходного узла выход переезжает на другой узел (без `auto_failback`); поддерживаются ручное и плановое переключения выхода. Параметр `allow_exit = false` на конкретном `[[outline.uplinks]]` (по умолчанию `true`) делает аплинк только входным (edge, с ретрансляцией по mesh на разрешённый exit): он исключается из холодного старта, фейловера, `reselect` и `reselect_sync`, пока жив хотя бы один аплинк с `allow_exit = true`, используется как мягкий аварийный fallback при падении всех разрешённых exit-узлов и автоматически возвращает выход на разрешённый узел при его восстановлении (в группе с `single_exit` хотя бы один аплинк обязан иметь `allow_exit = true`). См. [docs/UPLINK-CONFIGURATIONS.ru.md](docs/UPLINK-CONFIGURATIONS.ru.md)
-- warm-standby WebSocket-пулы для TCP и UDP
+- warm-standby XHTTP-пулы для TCP и UDP
 - сохранение выбора активного аплинка между рестартами (TOML state-файл, debounced async-запись)
 - плановый взвешенный перевыбор строгого активного аплинка (`active_passive` со scope `global`/`per_uplink`) или закреплённого выходного хоста (`active_active` с `single_exit`): слоты по часам `reselect_at` или фиксированный `reselect_interval`; ротация всегда исключает текущий активный (а при `single_exit` — все аплинки, разделяющие текущий `primary_host` выхода) и взвешивает кандидатов по здоровью/штрафу, как `health_weighted_selection`; `POST /control/reselect` запускает её вручную. См. «Плановый перевыбор» в [docs/UPLINK-CONFIGURATIONS.ru.md](docs/UPLINK-CONFIGURATIONS.ru.md).
 - детерминированный вариант этой ротации (`reselect_sync = true`, требует `reselect_at`): порядок слота выводится из имени группы, имён аплинков, локального дня и индекса слота вместо случайного розыгрыша, поэтому независимые узлы с одинаковым конфигом группы выбирают один и тот же аплинк — один выходной адрес для клиентов, попадающих на любой из них, — без обмена сообщениями.
 
 ### Health-пробы
 
-- WebSocket connectivity-пробы (handshake TCP + TLS + WS; без ping/pong — серверы редко отвечают на WebSocket ping control frames)
-- HTTP-пробы через `websocket-stream`
-- DNS-пробы через `websocket-packet`
+- пробы доступности носителя через выбранный XHTTP/OWF-носитель (исторический ключ настройки — `ws`)
+- HTTP-пробы через XHTTP
+- DNS-пробы через XHTTP
 - TLS-handshake-пробы к заданному SNI через туннель; ловят upstream-фильтрацию, которая молча режет `ServerHello` для отдельных SNI, — обычная HTTP-проба этого не видит
 - ограничение параллельности проб
 - отдельный лимит дозвонов для проб
@@ -204,7 +197,7 @@ tun2udp + tun2tcp"]
 - [`src/proxy/`](src/proxy) — SOCKS5 TCP/UDP ingress (диспетчер, TCP failover, UDP-реле)
 - [`src/http/`](src/http) — эндпоинт метрик и control plane
 - [`../../crates/outline-uplink/`](../../crates/outline-uplink) — выбор аплинка, пробы, failover, standby-пулы
-- [`../../crates/outline-transport/`](../../crates/outline-transport) — транспорты WebSocket / HTTP/2 / HTTP/3 / XHTTP / VLESS и кросс-транспортный `ResumeCache`
+- [`../../crates/outline-transport/`](../../crates/outline-transport) — транспорты HTTP/2 / HTTP/3 / XHTTP / VLESS и кросс-транспортный `ResumeCache`
 - [`../../crates/outline-net/`](../../crates/outline-net) — DNS-кэш и сокетные хелперы (fwmark, DSCP, keepalive, размеры буферов)
 - [`../../crates/outline-tun/`](../../crates/outline-tun) — TUN-движки (TCP и UDP)
 - [`../../crates/shadowsocks-crypto/`](../../crates/shadowsocks-crypto) — хелперы Shadowsocks AEAD
@@ -255,7 +248,7 @@ Nightly-сборка клиента живёт в `.github/workflows/client-nigh
 
 | Фича | По умолчанию | Что делает |
 |---|---|---|
-| `h3` | да | HTTP/3-носители (`ws_h3`, `xhttp_h3`): quinn + sockudo-ws/http3 |
+| `h3` | да | HTTP/3-носитель (`xhttp_h3`): quinn + h3 |
 | `metrics` | да | эндпоинт Prometheus `/metrics` и метрики транспортного уровня (prometheus + serde_json) |
 | `control` | да | аутентифицированный control-plane listener (`[control]`) |
 | `socks5` | да | SOCKS5 ingress (`src/proxy`); в Android-сборке выключен |
@@ -311,10 +304,10 @@ cargo run --release -p outline-client -- --config bins/outline-client/config.tom
 ```bash
 cargo run --release -p outline-client -- \
   --listen [::]:1080 \
-  --tcp-ws-url wss://example.com/SECRET/tcp \
-  --tcp-mode h3 \
-  --udp-ws-url wss://example.com/SECRET/udp \
-  --udp-mode h3 \
+  --tcp-xhttp-url https://example.com/SECRET/xhttp \
+  --tcp-mode xhttp_h3 \
+  --udp-xhttp-url https://example.com/SECRET/xhttp-udp \
+  --udp-mode xhttp_h3 \
   --method chacha20-ietf-poly1305 \
   --password 'Secret0'
 ```
@@ -549,17 +542,17 @@ h3_downgrade_secs = 60
 name = "primary"
 group = "main"
 transport = "ss"
-tcp_ws_url = "wss://example.com/SECRET/tcp"
+tcp_xhttp_url = "https://example.com/SECRET/xhttp"
 weight = 1.0
-tcp_mode = "h3"
+tcp_mode = "xhttp_h3"
 # fwmark = 100
 # dscp = 59
 # direct_dscp = 46   # верхний уровень; маркирует `direct`-маршруты
 # disable_udp_gso = true
 # ipv6_first = true
 # ipv4_only = true
-udp_ws_url = "wss://example.com/SECRET/udp"
-udp_mode = "h3"
+udp_xhttp_url = "https://example.com/SECRET/xhttp-udp"
+udp_mode = "xhttp_h3"
 method = "chacha20-ietf-poly1305"
 password = "Secret0"
 
@@ -567,26 +560,22 @@ password = "Secret0"
 name = "backup"
 group = "main"
 transport = "ss"
-tcp_ws_url = "wss://backup.example.com/SECRET/tcp"
+tcp_xhttp_url = "https://backup.example.com/SECRET/xhttp"
 weight = 0.8
-tcp_mode = "h2"
-udp_ws_url = "wss://backup.example.com/SECRET/udp"
-udp_mode = "h2"
+tcp_mode = "xhttp_h2"
+udp_xhttp_url = "https://backup.example.com/SECRET/xhttp-udp"
+udp_mode = "xhttp_h2"
 method = "chacha20-ietf-poly1305"
 password = "Secret0"
 
-# VLESS-over-WebSocket аплинк. Использует тот же WSS-путь дозвона, что и
-# transport = "ss"; `vless_id` заменяет Shadowsocks-овые cipher/password.
-# Сервер VLESS открывает один WS-путь (`ws_path_vless`), общий для TCP и
-# UDP, поэтому в клиентском конфиге задаётся одна пара
-# `vless_ws_url`/`vless_mode` — поля `tcp_ws_url`/`udp_ws_url` для
-# `transport = "vless"` запрещены и парсер отвергнет их с явной ошибкой.
+# VLESS over XHTTP использует один путь для TCP и UDP; `vless_id` заменяет
+# Shadowsocks cipher/password.
 [[outline.uplinks]]
 name = "vless-edge"
 group = "main"
 transport = "vless"
-vless_ws_url = "wss://vless.example.com/SECRET/vless"
-vless_mode = "h2"
+vless_xhttp_url = "https://vless.example.com/SECRET/xhttp"
+vless_mode = "xhttp_h2"
 vless_id = "11111111-2222-3333-4444-555555555555"
 weight = 0.5
 
@@ -599,7 +588,7 @@ weight = 0.5
 [[outline.uplinks]]
 name = "vless-share"
 group = "main"
-link = "vless://11111111-2222-3333-4444-555555555555@vless.example.com:443?type=ws&security=tls&path=%2FSECRET%2Fvless&alpn=h2#vless-edge"
+link = "vless://11111111-2222-3333-4444-555555555555@vless.example.com:443?type=xhttp&security=tls&path=%2FSECRET%2Fxhttp&alpn=h2#vless-edge"
 weight = 0.5
 
 # OWF-аплинк, заданный канонической share-ссылкой owf:// (см.
@@ -624,13 +613,13 @@ via = "main"
 
 ### Поведение параметров конфигурации
 
-- `transport` принимает `ss` (по умолчанию; алиас `shadowsocks`), `vless` или `owf`. `ws` / `websocket` — deprecated-алиасы `ss`, будут удалены. VLESS использует те же поля носителя, что и `ss` (`ipv6_first`, `fwmark`, `dscp`, …), но берёт собственную пару URL/режим — `vless_ws_url` или `vless_xhttp_url` плюс `vless_mode` — и аутентифицируется одним `vless_id` вместо Shadowsocks `method` + `password`; `tcp_ws_url` / `udp_ws_url` при `transport = "vless"` отвергаются на разборе. VLESS UDP открывает по сессии на каждое назначение внутри аплинка, не больше `vless_udp_max_sessions` (по умолчанию `256`, вытеснение LRU), с вытеснением простаивающих через `vless_udp_session_idle_secs` (по умолчанию `60`, `0` отключает), проверка каждые `vless_udp_janitor_interval_secs` (по умолчанию `15`). Эти три ключа задаются в `[outline.load_balancing]` или на каждой `[[uplink_group]]`. Для `owf` используются `owf_url`, `owf_secret` (43 символа, unpadded base64url от 32-байтового секрета), `owf_mode` (`xhttp_h3`, `xhttp_h2` или `xhttp_h1`, по умолчанию `xhttp_h3`) и опциональный `owf_cookie_name` (по умолчанию `"sid"`), с передачей TCP и multi-target UDP и всегда включённым паддингом.
-- `link = "owf://..."` / `"vless://..."` / `"ss://..."` задаёт аплинк `owf`, `vless` или `ss` одной share-link URI (`transport` выводится из схемы). Подробности по `owf://` — в [docs/UPLINK-CONFIGURATIONS.ru.md](docs/UPLINK-CONFIGURATIONS.ru.md#share-link-uri-owf) (параметры `?pad=` / `?padding=` запрещены, так как паддинг включён всегда; `?fp=chrome|firefox|safari` задаёт профиль TLS/HTTP-отпечатка). По `vless://` — в [docs/UPLINK-CONFIGURATIONS.ru.md](docs/UPLINK-CONFIGURATIONS.ru.md#5-vless-share-link-uris). То же значение принимают `--vless-link` (алиас `--link`, env `OUTLINE_VLESS_LINK`) и payload `/control/uplinks` (`link`, алиас `share_link`). Смешивать `link` с явными полями носителя нельзя — конфиг отвергается.
+- `transport` принимает `ss` (по умолчанию; алиас `shadowsocks`), `vless` или `owf`. VLESS использует те же поля носителя, что и `ss` (`ipv6_first`, `fwmark`, `dscp`, …), но задаёт собственные `vless_xhttp_url` и `vless_mode`, аутентифицируется одним `vless_id` вместо Shadowsocks `method` + `password`. VLESS UDP открывает по сессии на каждое назначение внутри аплинка, не больше `vless_udp_max_sessions` (по умолчанию `256`, вытеснение LRU), с вытеснением простаивающих через `vless_udp_session_idle_secs` (по умолчанию `60`, `0` отключает), проверка каждые `vless_udp_janitor_interval_secs` (по умолчанию `15`). Эти три ключа задаются в `[outline.load_balancing]` или на каждой `[[uplink_group]]`. Для `owf` используются `owf_url`, `owf_secret` (43 символа, unpadded base64url от 32-байтового секрета), `owf_mode` (`xhttp_h3`, `xhttp_h2` или `xhttp_h1`, по умолчанию `xhttp_h3`) и опциональный `owf_cookie_name` (по умолчанию `"sid"`), с передачей TCP и multi-target UDP и всегда включённым паддингом.
+- `link = "owf://..."` / `"vless://..."` / `"ss://..."` задаёт аплинк `owf`, `vless` или `ss` одной share-link URI (`transport` выводится из схемы). Подробности по `owf://` — в [docs/UPLINK-CONFIGURATIONS.ru.md](docs/UPLINK-CONFIGURATIONS.ru.md#share-link-uri-owf) (параметры `?pad=` / `?padding=` запрещены, так как паддинг включён всегда; `?fp=chrome|firefox|safari` задаёт профиль TLS/HTTP-отпечатка). По `vless://` — в [docs/UPLINK-CONFIGURATIONS.ru.md](docs/UPLINK-CONFIGURATIONS.ru.md#3-vless-share-link-uris). То же значение принимают `--vless-link` (алиас `--link`, env `OUTLINE_VLESS_LINK`) и payload `/control/uplinks` (`link`, алиас `share_link`). Смешивать `link` с явными полями носителя нельзя — конфиг отвергается.
 - Нужен хотя бы один ingress: `--listen` / `[socks5].listen` и/или `[tun]`. Без них процесс завершается с ошибкой, а не слушает `127.0.0.1:1080`.
-- `tcp_mode` / `udp_mode` (`transport = "ss"`) и `vless_mode` (`transport = "vless"`) выбирают носитель: `ws_h1` / `ws_h2` / `ws_h3` (WebSocket Upgrade) или `xhttp_h1` / `xhttp_h2` / `xhttp_h3` (XHTTP; SS берёт URL из `tcp_xhttp_url` / `udp_xhttp_url`, VLESS — из `vless_xhttp_url`). Старые значения `http1` / `h1`, `h2`, `h3` принимаются как алиасы `ws_h1`, `ws_h2`, `ws_h3`; `quic` отвергается (raw QUIC-аплинки удалены). Блоки конфига для каждой формы, цепочки fallback и поведение resume: [docs/UPLINK-CONFIGURATIONS.ru.md](docs/UPLINK-CONFIGURATIONS.ru.md).
+- `tcp_mode` / `udp_mode` (`transport = "ss"`) и `vless_mode` (`transport = "vless"`) принимают `xhttp_h1`, `xhttp_h2` или `xhttp_h3`. SS берёт URL из `tcp_xhttp_url` / `udp_xhttp_url`, VLESS — из `vless_xhttp_url`. Старые `*_ws_url`, режимы `ws_h*`, алиасы `http1` / `h1` / `h2` / `h3` и ссылки `type=ws` отвергаются при загрузке. `type=xhttp` остаётся единственным типом SS/VLESS share-link. Блоки конфига, цепочки fallback и поведение resume: [docs/UPLINK-CONFIGURATIONS.ru.md](docs/UPLINK-CONFIGURATIONS.ru.md).
 - `ipv6_first` (по умолчанию `false`): аплинк предпочитает IPv6-адреса IPv4 для TCP, UDP, H1, H2 и H3.
 - `ipv4_only` (по умолчанию `false`) отбрасывает AAAA-записи при резолве серверов аплинка. Включайте на хостах без IPv6-связности, где попытки по IPv6 падают с `NetworkUnreachable (OS 101)` и аплинк флапает. При `ipv4_only = true` `ipv6_first` игнорируется. Наследуется от `[outline]` в `[[outline.uplinks]]` и `[[outline.uplinks.fallbacks]]`, если не переопределён.
-- `disable_udp_gso` (по умолчанию `false`, в `[[outline.uplinks]]` и `[[outline.uplinks.fallbacks]]`) отключает UDP GSO на QUIC-сокетах аплинка (`ws_h3` / `xhttp_h3`): quinn отправляет по одной датаграмме на `sendmsg`. Нужен аплинку, чей выход не принимает сегментированные отправки, — обычно тому, что `fwmark` уводит в VLAN сетевой карты без аппаратной контрольной суммы на TX: там каждая GSO-отправка падает с `EIO`, и каждое новое QUIC-соединение теряет первую пачку рукопожатия (~1 с лишняя на дозвон). TCP-носители не затрагиваются. Наследуется fallback'ами, если не переопределён. См. «Выход без UDP GSO» в [docs/UPLINK-CONFIGURATIONS.ru.md](docs/UPLINK-CONFIGURATIONS.ru.md).
+- `disable_udp_gso` (по умолчанию `false`, в `[[outline.uplinks]]` и `[[outline.uplinks.fallbacks]]`) отключает UDP GSO на QUIC-сокетах аплинка (`xhttp_h3`): quinn отправляет по одной датаграмме на `sendmsg`. Нужен аплинку, чей выход не принимает сегментированные отправки, — обычно тому, что `fwmark` уводит в VLAN сетевой карты без аппаратной контрольной суммы на TX: там каждая GSO-отправка падает с `EIO`, и каждое новое QUIC-соединение теряет первую пачку рукопожатия (~1 с лишняя на дозвон). TCP-носители не затрагиваются. Наследуется fallback'ами, если не переопределён. См. «Выход без UDP GSO» в [docs/UPLINK-CONFIGURATIONS.ru.md](docs/UPLINK-CONFIGURATIONS.ru.md).
 - `method` принимает также `2022-blake3-aes-128-gcm`, `2022-blake3-aes-256-gcm` и `2022-blake3-chacha20-poly1305`; для них `password` — base64-кодированный PSK ровно длины ключа шифра.
 - `[[socks5.users]]` включает локальную SOCKS5-аутентификацию для нескольких пользователей; в каждой записи нужны и `username`, и `password`. Одного пользователя задают `[socks5] username` + `password` или `--socks5-username` / `--socks5-password`.
 - Один и тот же SOCKS5-слушатель принимает и стандартный `UDP ASSOCIATE`, и `hev-socks5` `UDP-in-TCP` (`CMD=0x05`); отдельный переключатель не нужен.
@@ -640,20 +629,20 @@ via = "main"
 - `auto_failback` (по умолчанию `false`, `[outline.load_balancing]` или на `[[uplink_group]]`): возвращать ли трафик на восстановившийся аплинк с более высоким приоритетом.
   - `false`: активный аплинк меняется только при сбое. Перейдя на резервный, прокси остаётся на нём, пока не упадёт сам резервный. Так нет обрывов соединений, которые вызывает упреждающий возврат.
   - `true`: пока текущий активный здоров, а есть кандидат с более высоким `weight` (или равным weight и меньшим индексом в конфиге), трафик возвращается на кандидата после того, как он пройдёт `min_failures` циклов проб подряд. Приоритет — `weight`, а не EWMA RTT: под нагрузкой EWMA активного аплинка растёт, а простаивающий резервный выглядит быстрее, и сравнение по EWMA переключало бы на этом. Failback идёт только в сторону большего weight (`1.0 → 1.5 → 2.0`); переход на аплинк с меньшим weight требует подтверждённого пробой failover'а.
-- `mode_downgrade_secs` (на группу, по умолчанию `60`, алиас `h3_downgrade_secs`): сколько аплинк после сбоя на «продвинутом» носителе (например, H3 application error вроде `H3_INTERNAL_ERROR`) остаётся на ранг ниже (`ws_h3 → ws_h2`, `xhttp_h3 → xhttp_h2`), прежде чем снова попробовать заданный носитель. Действует для `ss`, `vless` и `owf`. `0` отключает даунгрейд.
-- `carrier_degraded_failover_secs` (на группу, по умолчанию `3 × mode_downgrade_secs`): failover по качеству носителя для строгого выбора (`active_passive`). Аплинк, чьи пробы проходят по TCP-фоллбеку, считается здоровым, поэтому без этого параметра он держал бы активный слот, даже когда каждый дозвон ограничен ниже заданного носителя (`ws_h3 → ws_h2`, TCP поверх TCP). Если активный аплинк проработал ниже заданного носителя под одним непрерывным окном даунгрейда не меньше этого числа секунд, а в группе есть здоровый по пробам кандидат с равным или большим `weight`, чей носитель не деградирован и чья серия успешных проб достигла `min_failures`, выбор мягко переключается на этого кандидата. Одиночная вспышка сработать не может: одно окно истекает через `mode_downgrade_secs`, порог пересекают только сбои, которые продолжают продлевать окно. `0` отключает. Работает при любом `auto_failback`; кандидат с меньшим weight не забирает слот только за качество носителя.
+- `mode_downgrade_secs` (на группу, по умолчанию `60`, алиас `h3_downgrade_secs`): сколько аплинк после сбоя на H3 (например, `H3_INTERNAL_ERROR`) остаётся на `xhttp_h2`, прежде чем снова попробовать заданный носитель. Действует для `ss`, `vless` и `owf`. `0` отключает даунгрейд.
+- `carrier_degraded_failover_secs` (на группу, по умолчанию `3 × mode_downgrade_secs`): failover по качеству носителя для строгого выбора (`active_passive`). Аплинк, чьи пробы проходят по H2/H1-фоллбеку, считается здоровым, поэтому без этого параметра он держал бы активный слот, даже когда каждый дозвон ограничен ниже заданного H3. Если активный аплинк проработал ниже заданного носителя под одним непрерывным окном даунгрейда не меньше этого числа секунд, а в группе есть здоровый по пробам кандидат с равным или большим `weight`, чей носитель не деградирован и чья серия успешных проб достигла `min_failures`, выбор мягко переключается на этого кандидата. Одиночная вспышка сработать не может: одно окно истекает через `mode_downgrade_secs`, порог пересекают только сбои, которые продолжают продлевать окно. `0` отключает. Работает при любом `auto_failback`; кандидат с меньшим weight не забирает слот только за качество носителя.
 - `state_path` (опционально): TOML-файл, где хранится выбор активного аплинка между рестартами. По умолчанию — путь к конфигу с расширением `.state.toml` (`config.toml` → `config.state.toml`). Если файл нельзя записать (например, конфиг в `/etc/` под `ProtectSystem=strict`), при старте пишется предупреждение и процесс работает без сохранения. Прилагаемые юниты задают `STATE_PATH=/var/lib/outline-client/_default/state.toml` (шаблон: `/var/lib/outline-client/<instance>/state.toml`). Сохраняется только имя активного аплинка; EWMA и штрафы восстанавливаются за один цикл проб после рестарта.
 - У каждой `[[uplink_group]]` свой probe loop, standby-пул, sticky-routes, активный аплинк и политика балансировки; группы не делят runtime-состояние.
 - `[outline.probe]` — шаблон: каждая группа его наследует, `[uplink_group.probe]` переопределяет отдельные поля. Подтаблицы проб (`ws` / `http` / `dns` / `tcp` / `tls`) заменяются целиком: если группа задаёт `[uplink_group.probe.http]`, шаблонный `[outline.probe.http]` для неё не действует. Application-level пробы (`http` / `tcp` / `tls`) взаимоисключающие: за цикл выполняется одна, приоритет `tls → http → tcp`.
 - Имена аплинков должны быть уникальны по всем группам: лейбл Prometheus `uplink="..."` не содержит группы.
 - Секция `[bypass]` удалена. Перенесите bypass-префиксы в `[[route]]` с `via = "direct"`; конфиг с `[bypass]` не загружается и выдаёт ошибку с указанием миграции.
-- Аплинки, шаблон проб и настройки балансировки живут под `[outline]` (`[[outline.uplinks]]`, `[outline.probe]`, `[outline.load_balancing]`). Старая плоская форма (top-level `tcp_ws_url` / `[probe]` / `[[uplinks]]` / `[load_balancing]`) ещё загружается и пишет deprecation-предупреждение. Если аплинков не задано, top-level `tcp_ws_url` / `password` или CLI-флаги (`--tcp-ws-url`, `--password`, …) создают группу `default` с одним аплинком.
+- Аплинки, шаблон проб и настройки балансировки живут под `[outline]` (`[[outline.uplinks]]`, `[outline.probe]`, `[outline.load_balancing]`). Старая плоская форма (top-level `tcp_xhttp_url` / `[probe]` / `[[uplinks]]` / `[load_balancing]`) ещё загружается и пишет deprecation-предупреждение. Если аплинков не задано, top-level `tcp_xhttp_url` / `password` или CLI-флаги (`--tcp-xhttp-url`, `--password`, …) создают группу `default` с одним аплинком.
 - Флаги CLI и переменные окружения переопределяют файл. `--metrics-listen` включает метрики без `[metrics]`; `--tun-path` включает TUN без `[tun]`; `--control-listen` + `--control-token` включают control plane без `[control]` — нужны оба, один без другого даёт ошибку старта.
 - `direct_fwmark` (опционально, top-level): `SO_MARK` для TCP- и UDP-сокетов `direct`-соединений. Нужен, когда bypass-трафик надо пометить для policy routing, например чтобы bypass-маршрут не перехватывался снова TUN-интерфейсом.
 - `direct_dscp` (опционально, top-level, `0..=63`): 6-битное значение DSCP по RFC 2474, записываемое (`dscp << 2`) в `IP_TOS` / `IPV6_TCLASS` на TCP- и UDP-сокетах `direct`-соединений (`via = "direct"`, `bypass_when_down`, `tun.ipsec_bypass`). Ортогонально `direct_fwmark` и не требует `CAP_NET_ADMIN` или `PrivateUsers=no`.
 - `dscp` (опционально, `0..=63`, в `[outline]`, `[[outline.uplinks]]`, `[[outline.uplinks.fallbacks]]`, или `--dscp` / `OUTLINE_DSCP`): 6-битный DSCP для исходящих TCP и UDP/QUIC-сокетов жилы аплинка (`0` явно ставит CS0, значения вне диапазона отвергаются при загрузке конфига и в `/control/*` с кодом `400`). Наследование как у `fwmark`: `fallback` → `uplink` → `[outline]` → CLI (`shuffle_wires` сохраняет собственный `dscp` каждой жилы).
 - `device_id` (опционально, 16 символов lowercase hex, на верхнем уровне или `[outline].device_id`; при наличии обоих приоритет у `[outline].device_id`): непрозрачный идентификатор устройства, передаваемый в кадрах OWF `OPEN` (`FLAG_DEVICE_ID`) для учёта устройств и трафика на `outline-server` (`GET /control/devices`, `outline_ss_device_payload_bytes_total`, `outline_ss_user_active_devices`). Клиентские приложения (`Android`, `macOS`, `Windows`) вычисляют и подставляют его автоматически; роутеры и CLI могут опускать поле либо задавать явный 16-hex идентификатор.
-- `[dial] timeout_secs` (по умолчанию `10`, ограничивается диапазоном `2..=120`): верхняя граница одного свежего дозвона носителя — TCP + TLS + HTTP upgrade для WS/XHTTP или QUIC + HTTP/3 handshake — и, в размере 70 % от неё, открытия стрима на установленном H3-соединении. 10 с хватает на broadband и LTE. На 2G один round trip близок к секунде, а одна цепочка сертификатов передаётся несколько секунд, поэтому бюджет в 10 с истекает посреди рукопожатия, каждая попытка засчитывается как runtime-сбой, а повторы съедают полосу, которой рукопожатию не хватило: аплинк числится поднятым и ничего не передаёт. Для таких каналов увеличьте значение. Цена — худшее время failover'а: именно эта граница не даёт дозвону в чёрную дыру держать цепочку `h3 → h2 → h1` весь бюджет SYN-ретрансмитов ОС (Linux ~127 с).
+- `[dial] timeout_secs` (по умолчанию `10`, ограничивается диапазоном `2..=120`): верхняя граница одного свежего XHTTP-дозвона — TCP + TLS + HTTP handshake или QUIC + HTTP/3 handshake — и, в размере 70 % от неё, открытия стрима на установленном H3-соединении. 10 с хватает на broadband и LTE. На 2G один round trip близок к секунде, а одна цепочка сертификатов передаётся несколько секунд, поэтому бюджет в 10 с истекает посреди рукопожатия, каждая попытка засчитывается как runtime-сбой, а повторы съедают полосу, которой рукопожатию не хватило: аплинк числится поднятым и ничего не передаёт. Для таких каналов увеличьте значение. Цена — худшее время failover'а: именно эта граница не даёт дозвону в чёрную дыру держать цепочку `h3 → h2 → h1` весь бюджет SYN-ретрансмитов ОС (Linux ~127 с).
 - `[tcp_timeouts]` ограничивает SOCKS5 TCP-сессии, значения в секундах:
 
   | Ключ | По умолчанию | Что делает |
@@ -672,13 +661,10 @@ via = "main"
 | `--socks5-username` | `SOCKS5_USERNAME` | единственный SOCKS5-пользователь |
 | `--socks5-password` | `SOCKS5_PASSWORD` | пароль этого пользователя |
 | `--transport` | `OUTLINE_TRANSPORT` | `ss` или `vless` |
-| `--tcp-ws-url` | `OUTLINE_TCP_WS_URL` | WebSocket URL для SS TCP |
 | `--tcp-xhttp-url` | `OUTLINE_TCP_XHTTP_URL` | базовый XHTTP URL для SS TCP |
 | `--tcp-mode` | `OUTLINE_TCP_MODE` | носитель SS TCP |
-| `--udp-ws-url` | `OUTLINE_UDP_WS_URL` | WebSocket URL для SS UDP |
 | `--udp-xhttp-url` | `OUTLINE_UDP_XHTTP_URL` | базовый XHTTP URL для SS UDP |
 | `--udp-mode` | `OUTLINE_UDP_MODE` | носитель SS UDP |
-| `--vless-ws-url` | `OUTLINE_VLESS_WS_URL` | WebSocket URL для VLESS |
 | `--vless-xhttp-url` | `OUTLINE_VLESS_XHTTP_URL` | базовый XHTTP URL для VLESS |
 | `--vless-mode` | `OUTLINE_VLESS_MODE` | носитель VLESS |
 | `--vless-link` (`--link`) | `OUTLINE_VLESS_LINK` | аплинк из share-link `vless://` или `ss://` |
@@ -794,17 +780,14 @@ Inline- и файловые префиксы правила объединяют
 
 ## Транспортные режимы
 
-Четыре формы аплинка — Shadowsocks поверх WebSocket, Shadowsocks поверх XHTTP, VLESS поверх WebSocket и VLESS поверх XHTTP — описаны с TOML-примерами и цепочками fallback при дозвоне в [docs/UPLINK-CONFIGURATIONS.ru.md](docs/UPLINK-CONFIGURATIONS.ru.md). Здесь — runtime-детали, которых в том справочнике нет.
+Формы Shadowsocks и VLESS поверх XHTTP, а также OWF, описаны с TOML-примерами и цепочками fallback при дозвоне в [docs/UPLINK-CONFIGURATIONS.ru.md](docs/UPLINK-CONFIGURATIONS.ru.md). Здесь — runtime-детали, которых в том справочнике нет.
 
 Выбор носителя:
 
-- `ws_h1` проходит через любой reverse proxy, пропускающий WebSocket Upgrade;
-- `ws_h2` требует reverse proxy и origin с поддержкой RFC 8441 (встроенный H2 `SETTINGS` сервера не объявляет RFC 8441 для соответствия штатному Caddy);
-- `ws_h3` требует доступности сервера по QUIC (UDP) и при отказе QUIC откатывается напрямую на `ws_h1`;
-- `xhttp_h2` / `xhttp_h3` по умолчанию используют `stream-one`, когда WebSocket Upgrade режется на пути; дозвон сам спускается до `xhttp_h1` (`packet-up`), если режутся ещё и QUIC, и ALPN h2 (у h1 ниже пропускная способность, но URL тот же, что у xray);
+- `xhttp_h3` при ошибке дозвона переходит на `xhttp_h2`, затем на `xhttp_h1`; H2/H3 по умолчанию используют `stream-one`, а H1 — `packet-up`;
 - `owf` (`owf_mode = "xhttp_h3"` / `"xhttp_h2"` / `"xhttp_h1"`) передаёт TCP и multi-target UDP (`H3 DATAGRAM` с fallback'ом в потоковый кадр `0x06 UDP`) по лестнице `owf_h3 ↔ owf_h2 ↔ owf_h1` (`stream-one` на H3/H2, `packet-up` с лимитом 6 одновременных потоков на сервер на H1) с cookie-аутентификацией, всегда активным паддингом `0..=256` Б, `EarlyShaper`, встроенным `OPEN` / `OPEN_OK` кросс-транспортным TCP и UDP `Resume` и кластерным `shared_resume` / `home_affinity`.
 
-QUIC-эндпоинты. Каждое H3-соединение (`ws_h3`, `xhttp_h3`, `owf_h3`) получает собственный QUIC-эндпоинт и UDP-сокет на новом локальном порту и живёт ровно столько, сколько соединение. Поэтому NAT-трансляция, застрявшая на мёртвом назначении, затрагивает одно соединение, а не все последующие дозвоны. Каждый эндпоинт выделяет ~2,9 МиБ приёмного буфера на Linux с GRO; gauge `outline_ws_h3_endpoints_active{kind}` считает живые эндпоинты. `fwmark` и `dscp` ставятся на сокет до первого `sendmsg` (а патч vendored `quinn-udp` сохраняет сокетный DSCP вместе с per-packet битами ECN в `IP_TOS` / `IPV6_TCLASS` cmsg).
+QUIC-эндпоинты. Каждое H3-соединение (`xhttp_h3`, `owf_h3`) получает собственный QUIC-эндпоинт и UDP-сокет на новом локальном порту и живёт ровно столько, сколько соединение. Поэтому NAT-трансляция, застрявшая на мёртвом назначении, затрагивает одно соединение, а не все последующие дозвоны. Каждый эндпоинт выделяет ~2,9 МиБ приёмного буфера на Linux с GRO; gauge `outline_ws_h3_endpoints_active{kind}` считает живые эндпоинты. `fwmark` и `dscp` ставятся на сокет до первого `sendmsg` (а патч vendored `quinn-udp` сохраняет сокетный DSCP вместе с per-packet битами ECN в `IP_TOS` / `IPV6_TCLASS` cmsg).
 
 Если на рукопожатие нет ответа через 1 с, начинается второй дозвон с нового локального порта, а через 3 с — третий; используется первый завершившийся. Некоторые пути выбрасывают UDP-поток целиком, поэтому повторы с того же порта не проходят, а новый порт — это новый поток. Здоровое рукопожатие завершается примерно за два RTT и второй дозвон не запускает. `outline_ws_quic_dial_hedges_total{kind,result}` считает дозвоны с гонкой: `result="won"` — первой завершилась дополнительная попытка, `result="lost"` — первая всё равно выиграла.
 
@@ -832,7 +815,7 @@ Warm-standby следует даунгрейду: пока аплинк огра
 
 ## UDP по HTTP/3 datagram
 
-На `ws_h3` и `xhttp_h3` клиентский UDP (Shadowsocks / SS2022 и VLESS) может идти в HTTP/3 DATAGRAM-кадрах (RFC 9297), привязанных к request stream носителя, вместо самого стрима. Это убирает head-of-line blocking и двойную ретрансмиссию QUIC внутри QUIC. Правила по протоколам: [docs/UPLINK-CONFIGURATIONS.ru.md](docs/UPLINK-CONFIGURATIONS.ru.md#udp-по-http3-datagram).
+На `xhttp_h3` клиентский UDP (Shadowsocks / SS2022 и VLESS) может идти в HTTP/3 DATAGRAM-кадрах (RFC 9297), привязанных к request stream носителя, вместо самого стрима. Это убирает head-of-line blocking и двойную ретрансмиссию QUIC внутри QUIC. Правила по протоколам: [docs/UPLINK-CONFIGURATIONS.ru.md](docs/UPLINK-CONFIGURATIONS.ru.md#udp-по-http3-datagram).
 
 ```toml
 [quic]
@@ -842,7 +825,7 @@ Warm-standby следует даунгрейду: пока аплинк огра
 ```
 
 - Согласование. Клиент шлёт `x-outline-udp-datagram: 1`; сервер в знак согласия возвращает его (серверный ключ `[server.h3] udp_datagrams`, по умолчанию `true`). Без эха UDP остаётся в стриме байт в байт как раньше, поэтому любая сторона может быть старой версии.
-- Где действует. Только `ws_h3` / `xhttp_h3`, только UDP-планы, никогда с отпечатком Safari (он не объявляет `max_datagram_frame_size`).
+- Где действует. Только `xhttp_h3`, только UDP-планы, никогда с отпечатком Safari (он не объявляет `max_datagram_frame_size`).
 - Размеры. Выбор делается на каждый пакет по текущему `max_datagram_size()`; пакет, который не помещается, идёт по стриму. До PMTUD клиент начинает с MTU 1200, поэтому сразу после подключения большинство полноразмерных пакетов ещё идёт по стриму. Максимальный UDP payload сервера — 1452. Буферы датаграмм — 1 МиБ с каждой стороны.
 - Выкатка. Сначала серверы, потом клиенты; безопасен любой порядок. Откат: `udp_datagrams = false` на стороне, которая сбоит, и перезапуск этого сервиса (без пересборки).
 
@@ -870,13 +853,13 @@ Warm-standby следует даунгрейду: пока аплинк огра
 
 ## Carrier-padding
 
-Опциональный паддинг на уровне приложения для WebSocket- и XHTTP-дозвонов — клиентская половина серверного паддинга. Каждый Shadowsocks-чанк или VLESS-кадр оборачивается в кадр с длинами `real_len | pad_len | real | pad`, и размер внешней TLS-записи перестаёт следовать за размером payload. На этой корреляции размеров записей работают классификаторы TLS-in-TLS.
+Опциональный паддинг на уровне приложения для XHTTP-дозвонов — клиентская половина серверного паддинга. Каждый Shadowsocks-чанк или VLESS-кадр оборачивается в кадр с длинами `real_len | pad_len | real | pad`, и размер внешней TLS-записи перестаёт следовать за размером payload. На этой корреляции размеров записей работают классификаторы TLS-in-TLS.
 
 - Глобальное значение плюс переопределение на аплинке. `[padding]` задаёт параметры схемы и значение по умолчанию (`enabled`, по умолчанию `false`); каждый `[[outline.uplinks]]` может задать `padding = true` / `padding = false`. Дозвон берёт значение аплинка, если оно задано, иначе глобальное (та же схема, что у `fingerprint_profile` на аплинке). Либо оставьте глобальное выключенным и задайте `padding = true` на аплинках, ведущих на ваши padded-эндпоинты сервера, либо включите глобально и задайте `padding = false` на VLESS-аплинке к стороннему серверу (xray / sing-box). Padded-дозвон (SS и VLESS, TCP и UDP) должен идти на эндпоинты сервера, где паддинг тоже включён.
 - Задаётся конфигом на обеих сторонах, не согласуется по сети. На `outline-server` у соответствующего `[[endpoint]]` должно быть `padded = true`; иначе padded-кадры попадут в обычный декодер и сессия упадёт.
 - Cover-трафик. При `cover = true` простаивающее соединение шлёт кадры из одного паддинга (не менее 16 байт при `max_bytes >= 16`) со случайным интервалом (`cover_jitter_min_ms` … `cover_jitter_max_ms`, по умолчанию 250 / 1500), умножаемым на `cover_backoff_percent` (по умолчанию 150, `100` = без затухания), в пределах окна `cover_window_secs` (по умолчанию 10 с, `0` = без ограничения) и лимита `cover_max_frames` (по умолчанию 4, `0` = без ограничения) до следующей реальной записи.
 
-Покрывает SS и VLESS поверх WebSocket (h1/h2/h3) и поверх XHTTP. UDP паддится по датаграммам на каждом WS-носителе — SS-UDP (split: укажите его путь; combined: общий базовый путь) и VLESS-UDP. Полное описание: [`docs/PADDING.ru.md`](../../docs/PADDING.ru.md); ключи перечислены в блоке `[padding]` в `config.toml`.
+Покрывает SS и VLESS поверх XHTTP. UDP паддится по датаграммам на XHTTP-носителе — SS-UDP (split: укажите его путь; combined: общий базовый путь) и VLESS-UDP. Полное описание: [`docs/PADDING.ru.md`](../../docs/PADDING.ru.md); ключи перечислены в блоке `[padding]` в `config.toml`.
 
 ## Выбор аплинка и runtime-поведение
 
@@ -930,9 +913,9 @@ Runtime failover:
 
 | Тип | Что проверяет |
 |---|---|
-| `ws` | рукопожатие TCP + TLS + WebSocket к аплинку. Без ping/pong-кадров (многие серверы на них не отвечают). Подтверждает, что новое соединение открывается; целостность data path проверяют `http` / `dns` |
-| `http` | HTTP `HEAD` через `websocket-stream`; успех — статус `200..400` |
-| `dns` | DNS-обмен через `websocket-packet`; проверяет UDP data path |
+| `ws` | проба доступности через выбранный XHTTP/OWF-носитель. Исторический ключ настройки не выбирает удалённый носитель |
+| `http` | HTTP `HEAD` через выбранный носитель; успех — статус `200..400` |
+| `dns` | DNS-обмен через UDP-путь выбранного носителя |
 | `tcp` | подключение через туннель к TCP-сервису, который первым отправляет данные |
 | `tls` | TLS handshake к заданному SNI через туннель, без HTTP-обмена |
 
@@ -970,14 +953,14 @@ Runtime failover:
 - один `[outline.probe]` не включает ни одной проверки;
 - нужен хотя бы один из `[outline.probe.ws]`, `.http`, `.dns`, `.tcp` или `.tls`.
 
-Аплинки без `udp_ws_url` — только TCP: UDP-состояние здоровья и standby-слоты для них не создаются, исходы UDP-проб не влияют на их UDP-метрику здоровья.
+Аплинки без `udp_xhttp_url` (или UDP-пути OWF/VLESS) — только TCP: UDP-состояние здоровья и standby-слоты для них не создаются, исходы UDP-проб не влияют на их UDP-метрику здоровья.
 
 ## IPv6
 
 Поддерживается:
 
 - IPv6-цели SOCKS5
-- upstream URL с IPv6-литералом, например `wss://[2001:db8::10]/SECRET/tcp`
+- upstream URL с IPv6-литералом, например `https://[2001:db8::10]/SECRET/xhttp`
 - IPv6-пробы
 - IPv6-слушатели
 - IPv6 UDP-пакеты в TUN-режиме
@@ -1012,7 +995,7 @@ Runtime failover:
 - zero-window persist/backoff
 - ограниченные буферы и бюджет ретрансмитов (`[tun.tcp] max_retransmits`, по умолчанию 12)
 - завершение флоу по таймауту, переполнению или сбою реле
-- транспортные ошибки идут в систему штрафов аплинка: резкие закрытия upstream'а (например, QUIC `APPLICATION_CLOSE` / `H3_INTERNAL_ERROR`) передаются в `report_runtime_failure`, поэтому даунгрейд H3→H2 и штраф действуют на TUN TCP-флоу так же, как на SOCKS5; чистые закрытия WebSocket (FIN или Close frame) сбоями не считаются
+- транспортные ошибки идут в систему штрафов аплинка: резкие закрытия upstream'а (например, QUIC `APPLICATION_CLOSE` / `H3_INTERNAL_ERROR`) передаются в `report_runtime_failure`, поэтому даунгрейд H3→H2 и штраф действуют на TUN TCP-флоу так же, как на SOCKS5; штатное закрытие XHTTP-потока не считается отказом носителя
 
 `tun2tcp` не эквивалентен ядерному TCP-стеку.
 
@@ -1030,7 +1013,7 @@ Bypass использует локальный сокет direct-пути. На 
 
 Туннелируемый TUN-флоу не владеет своим транспортом: он делит один носитель — одно H3/H2/H1-соединение — с остальными флоу этого аплинка. Когда носитель рушится (ошибка уровня H3-соединения разом обрывает всё, что на нём мультиплексировано), все флоу на нём теряют транспорт в один момент, и каждое приложение видит обрыв соединения.
 
-Upstream-сокеты при этом живы. Сервер переносит каждый в реестр сирот под Session ID, выданным этому флоу, и держит 30 с ([`docs/SESSION-RESUMPTION.ru.md`](../outline-server/docs/SESSION-RESUMPTION.ru.md)). При `[tun.tcp] carrier_migration = true` (по умолчанию) флоу, чей носитель умер, дозванивается на новый, предъявляет свой Session ID, получает запаркованный upstream обратно и закрывает байтовый разрыв в обе стороны, прежде чем продолжить. На WebSocket и XHTTP Ack-Prefix Protocol (v1) сообщает клиенту, сколько uplink-байт сервер реально переслал, и клиент повторяет только хвост, потерянный в пути, а Symmetric Downlink Replay (v2) возвращает downstream-байты, которые мёртвый носитель не доставил, раньше всего, что пришлёт новый носитель. На OWF то же правило подтверждённого попадания и двусторонний повтор байтов (`up_acked`, `replay_len`, `down_acked`, `DownlinkRing ≥ 64 КиБ`) передаются нативно внутри `OPEN` / `OPEN_OK` без заголовков `X-Outline-*` и кадров `«ORSM»` / `«ORDR»`, а первый буфер мигрирующего TCP-потока отправляет строго `[PAD] + OPEN + [PAD]` без `DATA`. Приложение не видит обрыва: ни FIN, ни RST, ни дыры, ни дублированного байта.
+Upstream-сокеты при этом живы. Сервер переносит каждый в реестр сирот под Session ID, выданным этому флоу, и держит 30 с ([`docs/SESSION-RESUMPTION.ru.md`](../outline-server/docs/SESSION-RESUMPTION.ru.md)). При `[tun.tcp] carrier_migration = true` (по умолчанию) флоу, чей носитель умер, дозванивается на новый, предъявляет свой Session ID, получает запаркованный upstream обратно и закрывает байтовый разрыв в обе стороны, прежде чем продолжить. На XHTTP Ack-Prefix Protocol (v1) сообщает клиенту, сколько uplink-байт сервер реально переслал, и клиент повторяет только хвост, потерянный в пути, а Symmetric Downlink Replay (v2) возвращает downstream-байты, которые мёртвый носитель не доставил, раньше всего, что пришлёт новый носитель. На OWF то же правило подтверждённого попадания и двусторонний повтор байтов (`up_acked`, `replay_len`, `down_acked`, `DownlinkRing ≥ 64 КиБ`) передаются нативно внутри `OPEN` / `OPEN_OK` без заголовков `X-Outline-*` и кадров `«ORSM»` / `«ORDR»`, а первый буфер мигрирующего TCP-потока отправляет строго `[PAD] + OPEN + [PAD]` без `DATA`. Приложение не видит обрыва: ни FIN, ни RST, ни дыры, ни дублированного байта.
 
 Миграция срабатывает только при подтверждённом resume hit. Перезвон с ID может промахнуться — парковка истекла или у сервера выключено возобновление, — и при промахе сервер открывает к назначению новый upstream, байтовый поток которого начинается с нуля. Продолжить флоу на нём значило бы пришить новый поток к недочитанному и отдать приложению испорченные данные, похожие на корректные. Поэтому клиент мигрирует только тогда, когда сервер доказал подхват, прислав управляющий кадр v1 (или `OPEN_OK` `RESUME_HIT` на OWF), — а он шлёт его только после того, как забрал сироту. Capability-заголовок в ответе на upgrade доказательством не является: сервер возвращает его и при попадании, и при промахе. Всё остальное — промах, таймаут, неразбираемый кадр, повтор, который клиент уже не может воспроизвести байт в байт, обрезанный downstream-срез (`ResumeTruncated` / `REPLAY_TRUNCATED`) — уходит в обычное закрытие.
 
@@ -1039,7 +1022,7 @@ Upstream-сокеты при этом живы. Сервер переносит 
 - Возобновление на сервере по умолчанию выключено (`[session_resumption] enabled` в `outline-server`). Сервер без него не выдаёт Session ID, его флоу к миграции не допускаются, и клиентская настройка там ни на что не влияет.
 - Direct-флоу (`via = "direct"`) не мигрируют никогда: у них свой сокет до origin, носителя, с которого уходить, нет, и подхватывать нечего.
 - Лимиты: не больше 2 попыток на флоу, ни одна не стартует позже 20 с после первой (TTL парковки на сервере — 30 с), кольцо повтора uplink ограничено 64 КиБ на флоу. Флоу, отправивший один чанк больше этого, теряет кольцо, не может доказать побайтовую точность и закрывается как раньше, а не возобновляется с дырой.
-- Миграционный дозвон запрашивает заданный носитель аплинка, а не ограниченный. Смерть носителя, вызвавшая миграцию, сама засчитывается как runtime-сбой и опускает аплинк на ранг ниже (`ws_h3` → `ws_h2`) на `mode_downgrade_secs`. Если соблюдать это ограничение, каждый спасённый флоу до конца жизни ехал бы по TCP поверх TCP — живой флоу обратно наверх ничто не переносит, — и долгая загрузка, спасённая с мёртвого H3-носителя, ползла бы вместо переподключения на полной скорости. Если носитель действительно сломан, дозвон сам спускается `h3 → h2 → h1`. По той же причине миграция перезванивает в свой аплинк, а не в перевыбранный: смерть носителя могла отправить этот аплинк в cooldown.
+- Миграционный дозвон запрашивает заданный носитель аплинка, а не ограниченный. Смерть носителя, вызвавшая миграцию, сама засчитывается как runtime-сбой и опускает аплинк на ранг ниже (`xhttp_h3` → `xhttp_h2`) на `mode_downgrade_secs`. Если соблюдать это ограничение, каждый спасённый флоу до конца жизни ехал бы по TCP поверх TCP — живой флоу обратно наверх ничто не переносит, — и долгая загрузка, спасённая с мёртвого H3-носителя, ползла бы вместо переподключения на полной скорости. Если носитель действительно сломан, дозвон сам спускается `h3 → h2 → h1`. По той же причине миграция перезванивает в свой аплинк, а не в перевыбранный: смерть носителя могла отправить этот аплинк в cooldown.
 - Счётчики в `outline_ws_tun_tcp_events_total{event=…}`: `carrier_migrated`, `carrier_migration_miss`, `carrier_migration_dial_failed`, `carrier_migration_replay_evicted`, `carrier_migration_replay_ahead`, `carrier_migration_downlink_truncated`, `carrier_migration_downlink_frame_invalid`, плюс по счётчику на каждую причину, по которой флоу оказался непригоден до всякого дозвона: `carrier_migration_disabled`, `carrier_migration_abandoned`, `carrier_migration_no_session_id`, `carrier_migration_no_replay_ring`, `carrier_migration_budget_spent`, `carrier_migration_deadline_passed`. Флоу, остановленный на предусловии, не дозванивается, поэтому без этих шести «миграция не пробовалась» выглядело бы так же, как «в этой сборке нет кода миграции».
 
 `carrier_migration = false` возвращает прежнее поведение: мёртвый носитель сразу превращается в FIN/RST.
@@ -1088,8 +1071,8 @@ Upstream-сокеты при этом живы. Сервер переносит 
 
 `fwmark` аплинка ставит `SO_MARK` на исходящие сокеты:
 
-- TCP-сокеты WebSocket по HTTP/1.1
-- TCP-сокеты WebSocket по HTTP/2
+- XHTTP TCP-сокеты по HTTP/1.1
+- XHTTP TCP-сокеты по HTTP/2
 - UDP-сокеты QUIC для HTTP/3
 - дозвоны проб
 - warm-standby соединения
@@ -1190,7 +1173,7 @@ scrape_configs:
 
 Обе метрики выведены в строку Grafana «Inactive Uplink Leak (Global / Per-Uplink)» в `outline-client-dashboard.json`. Соединения проб не учитываются; метрики покрывают только дозвоны пользовательского трафика.
 
-`outline_ws_carrier_writer_terminations_total{writer, reason}` считает writer-задачи WebSocket-носителя, остановившиеся из-за ошибки записи. `writer` — `ss` (SS поверх WS) или `frame` (writer VLESS-чанков / датаграмм); `reason` — `peer_closed`, если носитель уже был закрыт (штатно, лог на `debug`), или `error` для настоящей ошибки записи (лог на `warn`). Устойчивый rate `reason="error"` значит, что аплинк не может писать. Строка Grafana: «Carrier Writer Terminations».
+`outline_ws_carrier_writer_terminations_total{writer, reason}` считает задачи записи в носитель, остановившиеся из-за ошибки записи. `writer` — `ss` (Shadowsocks) или `frame` (writer VLESS-чанков / датаграмм); `reason` — `peer_closed`, если носитель уже был закрыт (штатно, лог на `debug`), или `error` для настоящей ошибки записи (лог на `warn`). Устойчивый rate `reason="error"` значит, что аплинк не может писать. Строка Grafana: «Carrier Writer Terminations».
 
 `outline_ws_owf_stream_close_total{carrier, cause, transport, uplink}` (transport — `tcp` или `udp`; uplink — имя аплинка-владельца вроде `nuxt-msk` или `unknown` вне области дозвона) классифицирует закрытые OWF-потоки: `clean_fin`, `client_cancel` (локальная отмена клиентом или шлюзом, сопровождаемая отправкой `OwfFrame::Reset(Abort)`), `upstream_reset`, `server_reset`, `protocol_reset`, `target_rejected` и `carrier_broken`. `dropped` остаётся только для необъяснимого дропа reader без записанной терминальной причины. Закрытие TUN UDP-потока (idle timeout, вытеснение, локальная ошибка) для OWF идёт тем же путём локальной отмены (`OwfUdpTransport::cancel_local_close`), поэтому такие закрытия попадают в `client_cancel`, а сервер записывает `client_reset`, а не `carrier_broken`. В `outline_ws_owf_broken_stream_bytes{carrier, direction, uplink}` и `outline_ws_owf_broken_stream_duration_seconds{carrier, uplink}` попадают только `carrier_broken` и `protocol_reset`. `outline_ws_owf_fallback_total{from, to, reason, uplink, source}` также атрибутируется аплинку и источнику дозвона; метка `uplink` позволяет Guardian привязывать клиентское подтверждение к конкретному серверу, а не ко всему парку. Диагностика дозвонов `outline_ws_owf_dial_total{carrier, fp, stage, uplink, source}`, `outline_ws_owf_fallback_total`, `outline_ws_owf_config_rejected_total{carrier, reason, status_class, uplink, source}`, `outline_ws_owf_h2_redials_total{reason, uplink, source}` и `outline_ws_owf_h1_post_errors_total{reason, uplink, source}` несёт обе метки — `uplink` (`<name>` или `unknown`) и `source` (`traffic` или `probe`), поэтому отказы пользовательского трафика не смешиваются с фоновыми пробами; `outline_ws_owf_h1_flow_cap_rejected_total{uplink, source}` размечен так же. DPI-алерты Guardian и vmalert используют `source="traffic"`.
 
@@ -1489,34 +1472,16 @@ CI-гейт (fmt, clippy, тесты, feature matrix) описан в корне
 RUN_E2E_FAILOVER=1 cargo test -p outline-client --features test-tls --test 'e2e_*' -- --test-threads=1
 ```
 
-Ручные тесты против реального сервера есть для HTTP/1.1, HTTP/2 и HTTP/3 (`real_server_h1`, `real_server_h2`, `real_server_h3`); каждый пропускается, если его переменная `RUN_REAL_SERVER_*` не равна `1`:
-
-```bash
-RUN_REAL_SERVER_H2=1 \
-OUTLINE_TCP_WS_URL='wss://example.com/SECRET/tcp' \
-OUTLINE_UDP_WS_URL='wss://example.com/SECRET/udp' \
-SHADOWSOCKS_PASSWORD='Secret0' \
-cargo test -p outline-client --test real_server_h2 -- --nocapture
-```
-
-```bash
-RUN_REAL_SERVER_H3=1 \
-OUTLINE_TCP_WS_URL='wss://example.com/SECRET/tcp' \
-OUTLINE_UDP_WS_URL='wss://example.com/SECRET/udp' \
-SHADOWSOCKS_PASSWORD='Secret0' \
-cargo test -p outline-client --test real_server_h3 -- --nocapture
-```
-
 Изоляция групп, fallback и direct-диспатч:
 
 ```bash
 cargo test -p outline-client --test group_routing -- --nocapture
 ```
 
-Warm standby:
+Проверки warm standby:
 
 ```bash
-cargo test -p outline-client --test standby_validation -- --nocapture
+cargo test -p outline-uplink standby
 ```
 
 ## Ссылки на протоколы
@@ -1525,9 +1490,7 @@ cargo test -p outline-client --test standby_validation -- --nocapture
 - [`hev-socks5-core`](https://github.com/heiher/hev-socks5-core)
 - [`hev-socks5-tunnel`](https://github.com/heiher/hev-socks5-tunnel)
 - [Спецификация Shadowsocks AEAD](https://shadowsocks.org/doc/aead.html)
-- [RFC 8441: Bootstrapping WebSockets with HTTP/2](https://datatracker.ietf.org/doc/html/rfc8441)
-- [RFC 9220: Bootstrapping WebSockets with HTTP/3](https://datatracker.ietf.org/doc/html/rfc9220)
 
 ## Отслеживание локальных патчей
 
-Патчи vendored-крейтов (`vendor/h3`, `vendor/sockudo-ws`, `vendor/quinn-proto`, `vendor/rustls`, `vendor/hyper`) перечислены в общем для workspace [`PATCHES.ru.md`](../../PATCHES.ru.md), включая патч `h3` для RFC 9220.
+Патчи vendored-крейтов (`vendor/h3`, `vendor/quinn-proto`, `vendor/rustls`, `vendor/hyper`) перечислены в общем для workspace [`PATCHES.ru.md`](../../PATCHES.ru.md).

@@ -781,6 +781,7 @@ async fn try_park_on_drop(
         (g.oldest_offset(), g.total_sent(), g.buffered_bytes())
     });
     let (ring_oldest, ring_total, ring_buffered) = ring_diag.unwrap_or((0, 0, 0));
+    server.orphan_registry.park(session_id, Parked::Tcp(parked));
     debug!(
         user = %owner,
         path = %route.path,
@@ -788,9 +789,8 @@ async fn try_park_on_drop(
         ring_oldest_offset = ring_oldest,
         ring_total_sent = ring_total,
         ring_buffered_bytes = ring_buffered,
-        "parking tcp upstream into orphan registry",
+        "tcp upstream parked in orphan registry",
     );
-    server.orphan_registry.park(session_id, Parked::Tcp(parked));
     true
 }
 

@@ -2,6 +2,7 @@ mod h1_offload;
 mod icmp_ptb;
 mod ipsec_bypass;
 mod sniff_watcher;
+pub(crate) mod xhttp_h1;
 
 use super::{
     EBUSY_OS_ERROR, IPV4_HEADER_LEN, IPV6_HEADER_LEN, IPV6_MIN_PATH_MTU, IPV6_NEXT_HEADER_FRAGMENT,

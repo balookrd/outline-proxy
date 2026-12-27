@@ -118,22 +118,22 @@ fn run_global_failover_case(
     Ok(())
 }
 
-fn ss_ws(addr: SocketAddr) -> (Wire, Creds) {
+fn ss_xhttp(addr: SocketAddr) -> (Wire, Creds) {
     (
-        Wire::SsWs {
-            tcp_url: format!("ws://{addr}{PATH_SS_TCP}"),
+        Wire::SsXhttp {
+            tcp_url: format!("http://{addr}{PATH_SS_XHTTP}"),
             udp_url: None,
-            mode: "ws_h1".into(),
+            mode: "xhttp_h1".into(),
         },
         Creds::ss(),
     )
 }
 
-fn vless_ws(addr: SocketAddr) -> (Wire, Creds) {
+fn vless_xhttp(addr: SocketAddr) -> (Wire, Creds) {
     (
-        Wire::VlessWs {
-            url: format!("ws://{addr}{PATH_VLESS_WS}"),
-            mode: "ws_h1".into(),
+        Wire::VlessXhttp {
+            url: format!("http://{addr}{PATH_VLESS_XHTTP}"),
+            mode: "xhttp_h1".into(),
         },
         Creds::vless(),
     )
@@ -145,7 +145,7 @@ fn global_failover_ss_to_ss_kill_active() -> Result<(), BoxError> {
         skip_notice("global_failover_ss_to_ss_kill_active");
         return Ok(());
     }
-    run_global_failover_case(ss_ws, ss_ws)
+    run_global_failover_case(ss_xhttp, ss_xhttp)
 }
 
 #[test]
@@ -154,7 +154,7 @@ fn global_failover_ss_to_vless_kill_active() -> Result<(), BoxError> {
         skip_notice("global_failover_ss_to_vless_kill_active");
         return Ok(());
     }
-    run_global_failover_case(ss_ws, vless_ws)
+    run_global_failover_case(ss_xhttp, vless_xhttp)
 }
 
 #[test]
@@ -163,5 +163,5 @@ fn global_failover_vless_to_ss_kill_active() -> Result<(), BoxError> {
         skip_notice("global_failover_vless_to_ss_kill_active");
         return Ok(());
     }
-    run_global_failover_case(vless_ws, ss_ws)
+    run_global_failover_case(vless_xhttp, ss_xhttp)
 }

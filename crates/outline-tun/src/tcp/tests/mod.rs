@@ -21,9 +21,7 @@ use outline_transport::{TcpShadowsocksWriter, TransportStream};
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng, seq::SliceRandom};
 use shadowsocks_crypto::CipherKind;
-use tokio::net::TcpListener;
 use tokio::sync::Mutex;
-use tokio_tungstenite::{accept_async, connect_async};
 
 fn parse_action_response(packet: &[u8]) -> Vec<u8> {
     match handle_stateless_packet(packet).unwrap() {
@@ -3101,17 +3099,8 @@ fn build_client_ipv6_packet_with_extension_headers(
     packet
 }
 pub(in crate::tcp) async fn tcp_flow_state_for_tests() -> super::TcpFlowState {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
-        let mut ws = accept_async(stream).await.unwrap();
-        while ws.next().await.is_some() {}
-    });
-
-    let (ws_stream, _) = connect_async(format!("ws://{addr}/")).await.unwrap();
-    let ws = TransportStream::new_http1(ws_stream);
-    let (sink, _stream) = ws.split();
+    let (carrier, _peer) = TransportStream::test_pair();
+    let (sink, _stream) = carrier.split();
     let cipher = CipherKind::Chacha20IetfPoly1305;
     let master_key = cipher.derive_master_key("Secret0").unwrap();
     let (close_signal, _close_rx) = tokio::sync::watch::channel(false);
@@ -3129,12 +3118,14 @@ pub(in crate::tcp) async fn tcp_flow_state_for_tests() -> super::TcpFlowState {
             uplink_index: 0,
             uplink_name: Arc::from("test"),
             group_name: Arc::from("test"),
-            manager: super::engine::tests::build_test_manager("ws://127.0.0.1:1/".parse().unwrap())
-                .await,
+            manager: super::engine::tests::build_test_manager(
+                "http://127.0.0.1:1/".parse().unwrap(),
+            )
+            .await,
             route: crate::TunRoute::Group {
                 name: "test".into(),
                 manager: super::engine::tests::build_test_manager(
-                    "ws://127.0.0.1:1/".parse().unwrap(),
+                    "http://127.0.0.1:1/".parse().unwrap(),
                 )
                 .await,
             },

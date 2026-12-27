@@ -11,15 +11,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use tokio::net::TcpListener;
-use tokio_tungstenite::accept_hdr_async;
-use tokio_tungstenite::tungstenite::handshake::server::{
-    ErrorResponse, Request as HandshakeRequest, Response as HandshakeResponse,
-};
+use http::{HeaderMap, HeaderValue};
 use url::Url;
 
 use crate::wire::IpVersion;
-use futures_util::StreamExt;
 
 use super::super::super::state_machine::{FlowResume, TcpFlowStatus};
 use super::super::super::tests::{build_client_packet, test_tun_tcp_config};
@@ -289,7 +284,7 @@ async fn an_oversized_uplink_chunk_downgrades_the_flow_but_never_kills_it() {
     }
 }
 
-/// A WebSocket upstream that mints a distinct `X-Outline-Session` per accepted
+/// An XHTTP upstream that mints a distinct `X-Outline-Session` per accepted
 /// connection — the server behaviour the client's resume plumbing keys off.
 /// Speaks no Shadowsocks: these tests only care about what the handshake hands
 /// back, and the client's setup is write-only.
@@ -299,43 +294,22 @@ struct SessionIssuingUpstream {
 
 impl SessionIssuingUpstream {
     async fn start() -> Self {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let addr = listener.local_addr().unwrap();
         let issued = Arc::new(AtomicU64::new(0));
-        tokio::spawn(async move {
-            loop {
-                let Ok((stream, _)) = listener.accept().await else {
-                    return;
-                };
-                let nth = issued.fetch_add(1, Ordering::SeqCst) + 1;
-                tokio::spawn(async move {
-                    let session_hex = format!("{nth:032x}");
-                    // `ErrorResponse` is tungstenite's `Callback` signature, not
-                    // ours — the large-Err shape is imposed by the trait.
-                    #[allow(clippy::result_large_err)]
-                    let inject =
-                        move |_req: &HandshakeRequest,
-                              mut response: HandshakeResponse|
-                              -> Result<HandshakeResponse, ErrorResponse> {
-                            response.headers_mut().insert(
-                                "x-outline-session",
-                                session_hex.parse().expect("hex is a valid header value"),
-                            );
-                            Ok(response)
-                        };
-                    let Ok(mut ws) = accept_hdr_async(stream, inject).await else {
-                        return;
-                    };
-                    // Drain whatever the client writes; never close first.
-                    while ws.next().await.is_some() {}
-                });
-            }
-        });
+        let addr = crate::tests::xhttp_h1::start(move |_stream, _request, _path, _kill| {
+            let nth = issued.fetch_add(1, Ordering::SeqCst) + 1;
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                "x-outline-session",
+                HeaderValue::from_str(&format!("{nth:032x}")).unwrap(),
+            );
+            headers
+        })
+        .await;
         Self { addr }
     }
 
     fn url(&self) -> Url {
-        Url::parse(&format!("ws://{}/tcp", self.addr)).unwrap()
+        Url::parse(&format!("http://{}/tcp?mode=packet-up", self.addr)).unwrap()
     }
 }
 

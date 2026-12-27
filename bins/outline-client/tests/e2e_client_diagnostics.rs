@@ -22,22 +22,22 @@ async fn diagnostics_reach_server_over_ss_and_vless_without_owf()
     server.wait_ready(Duration::from_secs(15))?;
     for (wire, creds, family, id) in [
         (
-            Wire::SsWs {
-                tcp_url: format!("ws://{addr}{PATH_SS_TCP}"),
+            Wire::SsXhttp {
+                tcp_url: format!("http://{addr}{PATH_SS_XHTTP}"),
                 udp_url: None,
-                mode: "ws_h1".into(),
+                mode: "xhttp_h1".into(),
             },
             Creds::ss(),
-            "ss_ws_h1",
+            "ss_xhttp_h1",
             1u8,
         ),
         (
-            Wire::VlessWs {
-                url: format!("ws://{addr}{PATH_VLESS_WS}"),
-                mode: "ws_h1".into(),
+            Wire::VlessXhttp {
+                url: format!("http://{addr}{PATH_VLESS_XHTTP}"),
+                mode: "xhttp_h1".into(),
             },
             Creds::vless(),
-            "vless_ws_h1",
+            "vless_xhttp_h1",
             2u8,
         ),
     ] {

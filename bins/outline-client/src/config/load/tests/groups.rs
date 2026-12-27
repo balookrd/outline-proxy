@@ -31,12 +31,12 @@ fn wire_chain_fingerprint(uplink: &outline_uplink::UplinkConfig) -> Vec<(String,
     let mut out: Vec<(String, Option<String>)> = Vec::with_capacity(1 + uplink.fallbacks.len());
     out.push((
         uplink.transport.to_string(),
-        uplink.tcp_ws_url.as_ref().map(|u| u.as_str().to_string()),
+        uplink.tcp_xhttp_url.as_ref().map(|u| u.as_str().to_string()),
     ));
     for fb in &uplink.fallbacks {
         out.push((
             fb.transport.to_string(),
-            fb.tcp_ws_url.as_ref().map(|u| u.as_str().to_string()),
+            fb.tcp_xhttp_url.as_ref().map(|u| u.as_str().to_string()),
         ));
     }
     out
@@ -65,42 +65,42 @@ fn shuffle_wires_in_uplink_group_produces_distinct_orderings_within_group() {
         [[uplinks]]
         name = "alpha"
         group = "main"
-        transport = "ws"
-        tcp_ws_url = "wss://primary.example.com/secret/tcp"
-        tcp_mode = "h1"
+        transport = "ss"
+        tcp_xhttp_url = "https://primary.example.com/secret/tcp"
+        tcp_mode = "xhttp_h1"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
         shuffle_wires = true
 
         [[uplinks.fallbacks]]
-        transport = "ws"
-        tcp_ws_url = "wss://fb-a.example.com/secret/tcp"
-        tcp_mode = "h1"
+        transport = "ss"
+        tcp_xhttp_url = "https://fb-a.example.com/secret/tcp"
+        tcp_mode = "xhttp_h1"
 
         [[uplinks.fallbacks]]
-        transport = "ws"
-        tcp_ws_url = "wss://fb-b.example.com/secret/tcp"
-        tcp_mode = "h1"
+        transport = "ss"
+        tcp_xhttp_url = "https://fb-b.example.com/secret/tcp"
+        tcp_mode = "xhttp_h1"
 
         [[uplinks]]
         name = "beta"
         group = "main"
-        transport = "ws"
-        tcp_ws_url = "wss://primary.example.com/secret/tcp"
-        tcp_mode = "h1"
+        transport = "ss"
+        tcp_xhttp_url = "https://primary.example.com/secret/tcp"
+        tcp_mode = "xhttp_h1"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
         shuffle_wires = true
 
         [[uplinks.fallbacks]]
-        transport = "ws"
-        tcp_ws_url = "wss://fb-a.example.com/secret/tcp"
-        tcp_mode = "h1"
+        transport = "ss"
+        tcp_xhttp_url = "https://fb-a.example.com/secret/tcp"
+        tcp_mode = "xhttp_h1"
 
         [[uplinks.fallbacks]]
-        transport = "ws"
-        tcp_ws_url = "wss://fb-b.example.com/secret/tcp"
-        tcp_mode = "h1"
+        transport = "ss"
+        tcp_xhttp_url = "https://fb-b.example.com/secret/tcp"
+        tcp_mode = "xhttp_h1"
     "#;
 
     // 64 seeds to make the assertion hard — naive independent shuffles
@@ -138,39 +138,39 @@ fn shuffle_wires_off_in_uplink_group_preserves_operator_ordering() {
         [[uplinks]]
         name = "alpha"
         group = "main"
-        transport = "ws"
-        tcp_ws_url = "wss://primary.example.com/secret/tcp"
-        tcp_mode = "h1"
+        transport = "ss"
+        tcp_xhttp_url = "https://primary.example.com/secret/tcp"
+        tcp_mode = "xhttp_h1"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
 
         [[uplinks.fallbacks]]
-        transport = "ws"
-        tcp_ws_url = "wss://fb-a.example.com/secret/tcp"
-        tcp_mode = "h1"
+        transport = "ss"
+        tcp_xhttp_url = "https://fb-a.example.com/secret/tcp"
+        tcp_mode = "xhttp_h1"
 
         [[uplinks.fallbacks]]
-        transport = "ws"
-        tcp_ws_url = "wss://fb-b.example.com/secret/tcp"
-        tcp_mode = "h1"
+        transport = "ss"
+        tcp_xhttp_url = "https://fb-b.example.com/secret/tcp"
+        tcp_mode = "xhttp_h1"
     "#;
 
     for _ in 0..32 {
         let groups = run_load_groups(toml_str);
         let alpha = &groups[0].uplinks[0];
         assert_eq!(
-            alpha.tcp_ws_url.as_ref().map(|u| u.as_str()),
-            Some("wss://primary.example.com/secret/tcp"),
+            alpha.tcp_xhttp_url.as_ref().map(|u| u.as_str()),
+            Some("https://primary.example.com/secret/tcp"),
             "without shuffle_wires the primary must stay at wire 0",
         );
         assert_eq!(alpha.fallbacks.len(), 2);
         assert_eq!(
-            alpha.fallbacks[0].tcp_ws_url.as_ref().map(|u| u.as_str()),
-            Some("wss://fb-a.example.com/secret/tcp"),
+            alpha.fallbacks[0].tcp_xhttp_url.as_ref().map(|u| u.as_str()),
+            Some("https://fb-a.example.com/secret/tcp"),
         );
         assert_eq!(
-            alpha.fallbacks[1].tcp_ws_url.as_ref().map(|u| u.as_str()),
-            Some("wss://fb-b.example.com/secret/tcp"),
+            alpha.fallbacks[1].tcp_xhttp_url.as_ref().map(|u| u.as_str()),
+            Some("https://fb-b.example.com/secret/tcp"),
         );
     }
 }
@@ -198,9 +198,9 @@ fn uplink_group_lb_fields_wire_loss_failover_knobs() {
         [[uplinks]]
         name = "alpha"
         group = "main"
-        transport = "ws"
-        tcp_ws_url = "wss://primary.example.com/secret/tcp"
-        tcp_mode = "h1"
+        transport = "ss"
+        tcp_xhttp_url = "https://primary.example.com/secret/tcp"
+        tcp_mode = "xhttp_h1"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
     "#;
@@ -229,9 +229,9 @@ fn uplink_group_lb_fields_wire_latency_failover_knobs() {
         [[uplinks]]
         name = "alpha"
         group = "main"
-        transport = "ws"
-        tcp_ws_url = "wss://primary.example.com/secret/tcp"
-        tcp_mode = "h1"
+        transport = "ss"
+        tcp_xhttp_url = "https://primary.example.com/secret/tcp"
+        tcp_mode = "xhttp_h1"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
     "#;
@@ -265,8 +265,8 @@ fn uplink_group_lb_fields_wire_loss_downgrade_knobs() {
         [[uplinks]]
         name = "alpha"
         group = "main"
-        transport = "ws"
-        tcp_ws_url = "wss://example.com/tcp"
+        transport = "ss"
+        tcp_xhttp_url = "https://example.com/tcp"
         method = "chacha20-ietf-poly1305"
         password = "secret"
     "#;
@@ -308,48 +308,48 @@ fn shuffle_wires_in_uplink_group_isolates_groups() {
         [[uplinks]]
         name = "alpha"
         group = "main"
-        transport = "ws"
-        tcp_ws_url = "wss://primary.example.com/secret/tcp"
-        tcp_mode = "h1"
+        transport = "ss"
+        tcp_xhttp_url = "https://primary.example.com/secret/tcp"
+        tcp_mode = "xhttp_h1"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
         shuffle_wires = true
 
         [[uplinks.fallbacks]]
-        transport = "ws"
-        tcp_ws_url = "wss://fb-a.example.com/secret/tcp"
-        tcp_mode = "h1"
+        transport = "ss"
+        tcp_xhttp_url = "https://fb-a.example.com/secret/tcp"
+        tcp_mode = "xhttp_h1"
 
         [[uplinks.fallbacks]]
-        transport = "ws"
-        tcp_ws_url = "wss://fb-b.example.com/secret/tcp"
-        tcp_mode = "h1"
+        transport = "ss"
+        tcp_xhttp_url = "https://fb-b.example.com/secret/tcp"
+        tcp_mode = "xhttp_h1"
 
         [[uplinks]]
         name = "beta"
         group = "backup"
-        transport = "ws"
-        tcp_ws_url = "wss://primary.example.com/secret/tcp"
-        tcp_mode = "h1"
+        transport = "ss"
+        tcp_xhttp_url = "https://primary.example.com/secret/tcp"
+        tcp_mode = "xhttp_h1"
         method = "chacha20-ietf-poly1305"
         password = "Secret0"
         shuffle_wires = true
 
         [[uplinks.fallbacks]]
-        transport = "ws"
-        tcp_ws_url = "wss://fb-a.example.com/secret/tcp"
-        tcp_mode = "h1"
+        transport = "ss"
+        tcp_xhttp_url = "https://fb-a.example.com/secret/tcp"
+        tcp_mode = "xhttp_h1"
 
         [[uplinks.fallbacks]]
-        transport = "ws"
-        tcp_ws_url = "wss://fb-b.example.com/secret/tcp"
-        tcp_mode = "h1"
+        transport = "ss"
+        tcp_xhttp_url = "https://fb-b.example.com/secret/tcp"
+        tcp_mode = "xhttp_h1"
     "#;
 
     let expected: std::collections::HashSet<&str> = [
-        "wss://primary.example.com/secret/tcp",
-        "wss://fb-a.example.com/secret/tcp",
-        "wss://fb-b.example.com/secret/tcp",
+        "https://primary.example.com/secret/tcp",
+        "https://fb-a.example.com/secret/tcp",
+        "https://fb-b.example.com/secret/tcp",
     ]
     .into_iter()
     .collect();
@@ -361,9 +361,9 @@ fn shuffle_wires_in_uplink_group_isolates_groups() {
             assert_eq!(group.uplinks.len(), 1);
             let u = &group.uplinks[0];
             let mut got: std::collections::HashSet<&str> = std::collections::HashSet::new();
-            got.insert(u.tcp_ws_url.as_ref().unwrap().as_str());
+            got.insert(u.tcp_xhttp_url.as_ref().unwrap().as_str());
             for fb in &u.fallbacks {
-                got.insert(fb.tcp_ws_url.as_ref().unwrap().as_str());
+                got.insert(fb.tcp_xhttp_url.as_ref().unwrap().as_str());
             }
             assert_eq!(
                 got, expected,

@@ -4,12 +4,10 @@ use std::time::Duration;
 
 use super::*;
 use outline_uplink::{
-    CipherKind, FallbackTransport, LoadBalancingConfig, LoadBalancingMode, ProbeConfig,
-    RoutingScope, TransportMode, UplinkConfig, VlessUdpMuxLimits, WsProbeConfig,
+    CipherKind, LoadBalancingConfig, LoadBalancingMode, ProbeConfig, RoutingScope, TransportMode,
+    UplinkConfig, VlessUdpMuxLimits, WsProbeConfig,
 };
-use tokio::net::{TcpListener, UdpSocket};
-use tokio::sync::oneshot;
-use tokio_tungstenite::accept_async;
+use tokio::net::UdpSocket;
 
 fn probe_disabled() -> ProbeConfig {
     ProbeConfig {
@@ -100,16 +98,12 @@ fn h3_uplink_on(port: u16) -> UplinkConfig {
     UplinkConfig {
         name: "u1".to_string(),
         transport: UplinkTransport::Ss,
-        tcp_ws_url: Some(format!("wss://127.0.0.1:{port}/test").parse().unwrap()),
-        tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH3,
-        udp_ws_url: None,
+        tcp_xhttp_url: Some(format!("https://127.0.0.1:{port}/test").parse().unwrap()),
+        tcp_mode: TransportMode::XhttpH3,
         udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH3,
-        vless_ws_url: None,
+        udp_mode: TransportMode::XhttpH3,
         vless_xhttp_url: None,
-        vless_mode: TransportMode::WsH1,
-        ss_ws_url: None,
+        vless_mode: TransportMode::XhttpH1,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: None,
@@ -187,7 +181,7 @@ async fn mid_session_retry_dial_ignores_the_cap_the_carrier_death_installed() {
     uplinks.note_advanced_mode_dial_failure(0, TransportKind::Tcp, &error);
     assert_eq!(
         uplinks.effective_tcp_mode(0).await,
-        TransportMode::WsH1,
+        TransportMode::XhttpH2,
         "precondition: the runtime failure must have capped the uplink to h1 — \
          without an active cap this test proves nothing"
     );
@@ -256,214 +250,4 @@ fn a_dial_presenting_no_id_never_expects_resume_control_frames() {
         !expects_resume_control_frames(true, false),
         "a server that did not confirm the capability sends nothing to read",
     );
-}
-
-/// An SS fallback wire tagged by its own `addr`. Mirrors the parent uplink in
-/// every other field, the same way `WireSetup::from_fallback` /
-/// `WireSpec::from_fallback` share the parent's identity while taking their
-/// transport shape from the fallback entry itself.
-fn ss_fallback_wire_at(addr: std::net::SocketAddr) -> FallbackTransport {
-    FallbackTransport {
-        transport: UplinkTransport::Ss,
-        tcp_ws_url: Some(format!("ws://{addr}/tcp").parse().unwrap()),
-        tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH1,
-        udp_ws_url: None,
-        udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH1,
-        vless_ws_url: None,
-        vless_xhttp_url: None,
-        vless_mode: TransportMode::WsH1,
-        ss_ws_url: None,
-        ss_xhttp_url: None,
-        ss_mode: None,
-        owf_secret: None,
-        owf_url: None,
-        owf_mode: outline_uplink::TransportMode::XhttpH3,
-        owf_cookie_name: String::new(),
-        vless_id: None,
-        cipher: CipherKind::Chacha20IetfPoly1305,
-        password: "secret".to_string(),
-        fwmark: None,
-        dscp: None,
-        disable_udp_gso: false,
-        ipv6_first: false,
-        ipv4_only: false,
-        fingerprint_profile: None,
-    }
-}
-
-/// A TCP port that was bound then immediately dropped, so a dial against it
-/// fails fast (connection refused) instead of hanging on real network I/O —
-/// used to make the primary wire reliably dead.
-async fn dead_port_url() -> url::Url {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://{}/tcp", listener.local_addr().unwrap())
-        .parse()
-        .unwrap();
-    drop(listener);
-    url
-}
-
-fn ss_uplink_with_dead_primary(
-    name: &str,
-    dead_url: url::Url,
-    fallback: FallbackTransport,
-) -> UplinkConfig {
-    UplinkConfig {
-        name: name.to_string(),
-        transport: UplinkTransport::Ss,
-        tcp_ws_url: Some(dead_url),
-        tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH1,
-        udp_ws_url: None,
-        udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH1,
-        vless_ws_url: None,
-        vless_xhttp_url: None,
-        vless_mode: TransportMode::WsH1,
-        ss_ws_url: None,
-        ss_xhttp_url: None,
-        ss_mode: None,
-        owf_secret: None,
-        owf_url: None,
-        owf_mode: outline_uplink::TransportMode::XhttpH3,
-        owf_cookie_name: String::new(),
-        cipher: CipherKind::Chacha20IetfPoly1305,
-        password: "secret".to_string(),
-        weight: 1.0,
-        fwmark: None,
-        dscp: None,
-        disable_udp_gso: false,
-        ipv6_first: false,
-        ipv4_only: false,
-        vless_id: None,
-        fingerprint_profile: None,
-        fallbacks: vec![fallback],
-        shuffle_wires: false,
-        carrier_downgrade: true,
-        padding: None,
-        shuffle_timer: None,
-        allow_exit: true,
-    }
-}
-
-/// Characterisation test for the wire-fallback refactor (folding
-/// `connect_tcp_uplink_inner`/`connect_tcp_fallback_fresh` onto the shared
-/// `UplinkManager::dial_over_wires` loop). SOCKS has walked its full wire
-/// chain unconditionally for as long as the chain has existed — this pins
-/// that a primary that cannot be reached still lands the connection on the
-/// fallback wire, reported accurately via `wire_index` and `source`, and
-/// must stay green whether the loop is the hand-rolled one or the shared
-/// one underneath.
-///
-/// The primary points at a bound-then-dropped port (instant connection
-/// refused); the fallback is a live mock WebSocket server, real enough for
-/// `do_tcp_ss_setup`'s SS branch to complete — it only needs the WS upgrade
-/// to succeed and never waits on a server-side reply before returning.
-#[tokio::test]
-async fn socks_fallback_still_reports_the_wire_it_landed_on() {
-    let dead_url = dead_port_url().await;
-
-    let fallback_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let fallback_addr = fallback_listener.local_addr().unwrap();
-    let (shutdown_tx, shutdown_rx) = oneshot::channel();
-    let server = tokio::spawn(async move {
-        let (stream, _) = fallback_listener.accept().await.unwrap();
-        if let Ok(ws) = accept_async(stream).await {
-            // Hold the accepted socket open long enough for the dial's SS
-            // handshake (writer construction + initial target chunk) to
-            // complete on the client side.
-            let _ = shutdown_rx.await;
-            drop(ws);
-        }
-    });
-
-    let uplink = ss_uplink_with_dead_primary("u1", dead_url, ss_fallback_wire_at(fallback_addr));
-    let uplinks =
-        UplinkManager::new_for_test("main", vec![uplink.clone()], probe_disabled(), lb()).unwrap();
-    let candidate = UplinkCandidate { index: 0, uplink: uplink.into() };
-    let target = TargetAddr::Domain("example.test".to_string(), 443);
-
-    let connected = connect_tcp_uplink(&uplinks, &candidate, &target)
-        .await
-        .expect("primary must fail fast and the fallback wire must connect");
-
-    assert_ne!(connected.wire_index, 0, "must have landed on the fallback wire, not primary");
-    assert_eq!(connected.source, TcpUplinkSource::FreshDial);
-
-    let _ = shutdown_tx.send(());
-    tokio::time::timeout(Duration::from_secs(5), server)
-        .await
-        .expect("mock fallback server task must finish within the timeout")
-        .unwrap();
-}
-
-/// The warm pool follows the active wire once `tun_wire_dial` is on, so the
-/// SOCKS ingress must ask it for **the wire it is dialing**, not for wire 0.
-/// Asking for 0 while the pool prewarms wire 1 is a guaranteed miss on every
-/// session: the ingress paid for the prewarm and then dialed fresh anyway.
-///
-/// Fixture: dead primary, live fallback, `active_wire` primed to 1 through the
-/// state machine's own API, `warm_standby_tcp = 1` and one synchronous
-/// maintenance pass so the pool holds exactly one carrier — dialed on wire 1.
-/// The mock server accepts once; a `FreshDial` verdict here would mean the
-/// acquisition went around the pool.
-#[tokio::test]
-async fn socks_takes_the_warm_pool_of_the_active_wire() {
-    let dead_url = dead_port_url().await;
-
-    let fallback_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let fallback_addr = fallback_listener.local_addr().unwrap();
-    let (shutdown_tx, shutdown_rx) = oneshot::channel();
-    let server = tokio::spawn(async move {
-        let (stream, _) = fallback_listener.accept().await.unwrap();
-        if let Ok(ws) = accept_async(stream).await {
-            let _ = shutdown_rx.await;
-            drop(ws);
-        }
-    });
-
-    let uplink = ss_uplink_with_dead_primary("u1", dead_url, ss_fallback_wire_at(fallback_addr));
-    let uplinks = UplinkManager::new_for_test(
-        "main",
-        vec![uplink.clone()],
-        probe_disabled(),
-        LoadBalancingConfig {
-            tun_wire_dial: true,
-            warm_standby_tcp: 1,
-            ..lb()
-        },
-    )
-    .unwrap();
-
-    // Prime the active wire through the same call `dial_over_wires` makes, so
-    // the pool's own `standby_ctx` resolves to wire 1 (`min_failures = 1`).
-    uplinks.record_wire_outcome(0, TransportKind::Tcp, 0, false, 2);
-    assert_eq!(
-        uplinks.active_wire(0, TransportKind::Tcp),
-        1,
-        "fixture setup: the pool must be prewarming the fallback wire",
-    );
-    uplinks.test_maintain_pool(0, TransportKind::Tcp).await;
-
-    let candidate = UplinkCandidate { index: 0, uplink: uplink.into() };
-    let target = TargetAddr::Domain("example.test".to_string(), 443);
-    let connected = connect_tcp_uplink(&uplinks, &candidate, &target)
-        .await
-        .expect("the pooled carrier on wire 1 must serve this connection");
-
-    assert_eq!(connected.wire_index, 1, "the active wire is the one dialed");
-    assert_eq!(
-        connected.source,
-        TcpUplinkSource::Standby,
-        "a pool prewarmed on wire 1 must be reachable from a wire-1 acquisition; \
-         asking it about wire 0 is a permanent miss",
-    );
-
-    let _ = shutdown_tx.send(());
-    tokio::time::timeout(Duration::from_secs(5), server)
-        .await
-        .expect("mock fallback server task must finish within the timeout")
-        .unwrap();
 }

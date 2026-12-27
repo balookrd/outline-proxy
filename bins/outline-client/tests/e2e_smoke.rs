@@ -1,5 +1,5 @@
 //! E2e smoke test: stand up a real `outline-server` server + `outline-client`
-//! client + local echo upstream, drive one SS-over-WS round-trip through SOCKS5,
+//! client + local echo upstream, drive one SS-over-XHTTP round-trip through SOCKS5,
 //! and confirm the control/metrics planes are readable. No fault injection —
 //! this validates the harness wiring that the failover tests build on.
 //!
@@ -15,9 +15,9 @@ use harness::*;
 type BoxError = Box<dyn std::error::Error>;
 
 #[test]
-fn smoke_ss_ws_h1_roundtrip_and_control_planes() -> Result<(), BoxError> {
+fn smoke_ss_xhttp_h1_roundtrip_and_control_planes() -> Result<(), BoxError> {
     if !e2e_enabled() {
-        skip_notice("smoke_ss_ws_h1_roundtrip_and_control_planes");
+        skip_notice("smoke_ss_xhttp_h1_roundtrip_and_control_planes");
         return Ok(());
     }
 
@@ -32,7 +32,7 @@ fn smoke_ss_ws_h1_roundtrip_and_control_planes() -> Result<(), BoxError> {
     let mut server = ServerProcess::start(&server_cfg_path, &server_log, server_addr)?;
     server.wait_ready(Duration::from_secs(15))?;
 
-    // ── Client: single group, one SS-over-WS-h1 uplink ──
+    // ── Client: single group, one SS-over-XHTTP-h1 uplink ──
     let socks = reserve_addr()?;
     let control = reserve_addr()?;
     let metrics = reserve_addr()?;
@@ -40,10 +40,10 @@ fn smoke_ss_ws_h1_roundtrip_and_control_planes() -> Result<(), BoxError> {
 
     let uplink = UplinkSpec::new(
         "up-a",
-        Wire::SsWs {
-            tcp_url: format!("ws://{server_addr}{PATH_SS_TCP}"),
-            udp_url: Some(format!("ws://{server_addr}{PATH_SS_UDP}")),
-            mode: "ws_h1".into(),
+        Wire::SsXhttp {
+            tcp_url: format!("http://{server_addr}{PATH_SS_XHTTP}"),
+            udp_url: None,
+            mode: "xhttp_h1".into(),
         },
         Creds::ss(),
     );
@@ -59,7 +59,7 @@ fn smoke_ss_ws_h1_roundtrip_and_control_planes() -> Result<(), BoxError> {
         .wait_ready(socks.port(), Duration::from_secs(15))
         .map_err(|e| format!("{e}\nclient log:\n{}", client.logs().unwrap_or_default()))?;
 
-    // ── Traffic: SS-over-WS round-trip through the tunnel ──
+    // ── Traffic: SS-over-XHTTP round-trip through the tunnel ──
     socks5_echo_roundtrip(socks.port(), echo.tcp_addr(), b"hello-outline-e2e").map_err(|e| {
         format!(
             "round-trip failed: {e}\nclient log:\n{}\nserver log:\n{}",

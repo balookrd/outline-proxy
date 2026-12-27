@@ -57,6 +57,9 @@ pub(crate) struct MockXhttpOpts {
     /// pooled stream ends and its acquisition-time peek discards it as stale.
     /// Later GETs stream an open body that never ends.
     pub stale_first: usize,
+    /// Close the first non-stale anchor GET after this delay. Used to exercise
+    /// maintenance-time eviction of a carrier that went idle after acquisition.
+    pub close_first_after: Option<Duration>,
 }
 
 /// Spawn an XHTTP/H1 mock server. `url` is the base URL (`http://addr/base`)
@@ -71,6 +74,7 @@ pub(crate) async fn spawn_xhttp_mock(opts: MockXhttpOpts) -> MockXhttp {
     let get_index = Arc::new(AtomicUsize::new(0));
     let minted = opts.minted;
     let stale_first = opts.stale_first;
+    let close_first_after = opts.close_first_after;
     let accepted_in_task = Arc::clone(&accepted);
 
     let task = tokio::spawn(async move {
@@ -86,6 +90,7 @@ pub(crate) async fn spawn_xhttp_mock(opts: MockXhttpOpts) -> MockXhttp {
             let get_index = Arc::clone(&get_index);
             let minted = minted.clone();
             let accepted_in_task = Arc::clone(&accepted_in_task);
+            let close_first_after = close_first_after;
             tokio::spawn(async move {
                 let io = TokioIo::new(stream);
                 let svc = service_fn(move |req: Request<Incoming>| {
@@ -93,9 +98,18 @@ pub(crate) async fn spawn_xhttp_mock(opts: MockXhttpOpts) -> MockXhttp {
                     let get_index = Arc::clone(&get_index);
                     let minted = minted.clone();
                     let accepted_in_task = Arc::clone(&accepted_in_task);
+                    let close_first_after = close_first_after;
                     async move {
-                        handle(req, captured_tx, get_index, minted, accepted_in_task, stale_first)
-                            .await
+                        handle(
+                            req,
+                            captured_tx,
+                            get_index,
+                            minted,
+                            accepted_in_task,
+                            stale_first,
+                            close_first_after,
+                        )
+                        .await
                     }
                 });
                 // A keep-alive server connection serves the session's GET, then
@@ -122,6 +136,7 @@ async fn handle(
     minted: Vec<SessionId>,
     accepted: Arc<AtomicUsize>,
     stale_first: usize,
+    close_first_after: Option<Duration>,
 ) -> Result<Response<BoxBody<Bytes, Infallible>>, Infallible> {
     let method = req.method().clone();
     let path = req.uri().path().to_owned();
@@ -149,6 +164,14 @@ async fn handle(
             // streams an open body that never ends.
             let body: BoxBody<Bytes, Infallible> = if get_n < stale_first {
                 Full::new(Bytes::new()).boxed()
+            } else if get_n == stale_first
+                && let Some(delay) = close_first_after
+            {
+                StreamBody::new(futures_util::stream::unfold(Some(delay), |delay| async move {
+                    tokio::time::sleep(delay?).await;
+                    None
+                }))
+                .boxed()
             } else {
                 StreamBody::new(futures_util::stream::pending()).boxed()
             };

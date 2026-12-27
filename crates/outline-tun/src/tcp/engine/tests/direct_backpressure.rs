@@ -92,7 +92,7 @@ impl BlockedOrigin {
 /// over a plain socket to the literal `remote_ip:remote_port` of the flow key —
 /// i.e. straight to the [`BlockedOrigin`] listener.
 async fn direct_routing() -> TunRouting {
-    let manager = build_test_manager("ws://127.0.0.1:1/tcp".parse().unwrap()).await;
+    let manager = build_test_manager("http://127.0.0.1:1/tcp".parse().unwrap()).await;
     let table = RoutingTable::compile(&RoutingTableConfig {
         rules: Vec::new(),
         default_target: RouteTarget::Direct,

@@ -98,6 +98,7 @@ async fn ss_udp_acquire_with_stored_session_id_bypasses_warm_pool_and_keeps_pool
     let mut mock = spawn_xhttp_mock(MockXhttpOpts {
         minted: vec![pooled_id, resumed_id],
         stale_first: 0,
+        close_first_after: None,
     })
     .await;
 
@@ -178,6 +179,7 @@ async fn ss_udp_acquire_without_session_id_still_reuses_warm_pool_and_stores_iss
     let mut mock = spawn_xhttp_mock(MockXhttpOpts {
         minted: vec![pooled_id, refill_id],
         stale_first: 0,
+        close_first_after: None,
     })
     .await;
 
@@ -235,6 +237,7 @@ async fn ss_udp_process_wide_store_uses_pool_when_empty_and_bypasses_when_cached
     let mut mock = spawn_xhttp_mock(MockXhttpOpts {
         minted: vec![pooled_id_1, pooled_id_2, resumed_id],
         stale_first: 0,
+        close_first_after: None,
     })
     .await;
 

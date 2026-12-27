@@ -20,7 +20,7 @@ async fn engine_with_carrier_cap(
     cap: usize,
     max_flows: usize,
 ) -> (super::super::TunTcpEngine, outline_uplink::UplinkManager, Arc<CarrierSlots>) {
-    let manager = build_test_manager("ws://127.0.0.1:1/".parse().unwrap()).await;
+    let manager = build_test_manager("http://127.0.0.1:1/".parse().unwrap()).await;
     let (writer, _capture) = TunCapture::new().await;
     let engine = super::super::TunTcpEngine::new(
         writer,

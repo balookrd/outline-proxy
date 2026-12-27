@@ -43,6 +43,7 @@ url = { workspace = true }
 [dev-dependencies]
 proptest = { workspace = true }
 outline-uplink = { path = "../outline-uplink", default-features = false, features = ["test-helpers"] }
+outline-transport = { path = "../outline-transport", features = ["test-helpers"] }
 # Minimal in-process H2 mock server for the TUN local-close -> OWF Reset regression test.
 http = { workspace = true }
 http-body-util = { workspace = true }
@@ -58,7 +59,6 @@ outline-wire = { path = "../outline-wire" }
 # "upstream reached EOF" — a different thing entirely.
 socket2 = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
-tokio-tungstenite = { workspace = true, features = ["rustls-tls-webpki-roots"] }
 url = { workspace = true, features = ["serde"] }
 
 [target.'cfg(windows)'.dependencies]

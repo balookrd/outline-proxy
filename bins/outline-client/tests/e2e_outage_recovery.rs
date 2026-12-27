@@ -1,7 +1,7 @@
 //! Recovery from a *total* outage when no probe is configured.
 //!
 //! This is the shape the generated Android profile ships (`ops/access-keys/
-//! ws_toml.py` writes no `[probe]` section at all): every wire of every uplink
+//! client profile writes no `[probe]` section at all): every wire of every uplink
 //! fails at once — the phone's active SIM changes, the old cellular network
 //! disappears with it — and once connectivity is back the client has to climb
 //! out on its own. With probe off, real traffic is the only health signal, so
@@ -24,12 +24,12 @@ use harness::*;
 
 type BoxError = Box<dyn std::error::Error>;
 
-/// Wire on `addr` carrying SS over plain WS, one per carrier mode so the
+/// Wire on `addr` carrying SS over XHTTP, one per carrier mode so the
 /// fallback chain looks like the generated profile's (primary + fallbacks).
-fn ss_ws_wire(addr: std::net::SocketAddr, mode: &str) -> (Wire, Creds) {
+fn ss_xhttp_wire(addr: std::net::SocketAddr, mode: &str) -> (Wire, Creds) {
     (
-        Wire::SsWs {
-            tcp_url: format!("ws://{addr}{PATH_SS_TCP}"),
+        Wire::SsXhttp {
+            tcp_url: format!("http://{addr}{PATH_SS_XHTTP}"),
             udp_url: None,
             mode: mode.into(),
         },
@@ -56,9 +56,9 @@ fn uplink_recovers_after_total_outage_without_probe() -> Result<(), BoxError> {
 
     // One uplink, a primary plus two fallback wires, `shuffle_wires` on — the
     // generated Android profile's shape, so round exhaustion is reachable.
-    let (primary, primary_creds) = ss_ws_wire(server_addr, "ws_h1");
-    let (fb1, fb1_creds) = ss_ws_wire(server_addr, "ws_h1");
-    let (fb2, fb2_creds) = ss_ws_wire(server_addr, "ws_h1");
+    let (primary, primary_creds) = ss_xhttp_wire(server_addr, "xhttp_h1");
+    let (fb1, fb1_creds) = ss_xhttp_wire(server_addr, "xhttp_h1");
+    let (fb2, fb2_creds) = ss_xhttp_wire(server_addr, "xhttp_h1");
     let mut uplink = UplinkSpec::new("up-a", primary, primary_creds)
         .with_fallback(fb1, fb1_creds)
         .with_fallback(fb2, fb2_creds);

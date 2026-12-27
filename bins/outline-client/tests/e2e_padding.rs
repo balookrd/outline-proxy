@@ -2,7 +2,7 @@
 //! `outline-client` client with `[padding]` enabled on BOTH ends, drive an
 //! echo round-trip through SOCKS5, and confirm the bytes survive end-to-end.
 //!
-//! This verifies the config-synchronised framing over the real WS / XHTTP
+//! This verifies the config-synchronised framing over real XHTTP
 //! carriers — the client wraps each SS chunk in a padding frame, the server
 //! strips it before the AEAD layer (and pads the downlink symmetrically). A
 //! mis-wired encode/decode would corrupt the stream and the echo would fail.
@@ -21,35 +21,35 @@ use harness::*;
 type BoxError = Box<dyn std::error::Error>;
 
 #[test]
-fn padding_ss_ws_h1_roundtrip_with_cover() -> Result<(), BoxError> {
+fn padding_ss_xhttp_h1_roundtrip_with_cover() -> Result<(), BoxError> {
     if !e2e_enabled() {
-        skip_notice("padding_ss_ws_h1_roundtrip_with_cover");
+        skip_notice("padding_ss_xhttp_h1_roundtrip_with_cover");
         return Ok(());
     }
 
     let dir = TestDir::new()?;
     let echo = EchoUpstream::start()?;
 
-    // ── Server: pad the SS-over-WS TCP path, with idle cover on the downlink ──
+    // ── Server: pad the SS-over-XHTTP TCP path, with idle cover on the downlink ──
     let server_addr = reserve_addr()?;
     let server_cfg = ServerConfig::new(server_addr)
         .all_paths()
-        .with_padding(&[PATH_SS_TCP], true)
+        .with_padding(&[PATH_SS_XHTTP], true)
         .render();
     let server_cfg_path = write_file(dir.path(), "server.toml", &server_cfg)?;
     let server_log = dir.path().join("server.log");
     let mut server = ServerProcess::start(&server_cfg_path, &server_log, server_addr)?;
     server.wait_ready(Duration::from_secs(15))?;
 
-    // ── Client: padding on (global), one SS-over-WS-h1 uplink on the same path ──
+    // ── Client: padding on (global), one SS-over-XHTTP-h1 uplink on the same path ──
     let socks = reserve_addr()?;
     let state_path = dir.path().join("client.state.toml");
     let uplink = UplinkSpec::new(
         "up-a",
-        Wire::SsWs {
-            tcp_url: format!("ws://{server_addr}{PATH_SS_TCP}"),
+        Wire::SsXhttp {
+            tcp_url: format!("http://{server_addr}{PATH_SS_XHTTP}"),
             udp_url: None,
-            mode: "ws_h1".into(),
+            mode: "xhttp_h1".into(),
         },
         Creds::ss(),
     );
@@ -66,13 +66,15 @@ fn padding_ss_ws_h1_roundtrip_with_cover() -> Result<(), BoxError> {
 
     // A round-trip only succeeds if the padded uplink decodes server-side and
     // the padded downlink decodes client-side — i.e. the framing is symmetric.
-    socks5_echo_roundtrip(socks.port(), echo.tcp_addr(), b"padded-ws-roundtrip").map_err(|e| {
-        format!(
-            "padded WS round-trip failed: {e}\nclient log:\n{}\nserver log:\n{}",
-            client.logs().unwrap_or_default(),
-            server.logs().unwrap_or_default()
-        )
-    })?;
+    socks5_echo_roundtrip(socks.port(), echo.tcp_addr(), b"padded-xhttp-roundtrip").map_err(
+        |e| {
+            format!(
+                "padded XHTTP round-trip failed: {e}\nclient log:\n{}\nserver log:\n{}",
+                client.logs().unwrap_or_default(),
+                server.logs().unwrap_or_default()
+            )
+        },
+    )?;
     assert!(echo.tcp_connections() >= 1, "server never reached the echo upstream");
 
     client.stop()?;
@@ -97,11 +99,11 @@ fn padding_per_uplink_override_with_global_default_off() -> Result<(), BoxError>
     let dir = TestDir::new()?;
     let echo = EchoUpstream::start()?;
 
-    // ── Server: pad the SS-over-WS path ──
+    // ── Server: pad the SS-over-XHTTP path ──
     let server_addr = reserve_addr()?;
     let server_cfg = ServerConfig::new(server_addr)
         .all_paths()
-        .with_padding(&[PATH_SS_TCP], false)
+        .with_padding(&[PATH_SS_XHTTP], false)
         .render();
     let server_cfg_path = write_file(dir.path(), "server.toml", &server_cfg)?;
     let server_log = dir.path().join("server.log");
@@ -115,10 +117,10 @@ fn padding_per_uplink_override_with_global_default_off() -> Result<(), BoxError>
     let state_path = dir.path().join("client.state.toml");
     let uplink = UplinkSpec::new(
         "up-a",
-        Wire::SsWs {
-            tcp_url: format!("ws://{server_addr}{PATH_SS_TCP}"),
+        Wire::SsXhttp {
+            tcp_url: format!("http://{server_addr}{PATH_SS_XHTTP}"),
             udp_url: None,
-            mode: "ws_h1".into(),
+            mode: "xhttp_h1".into(),
         },
         Creds::ss(),
     )
@@ -169,7 +171,7 @@ fn padding_vless_udp_per_uplink_override() -> Result<(), BoxError> {
     let server_addr = reserve_addr()?;
     let server_cfg = ServerConfig::new(server_addr)
         .all_paths()
-        .with_padding(&[PATH_VLESS_WS], false)
+        .with_padding(&[PATH_VLESS_XHTTP], false)
         .render();
     let server_cfg_path = write_file(dir.path(), "server.toml", &server_cfg)?;
     let server_log = dir.path().join("server.log");
@@ -180,9 +182,9 @@ fn padding_vless_udp_per_uplink_override() -> Result<(), BoxError> {
     let state_path = dir.path().join("client.state.toml");
     let uplink = UplinkSpec::new(
         "up-v",
-        Wire::VlessWs {
-            url: format!("ws://{server_addr}{PATH_VLESS_WS}"),
-            mode: "ws_h1".into(),
+        Wire::VlessXhttp {
+            url: format!("http://{server_addr}{PATH_VLESS_XHTTP}"),
+            mode: "xhttp_h1".into(),
         },
         Creds::vless(),
     )
@@ -223,7 +225,7 @@ fn padding_ss_xhttp_h1_roundtrip() -> Result<(), BoxError> {
     let dir = TestDir::new()?;
     let echo = EchoUpstream::start()?;
 
-    // ── Server: pad the SS-over-XHTTP path (rides the same relay as SS-WS) ──
+    // ── Server: pad the SS-over-XHTTP path ──
     let server_addr = reserve_addr()?;
     let server_cfg = ServerConfig::new(server_addr)
         .all_paths()
@@ -241,6 +243,7 @@ fn padding_ss_xhttp_h1_roundtrip() -> Result<(), BoxError> {
         "up-x",
         Wire::SsXhttp {
             tcp_url: format!("http://{server_addr}{PATH_SS_XHTTP}"),
+            udp_url: None,
             mode: "xhttp_h1".into(),
         },
         Creds::ss(),
@@ -273,34 +276,34 @@ fn padding_ss_xhttp_h1_roundtrip() -> Result<(), BoxError> {
 }
 
 #[test]
-fn padding_vless_ws_h1_roundtrip_with_cover() -> Result<(), BoxError> {
+fn padding_vless_xhttp_h1_roundtrip_with_cover() -> Result<(), BoxError> {
     if !e2e_enabled() {
-        skip_notice("padding_vless_ws_h1_roundtrip_with_cover");
+        skip_notice("padding_vless_xhttp_h1_roundtrip_with_cover");
         return Ok(());
     }
 
     let dir = TestDir::new()?;
     let echo = EchoUpstream::start()?;
 
-    // ── Server: pad the VLESS-over-WS path, idle cover on the downlink ──
+    // ── Server: pad the VLESS-over-XHTTP path, idle cover on the downlink ──
     let server_addr = reserve_addr()?;
     let server_cfg = ServerConfig::new(server_addr)
         .all_paths()
-        .with_padding(&[PATH_VLESS_WS], true)
+        .with_padding(&[PATH_VLESS_XHTTP], true)
         .render();
     let server_cfg_path = write_file(dir.path(), "server.toml", &server_cfg)?;
     let server_log = dir.path().join("server.log");
     let mut server = ServerProcess::start(&server_cfg_path, &server_log, server_addr)?;
     server.wait_ready(Duration::from_secs(15))?;
 
-    // ── Client: padding on (global), one VLESS-over-WS-h1 uplink on that path ──
+    // ── Client: padding on (global), one VLESS-over-XHTTP-h1 uplink on that path ──
     let socks = reserve_addr()?;
     let state_path = dir.path().join("client.state.toml");
     let uplink = UplinkSpec::new(
         "up-v",
-        Wire::VlessWs {
-            url: format!("ws://{server_addr}{PATH_VLESS_WS}"),
-            mode: "ws_h1".into(),
+        Wire::VlessXhttp {
+            url: format!("http://{server_addr}{PATH_VLESS_XHTTP}"),
+            mode: "xhttp_h1".into(),
         },
         Creds::vless(),
     );
@@ -317,11 +320,11 @@ fn padding_vless_ws_h1_roundtrip_with_cover() -> Result<(), BoxError> {
 
     // A VLESS round-trip only succeeds if the padded uplink frames decode
     // server-side (before VLESS parsing) and the padded downlink decodes
-    // client-side (in the WS frame source) — i.e. framing is symmetric.
-    socks5_echo_roundtrip(socks.port(), echo.tcp_addr(), b"padded-vless-ws-roundtrip").map_err(
+    // client-side (in the XHTTP stream source) — i.e. framing is symmetric.
+    socks5_echo_roundtrip(socks.port(), echo.tcp_addr(), b"padded-vless-xhttp-roundtrip").map_err(
         |e| {
             format!(
-                "padded VLESS-WS round-trip failed: {e}\nclient log:\n{}\nserver log:\n{}",
+                "padded VLESS-XHTTP round-trip failed: {e}\nclient log:\n{}\nserver log:\n{}",
                 client.logs().unwrap_or_default(),
                 server.logs().unwrap_or_default()
             )
@@ -334,15 +337,15 @@ fn padding_vless_ws_h1_roundtrip_with_cover() -> Result<(), BoxError> {
     Ok(())
 }
 
-/// VLESS-UDP-over-WS rides the datagram channel, padded per-datagram inside
+/// VLESS-UDP-over-XHTTP rides the datagram channel, padded per-datagram inside
 /// `VlessUdpTransport` (the SS-UDP path stays plain). Because VLESS multiplexes
 /// tcp/udp on one path, the server cannot tell the legs apart before reading
 /// data — so the UDP leg MUST pad too, or a padded path would corrupt it. This
 /// drives a UDP echo through SOCKS5 UDP ASSOCIATE on the same padded VLESS path.
 #[test]
-fn padding_vless_ws_h1_udp_roundtrip() -> Result<(), BoxError> {
+fn padding_vless_xhttp_h1_udp_roundtrip() -> Result<(), BoxError> {
     if !e2e_enabled() {
-        skip_notice("padding_vless_ws_h1_udp_roundtrip");
+        skip_notice("padding_vless_xhttp_h1_udp_roundtrip");
         return Ok(());
     }
 
@@ -352,7 +355,7 @@ fn padding_vless_ws_h1_udp_roundtrip() -> Result<(), BoxError> {
     let server_addr = reserve_addr()?;
     let server_cfg = ServerConfig::new(server_addr)
         .all_paths()
-        .with_padding(&[PATH_VLESS_WS], true)
+        .with_padding(&[PATH_VLESS_XHTTP], true)
         .render();
     let server_cfg_path = write_file(dir.path(), "server.toml", &server_cfg)?;
     let server_log = dir.path().join("server.log");
@@ -363,9 +366,9 @@ fn padding_vless_ws_h1_udp_roundtrip() -> Result<(), BoxError> {
     let state_path = dir.path().join("client.state.toml");
     let uplink = UplinkSpec::new(
         "up-v",
-        Wire::VlessWs {
-            url: format!("ws://{server_addr}{PATH_VLESS_WS}"),
-            mode: "ws_h1".into(),
+        Wire::VlessXhttp {
+            url: format!("http://{server_addr}{PATH_VLESS_XHTTP}"),
+            mode: "xhttp_h1".into(),
         },
         Creds::vless(),
     );
@@ -395,7 +398,7 @@ fn padding_vless_ws_h1_udp_roundtrip() -> Result<(), BoxError> {
     Ok(())
 }
 
-/// SS-UDP-over-WS, split paths. The TCP and UDP legs are *separate* paths, so
+/// SS-UDP-over-XHTTP, split paths. The TCP and UDP legs are *separate* paths, so
 /// the operator lists BOTH in `[padding] paths`; the UDP leg now frames each
 /// datagram (one frame per SS-AEAD packet) exactly like the TCP stream and
 /// VLESS-UDP, closing the old "SS-UDP stays plain" asymmetry. Idle cover frames
@@ -412,26 +415,27 @@ fn padding_ss_udp_split_roundtrip_with_cover() -> Result<(), BoxError> {
     let dir = TestDir::new()?;
     let echo = EchoUpstream::start()?;
 
-    // ── Server: pad BOTH SS-over-WS split legs (tcp + udp), idle cover on ──
+    // ── Server: pad BOTH split SS-over-XHTTP legs (tcp + udp), idle cover on ──
     let server_addr = reserve_addr()?;
     let server_cfg = ServerConfig::new(server_addr)
         .all_paths()
-        .with_padding(&[PATH_SS_TCP, PATH_SS_UDP], true)
+        .with_ss_xhttp_udp_path()
+        .with_padding(&[PATH_SS_XHTTP, PATH_SS_XHTTP_UDP], true)
         .render();
     let server_cfg_path = write_file(dir.path(), "server.toml", &server_cfg)?;
     let server_log = dir.path().join("server.log");
     let mut server = ServerProcess::start(&server_cfg_path, &server_log, server_addr)?;
     server.wait_ready(Duration::from_secs(15))?;
 
-    // ── Client: padding on (global), one SS-over-WS-h1 uplink with a UDP leg ──
+    // ── Client: padding on (global), one SS-over-XHTTP-H1 uplink with a UDP leg ──
     let socks = reserve_addr()?;
     let state_path = dir.path().join("client.state.toml");
     let uplink = UplinkSpec::new(
         "up-su",
-        Wire::SsWs {
-            tcp_url: format!("ws://{server_addr}{PATH_SS_TCP}"),
-            udp_url: Some(format!("ws://{server_addr}{PATH_SS_UDP}")),
-            mode: "ws_h1".into(),
+        Wire::SsXhttp {
+            tcp_url: format!("http://{server_addr}{PATH_SS_XHTTP}"),
+            udp_url: Some(format!("http://{server_addr}{PATH_SS_XHTTP_UDP}")),
+            mode: "xhttp_h1".into(),
         },
         Creds::ss(),
     );
@@ -465,7 +469,7 @@ fn padding_ss_udp_split_roundtrip_with_cover() -> Result<(), BoxError> {
     Ok(())
 }
 
-/// Combined-SS: the TCP and UDP legs share ONE path ([`PATH_SS_WS_COMBINED`]),
+/// Combined-SS: the TCP and UDP legs share ONE path ([`PATH_SS_XHTTP_COMBINED`]),
 /// split by a hidden token bit the server decodes at upgrade time. Padding the
 /// combined base path pads BOTH legs uniformly — the UDP leg's `run_udp_relay`
 /// resolves the same per-path scheme as the TCP leg's `run_tcp_relay`. Drives a
@@ -482,12 +486,12 @@ fn padding_ss_combined_roundtrip_both_legs() -> Result<(), BoxError> {
     let dir = TestDir::new()?;
     let echo = EchoUpstream::start()?;
 
-    // ── Server: a combined SS-over-WS base path, padded (both legs) ──
+    // ── Server: a combined SS-over-XHTTP base path, padded (both legs) ──
     let server_addr = reserve_addr()?;
     let server_cfg = ServerConfig::new(server_addr)
         .all_paths()
-        .with_combined_ss_ws_path()
-        .with_padding(&[PATH_SS_WS_COMBINED], true)
+        .with_combined_ss_xhttp_path()
+        .with_padding(&[PATH_SS_XHTTP_COMBINED], true)
         .render();
     let server_cfg_path = write_file(dir.path(), "server.toml", &server_cfg)?;
     let server_log = dir.path().join("server.log");
@@ -499,9 +503,9 @@ fn padding_ss_combined_roundtrip_both_legs() -> Result<(), BoxError> {
     let state_path = dir.path().join("client.state.toml");
     let uplink = UplinkSpec::new(
         "up-sc",
-        Wire::SsWsCombined {
-            url: format!("ws://{server_addr}{PATH_SS_WS_COMBINED}"),
-            mode: "ws_h1".into(),
+        Wire::SsXhttpCombined {
+            url: format!("http://{server_addr}{PATH_SS_XHTTP_COMBINED}"),
+            mode: "xhttp_h1".into(),
         },
         Creds::ss(),
     );
@@ -601,17 +605,15 @@ fn padding_vless_xhttp_h1_roundtrip() -> Result<(), BoxError> {
     Ok(())
 }
 
-/// WS-over-H3 (QUIC) carries the padded frames over the same `WsWriteTransport`
-/// / `run_tcp_relay::<H3Ws>` path as h1/h2 — the H3 stream just converts
-/// sockudo↔tungstenite `Message`s, passing the `Binary` payload (padding and
-/// all) through untouched. This proves it end-to-end on the real QUIC carrier,
+/// XHTTP/H3 (QUIC) carries padded frames over the same stream relay as h1/h2.
+/// This proves the framing end-to-end on the real QUIC carrier,
 /// including that idle cover frames (a `Binary`, never a Ping) do not perturb
 /// the H3 stream. Requires the `test-tls` feature (H3 is QUIC, so TLS-bearing).
 #[cfg(feature = "test-tls")]
 #[test]
-fn padding_ss_ws_h3_roundtrip_with_cover() -> Result<(), BoxError> {
+fn padding_ss_xhttp_h3_roundtrip_with_cover() -> Result<(), BoxError> {
     if !e2e_enabled() {
-        skip_notice("padding_ss_ws_h3_roundtrip_with_cover");
+        skip_notice("padding_ss_xhttp_h3_roundtrip_with_cover");
         return Ok(());
     }
 
@@ -619,29 +621,29 @@ fn padding_ss_ws_h3_roundtrip_with_cover() -> Result<(), BoxError> {
     let echo = EchoUpstream::start()?;
     let tls = harness::tls_fixture::TlsFixture::generate_into(dir.path())?;
 
-    // ── Server: TLS + H3, padding the SS-over-WS path with idle cover ──
+    // ── Server: TLS + H3, padding the SS-over-XHTTP path with idle cover ──
     let tcp_addr = reserve_addr()?;
     let h3_addr = reserve_udp_addr()?;
     let server_cfg = ServerConfig::new(tcp_addr)
         .all_paths()
         .with_tls(&tls.leaf_pem, &tls.key_pem)
         .with_h3(h3_addr, &["h3", "vless", "ss"])
-        .with_padding(&[PATH_SS_TCP], true)
+        .with_padding(&[PATH_SS_XHTTP], true)
         .render();
     let server_cfg_path = write_file(dir.path(), "server.toml", &server_cfg)?;
     let server_log = dir.path().join("server.log");
     let mut server = ServerProcess::start(&server_cfg_path, &server_log, tcp_addr)?;
     server.wait_ready(Duration::from_secs(15))?;
 
-    // ── Client: padding on, single WS-over-H3 uplink on the QUIC port ──
+    // ── Client: padding on, single XHTTP/H3 uplink on the QUIC port ──
     let socks = reserve_addr()?;
     let state_path = dir.path().join("client.state.toml");
     let uplink = UplinkSpec::new(
         "up-h3",
-        Wire::SsWs {
-            tcp_url: format!("wss://127.0.0.1:{}{PATH_SS_TCP}", h3_addr.port()),
+        Wire::SsXhttp {
+            tcp_url: format!("https://127.0.0.1:{}{PATH_SS_XHTTP}", h3_addr.port()),
             udp_url: None,
-            mode: "ws_h3".into(),
+            mode: "xhttp_h3".into(),
         },
         Creds::ss(),
     );
@@ -661,10 +663,10 @@ fn padding_ss_ws_h3_roundtrip_with_cover() -> Result<(), BoxError> {
         .wait_ready(socks.port(), Duration::from_secs(15))
         .map_err(|e| format!("{e}\nclient log:\n{}", client.logs().unwrap_or_default()))?;
 
-    socks5_echo_roundtrip(socks.port(), echo.tcp_addr(), b"padded-ws-h3-roundtrip").map_err(
+    socks5_echo_roundtrip(socks.port(), echo.tcp_addr(), b"padded-xhttp-h3-roundtrip").map_err(
         |e| {
             format!(
-                "padded WS-H3 round-trip failed: {e}\nclient log:\n{}\nserver log:\n{}",
+                "padded XHTTP/H3 round-trip failed: {e}\nclient log:\n{}\nserver log:\n{}",
                 client.logs().unwrap_or_default(),
                 server.logs().unwrap_or_default()
             )
@@ -677,14 +679,14 @@ fn padding_ss_ws_h3_roundtrip_with_cover() -> Result<(), BoxError> {
     Ok(())
 }
 
-/// VLESS-over-H3: same QUIC carrier as the SS-H3 case, but through
-/// `run_vless_relay::<H3Ws>`. Confirms the VLESS frame source/sink padding and
-/// cover frames ride the real H3 stream untouched. Requires `test-tls`.
+/// VLESS-over-H3: same QUIC carrier as the SS-H3 case, through the VLESS
+/// relay. Confirms padding and cover frames ride the real H3 stream untouched.
+/// Requires `test-tls`.
 #[cfg(feature = "test-tls")]
 #[test]
-fn padding_vless_ws_h3_roundtrip_with_cover() -> Result<(), BoxError> {
+fn padding_vless_xhttp_h3_roundtrip_with_cover() -> Result<(), BoxError> {
     if !e2e_enabled() {
-        skip_notice("padding_vless_ws_h3_roundtrip_with_cover");
+        skip_notice("padding_vless_xhttp_h3_roundtrip_with_cover");
         return Ok(());
     }
 
@@ -692,14 +694,14 @@ fn padding_vless_ws_h3_roundtrip_with_cover() -> Result<(), BoxError> {
     let echo = EchoUpstream::start()?;
     let tls = harness::tls_fixture::TlsFixture::generate_into(dir.path())?;
 
-    // ── Server: TLS + H3, padding the VLESS-over-WS path with idle cover ──
+    // ── Server: TLS + H3, padding the VLESS-over-XHTTP path with idle cover ──
     let tcp_addr = reserve_addr()?;
     let h3_addr = reserve_udp_addr()?;
     let server_cfg = ServerConfig::new(tcp_addr)
         .all_paths()
         .with_tls(&tls.leaf_pem, &tls.key_pem)
         .with_h3(h3_addr, &["h3", "vless", "ss"])
-        .with_padding(&[PATH_VLESS_WS], true)
+        .with_padding(&[PATH_VLESS_XHTTP], true)
         .render();
     let server_cfg_path = write_file(dir.path(), "server.toml", &server_cfg)?;
     let server_log = dir.path().join("server.log");
@@ -711,9 +713,9 @@ fn padding_vless_ws_h3_roundtrip_with_cover() -> Result<(), BoxError> {
     let state_path = dir.path().join("client.state.toml");
     let uplink = UplinkSpec::new(
         "up-vh3",
-        Wire::VlessWs {
-            url: format!("wss://127.0.0.1:{}{PATH_VLESS_WS}", h3_addr.port()),
-            mode: "ws_h3".into(),
+        Wire::VlessXhttp {
+            url: format!("https://127.0.0.1:{}{PATH_VLESS_XHTTP}", h3_addr.port()),
+            mode: "xhttp_h3".into(),
         },
         Creds::vless(),
     );
@@ -759,9 +761,9 @@ fn ramp(n: usize) -> Vec<u8> {
 /// echoed back over 1500 B server to client) is cut into pieces on a padded
 /// h1 path; the echo must match byte for byte.
 #[test]
-fn padding_ss_ws_h1_large_first_write_roundtrip() -> Result<(), BoxError> {
+fn padding_ss_xhttp_h1_large_first_write_roundtrip() -> Result<(), BoxError> {
     if !e2e_enabled() {
-        skip_notice("padding_ss_ws_h1_large_first_write_roundtrip");
+        skip_notice("padding_ss_xhttp_h1_large_first_write_roundtrip");
         return Ok(());
     }
 
@@ -771,7 +773,7 @@ fn padding_ss_ws_h1_large_first_write_roundtrip() -> Result<(), BoxError> {
     let server_addr = reserve_addr()?;
     let server_cfg = ServerConfig::new(server_addr)
         .all_paths()
-        .with_padding(&[PATH_SS_TCP], true)
+        .with_padding(&[PATH_SS_XHTTP], true)
         .render();
     let server_cfg_path = write_file(dir.path(), "server.toml", &server_cfg)?;
     let server_log = dir.path().join("server.log");
@@ -782,10 +784,10 @@ fn padding_ss_ws_h1_large_first_write_roundtrip() -> Result<(), BoxError> {
     let state_path = dir.path().join("client.state.toml");
     let uplink = UplinkSpec::new(
         "up-a",
-        Wire::SsWs {
-            tcp_url: format!("ws://{server_addr}{PATH_SS_TCP}"),
+        Wire::SsXhttp {
+            tcp_url: format!("http://{server_addr}{PATH_SS_XHTTP}"),
             udp_url: None,
-            mode: "ws_h1".into(),
+            mode: "xhttp_h1".into(),
         },
         Creds::ss(),
     );
@@ -816,9 +818,9 @@ fn padding_ss_ws_h1_large_first_write_roundtrip() -> Result<(), BoxError> {
 
 /// VLESS twin of the large-first-write case.
 #[test]
-fn padding_vless_ws_h1_large_first_write_roundtrip() -> Result<(), BoxError> {
+fn padding_vless_xhttp_h1_large_first_write_roundtrip() -> Result<(), BoxError> {
     if !e2e_enabled() {
-        skip_notice("padding_vless_ws_h1_large_first_write_roundtrip");
+        skip_notice("padding_vless_xhttp_h1_large_first_write_roundtrip");
         return Ok(());
     }
 
@@ -828,7 +830,7 @@ fn padding_vless_ws_h1_large_first_write_roundtrip() -> Result<(), BoxError> {
     let server_addr = reserve_addr()?;
     let server_cfg = ServerConfig::new(server_addr)
         .all_paths()
-        .with_padding(&[PATH_VLESS_WS], true)
+        .with_padding(&[PATH_VLESS_XHTTP], true)
         .render();
     let server_cfg_path = write_file(dir.path(), "server.toml", &server_cfg)?;
     let server_log = dir.path().join("server.log");
@@ -839,9 +841,9 @@ fn padding_vless_ws_h1_large_first_write_roundtrip() -> Result<(), BoxError> {
     let state_path = dir.path().join("client.state.toml");
     let uplink = UplinkSpec::new(
         "up-v",
-        Wire::VlessWs {
-            url: format!("ws://{server_addr}{PATH_VLESS_WS}"),
-            mode: "ws_h1".into(),
+        Wire::VlessXhttp {
+            url: format!("http://{server_addr}{PATH_VLESS_XHTTP}"),
+            mode: "xhttp_h1".into(),
         },
         Creds::vless(),
     );
@@ -873,9 +875,9 @@ fn padding_vless_ws_h1_large_first_write_roundtrip() -> Result<(), BoxError> {
 /// Unpadded twins: shaping covers every h1/h2 TCP session, so a large first
 /// write is cut into plain `Binary` pieces even with padding off on both sides.
 #[test]
-fn unpadded_ss_ws_h1_large_first_write_roundtrip() -> Result<(), BoxError> {
+fn unpadded_ss_xhttp_h1_large_first_write_roundtrip() -> Result<(), BoxError> {
     if !e2e_enabled() {
-        skip_notice("unpadded_ss_ws_h1_large_first_write_roundtrip");
+        skip_notice("unpadded_ss_xhttp_h1_large_first_write_roundtrip");
         return Ok(());
     }
 
@@ -893,10 +895,10 @@ fn unpadded_ss_ws_h1_large_first_write_roundtrip() -> Result<(), BoxError> {
     let state_path = dir.path().join("client.state.toml");
     let uplink = UplinkSpec::new(
         "up-a",
-        Wire::SsWs {
-            tcp_url: format!("ws://{server_addr}{PATH_SS_TCP}"),
+        Wire::SsXhttp {
+            tcp_url: format!("http://{server_addr}{PATH_SS_XHTTP}"),
             udp_url: None,
-            mode: "ws_h1".into(),
+            mode: "xhttp_h1".into(),
         },
         Creds::ss(),
     );
@@ -925,9 +927,9 @@ fn unpadded_ss_ws_h1_large_first_write_roundtrip() -> Result<(), BoxError> {
 }
 
 #[test]
-fn unpadded_vless_ws_h1_large_first_write_roundtrip() -> Result<(), BoxError> {
+fn unpadded_vless_xhttp_h1_large_first_write_roundtrip() -> Result<(), BoxError> {
     if !e2e_enabled() {
-        skip_notice("unpadded_vless_ws_h1_large_first_write_roundtrip");
+        skip_notice("unpadded_vless_xhttp_h1_large_first_write_roundtrip");
         return Ok(());
     }
 
@@ -945,9 +947,9 @@ fn unpadded_vless_ws_h1_large_first_write_roundtrip() -> Result<(), BoxError> {
     let state_path = dir.path().join("client.state.toml");
     let uplink = UplinkSpec::new(
         "up-v",
-        Wire::VlessWs {
-            url: format!("ws://{server_addr}{PATH_VLESS_WS}"),
-            mode: "ws_h1".into(),
+        Wire::VlessXhttp {
+            url: format!("http://{server_addr}{PATH_VLESS_XHTTP}"),
+            mode: "xhttp_h1".into(),
         },
         Creds::vless(),
     );
@@ -979,9 +981,9 @@ fn unpadded_vless_ws_h1_large_first_write_roundtrip() -> Result<(), BoxError> {
 /// early-session shaping). Requires `test-tls`.
 #[cfg(feature = "test-tls")]
 #[test]
-fn padding_ss_ws_h2_large_first_write_roundtrip() -> Result<(), BoxError> {
+fn padding_ss_xhttp_h2_large_first_write_roundtrip() -> Result<(), BoxError> {
     if !e2e_enabled() {
-        skip_notice("padding_ss_ws_h2_large_first_write_roundtrip");
+        skip_notice("padding_ss_xhttp_h2_large_first_write_roundtrip");
         return Ok(());
     }
 
@@ -995,7 +997,7 @@ fn padding_ss_ws_h2_large_first_write_roundtrip() -> Result<(), BoxError> {
         .all_paths()
         .with_tls(&tls.leaf_pem, &tls.key_pem)
         .with_h3(h3_addr, &["h3", "vless", "ss"])
-        .with_padding(&[PATH_SS_TCP], true)
+        .with_padding(&[PATH_SS_XHTTP], true)
         .render();
     let server_cfg_path = write_file(dir.path(), "server.toml", &server_cfg)?;
     let server_log = dir.path().join("server.log");
@@ -1006,10 +1008,10 @@ fn padding_ss_ws_h2_large_first_write_roundtrip() -> Result<(), BoxError> {
     let state_path = dir.path().join("client.state.toml");
     let uplink = UplinkSpec::new(
         "up-h2",
-        Wire::SsWs {
-            tcp_url: format!("wss://127.0.0.1:{}{PATH_SS_TCP}", tcp_addr.port()),
+        Wire::SsXhttp {
+            tcp_url: format!("https://127.0.0.1:{}{PATH_SS_XHTTP}", tcp_addr.port()),
             udp_url: None,
-            mode: "ws_h2".into(),
+            mode: "xhttp_h2".into(),
         },
         Creds::ss(),
     );
@@ -1031,7 +1033,7 @@ fn padding_ss_ws_h2_large_first_write_roundtrip() -> Result<(), BoxError> {
 
     socks5_echo_roundtrip(socks.port(), echo.tcp_addr(), &ramp(6000)).map_err(|e| {
         format!(
-            "WS-H2 large first write round-trip failed: {e}\nclient log:\n{}\nserver log:\n{}",
+            "XHTTP/H2 large first write round-trip failed: {e}\nclient log:\n{}\nserver log:\n{}",
             client.logs().unwrap_or_default(),
             server.logs().unwrap_or_default()
         )

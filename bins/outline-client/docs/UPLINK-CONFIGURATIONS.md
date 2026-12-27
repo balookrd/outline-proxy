@@ -1,13 +1,13 @@
 # Uplink configurations and fallback behavior
 
-Defines the four supported `[[outline.uplinks]]` shapes, with a minimal
+Defines the supported `[[outline.uplinks]]` shapes, with a minimal
 config block and the dial-time fallback chain for each.
 
 Configuration examples use demonstrative stand-in hostnames and addresses (RFC 2606 / RFC 5737): `exit-a`…`exit-e` are demonstrative exit node names.
 
 Each fallback step fires only when the previous step returns an error
-during the dial / handshake. Once an "advanced" mode (`ws_h3`,
-`xhttp_h3`) fails for an uplink, a per-uplink downgrade window opens:
+during the dial / handshake. Once `xhttp_h3` fails for an uplink, a
+per-uplink downgrade window opens:
 subsequent dials within the window skip the broken mode entirely. The
 window closes when an explicit recovery probe confirms the advanced mode
 is reachable again — at that point the uplink is restored to the
@@ -17,51 +17,13 @@ configured mode.
 
 ---
 
-## 1. Shadowsocks over WebSocket (H3)
-
-WebSocket carrier on HTTP/1.1, /2, or /3. `ws_h3` (alias `h3`) is
-recommended when the server supports it — H3 dials are a single 1-RTT
-QUIC handshake versus TCP+TLS+HTTP for H2.
-
-```toml
-[[outline.uplinks]]
-name = "ss-ws-h3"
-group = "main"
-transport = "ss"
-tcp_ws_url = "wss://example.com/SECRET/tcp"
-udp_ws_url = "wss://example.com/SECRET/udp"
-tcp_mode = "h3"
-udp_mode = "h3"
-method = "chacha20-ietf-poly1305"
-password = "Secret0"
-weight = 1.0
-```
-
-- TCP fallback chain: `ws_h3 → ws_h2 → ws_h1`. Inline fallback
-  inside `connect_transport`. Each step is a fresh
-  handshake on the same `tcp_ws_url`. Failure of `ws_h3` also records a
-  host-level cap in `ws_mode_cache`, so subsequent dials within the
-  cache TTL skip H3 even before the per-uplink downgrade window kicks
-  in.
-- UDP fallback chain: `ws_h3 → ws_h2 → ws_h1`. Same logic on the
-  UDP-WS path.
-- Resume: the TCP Session ID belongs to the session, not to the
-  uplink: a fresh dial presents no `X-Outline-Resume` and the server
-  mints a new ID for it; only a redial of that same session (mid-session
-  retry, cluster soft-switch) presents the ID that session was issued.
-  UDP keeps its own `global_resume_cache` slot (`<uplink>#udp`). Inline
-  H3→H2→H1 fallback inside `connect_transport` carries whatever
-  `resume_request` the dial started with across all three carriers.
-
-## 2. Shadowsocks over XHTTP
+## 1. Shadowsocks over XHTTP
 
 `tcp_mode = "xhttp_h3"` (or `xhttp_h2` / `xhttp_h1`) carries the
-Shadowsocks AEAD stream over the XHTTP packet-up / stream-one driver
-instead of WebSocket — the same carrier VLESS uses, but with the SS
-payload. The base URL goes into `tcp_xhttp_url` (not `tcp_ws_url`); the
+Shadowsocks AEAD stream over the XHTTP packet-up / stream-one driver.
+The base URL goes into `tcp_xhttp_url`; the
 per-session id is appended at dial time as one path segment. Use it
-when WebSocket Upgrade is blocked but plain HTTP POST/GET pass (CDN
-gateways, captive-portal middleboxes).
+when the path accepts HTTP GET and POST but not another carrier.
 
 ```toml
 [[outline.uplinks]]
@@ -78,13 +40,11 @@ password = "Secret0"
 weight = 1.0
 ```
 
-- Carrier vs URL: `tcp_mode` selects the carrier family; an XHTTP
-  mode dials `tcp_xhttp_url`, a WS mode dials `tcp_ws_url`. Setting the
-  wrong URL for the mode (or both at once) is rejected at config load.
-  One wire carries one family — switch WS↔XHTTP with a separate
-  fallback wire.
+- `tcp_mode` selects the XHTTP version and dials `tcp_xhttp_url`.
+  Setting a mismatched URL or both split and combined URL fields is
+  rejected at config load.
 - TCP fallback chain: `xhttp_h3 → xhttp_h2 → xhttp_h1`, identical to
-  the VLESS-XHTTP descent (see section 4). The h1 carrier coerces
+  the VLESS-XHTTP descent (see section 2). The h1 carrier coerces
   stream-one to packet-up exactly as VLESS does.
 - Submode: packet-up (default) or stream-one, selected via `?mode=`
   on `tcp_xhttp_url` — same rules as the VLESS-XHTTP submode table.
@@ -95,15 +55,15 @@ weight = 1.0
   datagrams over XHTTP too. Unlike VLESS (which muxes TCP + UDP on one
   path), SS keeps TCP and UDP on separate base paths — the server
   serves the UDP datagrams on a `kind = "xhttp_ss_udp"` endpoint, the
-  same split as `ws_ss_tcp` / `ws_ss_udp` on WebSocket. TCP-only uplinks
-  leave the UDP fields unset.
+  same split as `xhttp_ss_tcp` / `xhttp_ss_udp`. TCP-only uplinks leave
+  the UDP fields unset.
 
 ### Combined path: one URL for TCP and UDP
 
 TCP and UDP can share one base path, so a censor sees a single endpoint
 instead of two. Set `ss_xhttp_url` (one URL for both legs) and `ss_mode`
 instead of the split `tcp_*` / `udp_*` fields, and on the server declare one
-`[[endpoint]]` with `kind = "xhttp_ss"` (`ws_ss` for WebSocket) instead of the
+`[[endpoint]]` with `kind = "xhttp_ss"` instead of the
 split `xhttp_ss_tcp` + `xhttp_ss_udp` pair. The client then encodes the TCP-vs-UDP discriminator into
 the first character of the per-session id — invisible inside TLS, statistically
 indistinguishable from a random id — so the server routes each request to the
@@ -121,32 +81,21 @@ password = "Secret0"
 weight = 1.0
 ```
 
-For a WebSocket carrier use `ss_ws_url` + a WS `ss_mode` instead (the
-discriminator then rides a `/{token}` URL segment the client appends at dial
-time):
-
-```toml
-ss_ws_url = "wss://ss.example.com/SECRET/ws"
-ss_mode = "ws_h2"
-```
-
-`ss_xhttp_url` and `ss_ws_url` are mutually exclusive, and `ss_mode` must match
-the chosen carrier (an XHTTP `ss_mode` for `ss_xhttp_url`, a WS one for
-`ss_ws_url`). The combined fields are also mutually exclusive with the split
-`tcp_*` / `udp_*` URLs — config load rejects mixing them.
+The combined fields are mutually exclusive with the split `tcp_*` / `udp_*`
+URLs — config load rejects mixing them.
 
 ### Share-link URI (`ss://`)
 
 The combined-path SS uplink above can also be configured through a single
 `ss://BASE64(method:password)@HOST:PORT?...#NAME` URI — the SS analogue of the
-VLESS share link (section 5). Set the `link` field instead of writing the
+VLESS share link (section 3). Set the `link` field instead of writing the
 `ss_*_url` / `ss_mode` / `method` / `password` fields by hand:
 
 ```toml
 [[outline.uplinks]]
 name = "ss-share"
 group = "main"
-link = "ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpTZWNyZXQw@ss.example.com:443?type=ws&security=tls&path=%2Fsecret%2Fss&alpn=h2#edge"
+link = "ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpTZWNyZXQw@ss.example.com:443?type=xhttp&security=tls&path=%2Fsecret%2Fss&alpn=h2#edge"
 weight = 1.0
 ```
 
@@ -162,10 +111,9 @@ identical to the long-form TOML above. Setting `transport` is optional — an
 |------------------------------------|---------------------------------------------------|
 | `BASE64(method:password)` (userinfo) | `method` + `password` (SIP002 url-safe base64)  |
 | `HOST:PORT` (authority)            | dial URL host + port (port is required)           |
-| `type=ws` (default)                | `ss_mode = ws_h1` (with `alpn`: `ws_h2`/`ws_h3`), URL → `ss_ws_url` |
 | `type=xhttp`                       | `ss_mode = xhttp_h2` (with `alpn=h3`: `xhttp_h3`; with `alpn=h1` / `http/1.1`: `xhttp_h1`), URL → `ss_xhttp_url` |
-| `security=tls` / `reality`         | URL scheme → `wss://` (ws) or `https://` (xhttp)  |
-| `security=none` (or absent)        | URL scheme → `ws://` / `http://`                  |
+| `security=tls` / `reality`         | URL scheme → `https://`                            |
+| `security=none` (or absent)        | URL scheme → `http://`                             |
 | `path=...`                         | URL path (percent-decoded; leading `/` added if missing) |
 | `alpn=h3` / `h2` / `h1` / `h2,h3`  | picks the H1/H2/H3 mode variant; first token wins |
 | `mode=packet-up` / `stream-one`    | propagated as `?mode=` on the XHTTP dial URL      |
@@ -176,7 +124,7 @@ identical to the long-form TOML above. Setting `transport` is optional — an
 Take the link from the example above:
 
 ```
-ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpTZWNyZXQw@ss.example.com:443?type=ws&security=tls&path=%2Fsecret%2Fss&alpn=h2#edge
+ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpTZWNyZXQw@ss.example.com:443?type=xhttp&security=tls&path=%2Fsecret%2Fss&alpn=h2#edge
 ```
 
 It is decomposed piece by piece:
@@ -185,8 +133,8 @@ It is decomposed piece by piece:
 |-----------|---------------|---------|
 | userinfo `Y2hh…cmV0MA` | base64url-decode → `chacha20-ietf-poly1305:Secret0`, split on the first `:` | `method = chacha20-ietf-poly1305`, `password = Secret0` |
 | scheme `ss://` | — | `transport = "ss"` (combined-path) |
-| `type=ws` + `security=tls` | WS carrier, TLS | dial-URL scheme → `wss://`, URL → `ss_ws_url` |
-| `alpn=h2` | first token | `ss_mode = ws_h2` |
+| `type=xhttp` + `security=tls` | XHTTP carrier, TLS | dial-URL scheme → `https://`, URL → `ss_xhttp_url` |
+| `alpn=h2` | first token | `ss_mode = xhttp_h2` |
 | `ss.example.com:443` | authority | dial-URL host + port |
 | `path=%2Fsecret%2Fss` | percent-decode → `/secret/ss` | dial-URL path |
 | `#edge` | percent-decode | `name = edge` |
@@ -198,8 +146,8 @@ equivalent to):
 [[outline.uplinks]]
 name = "edge"
 transport = "ss"
-ss_ws_url = "wss://ss.example.com:443/secret/ss"   # type=ws → ss_ws_url (ss_xhttp_url stays unset)
-ss_mode = "ws_h2"
+ss_xhttp_url = "https://ss.example.com:443/secret/ss"   # type=xhttp → ss_xhttp_url
+ss_mode = "xhttp_h2"
 method = "chacha20-ietf-poly1305"
 password = "Secret0"
 ```
@@ -227,8 +175,7 @@ validation and `resolve_primary_credentials` path as a hand-written TOML uplink.
 - `link` is mutually exclusive with `method`, `password`, every `ss_*` /
   `tcp_*` / `udp_*` field, and the `vless_*` fields. Mixing them errors at
   config load; use the URI or the explicit fields.
-- `type=quic` is not supported — raw QUIC has been removed as a carrier; use a
-  `ws` or `xhttp` carrier instead.
+- `type=quic` is not supported — raw QUIC has been removed as a carrier.
 - `sni=` and `host=` are only accepted when they match the authority host
   (the transport stack reuses the URL host for both SNI and the HTTP `Host`
   header), mirroring the VLESS share link.
@@ -240,41 +187,14 @@ The same `link` field is accepted by the CLI flag (`--link` / `--vless-link` /
 For the split two-path SS layout (separate `tcp_*` and `udp_*` URLs) there
 is no single-URL share-link form — use the long-form TOML above.
 
-## 3. VLESS over WebSocket (H3)
-
-WebSocket carrier with VLESS framing. The VLESS server exposes a single
-WS path (`[[endpoint]]` with `kind = "ws_vless"`) shared by TCP and UDP — VLESS UDP rides the
-same WS session as TCP with mux.cool / XUDP framing.
-
-```toml
-[[outline.uplinks]]
-name = "vless-ws-h3"
-group = "main"
-transport = "vless"
-vless_ws_url = "wss://vless.example.com/SECRET/vless"
-vless_mode = "h3"
-vless_id = "11111111-2222-3333-4444-555555555555"
-weight = 1.0
-```
-
-- TCP fallback chain: `ws_h3 → ws_h2 → ws_h1`. Inline
-  `connect_transport` fallback, same as SS-over-WS.
-- UDP fallback chain: `ws_h3 → ws_h2 → ws_h1`. UDP is multiplexed
-  in the same WS session as TCP, so the carrier is shared and the
-  downgrade marker propagates across both directions.
-- Resume: the TCP Session ID is per-session (presented only when
-  that session redials). UDP rides the same WS session, so it follows
-  TCP's reconnects implicitly (no separate UDP resume token).
-
-## 4. VLESS over XHTTP (H3)
+## 2. VLESS over XHTTP
 
 `vless_mode = "xhttp_h3"` selects XHTTP packet-up over QUIC + HTTP/3.
 The driver opens one long-lived GET (downlink) and pipelines POSTs
 (uplink) sequenced by `X-Xhttp-Seq`. The base URL goes into
-`vless_xhttp_url` (not `vless_ws_url`); the per-session id is appended
+`vless_xhttp_url`; the per-session id is appended
 at dial time as one path segment after the base path. Use it when
-WebSocket Upgrade is blocked on the network path (CDN gateways,
-captive-portal middleboxes).
+the network path accepts HTTP GET and POST but not another carrier.
 
 ```toml
 [[outline.uplinks]]
@@ -330,10 +250,9 @@ CDN / proxy intermediaries to rely on. As a result:
   bail in the inner h1 driver is preserved for direct callers that
   bypass the public `connect_xhttp` entry point.
 
-## 5. VLESS share-link URIs
+## 3. VLESS share-link URIs
 
-The VLESS shapes above (sections 3–4, including the `ws_h1` / `ws_h2` /
-`ws_h3` carrier variants) can also be configured through a single
+The VLESS shape above can also be configured through a single
 `vless://UUID@HOST:PORT?...#NAME` URI — the share-link format used by
 Xray / V2Ray clients. Set the `link` field instead of writing the
 `vless_id` / `vless_*_url` / `vless_mode` triple by hand:
@@ -342,7 +261,7 @@ Xray / V2Ray clients. Set the `link` field instead of writing the
 [[outline.uplinks]]
 name = "vless-share"
 group = "main"
-link = "vless://11111111-2222-3333-4444-555555555555@vless.example.com:443?type=ws&security=tls&path=%2Fsecret%2Fvless&alpn=h3&encryption=none#edge"
+link = "vless://11111111-2222-3333-4444-555555555555@vless.example.com:443?type=xhttp&security=tls&path=%2Fsecret%2Fxhttp&alpn=h3&encryption=none#edge"
 weight = 1.0
 ```
 
@@ -357,10 +276,9 @@ to the corresponding section above. Setting `transport` is optional —
 |------------------------------------|---------------------------------------------------|
 | `UUID` (userinfo)                  | `vless_id`                                        |
 | `HOST:PORT` (authority)            | dial URL host + port (port is required)           |
-| `type=ws`                          | `vless_mode = ws_h1` (with `alpn`: `ws_h2`/`ws_h3`), URL → `vless_ws_url` |
 | `type=xhttp`                       | `vless_mode = xhttp_h2` (with `alpn=h3`: `xhttp_h3`; with `alpn=h1` / `http/1.1`: `xhttp_h1`), URL → `vless_xhttp_url` |
-| `security=tls` / `reality`         | URL scheme → `wss://` (ws) or `https://` (xhttp) |
-| `security=none` (or absent)        | URL scheme → `ws://` / `http://`                  |
+| `security=tls` / `reality`         | URL scheme → `https://`                           |
+| `security=none` (or absent)        | URL scheme → `http://`                            |
 | `path=...`                         | URL path (percent-decoded; leading `/` added if missing) |
 | `alpn=h3` / `h2` / `h1` / `h2,h3`  | picks the H1/H2/H3 mode variant; first token wins |
 | `mode=packet-up` / `stream-one`    | propagated as `?mode=` on the XHTTP dial URL      |
@@ -372,7 +290,7 @@ to the corresponding section above. Setting `transport` is optional —
 Take the link from the example above:
 
 ```
-vless://11111111-2222-3333-4444-555555555555@vless.example.com:443?type=ws&security=tls&path=%2Fsecret%2Fvless&alpn=h3&encryption=none#edge
+vless://11111111-2222-3333-4444-555555555555@vless.example.com:443?type=xhttp&security=tls&path=%2Fsecret%2Fxhttp&alpn=h3&encryption=none#edge
 ```
 
 It is decomposed piece by piece:
@@ -381,8 +299,8 @@ It is decomposed piece by piece:
 |-----------|---------------|---------|
 | userinfo `11111111-…-555555555555` | validated UUID | `vless_id = 11111111-2222-3333-4444-555555555555` |
 | scheme `vless://` | — | `transport = "vless"` |
-| `type=ws` + `security=tls` | WS carrier, TLS | dial-URL scheme → `wss://`, URL → `vless_ws_url` |
-| `alpn=h3` | first token | `vless_mode = ws_h3` |
+| `type=xhttp` + `security=tls` | XHTTP carrier, TLS | dial-URL scheme → `https://`, URL → `vless_xhttp_url` |
+| `alpn=h3` | first token | `vless_mode = xhttp_h3` |
 | `vless.example.com:443` | authority | dial-URL host + port |
 | `path=%2Fsecret%2Fvless` | percent-decode → `/secret/vless` | dial-URL path |
 | `encryption=none` | — | accepted, no field (VLESS has no other modes) |
@@ -395,8 +313,8 @@ equivalent to):
 [[outline.uplinks]]
 name = "edge"
 transport = "vless"
-vless_ws_url = "wss://vless.example.com:443/secret/vless"   # type=ws → vless_ws_url (vless_xhttp_url stays unset)
-vless_mode = "ws_h3"
+vless_xhttp_url = "https://vless.example.com:443/secret/xhttp"   # type=xhttp → vless_xhttp_url
+vless_mode = "xhttp_h3"
 vless_id = "11111111-2222-3333-4444-555555555555"
 ```
 
@@ -416,8 +334,8 @@ and `resolve_primary_credentials` path as a hand-written TOML uplink.
 ### Constraints and conflicts
 
 - The URI must have an explicit `:port` — there is no scheme default.
-- `link` is mutually exclusive with `vless_id`, `vless_ws_url`,
-  `vless_xhttp_url` and `vless_mode`. Mixing them fails the config
+- `link` is mutually exclusive with `vless_id`, `vless_xhttp_url` and
+  `vless_mode`. Mixing them fails the config
   load; use the URI or the explicit fields.
 - `flow=...` (xtls-rprx-vision) and `encryption=` other than `none`
   are rejected — no client-side implementation.
@@ -584,12 +502,11 @@ owf_cookie_name = "sid"
 
 ## Fallback chains by configuration
 
-| Configuration         | TCP chain                  | UDP chain                            | TCP resume          | UDP resume                |
-|-----------------------|----------------------------|--------------------------------------|---------------------|---------------------------|
-| OWF / H3              | `owf_h3 ↔ owf_h2 ↔ owf_h1` | `owf_h3 ↔ owf_h2 ↔ owf_h1`           | yes (in `OPEN`)     | yes (in `OPEN` + parked)  |
-| SS / WS / H3          | `ws_h3 → ws_h2 → ws_h1`    | `ws_h3 → ws_h2 → ws_h1`              | yes (per-session)   | yes (`#udp`)              |
-| VLESS / WS / H3       | `ws_h3 → ws_h2 → ws_h1`    | `ws_h3 → ws_h2 → ws_h1`              | yes (per-session)   | shared with TCP carrier   |
-| VLESS / XHTTP / H3    | `xhttp_h3 → xhttp_h2→ xhttp_h1` | `xhttp_h3 → xhttp_h2 → xhttp_h1` | yes (per-session) | shared with TCP carrier   |
+| Configuration      | TCP chain                          | UDP chain                          | TCP resume      | UDP resume              |
+|--------------------|------------------------------------|------------------------------------|-----------------|-------------------------|
+| OWF                | `owf_h3 ↔ owf_h2 ↔ owf_h1`         | `owf_h3 ↔ owf_h2 ↔ owf_h1`         | yes (in `OPEN`) | yes (in `OPEN` + parked)|
+| SS / XHTTP         | `xhttp_h3 → xhttp_h2 → xhttp_h1`   | `xhttp_h3 → xhttp_h2 → xhttp_h1`   | yes (per-session)| yes (`#udp`)           |
+| VLESS / XHTTP      | `xhttp_h3 → xhttp_h2 → xhttp_h1`   | `xhttp_h3 → xhttp_h2 → xhttp_h1`   | yes (per-session)| shared with TCP carrier|
 
 ## Top-level `[outline]` shape
 
@@ -600,32 +517,32 @@ concerns (`[socks5]`, `[metrics]`, `[control]`, `[tcp_timeouts]`,
 
 ### Inline single-uplink shorthand
 
-Writing `transport`, `tcp_ws_url`,
-`udp_ws_url`, `vless_ws_url`, `vless_xhttp_url`, `tcp_mode` / `udp_mode` /
+Writing `transport`, `tcp_xhttp_url`,
+`udp_xhttp_url`, `vless_xhttp_url`, `tcp_mode` / `udp_mode` /
 `vless_mode`, `link`, `method`, `password`,
 `fwmark`, `ipv6_first`, `ipv4_only`, `device_id` directly under `[outline]` (or — for backward
 compatibility — at the top level) declares a single implicit uplink. CLI
-flags (`--tcp-ws-url`, `--password`, …) target this shape. It is not used
+flags (`--tcp-xhttp-url`, `--password`, …) target this shape. It is not used
 together with `[[outline.uplinks]]` / `[[uplink_group]]`.
 
 ```toml
 [outline]
-transport = "ss"                  # "ss" (default; alias "shadowsocks"); "ws"/"websocket" deprecated | "vless"
-tcp_ws_url = "wss://example.com/SECRET/tcp"
-udp_ws_url = "wss://example.com/SECRET/udp"
-tcp_mode = "h3"
-udp_mode = "h3"
+transport = "ss"                  # "ss" (default; alias "shadowsocks") | "vless" | "owf"
+tcp_xhttp_url = "https://example.com/SECRET/xhttp"
+udp_xhttp_url = "https://example.com/SECRET/xhttp-udp"
+tcp_mode = "xhttp_h3"
+udp_mode = "xhttp_h3"
 method = "chacha20-ietf-poly1305"
 password = "Secret0"
 ```
 
 `outline.transport` accepts:
 
-| value             | wire shape                                                                       |
-|-------------------|----------------------------------------------------------------------------------|
-| `ss`              | Shadowsocks AEAD framing inside a WebSocket or XHTTP carrier (default; alias `shadowsocks`) |
-| `ws` / `websocket`| deprecated aliases for `ss`, still accepted; to be dropped in a future release |
-| `vless`           | VLESS over WebSocket or XHTTP (h1/h2/h3) — see §§ 3–4                            |
+| value          | wire shape                                                            |
+|----------------|-----------------------------------------------------------------------|
+| `ss`           | Shadowsocks AEAD framing over XHTTP (default; alias `shadowsocks`)    |
+| `vless`        | VLESS over XHTTP (h1/h2/h3) — see section 2                           |
+| `owf`          | OWF over XHTTP (h1/h2/h3)                                             |
 
 ### Multi-uplink shape with groups
 
@@ -793,7 +710,7 @@ the client ever seeing a reset — the server re-attaches the parked
 upstream via the mesh relay. It falls back to the hard RST teardown
 above when the switch was an operator *drain*, the group is not a
 cluster, mid-session retry is disabled (no replay ring), the new active
-is not a WS-family uplink, or the resume redial fails.
+  does not support session migration, or the resume redial fails.
 
 The gate is the published `SwitchIntent` (`try_soft_switch_migrate` in
 `pinned_relay.rs` reads `snapshot.intent`), not which mechanism
@@ -1131,8 +1048,8 @@ anyone who knows the group and uplink names.
 
 - Optional opt-in extension on top of v1.x. Closes the
   byte-loss gap in the downstream direction (server→client)
-  that v1 leaves open: bytes the server emitted to the WebSocket
-  but the client never observed before the carrier TCP died are
+  that v1 leaves open: bytes the server emitted to the XHTTP
+  response but the client never observed before the carrier died are
   replayed on the next resume hit, in order, BEFORE any fresh
   upstream traffic flows. Required for SSH and other protocols
   that treat the byte stream as a single ordered log; an
@@ -1507,7 +1424,7 @@ uplink held the pinned slot for six and a half hours, and no value of
 (default unset, disabled) are the mechanism that makes a pinned strict
 active actually yield on loss — the counterpart to
 `carrier_degraded_failover_secs` (which reacts to a silent carrier
-downgrade, e.g. `ws_h3 → ws_h2`) for the loss signal instead. Both knobs
+downgrade, e.g. `xhttp_h3 → xhttp_h2`) for the loss signal instead. Both knobs
 must be set for the check to run, and each disables it independently:
 `loss_failover_ratio = 0.0` (the default) turns the check off outright, and
 `loss_failover_secs` unset (or `0`) does the same regardless of the ratio.
@@ -1958,12 +1875,12 @@ When `warm_standby_udp > 0`, SS-UDP bypasses the warm-standby pool whenever
 the slot already holds a `SessionId` so `X-Outline-Resume` is sent during the
 upgrade handshake; fresh flows with an empty slot still reuse a pooled carrier
 and record its `X-Outline-Session`.
-Configurations where UDP rides the TCP carrier (VLESS/WS, VLESS/XHTTP)
+Configurations where UDP rides the TCP carrier (VLESS/XHTTP)
 keep no UDP slot — UDP follows TCP's lifetime.
 
 ## UDP over HTTP/3 datagrams
 
-`ws_h3` and `xhttp_h3` can carry client UDP in HTTP/3 DATAGRAM frames (RFC 9297) instead of inside the carrier stream. The datagram is bound to the request stream that anchors the session (the WebSocket CONNECT stream, the xhttp GET or the stream-one stream), so authentication, NAT, session resumption and the uplink lifetime stay exactly as they were. On the wire a datagram is the QUIC varint of `stream_id >> 2` followed by the payload; outside the encrypted QUIC it is indistinguishable from stream data, so the fingerprint is unchanged.
+`xhttp_h3` can carry client UDP in HTTP/3 DATAGRAM frames (RFC 9297) instead of inside the carrier stream. The datagram is bound to the request stream that anchors the session (the XHTTP GET or stream-one stream), so authentication, NAT, session resumption and the uplink lifetime stay exactly as they were. On the wire a datagram is the QUIC varint of `stream_id >> 2` followed by the payload; outside the encrypted QUIC it is indistinguishable from stream data, so the fingerprint is unchanged.
 
 ### Switches and negotiation
 
@@ -1972,7 +1889,7 @@ keep no UDP slot — UDP follows TCP's lifetime.
 | Client | `[quic] udp_datagrams` | `true` |
 | Server | `[server.h3] udp_datagrams` | `true` |
 
-The client offers datagrams with the request header `x-outline-udp-datagram: 1`; the server agrees by echoing the header in its response. The client offers only when `[quic] udp_datagrams` is on, the carrier is `ws_h3` or `xhttp_h3`, the plan is UDP, and the dial's browser profile advertises `max_datagram_frame_size` (Chromium, Firefox, no profile). The Safari profile advertises none and never offers. The server agrees only when its switch is on, the client sent the header and the connection has a datagram size. Both sides send HTTP/3 SETTINGS `H3_DATAGRAM=1` (the server also `ENABLE_CONNECT_PROTOCOL=1`). With no agreement nothing on the wire changes.
+The client offers datagrams with the request header `x-outline-udp-datagram: 1`; the server agrees by echoing the header in its response. The client offers only when `[quic] udp_datagrams` is on, the carrier is `xhttp_h3`, the plan is UDP, and the dial's browser profile advertises `max_datagram_frame_size` (Chromium, Firefox, no profile). The Safari profile advertises none and never offers. The server agrees only when its switch is on, the client sent the header and the connection has a datagram size. Both sides send HTTP/3 SETTINGS `H3_DATAGRAM=1`. With no agreement nothing on the wire changes.
 
 ### Sizes and fallback
 
@@ -1980,7 +1897,7 @@ The choice is made per packet: if the varint plus the payload fit the connection
 
 ### Per protocol
 
-- Shadowsocks / SS2022: one datagram carries one UDP packet in the same encrypted form as a WebSocket binary frame.
+- Shadowsocks / SS2022: one datagram carries one encrypted UDP packet.
 - VLESS: plain UDP command only; mux and XUDP stay on the stream. The first packet (the VLESS header) always goes over the stream and the client sends datagrams only after the response header. The server sends downlink datagrams only after the first uplink datagram, so a datagram never overtakes the header. One `len||payload` record per datagram.
 - xhttp: datagrams bind to the GET (`packet-up`) or the stream-one stream and carry the bare packet without an xhttp record. A re-attached GET recounts the agreement; on VLESS the downlink waits on the stream until the next uplink datagram.
 - Cover traffic (padding): while datagrams flow the server holds cover frames; cover never travels as a datagram.
@@ -1997,10 +1914,9 @@ Deploy servers before clients so datagrams can engage; either order is safe beca
 
 ## Browser fingerprint diversification
 
-WS / XHTTP dials can mix in browser-style identification headers
-(`User-Agent`, `Accept-*`, Sec-CH-UA family, Sec-Fetch-*) so a passive
-DPI rule keying on "WS upgrade missing User-Agent" stops separating
-this client from real browser traffic. The catalog ships six profiles:
+XHTTP dials can mix in browser-style identification headers
+(`User-Agent`, `Accept-*`, Sec-CH-UA family, Sec-Fetch-*) so passive
+DPI rules can compare the HTTP requests with browser traffic. The catalog ships six profiles:
 Chrome 159 (macOS, Linux, Android), Firefox 162 (macOS, Linux),
 Safari 27 (macOS). There is no Windows client, so there is no Windows
 pool.
@@ -2018,24 +1934,19 @@ and Chrome 159 / Firefox 162 (the drift monitor's run of 2026-12-15; Firefox 162
 changed only `User-Agent` and `sec-ch-ua` against 156/159.
 0-RTT is not aligned with the browsers.
 
-The headers follow the request the carrier really makes, as Chrome 156,
+The headers follow the XHTTP request, as Chrome 156,
 Firefox 159 (measured 2026-10-30) and Safari 27.0.1 (2026-10-31) send it
-(same-origin requests), separately for HTTP/1.1, HTTP/2 and HTTP/3: xhttp's
-downlink GET is a `fetch()` GET, its uplink POST a `fetch()` POST, and the
-`ws_*` carriers open a WebSocket. So a Chrome WebSocket carries
-`Pragma`/`Cache-Control: no-cache`, `Origin` and `Sec-WebSocket-Extensions`
-but no client hints, `Sec-Fetch-*` or `Accept`; a fetch carries `Accept: */*`,
-`Referer`, `Priority` (and `Origin` on a POST); Firefox adds `te: trailers` on
-h2 and sends `Sec-Fetch-Dest: empty` for a WebSocket. Safari has its own table
-per request kind (its GET and POST differ in order), `Priority: u=3, i`,
-`Accept-Encoding` with `zstd`, and opens a WebSocket over h2 as an extended
-CONNECT. On HTTP/3 Chromium sends exactly its h2 headers; Firefox's fetch is
+(same-origin requests), separately for HTTP/1.1, HTTP/2 and HTTP/3: XHTTP's
+downlink GET is a `fetch()` GET and its uplink POST a `fetch()` POST. A fetch
+carries `Accept: */*`, `Referer`, `Priority` (and `Origin` on a POST); Firefox
+adds `te: trailers` on h2. Safari has its own table per request kind (its GET
+and POST differ in order), `Priority: u=3, i`, and `Accept-Encoding` with
+`zstd`. On HTTP/3 Chromium sends exactly its h2 headers; Firefox's fetch is
 its h2 set without `te: trailers` and with `alt-used: <authority>`. Two
 assumptions remain: Safari's h3 is not measured and uses its h2 tables, and
 `alt-used` was measured on a non-default port (on 443 the authority is written
-without the port). HTTP/1.1 header names go out in the browser's case on every
-carrier (`ws_h1` writes the request itself, `xhttp_h1` through a vendored
-hyper, see `PATCHES.md`). xhttp's POST body is binary, so there is no
+without the port). HTTP/1.1 header names go out in the browser's case through
+vendored hyper (see `PATCHES.md`). XHTTP's POST body is binary, so there is no
 `Content-Type`, as in all three browsers (measured). With `random` or per-wire
 overrides, warm/idle H3 carriers are counted per (server, family), so there
 can be up to one warm set per family per server. The carrier's own
@@ -2201,13 +2112,13 @@ fingerprint_profile = "stable"  # default for all uplinks below
 [[outline.uplinks]]
 name = "cdn-fronted"
 group = "main"
-tcp_ws_url = "wss://cdn.example.com/secret/tcp"
+tcp_xhttp_url = "https://cdn.example.com/secret/xhttp"
 # inherits "stable" from the top-level
 
 [[outline.uplinks]]
 name = "xray-shaped"
 group = "main"
-tcp_ws_url = "wss://xray.example.com/secret/tcp"
+tcp_xhttp_url = "https://xray.example.com/secret/xhttp"
 fingerprint_profile = "off"      # explicit opt-out for byte-identity
 ```
 
@@ -2235,11 +2146,11 @@ follow the picked profile's browser family in other modules:
 Not aligned with the browsers: resumed / 0-RTT hellos. The ALPN list
 follows the carrier (`h2, http/1.1` or `http/1.1`), not the profile, so
 the Firefox profile on an `http/1.1`-only carrier differs from Firefox,
-which offers `h2, http/1.1` for WebSocket too.
+which offers `h2, http/1.1` for browser fetch requests.
 
 ## Egress without UDP GSO (`disable_udp_gso`)
 
-QUIC carriers (`ws_h3`, `xhttp_h3`) let quinn batch outgoing datagrams into
+The `xhttp_h3` carrier lets quinn batch outgoing datagrams into
 one `sendmsg` with `UDP_SEGMENT` (GSO) whenever the host supports it. The
 kernel accepts such a send only if the egress device does the UDP checksum
 in hardware; otherwise it fails the whole batch with `EIO`. quinn then turns
@@ -2304,17 +2215,17 @@ password        = "BASE64=="
 
   [[outline.uplinks.fallbacks]]
   transport   = "ss"
-  tcp_ws_url  = "wss://ws.example.com/tcp"
-  udp_ws_url  = "wss://ws.example.com/udp"
-  tcp_mode    = "ws_h2"
-  udp_mode    = "ws_h1"
+  tcp_xhttp_url = "https://ss.example.com/xhttp"
+  udp_xhttp_url = "https://ss.example.com/xhttp-udp"
+  tcp_mode      = "xhttp_h2"
+  udp_mode      = "xhttp_h1"
   # method / password / fwmark / disable_udp_gso / ipv6_first / ipv4_only / fingerprint_profile
   # are inherited from the parent uplink unless overridden here.
 
   [[outline.uplinks.fallbacks]]
   transport       = "vless"
-  vless_ws_url    = "wss://vless.example.com/SECRET/vless"
-  vless_mode      = "ws_h2"
+  vless_xhttp_url = "https://vless.example.com/SECRET/xhttp"
+  vless_mode      = "xhttp_h2"
   vless_id        = "11111111-2222-3333-4444-555555555555"
 ```
 
@@ -2326,10 +2237,10 @@ that belong to the parent (`name`, `weight`, `group`):
 
 | Field | Required for | Notes |
 |---|---|---|
-| `transport` | unless `link` is set | `ss` / `vless` / `owf` (`ss` also accepts the deprecated `ws` / `websocket` aliases). Omit it next to a `link` — the URI scheme supplies it; a value that disagrees with the scheme is rejected at load. No uniqueness restriction — same-transport-as-parent and duplicate-transport entries are explicitly allowed. The most common cross-family shape is a VLESS primary on `xhttp_h*` with a VLESS fallback on `ws_h*` (same `transport = "vless"`, different carrier family, different dial URL), or an `owf://` primary with a `vless://` fallback during Phase 4 rollout; two VLESS fallbacks at distinct hosts also work. The dial loop and per-wire mode tracking treat each fallback as its own wire regardless of `transport`. |
-| `link` | — | Share-link URI for this wire (`owf://…`, `vless://…`, or `ss://…`), the same format "Share-link URI (`owf://`)", section 5, and "Share-link URI (`ss://`)" describe. Expands into the wire fields of its transport plus the credentials it carries, so a link-configured fallback needs no other field. Mutually exclusive with the explicit wire fields (`tcp_*`, `udp_*`, `vless_*`, `ss_*`, `owf_*`, `vless_id`; `method` / `password` conflict with an `ss://` link only). `#NAME` is ignored — identity belongs to the parent uplink. There is no single-URL form for the split `tcp_*` / `udp_*` SS layout; use the long form for it. |
-| `tcp_ws_url`, `udp_ws_url`, `tcp_mode`, `udp_mode` | `transport = "ss"` | `tcp_ws_url` mandatory; `udp_ws_url` optional (UDP fallback opt-in). |
-| `vless_ws_url`, `vless_xhttp_url`, `vless_mode`, `vless_id` | `transport = "vless"` | URL field must match the chosen `vless_mode` (xhttp\_\* → `vless_xhttp_url`; ws\_\* → `vless_ws_url`). `vless_id` is per-wire-credential and not inherited from the parent — different VLESS endpoints use different uuids by definition. |
+| `transport` | unless `link` is set | `ss` / `vless` / `owf`. Omit it next to a `link` — the URI scheme supplies it; a value that disagrees with the scheme is rejected at load. No uniqueness restriction — same-transport-as-parent and duplicate-transport entries are explicitly allowed. Cross-transport fallbacks such as an `owf://` primary with a `vless://` fallback are supported; two VLESS fallbacks at distinct hosts also work. The dial loop and per-wire mode tracking treat each fallback as its own wire regardless of `transport`. |
+| `link` | — | Share-link URI for this wire (`owf://…`, `vless://…`, or `ss://…`), in the format described in sections 1 and 3 and "Share-link URI (`owf://`)". Expands into the wire fields of its transport plus the credentials it carries, so a link-configured fallback needs no other field. Mutually exclusive with the explicit wire fields (`tcp_*`, `udp_*`, `vless_*`, `ss_*`, `owf_*`, `vless_id`; `method` / `password` conflict with an `ss://` link only). `#NAME` is ignored — identity belongs to the parent uplink. There is no single-URL form for the split `tcp_*` / `udp_*` SS layout; use the long form for it. |
+| `tcp_xhttp_url`, `udp_xhttp_url`, `tcp_mode`, `udp_mode` | `transport = "ss"` | `tcp_xhttp_url` mandatory; `udp_xhttp_url` optional (UDP fallback opt-in). |
+| `vless_xhttp_url`, `vless_mode`, `vless_id` | `transport = "vless"` | `vless_xhttp_url` is the XHTTP endpoint; `vless_id` is per-wire-credential and is not inherited from the parent. |
 | `method`, `password` | inherited | Default to the parent uplink's value. Override here to dial a fallback that uses a different shared secret. A wire configured by an `ss://` `link` takes them from the URI instead, and never falls back to the parent's. |
 | `fwmark`, `disable_udp_gso`, `ipv6_first`, `ipv4_only`, `fingerprint_profile` | inherited | Same: default to the parent's, override per-fallback if needed. When `ipv4_only = true`, IPv6 addresses are filtered out and `ipv6_first` is ignored. Inheritance is unaffected by `link` — these are dial properties, not wire shape. |
 
@@ -2344,10 +2255,10 @@ weight = 1.0
 link   = "vless://00000000-0000-0000-0000-000000000000@cdn.example.com:443?type=xhttp&security=tls&alpn=h3&mode=stream-one&path=%2FSECRET%2Fxhttp"
 
   [[outline.uplinks.fallbacks]]
-  link = "vless://00000000-0000-0000-0000-000000000000@cdn.example.com:443?type=ws&security=tls&alpn=h3&path=%2FSECRET%2Fws"
+  link = "vless://00000000-0000-0000-0000-000000000000@cdn.example.com:443?type=xhttp&security=tls&alpn=h3&path=%2FSECRET%2Fxhttp"
 
   [[outline.uplinks.fallbacks]]
-  link = "ss://BASE64URL@cdn.example.com:443?type=ws&security=tls&alpn=h3&path=%2FSECRET%2Fss"
+  link = "ss://BASE64URL@cdn.example.com:443?type=xhttp&security=tls&alpn=h3&path=%2FSECRET%2Fxhttp"
 ```
 
 Credentials ride inside each URI, so the parent's `method` / `password` are not
@@ -2547,20 +2458,19 @@ Semantics:
   prematurely — wire rotation gets a chance to traverse the chain
   before uplink-failover. Once the chain is exhausted, the gate
   releases and the flip lands.
-- Vertical carrier cascade before wire-rotation: for WS-family
-  and VLESS-XHTTP wires the wire-advance step itself is also gated
+- Vertical carrier cascade before wire-rotation: the wire-advance step is gated
   on the active wire's effective mode having reached the floor
-  of its family. While the active wire is at `ws_h3` / `ws_h2` /
-  `xhttp_h3` / `xhttp_h2`, runtime / probe / dial failures are
+  of its family. While the active wire is at `xhttp_h3` / `xhttp_h2`,
+  runtime / probe / dial failures are
   funnelled into the existing `extend_mode_downgrade` machinery
-  (caps the wire one rank lower: `ws_h3 → ws_h2 → ws_h1`,
-  `xhttp_h3 → xhttp_h2 → xhttp_h1`) rather than the per-wire
-  advance counter. Only when the wire reaches `ws_h1` / `xhttp_h1`
+  (caps the wire one rank lower: `xhttp_h3 → xhttp_h2 → xhttp_h1`)
+  rather than the per-wire advance counter. Only when the wire reaches
+  `xhttp_h1`
   does the next failure on the
   active wire trigger the actual wire-rotation step. This gives
   the operator's `min_failures × carrier_ranks` budget on each
   wire before rotating to the next one — matching the legacy
-  `h3 → h2 → http1` descent contract on the active leg.
+  `h3 → h2 → h1` descent contract on the active leg.
   The cascade is per-wire: the cap for wire 0 lives in the
   primary's descent slot (read by `effective_tcp_mode`), the cap for
   a fallback wire in `fallback_mode_downgrades[wire - 1]` (read by
@@ -2775,10 +2685,9 @@ mode-downgrade cap) but no longer changes `active_wire`.
   redialled mid-stream (mid-session retry, cluster soft-switch) presents
   the `X-Outline-Resume` token *it* was issued on the wire that just
   died — whichever wire it lands on next. So a session established on a
-  primary VLESS wire and redialled onto a fallback WS wire still
-  re-attaches its parked upstream server-side. Works for any combination
-  where both wires carry the WS-resume header (WS, VLESS-WS,
-  VLESS-XHTTP).
+  primary VLESS wire and redialled onto a fallback wire still
+  re-attaches its parked upstream server-side. This works when both
+  wires support XHTTP session resumption.
 - What is not shared is the token itself: there is no per-uplink
   resume slot any more, so a dial can never present a token minted for a
   different session (which, on a hit, would have re-attached that
@@ -2875,21 +2784,20 @@ mode-downgrade cap) but no longer changes `active_wire`.
 
 - The UDP candidate filter (`supports_transport_for_scope`) consults
   `UplinkConfig::supports_udp_any()` so an uplink whose primary is
-  TCP-only (e.g. a WS uplink with no `udp_ws_url`) but whose
+  TCP-only (for example, an SS uplink with no `udp_xhttp_url`) but whose
   fallback is UDP-capable still shows up for UDP dispatch.
 
 #### VLESS-fallback wire types
 
-- Both wire shapes work as VLESS fallbacks: `ws_h1` /
-  `ws_h2` / `ws_h3` (WS family) and `xhttp_h1` / `xhttp_h2` / `xhttp_h3`
-  (XHTTP family). Each fallback wire is tracked independently — its
+- VLESS XHTTP fallbacks can use `xhttp_h1`, `xhttp_h2` or `xhttp_h3`.
+  Each fallback wire is tracked independently — its
   per-wire mode-downgrade slot is separate from primary's, so a
   fallback wire's carrier downgrade caps only its own slot without
   polluting primary's mode tracking.
 
 ### Inline `[outline]` shorthand
 
-The single-uplink inline shape (`tcp_ws_url` etc. directly on
+The single-uplink inline shape (`tcp_xhttp_url` etc. directly on
 `[outline]`) does not expose fallback configuration — declare an
 explicit `[[outline.uplinks]]` array entry to use fallbacks.
 
@@ -2898,7 +2806,7 @@ explicit `[[outline.uplinks]]` array entry to use fallbacks.
 Independently of the data-path probes, the proxy runs a low-rate
 background check (every 6 hours, plus once at startup and after a config
 reload) that opens a direct TLS connection to each uplink's own endpoint
-— every `wss://` / `https://` host across the primary and fallback wires,
+— every `https://` host across the primary and fallback wires,
 deduplicated by `(host, port)` and dialed with the uplink's `fwmark` — and
 reads the leaf certificate's `notAfter`. The connection accepts the
 certificate regardless of validity (so an already-expired cert is still

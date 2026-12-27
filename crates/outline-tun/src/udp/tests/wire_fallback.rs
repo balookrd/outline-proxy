@@ -21,13 +21,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use futures_util::StreamExt;
 use outline_uplink::{
     CipherKind, FallbackTransport, LoadBalancingConfig, ProbeConfig, TransportKind, TransportMode,
     UplinkConfig, UplinkManager, UplinkRegistry, UplinkTransport, WsProbeConfig,
 };
-use tokio::net::TcpListener;
 use tokio::sync::mpsc;
-use tokio_tungstenite::accept_async;
 use url::Url;
 
 use crate::udp::{TunUdpEngine, UdpFlowKey};
@@ -51,32 +50,22 @@ struct LiveUdpUpstream {
 
 impl LiveUdpUpstream {
     async fn start() -> Self {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let addr = listener.local_addr().unwrap();
         let accepted = Arc::new(AtomicUsize::new(0));
         let (accepted_tx, accepted_rx) = mpsc::unbounded_channel();
         let counter = Arc::clone(&accepted);
         let notify = accepted_tx;
-        tokio::spawn(async move {
-            while let Ok((stream, _)) = listener.accept().await {
-                let counter = Arc::clone(&counter);
-                let notify = notify.clone();
-                tokio::spawn(async move {
-                    let Ok(ws) = accept_async(stream).await else {
-                        return;
-                    };
-                    counter.fetch_add(1, Ordering::SeqCst);
-                    let _ = notify.send(());
-                    // Drain until the client goes away; the datagram contents
-                    // are irrelevant to this suite.
-                    use futures_util::StreamExt;
-                    let (_sink, mut read) = ws.split();
-                    while read.next().await.transpose().ok().flatten().is_some() {}
-                });
-            }
-        });
+        let addr = crate::tests::xhttp_h1::start(move |stream, _headers, _session_id, _kill| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            let _ = notify.send(());
+            tokio::spawn(async move {
+                let (_sink, mut read) = stream.split();
+                while read.next().await.is_some() {}
+            });
+            http::HeaderMap::new()
+        })
+        .await;
         Self {
-            url: Url::parse(&format!("ws://{addr}/udp")).unwrap(),
+            url: Url::parse(&format!("http://{addr}/udp")).unwrap(),
             accepted,
             accepted_rx: tokio::sync::Mutex::new(accepted_rx),
         }
@@ -108,22 +97,18 @@ impl LiveUdpUpstream {
 /// the same fixture `crate::tcp::engine::tests::wire_fallback` uses for a
 /// dead primary.
 fn dead_url() -> Url {
-    "ws://127.0.0.1:1/udp".parse().unwrap()
+    "http://127.0.0.1:1/udp".parse().unwrap()
 }
 
-fn ss_fallback(udp_ws_url: Option<Url>) -> FallbackTransport {
+fn ss_fallback(udp_xhttp_url: Option<Url>) -> FallbackTransport {
     FallbackTransport {
         transport: UplinkTransport::Ss,
-        tcp_ws_url: None,
         tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH1,
-        udp_ws_url,
-        udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH1,
-        vless_ws_url: None,
+        tcp_mode: TransportMode::XhttpH1,
+        udp_xhttp_url,
+        udp_mode: TransportMode::XhttpH1,
         vless_xhttp_url: None,
-        vless_mode: TransportMode::WsH1,
-        ss_ws_url: None,
+        vless_mode: TransportMode::XhttpH1,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: None,
@@ -148,16 +133,12 @@ fn three_wire_uplink(wire2_live_url: Url) -> UplinkConfig {
     UplinkConfig {
         name: "primary".to_string(),
         transport: UplinkTransport::Ss,
-        tcp_ws_url: None,
         tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH1,
-        udp_ws_url: Some(dead_url()),
-        udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH1,
-        vless_ws_url: None,
+        tcp_mode: TransportMode::XhttpH1,
+        udp_xhttp_url: Some(dead_url()),
+        udp_mode: TransportMode::XhttpH1,
         vless_xhttp_url: None,
-        vless_mode: TransportMode::WsH1,
-        ss_ws_url: None,
+        vless_mode: TransportMode::XhttpH1,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: None,
@@ -433,16 +414,12 @@ fn tcp_only_primary_with_udp_fallback(wire1_udp_url: Url) -> UplinkConfig {
     UplinkConfig {
         name: "primary".to_string(),
         transport: UplinkTransport::Ss,
-        tcp_ws_url: None,
         tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH1,
-        udp_ws_url: None,
+        tcp_mode: TransportMode::XhttpH1,
         udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH1,
-        vless_ws_url: None,
+        udp_mode: TransportMode::XhttpH1,
         vless_xhttp_url: None,
-        vless_mode: TransportMode::WsH1,
-        ss_ws_url: None,
+        vless_mode: TransportMode::XhttpH1,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: None,
@@ -571,20 +548,16 @@ async fn two_uplink_cluster_manager(
     .unwrap()
 }
 
-fn single_wire_uplink(name: &str, udp_ws_url: Url) -> UplinkConfig {
+fn single_wire_uplink(name: &str, udp_xhttp_url: Url) -> UplinkConfig {
     UplinkConfig {
         name: name.to_string(),
         transport: UplinkTransport::Ss,
-        tcp_ws_url: None,
         tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH1,
-        udp_ws_url: Some(udp_ws_url),
-        udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH1,
-        vless_ws_url: None,
+        tcp_mode: TransportMode::XhttpH1,
+        udp_xhttp_url: Some(udp_xhttp_url),
+        udp_mode: TransportMode::XhttpH1,
         vless_xhttp_url: None,
-        vless_mode: TransportMode::WsH1,
-        ss_ws_url: None,
+        vless_mode: TransportMode::XhttpH1,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: None,
@@ -617,16 +590,12 @@ fn two_wire_uplink(name: &str, wire0_dead: Url, wire1_live: Url) -> UplinkConfig
     UplinkConfig {
         name: name.to_string(),
         transport: UplinkTransport::Ss,
-        tcp_ws_url: None,
         tcp_xhttp_url: None,
-        tcp_mode: TransportMode::WsH1,
-        udp_ws_url: Some(wire0_dead),
-        udp_xhttp_url: None,
-        udp_mode: TransportMode::WsH1,
-        vless_ws_url: None,
+        tcp_mode: TransportMode::XhttpH1,
+        udp_xhttp_url: Some(wire0_dead),
+        udp_mode: TransportMode::XhttpH1,
         vless_xhttp_url: None,
-        vless_mode: TransportMode::WsH1,
-        ss_ws_url: None,
+        vless_mode: TransportMode::XhttpH1,
         ss_xhttp_url: None,
         ss_mode: None,
         owf_secret: None,
