@@ -7,7 +7,7 @@ import Foundation
 public enum TcpOnlyConfig {
 
     private static let h3TransportRegex: NSRegularExpression = {
-        let pattern = #"(?m)^(\s*(?:transport|vless_mode|ss_mode|owf_mode|tcp_mode|udp_mode)\s*=\s*["'])(?:xhttp_h3|ws_h3)(["'])"#
+        let pattern = #"(?m)^(\s*(?:transport|vless_mode|ss_mode|owf_mode|tcp_mode|udp_mode)\s*=\s*["'])xhttp_h3(["'])"#
         return try! NSRegularExpression(pattern: pattern)
     }()
 
@@ -26,11 +26,11 @@ public enum TcpOnlyConfig {
         return try! NSRegularExpression(pattern: pattern, options: .caseInsensitive)
     }()
 
-    /// Rewrites h3 carrier transports (xhttp_h3 -> xhttp_h2, ws_h3 -> ws_h2) and strips h3 from alpn query parameters in links.
+    /// Rewrites xhttp_h3 to xhttp_h2 and strips h3 from alpn query parameters in links.
     public static func apply(to rawToml: String) -> String {
         var result = rawToml
 
-        // 1. Replace carrier transports (xhttp_h3 -> xhttp_h2, ws_h3 -> ws_h2)
+        // 1. Replace XHTTP H3 carrier transports with H2.
         let nsString = result as NSString
         let transportMatches = h3TransportRegex.matches(in: result, range: NSRange(location: 0, length: nsString.length))
         for match in transportMatches.reversed() {
@@ -40,9 +40,7 @@ public enum TcpOnlyConfig {
             let suffixRange = match.range(at: 2)
             let prefix = nsString.substring(with: prefixRange)
             let suffix = nsString.substring(with: suffixRange)
-            let matchedText = nsString.substring(with: fullRange)
-            let replTransport = matchedText.contains("xhttp_h3") ? "xhttp_h2" : "ws_h2"
-            let replacement = "\(prefix)\(replTransport)\(suffix)"
+            let replacement = "\(prefix)xhttp_h2\(suffix)"
             result = (result as NSString).replacingCharacters(in: fullRange, with: replacement)
         }
 

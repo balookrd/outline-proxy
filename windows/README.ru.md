@@ -4,7 +4,7 @@ English version: [README.md](README.md).
 
 Нативный клиент для Windows 10/11 (x86_64), работающий в области уведомлений
 (System Tray). Построен на базе Tauri v2, Svelte 5, Tailwind CSS и сетевого
-ядра `outline-client` (OWF, VLESS, Shadowsocks AEAD, WebSocket, HTTP/3,
+ядра `outline-client` (OWF, VLESS, Shadowsocks AEAD, XHTTP, HTTP/3,
 padding, failover).
 
 - **GUI-оболочка (Frontend & IPC)**: Tauri v2 + Svelte 5 + Tailwind CSS
@@ -42,16 +42,17 @@ padding, failover).
     подписок в локальном каталоге `%APPDATA%\OutlineProxy` (`profiles.json` и
     `device_id`). Поддерживает импорт share-ссылок `owf://`, `vless://` и
     `ss://` (в том числе обёрнутых в `outline://`), а также подписок `https://`
-    в форматах `.toml` и `.txt`; для профилей `owf://` автоматически
+    в форматах `.toml` и `.txt`. Для ссылок VLESS и SS обязательно указывать
+    `type=xhttp`; для профилей `owf://` автоматически
     сохраняется `[padding] enabled = true`. Пустой кэш подписки обновляется при
     подключении до генерации конфига.
   - `device_id.rs` — детерминированное непереносимое вычисление 16-hex OWF
     `device_id` (`SHA-256("outline-owf-device-id-v1:" || MachineGuid)[0..8]`,
     с fallback-файлом `%APPDATA%\OutlineProxy\device_id`) и инъекция в TOML.
   - `config_generator.rs` — формирует конфигурацию для ядра и применяет режим
-    **Только TCP** (глобально или на профиль): переписывает `xhttp_h3` /
-    `ws_h3` в `owf_mode`, `vless_mode`, `ss_mode`, `tcp_mode`, `udp_mode` на
-    `xhttp_h2` / `ws_h2` и выставляет `alpn=h2` в ссылках `owf://`.
+     **Только TCP** (глобально или на профиль): переписывает `xhttp_h3` на
+     `xhttp_h2` в `owf_mode`, `vless_mode`, `ss_mode`, `tcp_mode`, `udp_mode` и
+     выставляет `alpn=h2` в ссылках `owf://`.
   - `traffic_monitor.rs` — счётчики трафика через `GetIfTable2`: в TUN-режиме
     суммирует только адаптер Outline/Wintun, в SOCKS5 — все активные
     не-loopback интерфейсы.

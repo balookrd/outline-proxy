@@ -257,11 +257,13 @@ impl ServerProfile {
             if rest.is_empty() {
                 bail!("vless:// link cannot be empty");
             }
+            validate_xhttp_share_link(&trimmed, "vless")?;
             ("vless".to_string(), false)
         } else if let Some(rest) = trimmed.strip_prefix("ss://") {
             if rest.is_empty() {
                 bail!("ss:// link cannot be empty");
             }
+            validate_xhttp_share_link(&trimmed, "ss")?;
             ("ss".to_string(), false)
         } else {
             bail!(
@@ -311,6 +313,19 @@ fn has_supported_tunnel_scheme(s: &str) -> bool {
     strip_prefix_ascii_ci(s, "owf://").is_some()
         || strip_prefix_ascii_ci(s, "vless://").is_some()
         || strip_prefix_ascii_ci(s, "ss://").is_some()
+}
+
+fn validate_xhttp_share_link(link: &str, scheme: &str) -> Result<()> {
+    let parsed = url::Url::parse(link).with_context(|| format!("invalid {scheme} share link"))?;
+    let types = parsed
+        .query_pairs()
+        .filter(|(key, _)| key == "type")
+        .map(|(_, value)| value)
+        .collect::<Vec<_>>();
+    if types.len() != 1 || !types[0].eq_ignore_ascii_case("xhttp") {
+        bail!("{scheme} share link must include exactly one type=xhttp parameter");
+    }
+    Ok(())
 }
 
 fn normalize_scheme_prefix(s: &str) -> String {
@@ -871,9 +886,6 @@ fn extract_share_links(text: &str) -> Result<Option<Vec<ServerProfile>>> {
     for raw_line in text.lines() {
         let line = raw_line.trim();
         if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        if strip_prefix_ascii_ci(line, "ssconf://").is_some() {
             continue;
         }
         if !has_supported_tunnel_scheme(line) {

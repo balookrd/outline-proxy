@@ -10,7 +10,6 @@ package com.outline.proxy
 object TcpOnlyConfig {
 
     private val XHTTP_H3_REGEX = Regex("""(?m)^(\s*(?:vless_mode|ss_mode|owf_mode|tcp_mode|udp_mode|transport)\s*=\s*["'])xhttp_h3(["'])""")
-    private val WS_H3_REGEX = Regex("""(?m)^(\s*(?:vless_mode|ss_mode|tcp_mode|udp_mode|transport)\s*=\s*["'])ws_h3(["'])""")
     private val LINK_LINE_DOUBLE_REGEX = Regex("""(?m)^(\s*link\s*=\s*")((?:[^"\\]|\\.)*)(")""")
     private val LINK_LINE_SINGLE_REGEX = Regex("""(?m)^(\s*link\s*=\s*')([^']*)(')""")
     private val ALPN_PARAM_REGEX = Regex("""([?&]alpn=)([^&#]*)""", RegexOption.IGNORE_CASE)
@@ -58,14 +57,12 @@ object TcpOnlyConfig {
 
     /**
      * Rewrite a full client TOML configuration (structured, raw override, or subscription)
-     * so that all H3 carrier modes (`xhttp_h3`, `ws_h3`) and H3 ALPN tokens in links
-     * are downgraded to their H2 equivalents (`xhttp_h2`, `ws_h2`, `alpn=h2`).
+     * so that XHTTP H3 modes and H3 ALPN tokens in links are downgraded to H2.
      */
     fun apply(toml: String): String {
         if (toml.isBlank()) return toml
 
         var result = XHTTP_H3_REGEX.replace(toml, "$1xhttp_h2$2")
-        result = WS_H3_REGEX.replace(result, "$1ws_h2$2")
 
         for (regex in listOf(LINK_LINE_DOUBLE_REGEX, LINK_LINE_SINGLE_REGEX)) {
             result = regex.replace(result) { mr ->

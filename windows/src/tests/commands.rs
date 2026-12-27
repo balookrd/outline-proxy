@@ -24,7 +24,7 @@ fn test_app_state_crud_and_settings() {
     // 2. Add profile
     let profile = ServerProfile {
         name: "Test Profile".to_string(),
-        link: "vless://test-uuid@1.2.3.4:443?type=ws#Test%20Profile".to_string(),
+        link: "vless://test-uuid@1.2.3.4:443?type=xhttp#Test%20Profile".to_string(),
         ..Default::default()
     };
     state.profile_store.add_profile(profile.clone()).unwrap();

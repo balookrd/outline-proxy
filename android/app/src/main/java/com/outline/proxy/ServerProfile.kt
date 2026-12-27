@@ -2,6 +2,8 @@ package com.outline.proxy
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URI
+import java.net.URLDecoder
 import java.util.UUID
 
 /**
@@ -148,6 +150,23 @@ data class ServerProfile(
                 val arr = JSONArray(s)
                 (0 until arr.length()).map { fromJson(arr.getJSONObject(it)) }
             }.getOrDefault(emptyList())
+        }
+
+        fun isValidXhttpShareLink(link: String, expectedTransport: String): Boolean {
+            if (expectedTransport != "vless" && expectedTransport != "ss") return false
+            val uri = runCatching { URI(link) }.getOrNull() ?: return false
+            if (!uri.scheme.equals(expectedTransport, ignoreCase = true)) return false
+            val query = uri.rawQuery ?: return false
+            val typeValues = query.split('&').mapNotNull { item ->
+                val separator = item.indexOf('=')
+                if (separator < 0) return@mapNotNull null
+                val key = runCatching { URLDecoder.decode(item.substring(0, separator), "UTF-8") }
+                    .getOrNull()
+                if (key != "type") return@mapNotNull null
+                runCatching { URLDecoder.decode(item.substring(separator + 1), "UTF-8") }
+                    .getOrNull()
+            }
+            return typeValues.size == 1 && typeValues.single().equals("xhttp", ignoreCase = true)
         }
 
         private fun isValidOwfSecret(secret: String): Boolean {

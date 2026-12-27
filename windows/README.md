@@ -4,7 +4,7 @@ Russian version: [README.ru.md](README.ru.md).
 
 Native Windows 10/11 (x86_64) client living in the system tray. Built with
 Tauri v2, Svelte 5, Tailwind CSS and the `outline-client` network core (OWF,
-VLESS, Shadowsocks AEAD, WebSocket, HTTP/3, padding, failover).
+VLESS, Shadowsocks AEAD, XHTTP, HTTP/3, padding, failover).
 
 - **GUI shell (Frontend & IPC)**: Tauri v2 + Svelte 5 + Tailwind CSS (WebView2,
   compact window with light/dark themes).
@@ -38,16 +38,17 @@ The application is a modular system:
   - `profile_store.rs` — persistent storage for server profiles, settings and
     subscriptions in `%APPDATA%\OutlineProxy` (`profiles.json` and `device_id`).
     Supports `owf://`, `vless://`, and `ss://` share links (including
-    `outline://` wrappers) and `https://` `.toml`/`.txt` subscriptions; `owf://`
-    profiles automatically keep `[padding] enabled = true`. An empty subscription
+    `outline://` wrappers) and `https://` `.toml`/`.txt` subscriptions. VLESS and
+    SS links require `type=xhttp`; `owf://` profiles keep `[padding] enabled = true`.
+    An empty subscription
     cache is refreshed on connect before config generation.
   - `device_id.rs` — deterministic, non-portable 16-hex OWF `device_id`
     derivation (`SHA-256("outline-owf-device-id-v1:" || MachineGuid)[0..8]`,
     with `%APPDATA%\OutlineProxy\device_id` fallback) and TOML injection.
   - `config_generator.rs` — renders the core configuration and applies
-    **TCP only** (global or per-profile): rewrites `xhttp_h3` / `ws_h3` in
-    `owf_mode`, `vless_mode`, `ss_mode`, `tcp_mode`, `udp_mode` to `xhttp_h2` /
-    `ws_h2` and rewrites/inserts `alpn=h2` on `owf://` links.
+    **TCP only** (global or per-profile): rewrites `xhttp_h3` to `xhttp_h2` in
+    `owf_mode`, `vless_mode`, `ss_mode`, `tcp_mode`, and `udp_mode`, and
+    rewrites/inserts `alpn=h2` on `owf://` links.
   - `traffic_monitor.rs` — traffic counters via `GetIfTable2`: in TUN mode sums
     only the Outline/Wintun adapter, in SOCKS5 all active non-loopback
     interfaces.

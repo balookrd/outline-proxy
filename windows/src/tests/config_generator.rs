@@ -9,7 +9,7 @@ fn test_generate_socks5_config_vless() {
         id: "test-1".into(),
         name: "Test Node".into(),
         transport: "vless".into(),
-        link: "vless://11111111-2222-3333-4444-555555555555@example.com:443?security=tls&alpn=h2&type=ws&path=/ws#Test%20Node".into(),
+        link: "vless://11111111-2222-3333-4444-555555555555@example.com:443?security=tls&alpn=h2&type=xhttp&path=/xhttp#Test%20Node".into(),
         padding_enabled: true,
         tcp_only: false,
         raw_toml_override: "".into(),
@@ -26,7 +26,7 @@ fn test_generate_socks5_config_vless() {
     assert!(toml.contains("[[outline.uplinks]]"));
     assert!(toml.contains("name = \"Test Node\""));
     assert!(toml.contains("transport = \"vless\""));
-    assert!(toml.contains("link = \"vless://11111111-2222-3333-4444-555555555555@example.com:443?security=tls&alpn=h2&type=ws&path=/ws#Test%20Node\""));
+    assert!(toml.contains("link = \"vless://11111111-2222-3333-4444-555555555555@example.com:443?security=tls&alpn=h2&type=xhttp&path=/xhttp#Test%20Node\""));
     assert!(toml.contains("[padding]\nenabled = true"));
 }
 
@@ -36,7 +36,7 @@ fn test_generate_tun_config_vless() {
         id: "test-2".into(),
         name: "TUN Node".into(),
         transport: "vless".into(),
-        link: "vless://11111111-2222-3333-4444-555555555555@example.com:443?type=ws".into(),
+        link: "vless://11111111-2222-3333-4444-555555555555@example.com:443?type=xhttp".into(),
         padding_enabled: false,
         tcp_only: false,
         raw_toml_override: "".into(),
@@ -89,8 +89,8 @@ mtu = 1500
 
 [[outline.uplinks]]
 name = "cached-up"
-transport = "ws_h3"
-link = "vless://uuid@host:443?type=ws&alpn=h3"
+transport = "xhttp_h3"
+link = "vless://uuid@host:443?type=xhttp&alpn=h3"
 "#;
 
     let profile = ServerProfile {
@@ -110,7 +110,8 @@ link = "vless://uuid@host:443?type=ws&alpn=h3"
 
     assert!(!toml.contains("[tun]"));
     assert!(toml.contains("[socks5]"));
-    assert!(toml.contains("transport = \"ws_h2\""));
+    assert!(toml.contains("transport = \"xhttp_h2\""));
+    assert!(!toml.contains("ws_h"));
     assert!(toml.contains("alpn=h2"));
 }
 
@@ -245,7 +246,8 @@ link = "owf://{OWF_SECRET_A}@edge.example.com:443/api/v1/sync?sni=edge.example.c
         )),
         format!("owf://{OWF_SECRET_A}@edge.example.com:443/api/v1/sync?alpn=h1#Edge")
     );
-    let plain_vless = "vless://11111111-2222-3333-4444-555555555555@example.com:443?type=ws#WS";
+    let plain_vless =
+        "vless://11111111-2222-3333-4444-555555555555@example.com:443?type=xhttp#XHTTP";
     assert_eq!(TcpOnlyConfig::enforce_link(plain_vless), plain_vless);
 
     let implicit_owf = r#"

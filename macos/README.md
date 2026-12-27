@@ -3,7 +3,7 @@
 Russian version: [README.ru.md](README.ru.md).
 
 Native macOS menu-bar client (Apple Silicon and Intel) for the `outline-client`
-proxy engine (OWF, VLESS, Shadowsocks AEAD, WebSocket, HTTP/3, padding, failover).
+proxy engine (OWF, VLESS, Shadowsocks AEAD, XHTTP, HTTP/3, padding, failover).
 The Swift app starts the engine as a child process and manages the system
 proxy, the profiles and the subscriptions around it.
 
@@ -40,15 +40,15 @@ with an English gloss.
   fall back to IPv4 immediately without blackhole timeouts.
 - Menu-bar item: connect/disconnect, status, mode and server selection.
 - "TCP only" mode (no HTTP/3), a switch in Settings and in the menu-bar menu.
-  It rewrites the config so that `xhttp_h3` / `ws_h3` carriers in `owf_mode`,
-  `vless_mode`, `ss_mode`, `tcp_mode`, `udp_mode` become `xhttp_h2` / `ws_h2`
-  and `h3` is replaced with `h2` (or `alpn=h2` is inserted for `owf://` links
+  It rewrites `xhttp_h3` to `xhttp_h2` in `owf_mode`, `vless_mode`, `ss_mode`,
+  `tcp_mode`, and `udp_mode`, and replaces `h3` with `h2` (or inserts `alpn=h2` for `owf://` links
   that omit `alpn=`). Use it on networks
   where UDP 443 is blocked or throttled: without it the engine waits for the
   H3 handshake to time out before falling back to H2. Toggling it while
   connected reconnects the tunnel.
 - Profiles and subscriptions: import of `owf://`, `vless://`, and `ss://`
-  share links (also wrapped in `outline://`), from the clipboard as well, and
+  share links (also wrapped in `outline://`), from the clipboard as well. VLESS
+  and SS links require `type=xhttp`. Subscription URLs must use `https://` and serve `.toml` or `.txt` lists of
   of subscription URLs (strictly `https://` serving `.toml` or `.txt` lists of
   share links, with response size limits and format checks) that are re-fetched
   automatically. `owf://` profiles automatically enable `[padding] enabled = true`.

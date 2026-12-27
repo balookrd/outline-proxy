@@ -70,7 +70,6 @@ impl ConfigGenerator {
         let transport_str = if effective_tcp_only {
             match profile.transport.as_str() {
                 "xhttp_h3" => "xhttp_h2",
-                "ws_h3" => "ws_h2",
                 other => other,
             }
         } else {
@@ -188,12 +187,12 @@ fn apply_mode_configuration(toml: &str, tun_enabled: bool, socks_port: u16) -> S
     }
 }
 
-/// Utility for rewriting h3 carrier transports and query parameters to enforce TCP-only connections.
+/// Utility for rewriting XHTTP H3 modes and query parameters to enforce TCP-only connections.
 pub struct TcpOnlyConfig;
 
 impl TcpOnlyConfig {
-    /// Rewrites h3 carrier transports (`xhttp_h3` -> `xhttp_h2`, `ws_h3` -> `ws_h2`)
-    /// and strips `h3` from ALPN parameters in links embedded within TOML.
+    /// Rewrites `xhttp_h3` to `xhttp_h2` and strips `h3` from ALPN parameters
+    /// in links embedded within TOML.
     pub fn apply(raw_toml: &str) -> String {
         let mut result = String::with_capacity(raw_toml.len());
 
@@ -377,12 +376,11 @@ fn is_h3_transport_line(trimmed: &str) -> bool {
     }
     const KEYS: &[&str] =
         &["transport", "owf_mode", "vless_mode", "ss_mode", "tcp_mode", "udp_mode"];
-    KEYS.iter().any(|key| line_has_toml_key(trimmed, key))
-        && (trimmed.contains("xhttp_h3") || trimmed.contains("ws_h3"))
+    KEYS.iter().any(|key| line_has_toml_key(trimmed, key)) && trimmed.contains("xhttp_h3")
 }
 
 fn replace_h3_transport(line: &str) -> String {
-    line.replace("xhttp_h3", "xhttp_h2").replace("ws_h3", "ws_h2")
+    line.replace("xhttp_h3", "xhttp_h2")
 }
 
 fn is_link_line(trimmed: &str) -> bool {

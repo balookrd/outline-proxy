@@ -92,9 +92,15 @@ public struct ServerProfile: Identifiable, Codable, Equatable, Sendable {
         } else if lower.hasPrefix("vless://") {
             transport = "vless"
             trimmed = "vless://" + String(trimmed.dropFirst("vless://".count))
+            if !isValidXhttpShareLink(trimmed, expectedScheme: "vless") {
+                return nil
+            }
         } else if lower.hasPrefix("ss://") {
             transport = "ss"
             trimmed = "ss://" + String(trimmed.dropFirst("ss://".count))
+            if !isValidXhttpShareLink(trimmed, expectedScheme: "ss") {
+                return nil
+            }
         } else if lower.hasPrefix("https://") {
             // Subscription URL (HTTPS only)
             return ServerProfile(
@@ -118,6 +124,15 @@ public struct ServerProfile: Identifiable, Codable, Equatable, Sendable {
             link: trimmed,
             paddingEnabled: transport == "owf"
         )
+    }
+
+    private static func isValidXhttpShareLink(_ link: String, expectedScheme: String) -> Bool {
+        guard let components = URLComponents(string: link),
+              components.scheme?.lowercased() == expectedScheme else {
+            return false
+        }
+        let types = (components.queryItems ?? []).filter { $0.name == "type" }
+        return types.count == 1 && types[0].value?.lowercased() == "xhttp"
     }
 
     private static func isValidOwfShareLink(_ link: String) -> Bool {

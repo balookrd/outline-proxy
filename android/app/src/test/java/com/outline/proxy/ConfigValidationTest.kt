@@ -73,11 +73,9 @@ class ConfigValidationTest {
     fun `normalizeSubscriptionBody converts plain-text txt subscription with mixed links`() {
         val txt = """
             # Subscription generated for user
-            ssconf://edge.example.com/__KEYS_PREFIX__/alice.json
-
             owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/api/v1/sync?sni=edge.example.com&fp=chrome#Edge
             vless://11111111-1111-1111-1111-111111111111@edge.example.com:443?type=xhttp#Edge
-            ss://YWVzLTI1Ni1nY206cHc@edge.example.com:443?type=ws#Backup
+            ss://YWVzLTI1Ni1nY206cHc@edge.example.com:443?type=xhttp#Backup
         """.trimIndent()
 
         val toml = ConfigValidation.normalizeSubscriptionBody(txt)
@@ -101,9 +99,8 @@ class ConfigValidationTest {
     fun `normalizeSubscriptionBody converts base64-encoded txt subscription`() {
         val rawLinks = listOf(
             "# comment",
-            "ssconf://edge.example.com/__KEYS_PREFIX__/alice.json",
             "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/api/v1/sync#Edge1",
-            "vless://11111111-1111-1111-1111-111111111111@edge2.example.com:443#Edge2",
+            "vless://11111111-1111-1111-1111-111111111111@edge2.example.com:443?type=xhttp#Edge2",
         ).joinToString("\n")
         val encoded = Base64.getEncoder().encodeToString(rawLinks.toByteArray(Charsets.UTF_8))
 
@@ -124,6 +121,54 @@ class ConfigValidationTest {
         assertNull(ConfigValidation.normalizeSubscriptionBody("<!DOCTYPE html><html><body>404</body></html>"))
         assertNull(ConfigValidation.normalizeSubscriptionBody("hello world, this is not a config"))
         assertNull(ConfigValidation.normalizeSubscriptionBody("ssconf://edge.example.com/__KEYS_PREFIX__/alice.json"))
+    }
+
+    @Test
+    fun `normalizeSubscriptionBody rejects legacy SS and VLESS links`() {
+        val invalidLinks = listOf(
+            "ss://YWVzLTI1Ni1nY206cHc@edge.example.com:443?type=ws",
+            "ss://YWVzLTI1Ni1nY206cHc@edge.example.com:443",
+            "vless://11111111-1111-1111-1111-111111111111@edge.example.com:443?type=ws",
+            "vless://11111111-1111-1111-1111-111111111111@edge.example.com:443",
+        )
+
+        for (link in invalidLinks) {
+            assertNull(link, ConfigValidation.normalizeSubscriptionBody(link))
+        }
+
+        assertNull(
+            "legacy ssconf line must invalidate the complete subscription",
+            ConfigValidation.normalizeSubscriptionBody(
+                "ssconf://edge.example.com/legacy\n" +
+                    "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@edge.example.com:443/api/v1/sync",
+            ),
+        )
+    }
+
+    @Test
+    fun `manual SS and VLESS profiles require type xhttp`() {
+        assertTrue(
+            ServerProfile.isValidXhttpShareLink(
+                "vless://uuid@edge.example.com:443?type=xhttp",
+                "vless",
+            ),
+        )
+        assertTrue(
+            ServerProfile.isValidXhttpShareLink(
+                "ss://YWVz@edge.example.com:443?type=xhttp",
+                "ss",
+            ),
+        )
+        val invalidLinks = listOf(
+            "vless://uuid@edge.example.com:443?type=ws",
+            "vless://uuid@edge.example.com:443",
+            "ss://YWVz@edge.example.com:443?type=ws",
+            "ss://YWVz@edge.example.com:443",
+        )
+        for (link in invalidLinks) {
+            val transport = if (link.startsWith("vless://")) "vless" else "ss"
+            assertFalse(link, ServerProfile.isValidXhttpShareLink(link, transport))
+        }
     }
 
     @Test

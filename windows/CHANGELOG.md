@@ -11,6 +11,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Changed
+
+- VLESS and Shadowsocks share links now require an explicit `type=xhttp`;
+  subscriptions containing legacy `ssconf://` lines are rejected instead of
+  silently skipping those entries.
+
 ### Added
 
 - **Privileged Windows service `OutlineProxyTun` for TUN mode**:

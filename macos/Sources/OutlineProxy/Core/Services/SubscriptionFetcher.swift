@@ -128,7 +128,6 @@ public enum SubscriptionFetcher {
             let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
             if line.isEmpty || line.hasPrefix("#") { continue }
             let lower = line.lowercased()
-            if lower.hasPrefix("ssconf://") { continue }
 
             let transport: String
             let prefixLen: Int
@@ -146,7 +145,7 @@ public enum SubscriptionFetcher {
             }
 
             let normalizedLink = transport + "://" + String(line.dropFirst(prefixLen))
-            if transport == "owf", ServerProfile.from(link: normalizedLink) == nil {
+            if ServerProfile.from(link: normalizedLink) == nil {
                 return nil
             }
             links.append((transport: transport, link: normalizedLink))

@@ -36,9 +36,9 @@ class TcpOnlyConfigTest {
 
     @Test
     fun `enforceLink rewrites alpn h3 in ss links`() {
-        val ssLink = "ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpwYXNz@host:443?type=ws&security=tls&alpn=h3#SsServer"
+        val ssLink = "ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpwYXNz@host:443?type=xhttp&security=tls&alpn=h3#SsServer"
         assertEquals(
-            "ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpwYXNz@host:443?type=ws&security=tls&alpn=h2#SsServer",
+            "ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpwYXNz@host:443?type=xhttp&security=tls&alpn=h2#SsServer",
             TcpOnlyConfig.enforceLink(ssLink),
         )
     }
@@ -48,10 +48,10 @@ class TcpOnlyConfigTest {
         val noAlpn = "vless://uuid@host:443?type=xhttp&security=tls&path=%2F#NoAlpn"
         assertEquals(noAlpn, TcpOnlyConfig.enforceLink(noAlpn))
 
-        val h2Alpn = "vless://uuid@host:443?type=ws&security=tls&alpn=h2#H2Only"
+        val h2Alpn = "vless://uuid@host:443?type=xhttp&security=tls&alpn=h2#H2Only"
         assertEquals(h2Alpn, TcpOnlyConfig.enforceLink(h2Alpn))
 
-        val h1Alpn = "vless://uuid@host:443?type=ws&security=tls&alpn=http/1.1#H1Only"
+        val h1Alpn = "vless://uuid@host:443?type=xhttp&security=tls&alpn=http/1.1#H1Only"
         assertEquals(h1Alpn, TcpOnlyConfig.enforceLink(h1Alpn))
     }
 
@@ -67,28 +67,41 @@ class TcpOnlyConfigTest {
             vless_mode = "xhttp_h3"
 
             [[outline.uplinks]]
-            name = "backup-ws"
+            name = "backup-xhttp"
             transport = "ss"
-            ss_mode = "ws_h3"
-            tcp_mode = "ws_h3"
+            ss_mode = "xhttp_h3"
+            tcp_mode = "xhttp_h3"
             udp_mode = "xhttp_h3"
 
             [[outline.uplinks.fallbacks]]
             vless_mode = 'xhttp_h3'
-            tcp_mode = 'ws_h3'
+            tcp_mode = 'xhttp_h3'
         """.trimIndent()
 
         val result = TcpOnlyConfig.apply(toml)
 
         assertFalse("must not contain xhttp_h3", result.contains("xhttp_h3"))
-        assertFalse("must not contain ws_h3", result.contains("ws_h3"))
 
         assertTrue("must contain xhttp_h2", result.contains("vless_mode = \"xhttp_h2\""))
-        assertTrue("must contain ws_h2 for ss_mode", result.contains("ss_mode = \"ws_h2\""))
-        assertTrue("must contain ws_h2 for tcp_mode", result.contains("tcp_mode = \"ws_h2\""))
+        assertTrue("must contain xhttp_h2 for ss_mode", result.contains("ss_mode = \"xhttp_h2\""))
+        assertTrue("must contain xhttp_h2 for tcp_mode", result.contains("tcp_mode = \"xhttp_h2\""))
         assertTrue("must contain xhttp_h2 for udp_mode", result.contains("udp_mode = \"xhttp_h2\""))
         assertTrue("must support single quotes xhttp_h2", result.contains("vless_mode = 'xhttp_h2'"))
-        assertTrue("must support single quotes ws_h2", result.contains("tcp_mode = 'ws_h2'"))
+        assertTrue("must support single quotes xhttp_h2", result.contains("tcp_mode = 'xhttp_h2'"))
+    }
+
+    @Test
+    fun `apply does not rewrite removed ws h3 carrier modes`() {
+        val toml = """
+            [[outline.uplinks]]
+            transport = "ss"
+            ss_mode = "ws_h3"
+        """.trimIndent()
+
+        val result = TcpOnlyConfig.apply(toml)
+
+        assertTrue(result.contains("ss_mode = \"ws_h3\""))
+        assertFalse(result.contains("ws_h2"))
     }
 
     @Test
@@ -100,7 +113,7 @@ class TcpOnlyConfigTest {
             link = "vless://uuid@host:443?type=xhttp&security=tls&alpn=h3#Share1"
 
             [[outline.uplinks.fallbacks]]
-            link = "ss://pass@host:443?type=ws&security=tls&alpn=h3,h2#Fallback1"
+            link = "ss://pass@host:443?type=xhttp&security=tls&alpn=h3,h2#Fallback1"
         """.trimIndent()
 
         val result = TcpOnlyConfig.apply(toml)

@@ -43,8 +43,8 @@ object ConfigValidation {
      *
      * - Valid TOML (`[tun]` / `[[outline.uplinks]]`) is returned unchanged.
      * - A `.txt` subscription containing `owf://`, `vless://`, or `ss://` share
-     *   links (either plain text or Base64-encoded, skipping blank lines, `#`
-     *   comments, and `ssconf://` lines) is converted into a complete client TOML.
+     *   links (either plain text or Base64-encoded, skipping blank lines and `#`
+     *   comments) is converted into a complete client TOML.
      * - HTML error pages and arbitrary non-config bodies return `null`.
      */
     fun normalizeSubscriptionBody(text: String): String? {
@@ -65,14 +65,19 @@ object ConfigValidation {
         for (rawLine in text.lines()) {
             val line = rawLine.trim()
             if (line.isEmpty() || line.startsWith("#")) continue
-            if (line.startsWith("ssconf://", ignoreCase = true)) continue
             val transport = when {
                 line.startsWith("owf://", ignoreCase = true) -> {
                     if (!ServerProfile.isValidOwfShareLink(line)) return null
                     "owf"
                 }
-                line.startsWith("vless://", ignoreCase = true) -> "vless"
-                line.startsWith("ss://", ignoreCase = true) -> "ss"
+                line.startsWith("vless://", ignoreCase = true) -> {
+                    if (!ServerProfile.isValidXhttpShareLink(line, "vless")) return null
+                    "vless"
+                }
+                line.startsWith("ss://", ignoreCase = true) -> {
+                    if (!ServerProfile.isValidXhttpShareLink(line, "ss")) return null
+                    "ss"
+                }
                 else -> return null
             }
             val normalized = transport + line.substring(transport.length)

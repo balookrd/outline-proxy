@@ -4,7 +4,7 @@ const OWF_SECRET_A: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
 #[test]
 fn test_parse_vless_share_link() {
-    let link = "vless://11111111-2222-3333-4444-555555555555@edge.example.com:443?security=tls&alpn=h3,h2&type=ws&path=%2Fsecret#Tokyo%20Edge";
+    let link = "vless://11111111-2222-3333-4444-555555555555@edge.example.com:443?security=tls&alpn=h3,h2&type=xhttp&path=%2Fsecret#Tokyo%20Edge";
     let profile = ServerProfile::from_link(link).expect("should parse vless link");
 
     assert_eq!(profile.name, "Tokyo Edge");
@@ -16,8 +16,7 @@ fn test_parse_vless_share_link() {
 
 #[test]
 fn test_parse_ss_sip002_share_link() {
-    let link =
-        "ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpQYXNzd29yZDEyMw==@ss.example.com:8443#Frankfurt%20SS";
+    let link = "ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpQYXNzd29yZDEyMw==@ss.example.com:8443?type=xhttp#Frankfurt%20SS";
     let profile = ServerProfile::from_link(link).expect("should parse ss link");
 
     assert_eq!(profile.name, "Frankfurt SS");
@@ -29,13 +28,28 @@ fn test_parse_ss_sip002_share_link() {
 
 #[test]
 fn test_parse_outline_wrapped_ss_link() {
-    let link = "outline://ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpQYXNzd29yZDEyMw==@outline.example.com:9443#Outline%20Node";
+    let link = "outline://ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpQYXNzd29yZDEyMw==@outline.example.com:9443?type=xhttp#Outline%20Node";
     let profile = ServerProfile::from_link(link).expect("should parse outline wrapped link");
 
     assert_eq!(profile.name, "Outline Node");
     assert_eq!(profile.transport, "ss");
     assert!(profile.link.starts_with("ss://"));
     assert_eq!(profile.server_host(), Some("outline.example.com".to_string()));
+}
+
+#[test]
+fn test_parse_rejects_removed_ss_and_vless_share_link_types() {
+    for link in [
+        "vless://11111111-2222-3333-4444-555555555555@vless.example.com:443?type=ws",
+        "vless://11111111-2222-3333-4444-555555555555@vless.example.com:443",
+        "ss://YWVzLTI1Ni1nY206cGFzcw@ss.example.com:443?type=ws",
+        "ss://YWVzLTI1Ni1nY206cGFzcw@ss.example.com:443",
+    ] {
+        assert!(
+            ServerProfile::from_link(link).is_err(),
+            "removed or implicit carrier must be rejected: {link}"
+        );
+    }
 }
 
 #[test]
@@ -292,8 +306,9 @@ fn test_normalize_subscription_payload_txt_base64_toml_and_html() {
         "owf://{OWF_SECRET_A}@edge.example.com:443/api/v1/sync?sni=edge.example.com&fp=chrome#Tokyo%20OWF"
     );
     let vless_link =
-        "vless://11111111-2222-3333-4444-555555555555@vless.example.com:443?type=ws#Seoul";
-    let ss_link = "ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpwYXNz@ss.example.com:8443#Frankfurt";
+        "vless://11111111-2222-3333-4444-555555555555@vless.example.com:443?type=xhttp#Seoul";
+    let ss_link =
+        "ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpwYXNz@ss.example.com:8443?type=xhttp#Frankfurt";
 
     let plain_txt = format!("# comment\n\n{owf_link}\n{vless_link}\n{ss_link}\n");
     let toml_from_plain = normalize_subscription_payload(&plain_txt)
@@ -330,12 +345,24 @@ fn test_normalize_subscription_payload_txt_base64_toml_and_html() {
         "<html><body>502 Bad Gateway</body></html>",
         "owf://garbage",
         &format!("owf://{OWF_SECRET_A}@edge.example.com:443/api/v1/sync?pad=1"),
+        "ssconf://sub.example.com/legacy",
+        "ss://YWVzLTI1Ni1nY206cGFzcw@ss.example.com:443?type=ws",
+        "ss://YWVzLTI1Ni1nY206cGFzcw@ss.example.com:443",
+        "vless://11111111-2222-3333-4444-555555555555@vless.example.com:443?type=ws",
+        "vless://11111111-2222-3333-4444-555555555555@vless.example.com:443",
     ] {
         assert!(
             normalize_subscription_payload(bad).is_err(),
             "invalid subscription body must be rejected: {bad}"
         );
     }
+    let mixed_legacy = format!(
+        "ssconf://sub.example.com/legacy\nowf://{OWF_SECRET_A}@edge.example.com:443/api/v1/sync"
+    );
+    assert!(
+        normalize_subscription_payload(&mixed_legacy).is_err(),
+        "legacy ssconf line must invalidate the complete subscription"
+    );
 }
 
 #[test]

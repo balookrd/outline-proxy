@@ -89,8 +89,8 @@ class TelemetryQueueTest {
         queue.record("vless_udp_private", "runtime", 102)
         queue.record("ss_ws_h3", "private-error", 103)
         val events = queue.batch(104)
-        assertEquals(listOf("ss_udp_ws_h3", "vless_xhttp_h2"), events.map { it.carrier })
-        assertEquals(listOf(100L, 101L), events.map { it.time })
+        assertEquals(listOf("vless_xhttp_h2"), events.map { it.carrier })
+        assertEquals(listOf(101L), events.map { it.time })
     }
 
     @Test fun retryAfterRestartKeepsTheOriginalBatch() {

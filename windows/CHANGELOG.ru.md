@@ -11,6 +11,12 @@ English version: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+### Изменено
+
+- Для share-ссылок VLESS и Shadowsocks теперь обязательно указывать
+  `type=xhttp`. Подписки со строками `ssconf://` отклоняются целиком, а не
+  пропускают такие записи.
+
 ### Добавлено
 
 - **Привилегированная служба Windows `OutlineProxyTun` для TUN-режима**:

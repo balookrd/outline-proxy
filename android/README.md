@@ -349,18 +349,21 @@ Nothing is torn down, and an unchanged value is not re-applied.
 ### TCP only mode (no HTTP/3)
 
 On networks where UDP 443 or QUIC is blocked or throttled, uplinks configured
-with `xhttp_h3` or `ws_h3` wait for the H3 handshake to time out before falling
-back to H2, and later attempts to return to H3 stall again.
+with `xhttp_h3` wait for the H3 handshake to time out before falling back to H2,
+and later attempts to return to H3 stall again.
 
 The **TCP only** switch on the **Keeping Alive** screen (for all profiles) and
 in the server editor (per profile) rewrites the config before start
-(`TcpOnlyConfig`): `xhttp_h3` → `xhttp_h2`, `ws_h3` → `ws_h2` in
+(`TcpOnlyConfig`): `xhttp_h3` → `xhttp_h2` in
 `owf_mode`/`vless_mode`/`ss_mode`/`tcp_mode`/`udp_mode`, and `h3` → `h2` in
 `alpn=` of share links (inserting `alpn=h2` on `owf://` links that omit `alpn=`,
 since OWF defaults to `xhttp_h3`). It applies to structured profiles, share
 links, `.toml`/`.txt` subscriptions and raw TOML overrides. UDP inside the
 tunnel (DNS, VoIP) is carried over the HTTP/2 connection. A change takes effect
 on the next connect.
+
+VLESS and Shadowsocks share links must include `type=xhttp`; links without that
+parameter are rejected.
 
 ### Network Rules and Wi-Fi automation
 

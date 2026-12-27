@@ -63,7 +63,7 @@ func testTomlSanitization() {
     assertTrue(escaped.contains("\\\""), "escapeToml must escape quotes as \\\"")
 
     let allowedTransports: Set<String> = [
-        "owf", "vless", "ss", "xhttp_h2", "xhttp_h3", "ws_h2", "ws_h3"
+        "owf", "vless", "ss", "xhttp_h2", "xhttp_h3"
     ]
     func sanitizeTransport(_ transport: String) -> String {
         let trimmed = transport.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -73,7 +73,7 @@ func testTomlSanitization() {
 
     assertEq(sanitizeTransport("owf"), "owf", "OWF transport allowed")
     assertEq(sanitizeTransport("xhttp_h3"), "xhttp_h3", "Valid transport allowed")
-    assertEq(sanitizeTransport("ws_h2"), "ws_h2", "Valid transport allowed")
+    assertEq(sanitizeTransport("ws_h2"), "vless", "Removed WS transport falls back")
     assertEq(sanitizeTransport("vless\n[injected]"), "vless", "Malicious transport falls back to vless")
     assertEq(sanitizeTransport("unknown_protocol"), "vless", "Unknown transport falls back to vless")
     print("   [OK] TOML sanitization passed")
@@ -266,15 +266,16 @@ func testSubscriptionNormalizationAndConfigGenerator() {
             if !generated.contains("enabled = true") {
                 fail("Generated OWF config must enforce [padding] enabled = true")
             }
+            if ConfigGenerator.sanitizeTransport("ws_h2") != "vless" {
+                fail("ConfigGenerator must reject removed ws_h2 transport")
+            }
 
-            // 2. Plain .txt subscription with comments, ssconf://, owf://, vless://, ss://
+            // 2. Plain .txt subscription with comments, owf://, vless://, ss://
             let plainTxt = """
             # Comment line
-            ssconf://sub.example.com/legacy
-
             owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@owf.fleet.example:443/api/v1/sync?sni=owf.fleet.example&fp=chrome#OWF%20Primary
             vless://11111111-1111-1111-1111-111111111111@vless.fleet.example:443?type=xhttp#VLESS
-            ss://YWVzLTI1Ni1nY206cGFzcw@ss.fleet.example:443#SS
+            ss://YWVzLTI1Ni1nY206cGFzcw@ss.fleet.example:443?type=xhttp#SS
             """
             guard let plainToml = SubscriptionFetcher.normalizeSubscriptionBody(plainTxt) else {
                 fail("Plain .txt subscription must normalize to TOML")
@@ -285,8 +286,23 @@ func testSubscriptionNormalizationAndConfigGenerator() {
                !plainToml.contains("transport = \"ss\"") {
                 fail("Normalized plain .txt TOML missing expected uplinks: \(plainToml)")
             }
+            if plainToml.contains("ssconf://") {
+                fail("Normalized plain .txt TOML must not contain ssconf://")
+            }
             if plainToml.contains("[padding]") {
                 fail("Normalized plain .txt TOML must not force global [padding] on plain VLESS/SS links:\n\(plainToml)")
+            }
+            let rejectedLegacySubscriptions = [
+                "ssconf://sub.example.com/legacy\n\(plainTxt)",
+                "vless://11111111-1111-1111-1111-111111111111@vless.example.com:443?type=ws",
+                "ss://YWVzLTI1Ni1nY206cGFzcw@ss.example.com:443?type=ws",
+                "vless://11111111-1111-1111-1111-111111111111@vless.example.com:443",
+                "ss://YWVzLTI1Ni1nY206cGFzcw@ss.example.com:443",
+            ]
+            for body in rejectedLegacySubscriptions {
+                if SubscriptionFetcher.normalizeSubscriptionBody(body) != nil {
+                    fail("SubscriptionFetcher must reject removed share-link format: \(body)")
+                }
             }
 
             // 2b. ServerProfile.from(link:) must support outline://<base64(owf://...)> and compressed IPv6 [::1]
@@ -298,6 +314,14 @@ func testSubscriptionNormalizationAndConfigGenerator() {
             let ipv6LoopbackOwf = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@[::1]:443/api/v1/sync#LoopbackV6"
             guard let parsedV6 = ServerProfile.from(link: ipv6LoopbackOwf), parsedV6.transport == "owf" else {
                 fail("ServerProfile.from(link:) must accept compressed IPv6 [::1] host")
+            }
+            for invalidLink in [
+                "vless://11111111-1111-1111-1111-111111111111@vless.example.com:443?type=ws",
+                "vless://11111111-1111-1111-1111-111111111111@vless.example.com:443",
+                "ss://YWVzLTI1Ni1nY206cGFzcw@ss.example.com:443?type=ws",
+                "ss://YWVzLTI1Ni1nY206cGFzcw@ss.example.com:443",
+            ] where ServerProfile.from(link: invalidLink) != nil {
+                fail("ServerProfile.from(link:) must reject removed share-link type: \(invalidLink)")
             }
 
             // 3. Base64-encoded .txt subscription
@@ -323,6 +347,16 @@ func testSubscriptionNormalizationAndConfigGenerator() {
             let tcpOnlyImplicit = TcpOnlyConfig.apply(to: validToml)
             if !tcpOnlyImplicit.contains("owf_mode = \"xhttp_h2\"") {
                 fail("TcpOnlyConfig.apply must inject owf_mode = \"xhttp_h2\" for structured OWF without explicit owf_mode:\n\(tcpOnlyImplicit)")
+            }
+            let legacyWsToml = """
+            [[outline.uplinks]]
+            transport = "ss"
+            ss_mode = "ws_h3"
+            """
+            let unchangedWsToml = TcpOnlyConfig.apply(to: legacyWsToml)
+            if !unchangedWsToml.contains(#"ss_mode = "ws_h3""#) ||
+                unchangedWsToml.contains("ws_h2") {
+                fail("TcpOnlyConfig must only rewrite XHTTP H3 modes:\n\(unchangedWsToml)")
             }
 
             // 5. Custom socksPort must apply to normalized .txt subscription in both socks5 and tun modes

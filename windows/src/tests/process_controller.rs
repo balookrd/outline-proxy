@@ -53,8 +53,9 @@ fn test_process_controller_status_response() {
 
     let profile = ServerProfile {
         name: "Test Server".to_string(),
-        link: "vless://11111111-2222-3333-4444-555555555555@example.com:443?type=ws#Test%20Server"
-            .to_string(),
+        link:
+            "vless://11111111-2222-3333-4444-555555555555@example.com:443?type=xhttp#Test%20Server"
+                .to_string(),
         ..Default::default()
     };
     store.add_profile(profile.clone()).unwrap();
@@ -104,7 +105,7 @@ fn test_process_controller_lifecycle_with_mock_process() {
         let controller = ProcessController::new();
         let profile = ServerProfile {
             name: "Mock Profile".to_string(),
-            link: "vless://test@127.0.0.1:443?type=ws".to_string(),
+            link: "vless://test@127.0.0.1:443?type=xhttp".to_string(),
             ..Default::default()
         };
         let settings = AppSettings::default();
