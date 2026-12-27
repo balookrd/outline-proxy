@@ -91,6 +91,12 @@ The script:
    build date written in by `PlistBuddy`.
 4. Signs the bundle ad-hoc (`codesign --force --deep --sign -`).
 
+To restore the standard artwork after the holidays, set `CFBundleIconFile`
+back to `AppIcon` in [`Resources/Info.plist`](Resources/Info.plist) and
+select `brand_logo_dark` and `brand_logo_light` in
+[`ThemeManager.swift`](Sources/OutlineProxy/UI/ThemeManager.swift).
+Rebuild the app and DMG. The DMG volume uses the icon selected by the app bundle.
+
 Launch:
 
 ```bash

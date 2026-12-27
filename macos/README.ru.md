@@ -92,6 +92,12 @@ failover): Swift-приложение запускает ядро дочерни
    сборки, которые прописывает `PlistBuddy`.
 4. Подписывает бандл ad-hoc (`codesign --force --deep --sign -`).
 
+Чтобы вернуть обычное оформление после праздников, укажите `AppIcon`
+в `CFBundleIconFile` в [`Resources/Info.plist`](Resources/Info.plist) и верните
+`brand_logo_dark` и `brand_logo_light` в
+[`ThemeManager.swift`](Sources/OutlineProxy/UI/ThemeManager.swift).
+Пересоберите приложение и DMG. Том DMG использует иконку из бандла приложения.
+
 Запуск:
 
 ```bash

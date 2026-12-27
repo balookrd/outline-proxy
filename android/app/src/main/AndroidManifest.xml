@@ -55,8 +55,9 @@
     <application
         android:allowBackup="false"
         android:usesCleartextTraffic="false"
-        android:icon="@mipmap/ic_launcher"
+        android:icon="@mipmap/ic_launcher_new_year"
         android:label="Outline Proxy"
+        android:roundIcon="@mipmap/ic_launcher_new_year_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.Material3.DayNight">
 

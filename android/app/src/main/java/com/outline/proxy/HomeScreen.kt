@@ -212,7 +212,7 @@ private fun VersionFooter(onCheckForUpdates: () -> Unit, updateStatus: String?) 
 private fun Header() {
     // The full-width brand banner with smooth Material 3 rounded corners
     val isDark = isSystemInDarkTheme()
-    val logo = if (isDark) R.drawable.brand_logo_dark else R.drawable.brand_logo_light
+    val logo = if (isDark) R.drawable.brand_logo_new_year_dark else R.drawable.brand_logo_new_year_light
     val shape = RoundedCornerShape(20.dp)
     val borderStroke = outlineCardBorder(isDark)
     Surface(

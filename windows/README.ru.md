@@ -231,6 +231,11 @@ GUI опрашивает `Status` раз в секунду, пока тунне�
 
 Сборка Windows-клиента автоматизирована скриптом `scripts/package-windows.sh`.
 
+Чтобы вернуть обычное оформление после праздников, уберите `new-year/` из
+путей `bundle.icon` в [`tauri.conf.json`](tauri.conf.json). В
+[`Header.svelte`](frontend/src/components/Header.svelte) верните
+`brand_logo_dark.png` и `brand_logo_light.png`, затем пересоберите пакет.
+
 ### Требования к окружению
 
 - **Rust**: тулчейн `nightly` или `stable` с поддержкой таргета

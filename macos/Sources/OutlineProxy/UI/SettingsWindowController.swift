@@ -398,8 +398,9 @@ public final class SettingsWindowController: NSWindowController {
         }
 
         bannerSubtitle.stringValue = currentMode.summary
-        if let iconURL = Bundle.main.url(forResource: "AppIcon_round", withExtension: "png") ??
-                         Bundle.main.url(forResource: "AppIcon", withExtension: "png"),
+        let iconAsset = Bundle.main.object(forInfoDictionaryKey: "CFBundleIconFile") as? String ?? "AppIcon"
+        if let iconURL = Bundle.main.url(forResource: "\(iconAsset)_round", withExtension: "png") ??
+                         Bundle.main.url(forResource: iconAsset, withExtension: "png"),
            let img = NSImage(contentsOf: iconURL) {
             bannerIcon.image = img
         } else {

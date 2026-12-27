@@ -177,6 +177,12 @@ export JAVA_HOME=<jdk17_home>   # установленный JDK 17, не JBR 25
 У debug-сборки application ID `com.outline.proxy.debug`, поэтому она ставится
 рядом с release-сборкой, а не поверх неё.
 
+Чтобы вернуть обычное оформление после праздников, укажите `@mipmap/ic_launcher`
+в `android:icon` и уберите `android:roundIcon` из
+[`AndroidManifest.xml`](app/src/main/AndroidManifest.xml). В шапке
+[`HomeScreen.kt`](app/src/main/java/com/outline/proxy/HomeScreen.kt) верните
+`brand_logo_dark` и `brand_logo_light`, затем пересоберите APK.
+
 ### Подпись release-сборки
 
 `:app:assembleRelease` подписывает APK, если креды доступны, и собирает

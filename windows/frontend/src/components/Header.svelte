@@ -15,7 +15,7 @@
 >
   <!-- Full Banner Image matching macOS scaling -->
   <img
-    src={theme === 'dark' ? '/brand_logo_dark.png' : '/brand_logo_light.png'}
+    src={theme === 'dark' ? '/brand_logo_new_year_dark.png' : '/brand_logo_new_year_light.png'}
     alt="Outline Proxy"
     class="w-full h-full object-contain object-left select-none pointer-events-none"
   />

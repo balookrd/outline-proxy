@@ -176,6 +176,12 @@ export JAVA_HOME=<jdk17_home>   # a JDK 17 installation, not Android Studio's JB
 The debug build has the application ID `com.outline.proxy.debug`, so it installs
 next to a release build instead of replacing it.
 
+To restore the standard artwork after the holidays, set `android:icon` to
+`@mipmap/ic_launcher` and remove `android:roundIcon` in
+[`AndroidManifest.xml`](app/src/main/AndroidManifest.xml). In the
+[`HomeScreen.kt`](app/src/main/java/com/outline/proxy/HomeScreen.kt) header,
+select `brand_logo_dark` and `brand_logo_light` again, then rebuild the APK.
+
 ### Release signing
 
 `:app:assembleRelease` signs the APK when release credentials are available,

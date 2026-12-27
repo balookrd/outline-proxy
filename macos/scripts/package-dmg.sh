@@ -234,9 +234,7 @@ if [[ "${SKIP_BUILD}" == "false" ]]; then
     cp "${MACOS_DIR}/Resources/tun-runner.sh" "${APP_BUNDLE}/Contents/Resources/tun-runner.sh"
 
     cp "${MACOS_DIR}/Resources/"*.png "${APP_BUNDLE}/Contents/Resources/" 2>/dev/null || true
-    if [[ -f "${MACOS_DIR}/Resources/AppIcon.icns" ]]; then
-        cp "${MACOS_DIR}/Resources/AppIcon.icns" "${APP_BUNDLE}/Contents/Resources/AppIcon.icns"
-    fi
+    cp "${MACOS_DIR}/Resources/"*.icns "${APP_BUNDLE}/Contents/Resources/"
 
     chmod +x "${APP_BUNDLE}/Contents/MacOS/OutlineProxy"
     chmod +x "${APP_BUNDLE}/Contents/Resources/outline-client"
@@ -276,9 +274,14 @@ trap cleanup EXIT
 cp -R "${APP_BUNDLE}" "${STAGING_DIR}/Outline Proxy.app"
 ln -s /Applications "${STAGING_DIR}/Applications"
 
-# Иконка тома, если доступна
-if [[ -f "${MACOS_DIR}/Resources/AppIcon.icns" ]]; then
-    cp "${MACOS_DIR}/Resources/AppIcon.icns" "${STAGING_DIR}/.VolumeIcon.icns"
+# Use the icon from the packaged app, including when --app-path supplies it.
+BUNDLE_ICON_NAME="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "${APP_BUNDLE}/Contents/Info.plist" 2>/dev/null || true)"
+VOLUME_ICON="${APP_BUNDLE}/Contents/Resources/${BUNDLE_ICON_NAME%.icns}.icns"
+if [[ ! -f "${VOLUME_ICON}" ]]; then
+    VOLUME_ICON="${MACOS_DIR}/Resources/AppIcon.icns"
+fi
+if [[ -f "${VOLUME_ICON}" ]]; then
+    cp "${VOLUME_ICON}" "${STAGING_DIR}/.VolumeIcon.icns"
     if command -v SetFile >/dev/null 2>&1; then
         SetFile -a C "${STAGING_DIR}" 2>/dev/null || true
     fi

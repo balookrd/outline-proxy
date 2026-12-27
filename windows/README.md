@@ -223,6 +223,11 @@ external installer. The build channel is fixed at compile time via
 
 Windows client packaging is automated by `scripts/package-windows.sh`.
 
+To restore the standard artwork after the holidays, remove `new-year/` from
+the `bundle.icon` paths in [`tauri.conf.json`](tauri.conf.json). In
+[`Header.svelte`](frontend/src/components/Header.svelte), select
+`brand_logo_dark.png` and `brand_logo_light.png` again, then rebuild the package.
+
 ### Environment requirements
 
 - **Rust**: `nightly` or `stable` toolchain with the

@@ -98,9 +98,7 @@ cp "${MACOS_DIR}/Resources/tun-runner.sh" "${APP_BUNDLE}/Contents/Resources/tun-
 
 # Скопировать иконки и графические ассеты интерфейса (логотипы, кольцо, карта мира)
 cp "${MACOS_DIR}/Resources/"*.png "${APP_BUNDLE}/Contents/Resources/" 2>/dev/null || true
-if [[ -f "${MACOS_DIR}/Resources/AppIcon.icns" ]]; then
-    cp "${MACOS_DIR}/Resources/AppIcon.icns" "${APP_BUNDLE}/Contents/Resources/AppIcon.icns"
-fi
+cp "${MACOS_DIR}/Resources/"*.icns "${APP_BUNDLE}/Contents/Resources/"
 
 chmod +x "${APP_BUNDLE}/Contents/MacOS/OutlineProxy"
 chmod +x "${APP_BUNDLE}/Contents/Resources/outline-client"

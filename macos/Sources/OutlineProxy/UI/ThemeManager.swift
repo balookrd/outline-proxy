@@ -119,7 +119,7 @@ public final class ThemeManager: @unchecked Sendable {
         secondaryText: NSColor(red: 0x94/255.0, green: 0xA3/255.0, blue: 0xB8/255.0, alpha: 1.0),
 
         mapTint: NSColor(white: 1.0, alpha: 0.22),
-        logoAsset: "brand_logo_dark",
+        logoAsset: "brand_logo_new_year_dark",
         ringAsset: "brand_ring_dark",
 
         badgeBg: NSColor(red: 0x1E/255.0, green: 0x29/255.0, blue: 0x3B/255.0, alpha: 1.0),
@@ -162,7 +162,7 @@ public final class ThemeManager: @unchecked Sendable {
         secondaryText: NSColor(red: 0x47/255.0, green: 0x55/255.0, blue: 0x69/255.0, alpha: 1.0),
 
         mapTint: NSColor(red: 0x0F/255.0, green: 0x17/255.0, blue: 0x2A/255.0, alpha: 0.12),
-        logoAsset: "brand_logo_light",
+        logoAsset: "brand_logo_new_year_light",
         ringAsset: "brand_ring_light",
 
         badgeBg: NSColor(red: 0xDB/255.0, green: 0xE6/255.0, blue: 0xFE/255.0, alpha: 1.0),
