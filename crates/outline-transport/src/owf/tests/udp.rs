@@ -2977,3 +2977,119 @@ async fn owf_udp_close_waits_for_server_fin_instead_of_aborting_reader() {
         "close() must wait briefly for the server's OwfFrame::Fin instead of aborting reader_task immediately"
     );
 }
+
+#[cfg(feature = "metrics")]
+const CLOSE_WITHOUT_FIN_UPLINK: &str = "owf-udp-close-without-fin-metric-test";
+
+#[cfg(feature = "metrics")]
+#[tokio::test]
+async fn owf_udp_close_aborting_reader_without_server_fin_is_not_recorded_as_dropped() {
+    let secret = outline_wire::owf::OwfSecret::from_bytes([0x5b; 32]);
+    let auth_key = outline_wire::owf::OwfAuthKey::derive(&secret);
+    let auth_srv = auth_key.clone();
+    let base_path = "/owf-udp-close-silent";
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+
+    let _srv = AbortOnDrop::new(tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let io = hyper_util::rt::TokioIo::new(stream);
+        let svc = hyper::service::service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
+            let auth = auth_srv.clone();
+            async move {
+                let now_sec = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs();
+                let (_user, nonce) = outline_wire::owf::verify_cookie_headers(
+                    req.headers(),
+                    "sid",
+                    &format!("127.0.0.1:{port}"),
+                    base_path,
+                    now_sec,
+                    std::iter::once(&auth),
+                )
+                .expect("valid cookie");
+                let (tx, rx) = mpsc::channel::<Result<Bytes, std::convert::Infallible>>(4);
+                let mut head = BytesMut::from(
+                    super::build_accept_marker_frame(&auth, &nonce, &[0u8; 4]).as_ref(),
+                );
+                super::encode_frame_into(
+                    &OwfFrame::OpenOk(OwfOpenOk {
+                        status: OwfOpenStatus::Ok,
+                        issued_session: None,
+                        resume_hit: None,
+                        dgram_ok: false,
+                    }),
+                    &mut head,
+                );
+                tx.send(Ok(head.freeze())).await.unwrap();
+                let mut req_body = req.into_body();
+                tokio::spawn(async move {
+                    use http_body_util::BodyExt;
+                    while req_body.frame().await.is_some() {}
+                    // Keep the response body open and deliberately never send
+                    // a reciprocal server FIN.
+                    let _tx = tx;
+                    std::future::pending::<()>().await;
+                });
+                let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+                    rx.recv().await.map(|r| (r.map(hyper::body::Frame::data), rx))
+                });
+                Ok::<_, std::convert::Infallible>(hyper::Response::new(
+                    http_body_util::StreamBody::new(Box::pin(stream)),
+                ))
+            }
+        });
+        let _ = hyper::server::conn::http2::Builder::new(hyper_util::rt::TokioExecutor::new())
+            .serve_connection(io, svc)
+            .await;
+    }));
+
+    let url = Url::parse(&format!("http://127.0.0.1:{port}{base_path}")).unwrap();
+    let cache = DnsCache::default();
+    let connected = crate::with_dial_uplink_scope(
+        CLOSE_WITHOUT_FIN_UPLINK,
+        connect_owf_udp(OwfUdpDialOptions {
+            cache: &cache,
+            url: &url,
+            mode: TransportMode::XhttpH2,
+            source: DialSource::Probe,
+            network: DialNetworkOptions::default(),
+            auth_key: &auth_key,
+            cookie_name: "sid",
+            cookie_cache: None,
+            resume_capable: false,
+            home_affinity: None,
+            on_session_id_fn: None,
+            uplink_binding: None,
+            resume_store: crate::UdpResumeStore::private(),
+            resume_key: None,
+            device_id: None,
+        }),
+    )
+    .await
+    .expect("connect_owf_udp");
+
+    connected
+        .transport
+        .send_packet(b"\x01\x01\x01\x01\x01\x00\x35hi")
+        .await
+        .unwrap();
+
+    let clean_before = owf_stream_close_count("h2", "clean_fin", CLOSE_WITHOUT_FIN_UPLINK);
+    let dropped_before = owf_stream_close_count("h2", "dropped", CLOSE_WITHOUT_FIN_UPLINK);
+    connected.transport.close().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let clean_after = owf_stream_close_count("h2", "clean_fin", CLOSE_WITHOUT_FIN_UPLINK);
+    let dropped_after = owf_stream_close_count("h2", "dropped", CLOSE_WITHOUT_FIN_UPLINK);
+
+    assert_eq!(
+        dropped_after, dropped_before,
+        "clean close() aborting a silent reader must not be recorded as dropped"
+    );
+    assert!(
+        clean_after > clean_before,
+        "clean close() must be recorded as clean_fin, got before={clean_before} after={clean_after}"
+    );
+}

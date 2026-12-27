@@ -16,7 +16,7 @@ use outline_transport::{DnsCache, TcpReader, TcpWriter};
 use crate::config::{TargetAddr, TcpProbeConfig, TransportMode, UplinkConfig, UplinkTransport};
 
 use super::metrics::BytesRecorder;
-use super::transport::{close_probe_tcp_transport, connect_probe_tcp};
+use super::transport::{ProbeTcpTransport, connect_probe_tcp};
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn run_tcp_tunnel_probe(
@@ -43,7 +43,7 @@ pub(super) async fn run_tcp_tunnel_probe(
     // into the upstream stream. SS-AEAD requires it.
     let needs_socks5_target = uplink.transport == UplinkTransport::Ss;
     let target_wire = target.to_wire_bytes()?;
-    let (mut writer, mut reader, downgraded_from) = connect_probe_tcp(
+    let (writer, reader, downgraded_from) = connect_probe_tcp(
         cache,
         uplink,
         &target,
@@ -53,6 +53,7 @@ pub(super) async fn run_tcp_tunnel_probe(
         dial_limit,
     )
     .await?;
+    let mut transport = ProbeTcpTransport::new(&uplink.name, "tcp", writer, reader);
     if let Some(flag) = owf_carrier_confirmed.as_ref() {
         flag.store(true, Ordering::Release);
     }
@@ -68,9 +69,10 @@ pub(super) async fn run_tcp_tunnel_probe(
         transport: "tcp",
         probe: "tcp",
     };
+    let (writer, reader) = transport.parts_mut();
     let result = exchange_tcp_tunnel_probe(
-        &mut writer,
-        &mut reader,
+        writer,
+        reader,
         &uplink.name,
         &probe.host,
         probe.port,
@@ -80,7 +82,7 @@ pub(super) async fn run_tcp_tunnel_probe(
     )
     .await;
 
-    close_probe_tcp_transport(&uplink.name, "tcp", &mut writer, &mut reader).await;
+    transport.close().await;
     result.map(|ok| (ok, downgraded_from))
 }
 

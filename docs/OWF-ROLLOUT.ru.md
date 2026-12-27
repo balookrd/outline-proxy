@@ -311,7 +311,13 @@ curl -fsS -X POST http://127.0.0.1:9191/control/apply \
     оборот и fan-out носителей пула HTTP/3 для `owf_h3` и `xhttp_h3`.
   - Дозвоны-пробы (`source="probe"`) отделены от пользовательского трафика во
     всех метриках dial/fallback/config/redial/H1; DPI-правила Guardian и vmalert
-    фильтруют `source="traffic"`.
+    фильтруют `source="traffic"`. OWF UDP DNS-пробы дозваниваются внутри
+    `dial_in_uplink_scope`, поэтому их метрики несут имя аплинка, а при
+    таймауте/ошибке поток отменяется через `Reset(Abort)` (`client_cancel` /
+    серверный `client_reset`), а не дропается reader. Тот же cancellation-safe
+    teardown применяется к OWF `tls`/`http`/`tcp`-пробам и тёплым probe-слотам
+    при таймауте или очистке; carrier-only OWF проба шлёт `Reset(Abort)` до
+    `OPEN`, не создавая серверный `silent_eof`.
   - `outline_ws_owf_frame_bytes_total{carrier,direction,kind}` и
     `outline_ws_owf_record_size_bytes{carrier,direction}` — соотношение байт
     `payload`/`pad`/`cover` (включая `EarlyShaper` и UDP-фреймы) и распределение

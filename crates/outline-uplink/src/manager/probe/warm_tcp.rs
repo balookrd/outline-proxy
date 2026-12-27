@@ -72,6 +72,33 @@ impl WarmTcpProbe {
             },
         }
     }
+
+    fn into_parts(self) -> (TcpWriter, TcpReader) {
+        match self {
+            Self::Vless { writer, reader, .. }
+            | Self::Ws { writer, reader, .. }
+            | Self::Owf { writer, reader, .. } => (writer, reader),
+        }
+    }
+
+    async fn close(self) {
+        let (mut writer, mut reader) = self.into_parts();
+        crate::probe::transport::cancel_probe_tcp_transport(
+            "warm-tcp-probe",
+            "http",
+            &mut writer,
+            &mut reader,
+        )
+        .await;
+    }
+
+    fn close_in_background(self) {
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                self.close().await;
+            });
+        }
+    }
 }
 
 pub(crate) type WarmTcpProbeSlot = Arc<Mutex<Option<WarmTcpProbe>>>;
@@ -90,19 +117,24 @@ pub(crate) fn take_if_matches(
     expected_host: &str,
     expected_port: u16,
 ) -> Option<WarmTcpProbe> {
-    let mut guard = slot.lock();
-    match guard.as_ref().map(|w| (w.mode(), w.target())) {
-        Some((mode, (host, port)))
-            if mode == expected_mode && host == expected_host && port == expected_port =>
-        {
-            guard.take()
-        },
-        Some(_) => {
-            *guard = None;
-            None
-        },
-        None => None,
+    let stale = {
+        let mut guard = slot.lock();
+        match guard.as_ref().map(|w| (w.mode(), w.target())) {
+            Some((mode, (host, port)))
+                if mode == expected_mode && host == expected_host && port == expected_port =>
+            {
+                return guard.take();
+            },
+            Some(_) => guard.take(),
+            None => None,
+        }
+    };
+    if let Some(warm) = stale {
+        // A carrier/target change discarded the cached pipe. Close/cancel it
+        // instead of dropping an OWF writer/reader pair unclassified.
+        warm.close_in_background();
     }
+    None
 }
 
 /// Re-insert the pipe after a successful probe round-trip *and* a
@@ -111,7 +143,10 @@ pub(crate) fn put_back(slot: &WarmTcpProbeSlot, warm: WarmTcpProbe) {
     let mut guard = slot.lock();
     if guard.is_none() {
         *guard = Some(warm);
+        return;
     }
+    drop(guard);
+    warm.close_in_background();
 }
 
 /// True when the slot holds a transport whose carrier mode and probe target
@@ -138,7 +173,10 @@ pub(crate) fn peek_target(slot: &WarmTcpProbeSlot) -> Option<(String, u16)> {
 
 /// Drop the cached pipe (UDP `mode_downgrade` analog for TCP).
 pub(crate) fn clear(slot: &WarmTcpProbeSlot) {
-    *slot.lock() = None;
+    let stale = slot.lock().take();
+    if let Some(warm) = stale {
+        warm.close_in_background();
+    }
 }
 
 /// Send a HEAD/keep-alive request through the cached pipe (if any) and
@@ -176,6 +214,7 @@ pub(crate) async fn keepalive_tick(
             (writer, reader, mode, target, WarmTcpKind::Owf)
         },
     };
+    // `reader` must stay mutable for the failure-path cancel teardown.
     let outcome = async {
         writer.send_chunk(request).await.ok()?;
         const MAX_HEADER_BYTES: usize = 16 * 1024;
@@ -238,7 +277,13 @@ pub(crate) async fn keepalive_tick(
         put_back(slot, warm);
         Some(rtt)
     } else {
-        let _ = writer.close().await;
+        crate::probe::transport::cancel_probe_tcp_transport(
+            "warm-tcp-probe",
+            "http",
+            &mut writer,
+            &mut reader,
+        )
+        .await;
         None
     }
 }

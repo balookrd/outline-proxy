@@ -316,7 +316,13 @@ exports low-cardinality Prometheus metrics on both sides:
     pooled HTTP/3 carrier turnover and fan-out for `owf_h3` and `xhttp_h3`.
   - Probe dials (`source="probe"`) are kept separate from user traffic in every
     dial/fallback/config/redial/H1 metric; Guardian and vmalert DPI rules filter
-    `source="traffic"`.
+    `source="traffic"`. OWF UDP DNS probes dial inside `dial_in_uplink_scope`,
+    so their metrics carry the uplink name, and a timed-out or failed probe
+    cancels the stream with `Reset(Abort)` (`client_cancel` / server
+    `client_reset`) instead of dropping the reader. The same cancellation-safe
+    teardown covers OWF `tls`/`http`/`tcp` probes and warm probe slots on
+    timeout/clear; the carrier-only OWF probe sends `Reset(Abort)` before
+    `OPEN`, avoiding a server-side `silent_eof`.
   - `outline_ws_owf_frame_bytes_total{carrier,direction,kind}` and
     `outline_ws_owf_record_size_bytes{carrier,direction}` — `payload`/`pad`/`cover`
     wire byte breakdown (including `EarlyShaper` and UDP frames) and wire record

@@ -92,6 +92,15 @@ impl TcpWriter {
         }
     }
 
+    /// Local cancellation of an OWF TCP stream (`Reset(Abort)` +
+    /// `client_cancel`); non-OWF transports fall back to a clean close.
+    pub async fn cancel_local_close(&mut self) -> Result<()> {
+        match self {
+            Self::Owf(w) => w.cancel_local_close().await,
+            _ => self.close().await,
+        }
+    }
+
     /// Retires the writer for migration without emitting an application-level
     /// `FIN` frame on OWF carriers so the server parks the session instead of
     /// closing it. Non-OWF transports fall back to [`Self::close`].
@@ -256,6 +265,15 @@ impl TcpReader {
             Self::Socket(r) => r.closed_cleanly,
             Self::Vless(r) => r.closed_cleanly(),
             Self::Owf(r) => r.closed_cleanly(),
+        }
+    }
+
+    /// Records `clean_fin` on an OWF reader when the caller sent a clean FIN
+    /// and drained the reader, but the reciprocal server FIN did not arrive
+    /// before the drain window expired. Preserves any existing terminal cause.
+    pub fn mark_clean_fin_if_unset(&mut self) {
+        if let Self::Owf(r) = self {
+            r.mark_clean_fin_if_unset();
         }
     }
 

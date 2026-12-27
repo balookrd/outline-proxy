@@ -24,7 +24,7 @@ use crate::config::{TargetAddr, TransportMode, UplinkConfig, UplinkTransport};
 use crate::manager::probe::warm_tcp::{self, WarmTcpProbe, WarmTcpProbeSlot};
 
 use super::metrics::BytesRecorder;
-use super::transport::{close_probe_tcp_transport, connect_probe_tcp};
+use super::transport::{ProbeTcpTransport, connect_probe_tcp};
 
 pub(super) fn warm_http_probe_budget(budget: Duration) -> Duration {
     (budget / 3).min(Duration::from_secs(2))
@@ -95,10 +95,12 @@ pub(super) async fn run_http_probe(
 
     let warm_taken =
         warm_slot.and_then(|slot| warm_tcp::take_if_matches(slot, effective_tcp_mode, host, port));
-    let (mut writer, mut reader, mut downgraded_from, mut dialed_fresh) = match warm_taken {
+    let (mut transport, mut downgraded_from, mut dialed_fresh) = match warm_taken {
         Some(WarmTcpProbe::Vless { writer, reader, .. })
         | Some(WarmTcpProbe::Ws { writer, reader, .. })
-        | Some(WarmTcpProbe::Owf { writer, reader, .. }) => (writer, reader, None, false),
+        | Some(WarmTcpProbe::Owf { writer, reader, .. }) => {
+            (ProbeTcpTransport::new(&uplink.name, "http", writer, reader), None, false)
+        },
         None => {
             let (w, r, downgraded) = connect_probe_tcp(
                 cache,
@@ -118,29 +120,32 @@ pub(super) async fn run_http_probe(
             {
                 *slot.lock().unwrap() = Some(mode);
             }
-            (w, r, downgraded, true)
+            (ProbeTcpTransport::new(&uplink.name, "http", w, r), downgraded, true)
         },
     };
 
     // Skip the SOCKS5 target prefix on a reused pipe — the server
     // already locked the tunnel onto the probe target at dial time. Sending
     // it again would corrupt the upstream HTTP byte stream.
-    let warm_fut = exchange_http_probe(
-        &mut writer,
-        &mut reader,
-        host,
-        port,
-        &path,
-        &target_wire,
-        needs_socks5_target && dialed_fresh,
-        &bytes,
-    );
-    let mut result = if dialed_fresh {
-        warm_fut.await
-    } else {
-        tokio::time::timeout(warm_http_probe_budget(budget), warm_fut)
-            .await
-            .unwrap_or_else(|_| Err(anyhow!("warm HTTP probe timed out")))
+    let mut result = {
+        let (writer, reader) = transport.parts_mut();
+        let warm_fut = exchange_http_probe(
+            writer,
+            reader,
+            host,
+            port,
+            &path,
+            &target_wire,
+            needs_socks5_target && dialed_fresh,
+            &bytes,
+        );
+        if dialed_fresh {
+            warm_fut.await
+        } else {
+            tokio::time::timeout(warm_http_probe_budget(budget), warm_fut)
+                .await
+                .unwrap_or_else(|_| Err(anyhow!("warm HTTP probe timed out")))
+        }
     };
 
     if result.is_ok()
@@ -151,14 +156,10 @@ pub(super) async fn run_http_probe(
     }
 
     // If a cached warm pipe failed (idle stream/keep-alive closed by server),
-    // close it and retry once on a fresh dial so stale warm slots neither
+    // cancel it and retry once on a fresh dial so stale warm slots neither
     // fail the probe nor leave `owf_carrier_confirmed` unset.
     if result.is_err() && !dialed_fresh {
-        let _ = tokio::time::timeout(
-            Duration::from_millis(250),
-            close_probe_tcp_transport(&uplink.name, "http", &mut writer, &mut reader),
-        )
-        .await;
+        transport.cancel().await;
         let (w, r, downgraded) = connect_probe_tcp(
             cache,
             uplink,
@@ -177,13 +178,13 @@ pub(super) async fn run_http_probe(
         {
             *slot.lock().unwrap() = Some(mode);
         }
-        writer = w;
-        reader = r;
+        transport = ProbeTcpTransport::new(&uplink.name, "http", w, r);
         downgraded_from = downgraded;
         dialed_fresh = true;
+        let (writer, reader) = transport.parts_mut();
         result = exchange_http_probe(
-            &mut writer,
-            &mut reader,
+            writer,
+            reader,
             host,
             port,
             &path,
@@ -217,6 +218,7 @@ pub(super) async fn run_http_probe(
         };
     if keep_warm {
         if let Some(slot) = warm_slot {
+            let (writer, reader) = transport.into_parts();
             let target_key = (host.to_string(), port);
             let warm = match uplink.transport {
                 UplinkTransport::Vless => WarmTcpProbe::Vless {
@@ -239,6 +241,8 @@ pub(super) async fn run_http_probe(
                 },
             };
             warm_tcp::put_back(slot, warm);
+        } else {
+            transport.close().await;
         }
     } else {
         debug!(
@@ -250,7 +254,7 @@ pub(super) async fn run_http_probe(
             server_will_close,
             "closing probe transport after HTTP probe"
         );
-        close_probe_tcp_transport(&uplink.name, "http", &mut writer, &mut reader).await;
+        transport.close().await;
     }
     match probe_err {
         Some(err) => Err(err),

@@ -73,8 +73,16 @@ impl WarmUdpProbe {
                 let _ = transport.close().await;
             },
             Self::Owf { transport, .. } => {
-                let _ = transport.close().await;
+                let _ = transport.cancel_local_close().await;
             },
+        }
+    }
+
+    fn close_in_background(self) {
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                self.close().await;
+            });
         }
     }
 }
@@ -98,27 +106,33 @@ pub(crate) fn take_if_matches(
     slot: &WarmUdpProbeSlot,
     expected_mode: TransportMode,
 ) -> Option<WarmUdpProbe> {
-    let mut guard = slot.lock();
-    match guard.as_ref().map(WarmUdpProbe::mode) {
-        Some(mode) if mode == expected_mode => guard.take(),
-        Some(_) => {
-            *guard = None;
-            None
-        },
-        None => None,
+    let stale = {
+        let mut guard = slot.lock();
+        match guard.as_ref().map(WarmUdpProbe::mode) {
+            Some(mode) if mode == expected_mode => return guard.take(),
+            Some(_) => guard.take(),
+            None => None,
+        }
+    };
+    if let Some(warm) = stale {
+        warm.close_in_background();
     }
+    None
 }
 
 /// Re-insert the transport after a successful probe round-trip.
 ///
 /// If the slot already holds a value (a concurrent probe attempt put one
-/// back first) this drops the newer transport — single-flight semantics
-/// are sufficient here.
+/// back first) the newer transport is closed in the background —
+/// single-flight semantics are sufficient here.
 pub(crate) fn put_back(slot: &WarmUdpProbeSlot, warm: WarmUdpProbe) {
     let mut guard = slot.lock();
     if guard.is_none() {
         *guard = Some(warm);
+        return;
     }
+    drop(guard);
+    warm.close_in_background();
 }
 
 /// True when the slot holds a transport whose carrier mode matches
@@ -132,7 +146,10 @@ pub(crate) fn peek_matches(slot: &WarmUdpProbeSlot, expected_mode: TransportMode
 /// Clear the slot (e.g. after a UDP `mode_downgrade` so the next probe
 /// re-dials on the new effective carrier).
 pub(crate) fn clear(slot: &WarmUdpProbeSlot) {
-    *slot.lock() = None;
+    let stale = slot.lock().take();
+    if let Some(warm) = stale {
+        warm.close_in_background();
+    }
 }
 
 /// Send a single DNS query through the cached transport (if any) and
@@ -187,7 +204,7 @@ pub(crate) async fn keepalive_tick(
                 put_back(slot, WarmUdpProbe::Owf { transport, mode });
                 Some(rtt)
             } else {
-                let _ = transport.close().await;
+                let _ = transport.cancel_local_close().await;
                 None
             }
         },

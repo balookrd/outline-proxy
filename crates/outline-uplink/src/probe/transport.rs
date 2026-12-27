@@ -212,6 +212,22 @@ async fn connect_probe_tcp_inner(
     }
 }
 
+async fn drain_owf_probe_reader(reader: &mut TcpReader) {
+    const DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(250);
+    const MAX_DRAIN_BYTES: usize = 64 * 1024;
+    let _ = tokio::time::timeout(DRAIN_TIMEOUT, async {
+        let mut drained = 0usize;
+        while drained < MAX_DRAIN_BYTES {
+            match reader.read_chunk().await {
+                Ok(chunk) if chunk.is_empty() => break,
+                Ok(chunk) => drained = drained.saturating_add(chunk.len()),
+                Err(_) => break,
+            }
+        }
+    })
+    .await;
+}
+
 /// Best-effort teardown for a TCP probe transport. Close failures are logged
 /// at debug level rather than surfaced to the caller — by the time we get here
 /// the probe result has already been decided and the interesting error is
@@ -239,18 +255,108 @@ pub(super) async fn close_probe_tcp_transport(
     // already gone), poll the OWF reader so its terminal cause reflects the
     // transport failure instead of being dropped as `cause="dropped"`.
     if matches!(reader, TcpReader::Owf(_)) {
-        const DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(250);
-        const MAX_DRAIN_BYTES: usize = 64 * 1024;
-        let _ = tokio::time::timeout(DRAIN_TIMEOUT, async {
-            let mut drained = 0usize;
-            while drained < MAX_DRAIN_BYTES {
-                match reader.read_chunk().await {
-                    Ok(chunk) if chunk.is_empty() => break,
-                    Ok(chunk) => drained = drained.saturating_add(chunk.len()),
-                    Err(_) => break,
-                }
-            }
-        })
-        .await;
+        drain_owf_probe_reader(reader).await;
+        // We sent FIN; if no reciprocal server FIN arrived inside the drain
+        // window, the close is still a clean caller-initiated FIN, not an
+        // unexplained reader drop. Existing causes (carrier_broken, reset,
+        // clean_fin) are preserved by `try_set`.
+        reader.mark_clean_fin_if_unset();
+    }
+}
+
+/// Cancels a TCP probe transport on timeout/error/cancellation. For OWF this
+/// sends `Reset(Abort)` (`client_cancel` / server `client_reset`) before the
+/// reader is drained and dropped; other transports get the normal close path.
+pub(crate) async fn cancel_probe_tcp_transport(
+    uplink_name: &str,
+    probe: &'static str,
+    writer: &mut TcpWriter,
+    reader: &mut TcpReader,
+) {
+    if let Err(error) = writer.cancel_local_close().await {
+        debug!(
+            uplink = %uplink_name,
+            transport = "tcp",
+            probe,
+            error = %format!("{error:#}"),
+            "probe transport cancel returned error during teardown"
+        );
+    }
+    if matches!(reader, TcpReader::Owf(_)) {
+        drain_owf_probe_reader(reader).await;
+    }
+}
+
+/// Cancellation-safe owner of a probe's TCP `(writer, reader)` pair.
+///
+/// Probe stages run under `run_stage`'s timeout. Dropping the stage future
+/// drops its locals without reaching the explicit teardown line; for OWF that
+/// left the reader with no terminal cause (`dropped`) and closed the carrier
+/// without `Reset`/`FIN` (server `carrier_broken`). This guard owns the pair
+/// between dial and explicit close/cancel and spawns the cancellation teardown
+/// on an unexpected drop.
+pub(super) struct ProbeTcpTransport {
+    writer: Option<TcpWriter>,
+    reader: Option<TcpReader>,
+    uplink_name: String,
+    probe: &'static str,
+}
+
+impl ProbeTcpTransport {
+    pub(super) fn new(
+        uplink_name: &str,
+        probe: &'static str,
+        writer: TcpWriter,
+        reader: TcpReader,
+    ) -> Self {
+        Self {
+            writer: Some(writer),
+            reader: Some(reader),
+            uplink_name: uplink_name.to_owned(),
+            probe,
+        }
+    }
+
+    pub(super) fn parts_mut(&mut self) -> (&mut TcpWriter, &mut TcpReader) {
+        (
+            self.writer.as_mut().expect("probe writer taken"),
+            self.reader.as_mut().expect("probe reader taken"),
+        )
+    }
+
+    pub(super) fn into_parts(mut self) -> (TcpWriter, TcpReader) {
+        (
+            self.writer.take().expect("probe writer taken"),
+            self.reader.take().expect("probe reader taken"),
+        )
+    }
+
+    pub(super) async fn close(mut self) {
+        if let (Some(mut writer), Some(mut reader)) = (self.writer.take(), self.reader.take()) {
+            close_probe_tcp_transport(&self.uplink_name, self.probe, &mut writer, &mut reader)
+                .await;
+        }
+    }
+
+    pub(super) async fn cancel(mut self) {
+        if let (Some(mut writer), Some(mut reader)) = (self.writer.take(), self.reader.take()) {
+            cancel_probe_tcp_transport(&self.uplink_name, self.probe, &mut writer, &mut reader)
+                .await;
+        }
+    }
+}
+
+impl Drop for ProbeTcpTransport {
+    fn drop(&mut self) {
+        let (Some(mut writer), Some(mut reader)) = (self.writer.take(), self.reader.take()) else {
+            return;
+        };
+        let uplink_name = self.uplink_name.clone();
+        let probe = self.probe;
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                cancel_probe_tcp_transport(&uplink_name, probe, &mut writer, &mut reader).await;
+            });
+        }
     }
 }

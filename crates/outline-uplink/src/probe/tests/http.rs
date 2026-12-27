@@ -93,18 +93,20 @@ async fn ss_style_http_probe_prefixes_socks5_target() {
 }
 
 /// Carrier-only OWF probe (`[probe.ws] enabled = true` without an app probe)
-/// must verify the carrier + accept marker WITHOUT flushing the pending `OPEN`
-/// frame to an exit target. Flushing it opens a real upstream connect attempt
-/// on the server (and `finish()` would then send a FIN after it), polluting
-/// upstream-connect metrics and breaking home-affinity isolation checks.
+/// must verify the carrier + accept marker and tear down with
+/// `Reset(Abort)` WITHOUT flushing the pending `OPEN` frame to an exit target.
+/// Flushing `OPEN` opens a real upstream connect attempt on the server,
+/// polluting upstream-connect metrics and breaking home-affinity isolation.
 #[tokio::test]
-async fn owf_carrier_probe_does_not_flush_open_to_an_exit_target() {
+async fn owf_carrier_probe_cancels_without_flushing_open_to_an_exit_target() {
     use std::net::Ipv4Addr;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use base64::Engine;
+    use bytes::BytesMut;
     use outline_wire::owf::{
-        OwfAuthKey, OwfSecret, build_accept_marker_frame as try_build_accept_marker_frame,
+        OwfAuthKey, OwfFrame, OwfSecret, OwfStreamDecoder,
+        build_accept_marker_frame as try_build_accept_marker_frame,
     };
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
@@ -113,8 +115,10 @@ async fn owf_carrier_probe_does_not_flush_open_to_an_exit_target() {
     let auth_key = OwfAuthKey::derive(&secret);
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.expect("bind");
     let port = listener.local_addr().unwrap().port();
-    let posts = Arc::new(AtomicUsize::new(0));
-    let posts_srv = Arc::clone(&posts);
+    let opens = Arc::new(AtomicUsize::new(0));
+    let resets = Arc::new(AtomicUsize::new(0));
+    let opens_srv = Arc::clone(&opens);
+    let resets_srv = Arc::clone(&resets);
 
     let server = tokio::spawn(async move {
         loop {
@@ -122,7 +126,8 @@ async fn owf_carrier_probe_does_not_flush_open_to_an_exit_target() {
                 break;
             };
             let auth = auth_key.clone();
-            let posts = Arc::clone(&posts_srv);
+            let opens = Arc::clone(&opens_srv);
+            let resets = Arc::clone(&resets_srv);
             tokio::spawn(async move {
                 let mut req_buf = vec![0u8; 8192];
                 let n = match stream.read(&mut req_buf).await {
@@ -161,7 +166,46 @@ async fn owf_carrier_probe_does_not_flush_open_to_an_exit_target() {
                     let _ = stream.write_all(&marker).await;
                     let _ = stream.write_all(b"\r\n0\r\n\r\n").await;
                 } else if first_line.starts_with("POST ") {
-                    posts.fetch_add(1, Ordering::SeqCst);
+                    let (headers, mut body) =
+                        match req_buf[..n].windows(4).position(|w| w == b"\r\n\r\n") {
+                            Some(pos) => {
+                                let split = pos + 4;
+                                (&req_buf[..pos], req_buf[split..n].to_vec())
+                            },
+                            None => return,
+                        };
+                    let headers = String::from_utf8_lossy(headers);
+                    let content_len: usize = headers
+                        .lines()
+                        .find_map(|line| {
+                            let (k, v) = line.split_once(':')?;
+                            k.trim()
+                                .eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    while body.len() < content_len {
+                        let mut tmp = [0u8; 4096];
+                        let Ok(m) = stream.read(&mut tmp).await else { return };
+                        if m == 0 {
+                            return;
+                        }
+                        body.extend_from_slice(&tmp[..m]);
+                    }
+                    let mut buf = BytesMut::from(&body[..content_len]);
+                    let mut decoder = OwfStreamDecoder::new();
+                    while let Ok(Some(frame)) = decoder.decode(&mut buf) {
+                        match frame {
+                            OwfFrame::Open(_) => {
+                                opens.fetch_add(1, Ordering::SeqCst);
+                            },
+                            OwfFrame::Reset(_) => {
+                                resets.fetch_add(1, Ordering::SeqCst);
+                            },
+                            _ => {},
+                        }
+                    }
                     let _ = stream
                         .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
                         .await;
@@ -186,9 +230,14 @@ async fn owf_carrier_probe_does_not_flush_open_to_an_exit_target() {
     assert!(result.is_ok(), "carrier probe must accept the marker: {result:?}");
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     assert_eq!(
-        posts.load(Ordering::SeqCst),
+        opens.load(Ordering::SeqCst),
         0,
-        "carrier-only OWF probe must not flush OPEN/POST to an exit target"
+        "carrier-only OWF probe must not flush OPEN to an exit target"
+    );
+    assert_eq!(
+        resets.load(Ordering::SeqCst),
+        1,
+        "carrier-only OWF probe must cancel with Reset(Abort) so the server records client_reset"
     );
     server.abort();
 }
@@ -501,6 +550,168 @@ fn warm_http_probe_budget_is_capped_and_leaves_headroom_for_fresh_redial() {
 
     assert_eq!(warm_http_probe_budget(Duration::from_secs(10)), Duration::from_secs(2));
     assert_eq!(warm_http_probe_budget(Duration::from_secs(3)), Duration::from_secs(1));
+}
+
+#[cfg(feature = "metrics")]
+fn tcp_probe_metric_total(metric: &str, labels: &[&str]) -> u64 {
+    let rendered = outline_metrics::render_prometheus(&[]).unwrap_or_default();
+    rendered
+        .lines()
+        .filter(|line| {
+            line.starts_with(&format!("{metric}{{"))
+                && labels.iter().all(|label| line.contains(label))
+        })
+        .filter_map(|line| line.split_whitespace().last()?.parse::<u64>().ok())
+        .sum()
+}
+
+#[cfg(feature = "metrics")]
+#[tokio::test]
+async fn owf_http_probe_timeout_cancels_stream_and_records_client_cancel() {
+    use std::net::Ipv4Addr;
+
+    use bytes::BytesMut;
+    use outline_wire::owf::{
+        OwfAuthKey, OwfFrame, OwfOpenOk, OwfOpenStatus, OwfSecret,
+        build_accept_marker_frame as try_build_accept_marker_frame, try_encode_frame_into,
+    };
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let secret = OwfSecret::from_bytes([0x44; 32]);
+    let auth_key = OwfAuthKey::derive(&secret);
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.expect("bind");
+    let port = listener.local_addr().unwrap().port();
+
+    let server_task = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let auth_req = auth_key.clone();
+            tokio::spawn(async move {
+                let mut req_buf = vec![0u8; 8192];
+                let n = match stream.read(&mut req_buf).await {
+                    Ok(n) if n > 0 => n,
+                    _ => return,
+                };
+                let req_text = String::from_utf8_lossy(&req_buf[..n]);
+                let Some(first_line) = req_text.lines().next() else {
+                    return;
+                };
+                if first_line.starts_with("GET ") {
+                    let mut nonce = [0u8; 8];
+                    if let Some(cookie_line) = req_text
+                        .lines()
+                        .find(|l| l.to_ascii_lowercase().starts_with("cookie:"))
+                    {
+                        let val = cookie_line.split_once(':').map(|x| x.1).unwrap_or("");
+                        for crumb in val.split(';') {
+                            if let Some((k, v)) = crumb.trim().split_once('=')
+                                && k.trim() == "sid"
+                                && let Ok(decoded) = base64::Engine::decode(
+                                    &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+                                    v.trim(),
+                                )
+                                && decoded.len() >= 8
+                            {
+                                nonce.copy_from_slice(&decoded[..8]);
+                            }
+                        }
+                    }
+                    let marker = try_build_accept_marker_frame(&auth_req, &nonce, &[]).unwrap();
+                    let mut body = BytesMut::new();
+                    body.extend_from_slice(&marker);
+                    try_encode_frame_into(
+                        &OwfFrame::OpenOk(OwfOpenOk {
+                            status: OwfOpenStatus::Ok,
+                            issued_session: None,
+                            resume_hit: None,
+                            dgram_ok: false,
+                        }),
+                        &mut body,
+                    )
+                    .unwrap();
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(hdr.as_bytes()).await;
+                    let _ = stream.write_all(&body).await;
+                    let _ = stream.write_all(b"\r\n").await;
+                    // Keep the downlink open without a response HEAD to make
+                    // the probe stage time out.
+                    let mut tmp = [0u8; 64];
+                    let _ = stream.read(&mut tmp).await;
+                } else {
+                    let _ = stream
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                        .await;
+                }
+            });
+        }
+    });
+
+    let mut uplink = make_test_owf_uplink(port, TransportMode::XhttpH1);
+    let uplink_name = "owf-http-timeout-metric-test";
+    uplink.name = uplink_name.to_string();
+    let url = Url::parse("http://example.com/").unwrap();
+    let cache = DnsCache::default();
+    let label = format!("uplink=\"{uplink_name}\"");
+    let cancel_before = tcp_probe_metric_total(
+        "outline_ws_owf_stream_close_total",
+        &["cause=\"client_cancel\"", "transport=\"tcp\"", &label],
+    );
+    let dropped_before = tcp_probe_metric_total(
+        "outline_ws_owf_stream_close_total",
+        &["cause=\"dropped\"", "transport=\"tcp\"", &label],
+    );
+
+    let outcome = tokio::time::timeout(
+        std::time::Duration::from_millis(250),
+        run_http_probe(
+            &cache,
+            "g",
+            &uplink,
+            &url,
+            Arc::new(Semaphore::new(2)),
+            TransportMode::XhttpH1,
+            std::time::Duration::from_secs(10),
+            None,
+            None,
+            None,
+        ),
+    )
+    .await;
+    assert!(
+        outcome.is_err(),
+        "silent HTTP probe must be cancelled by the outer timeout: {outcome:?}"
+    );
+
+    let mut cancel_after = cancel_before;
+    for _ in 0..100 {
+        cancel_after = tcp_probe_metric_total(
+            "outline_ws_owf_stream_close_total",
+            &["cause=\"client_cancel\"", "transport=\"tcp\"", &label],
+        );
+        if cancel_after > cancel_before {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let dropped_after = tcp_probe_metric_total(
+        "outline_ws_owf_stream_close_total",
+        &["cause=\"dropped\"", "transport=\"tcp\"", &label],
+    );
+    server_task.abort();
+    assert!(
+        cancel_after > cancel_before,
+        "timed-out OWF TCP probe must record client_cancel under its uplink, got before={cancel_before} after={cancel_after}"
+    );
+    assert_eq!(
+        dropped_after, dropped_before,
+        "timed-out OWF TCP probe must not record dropped under its uplink"
+    );
 }
 
 #[tokio::test]

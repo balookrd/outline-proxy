@@ -490,23 +490,31 @@ async fn run_dns_probe_once(
                         let _permit =
                             dial_limit.acquire_owned().await.expect("probe dial semaphore closed");
                         phase.set(Phase::Dial);
-                        let connected = connect_owf_udp(OwfUdpDialOptions {
-                            cache,
-                            url: owf_url,
-                            mode: effective_udp_mode,
-                            source: DialSource::Probe,
-                            network: uplink.dial_network(),
-                            auth_key: &auth_key,
-                            cookie_name: &uplink.owf_cookie_name,
-                            cookie_cache: Some(global_cookie_cache()),
-                            resume_capable: false,
-                            home_affinity: None,
-                            device_id: None,
-                            on_session_id_fn: None,
-                            uplink_binding: None,
-                            resume_store: outline_transport::UdpResumeStore::default(),
-                            resume_key: None,
-                        })
+                        // OWF metrics and terminal state capture the owning
+                        // uplink from the dial scope; without it probe streams
+                        // are published under `uplink="unknown"`. The same
+                        // scope applies the per-uplink carrier-padding
+                        // override, as on the TCP/TLS OWF probe path.
+                        let connected = crate::dial::dial_in_uplink_scope(
+                            uplink,
+                            Box::pin(connect_owf_udp(OwfUdpDialOptions {
+                                cache,
+                                url: owf_url,
+                                mode: effective_udp_mode,
+                                source: DialSource::Probe,
+                                network: uplink.dial_network(),
+                                auth_key: &auth_key,
+                                cookie_name: &uplink.owf_cookie_name,
+                                cookie_cache: Some(global_cookie_cache()),
+                                resume_capable: false,
+                                home_affinity: None,
+                                device_id: None,
+                                on_session_id_fn: None,
+                                uplink_binding: None,
+                                resume_store: outline_transport::UdpResumeStore::default(),
+                                resume_key: None,
+                            })),
+                        )
                         .await
                         .with_context(|| TransportOperation::Connect {
                             target: format!("DNS probe OWF stream for uplink {}", uplink.name),
@@ -534,7 +542,11 @@ async fn run_dns_probe_once(
                 fn drop(&mut self) {
                     if let Some(t) = self.0.take() {
                         tokio::spawn(async move {
-                            let _ = t.close().await;
+                            // A timed-out/cancelled probe is a local abort, not
+                            // a clean FIN exchange: send Reset(Abort) so the
+                            // server classifies it as client_reset and the
+                            // client metric is client_cancel, not dropped.
+                            let _ = t.cancel_local_close().await;
                         });
                     }
                 }
@@ -579,8 +591,10 @@ async fn run_dns_probe_once(
                         },
                     );
                 }
-            } else {
+            } else if result.is_ok() {
                 let _ = transport.close().await;
+            } else {
+                let _ = transport.cancel_local_close().await;
             }
             result.map(|ok| (ok, downgraded_from))
         },

@@ -634,10 +634,16 @@ impl OwfUdpTransport {
                         .await
                         .is_err()
                     {
+                        let _ = active.terminal.try_set(super::error::OwfTerminalCause::CleanFin);
                         handle.abort();
+                        let _ = handle.await;
                     }
                 } else {
+                    let _ = active
+                        .terminal
+                        .try_set(super::error::OwfTerminalCause::ClientCancelled);
                     handle.abort();
+                    let _ = handle.await;
                 }
             }
         }
@@ -658,27 +664,7 @@ impl OwfUdpTransport {
         drop(self.down_tx.lock().take());
         let active = self.session.lock().take();
         if let Some(active) = active {
-            let res = active.writer.lock().await.cancel_local_close().await;
-            if let (Some(key), Some(sid)) =
-                (active.resume_key.as_deref(), active.issued_session.get().copied())
-            {
-                active.resume_store.owf().forget_owf_udp_if_id(key, sid);
-            }
-            let task = active.reader_task.lock().take();
-            if let Some(task) = task {
-                let mut handle = task.into_inner();
-                // Give hyper/h3 a brief window to flush Reset and read the
-                // server's reply; aborting the reader first would RST_STREAM
-                // (H2) or STOP_SENDING (H3) and discard the just-queued Reset.
-                if tokio::time::timeout(Duration::from_millis(250), &mut handle)
-                    .await
-                    .is_err()
-                {
-                    handle.abort();
-                    let _ = handle.await;
-                }
-            }
-            res?;
+            return cancel_active_owf_udp(active).await;
         }
         Ok(())
     }
@@ -703,6 +689,57 @@ impl OwfUdpTransport {
         }
         Ok(())
     }
+}
+
+impl Drop for OwfUdpTransport {
+    fn drop(&mut self) {
+        let active = self.session.lock().take();
+        let Some(active) = active else {
+            return;
+        };
+        if active.terminal.get().is_some() {
+            // The stream already has a terminal classification (carrier
+            // failure, server reset, clean FIN, ...); preserve it.
+            return;
+        }
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            // An owner dropped the transport without close()/cancel_local_close()
+            // (for example a warm probe slot cleared on a mode change). Treat
+            // that as a local cancellation so the reader records client_cancel
+            // and the server sees Reset(Abort) instead of carrier_broken.
+            handle.spawn(async move {
+                let _ = cancel_active_owf_udp(active).await;
+            });
+        } else {
+            let _ = active
+                .terminal
+                .try_set(super::error::OwfTerminalCause::ClientCancelled);
+        }
+    }
+}
+
+async fn cancel_active_owf_udp(active: Arc<ActiveOwfUdp>) -> Result<()> {
+    let res = active.writer.lock().await.cancel_local_close().await;
+    if let (Some(key), Some(sid)) =
+        (active.resume_key.as_deref(), active.issued_session.get().copied())
+    {
+        active.resume_store.owf().forget_owf_udp_if_id(key, sid);
+    }
+    let task = active.reader_task.lock().take();
+    if let Some(task) = task {
+        let mut handle = task.into_inner();
+        // Give hyper/h3 a brief window to flush Reset and read the
+        // server's reply; aborting the reader first would RST_STREAM
+        // (H2) or STOP_SENDING (H3) and discard the just-queued Reset.
+        if tokio::time::timeout(Duration::from_millis(250), &mut handle)
+            .await
+            .is_err()
+        {
+            handle.abort();
+            let _ = handle.await;
+        }
+    }
+    res
 }
 
 /// Eagerly opens an OWF UDP stream (`200 OK` + `accept_tag`, plus `DatagramDemux` on H3)

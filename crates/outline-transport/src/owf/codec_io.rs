@@ -1086,6 +1086,13 @@ impl OwfTcpReader {
         self.eof
     }
 
+    /// Classifies a clean caller-initiated close as `clean_fin` when the
+    /// reciprocal server `FIN` has not arrived yet. Preserves any existing
+    /// terminal cause (carrier failure, reset, ...).
+    pub fn mark_clean_fin_if_unset(&self) {
+        let _ = self.terminal.try_set(OwfTerminalCause::CleanFin);
+    }
+
     /// Returns the `SessionId` issued by the server in `OPEN_OK`, if any.
     pub fn issued_session_id(&self) -> Option<SessionId> {
         self.issued_session.get().copied()

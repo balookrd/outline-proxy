@@ -30,7 +30,7 @@ use outline_transport::{
 use crate::config::{TargetAddr, TlsProbeTarget, TransportMode, UplinkConfig, UplinkTransport};
 
 use super::metrics::BytesRecorder;
-use super::transport::{close_probe_tcp_transport, connect_probe_tcp};
+use super::transport::{ProbeTcpTransport, connect_probe_tcp};
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn run_tls_probe(
@@ -67,7 +67,7 @@ pub(super) async fn run_tls_probe(
     // a different SNI on the next cycle. Always fresh dial — the cost is
     // bounded by `probe.interval` (default 30 s+) so the extra handshakes
     // are negligible.
-    let (mut writer, mut reader, downgraded_from) = connect_probe_tcp(
+    let (writer, reader, downgraded_from) = connect_probe_tcp(
         cache,
         uplink,
         &target,
@@ -77,6 +77,7 @@ pub(super) async fn run_tls_probe(
         dial_limit,
     )
     .await?;
+    let mut transport = ProbeTcpTransport::new(&uplink.name, "tls", writer, reader);
     if let Some(flag) = owf_carrier_confirmed.as_ref() {
         flag.store(true, Ordering::Release);
     }
@@ -92,9 +93,10 @@ pub(super) async fn run_tls_probe(
         transport: "tcp",
         probe: "tls",
     };
+    let (writer, reader) = transport.parts_mut();
     let result = drive_tls_handshake(
-        &mut writer,
-        &mut reader,
+        writer,
+        reader,
         &target_spec.host,
         target_spec.port,
         &target_wire,
@@ -114,7 +116,7 @@ pub(super) async fn run_tls_probe(
         ok = probe_err.is_none(),
         "closing probe transport after TLS probe"
     );
-    close_probe_tcp_transport(&uplink.name, "tls", &mut writer, &mut reader).await;
+    transport.close().await;
 
     match probe_err {
         Some(err) => Err(err),

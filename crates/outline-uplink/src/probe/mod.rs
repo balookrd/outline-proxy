@@ -10,7 +10,7 @@ pub(crate) mod http;
 mod metrics;
 mod tcp_tunnel;
 pub(crate) mod tls;
-mod transport;
+pub(crate) mod transport;
 mod ws;
 
 #[cfg(test)]
@@ -622,11 +622,12 @@ async fn run_owf_carrier_probe(
     )
     .await?;
     let downgraded_from = connected.downgraded_from;
-    // Drop without flushing the pending OPEN: this probe only verifies the
-    // carrier/auth marker and must not connect an exit target on the server
-    // (closed probe transport would flush OPEN and then FIN, opening an
-    // upstream connect attempt and polluting home-affinity metrics).
-    connected.writer.abort_without_open().await;
+    // Cancel before any OPEN is sent: this probe only verifies the
+    // carrier/auth marker and must not connect an exit target on the server.
+    // A `Reset(Abort)` frames the teardown as client_reset instead of the
+    // server's pre-OPEN `silent_eof` (which is counted as an abnormal close),
+    // and the writer drops OPEN, so no upstream connect is flushed.
+    let _ = connected.writer.cancel_local_close().await;
     drop(connected);
     Ok(downgraded_from)
 }

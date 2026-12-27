@@ -849,3 +849,202 @@ async fn owf_dns_probe_warm_timeout_closes_stale_and_preserves_downgraded_from()
     );
     srv.abort();
 }
+
+#[cfg(feature = "metrics")]
+fn prometheus_metric_total(metric: &str, labels: &[&str]) -> u64 {
+    let rendered = outline_metrics::render_prometheus(&[]).unwrap_or_default();
+    rendered
+        .lines()
+        .filter(|line| {
+            line.starts_with(&format!("{metric}{{"))
+                && labels.iter().all(|label| line.contains(label))
+        })
+        .filter_map(|line| line.split_whitespace().last()?.parse::<u64>().ok())
+        .sum()
+}
+
+#[cfg(feature = "metrics")]
+#[tokio::test]
+async fn owf_dns_probe_attributes_dial_and_cancel_to_uplink_without_dropped() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let secret = outline_wire::owf::OwfSecret::from_bytes([0x73; 32]);
+    let auth_key = outline_wire::owf::OwfAuthKey::derive(&secret);
+    let auth_srv = auth_key.clone();
+
+    let srv = tokio::spawn(async move {
+        while let Ok((mut s, _)) = listener.accept().await {
+            let auth_srv = auth_srv.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let Ok(n) = s.read(&mut buf).await else { return };
+                if n == 0 {
+                    return;
+                }
+                let req_text = String::from_utf8_lossy(&buf[..n]);
+                let is_get = req_text.lines().next().is_some_and(|l| l.starts_with("GET "));
+                if is_get {
+                    let mut nonce = [0u8; 8];
+                    if let Some(cookie_line) = req_text
+                        .lines()
+                        .find(|l| l.to_ascii_lowercase().starts_with("cookie:"))
+                    {
+                        let val = cookie_line.split_once(':').map(|x| x.1).unwrap_or("");
+                        for crumb in val.split(';') {
+                            if let Some((k, v)) = crumb.trim().split_once('=')
+                                && k.trim() == "sid"
+                                && let Ok(decoded) = base64::Engine::decode(
+                                    &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+                                    v.trim(),
+                                )
+                                && decoded.len() >= 8
+                            {
+                                nonce.copy_from_slice(&decoded[..8]);
+                            }
+                        }
+                    }
+                    let marker =
+                        outline_wire::owf::build_accept_marker_frame(&auth_srv, &nonce, &[])
+                            .unwrap();
+                    let mut open_ok = bytes::BytesMut::new();
+                    outline_wire::owf::try_encode_frame_into(
+                        &outline_wire::owf::OwfFrame::OpenOk(outline_wire::owf::OwfOpenOk {
+                            status: outline_wire::owf::OwfOpenStatus::Ok,
+                            issued_session: None,
+                            resume_hit: None,
+                            dgram_ok: false,
+                        }),
+                        &mut open_ok,
+                    )
+                    .unwrap();
+                    let _ = s
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nTransfer-Encoding: chunked\r\n\r\n")
+                        .await;
+                    let mut chunk = Vec::new();
+                    chunk.extend_from_slice(
+                        format!("{:x}\r\n", marker.len() + open_ok.len()).as_bytes(),
+                    );
+                    chunk.extend_from_slice(&marker);
+                    chunk.extend_from_slice(&open_ok);
+                    chunk.extend_from_slice(b"\r\n");
+                    let _ = s.write_all(&chunk).await;
+                    // Keep the downlink open without a reciprocal FIN so the
+                    // probe teardown must classify its own cancellation.
+                    let mut tmp = [0u8; 64];
+                    let _ = s.read(&mut tmp).await;
+                } else {
+                    let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").await;
+                }
+            });
+        }
+    });
+
+    let owf_url = url::Url::parse(&format!("http://127.0.0.1:{port}/owf-scope")).unwrap();
+    let uplink_name = "owf-dns-metric-scope-test";
+    let uplink = crate::config::UplinkConfig {
+        name: uplink_name.to_string(),
+        transport: crate::config::UplinkTransport::Owf,
+        tcp_ws_url: None,
+        tcp_xhttp_url: None,
+        tcp_mode: crate::config::TransportMode::WsH1,
+        udp_ws_url: None,
+        udp_xhttp_url: None,
+        udp_mode: crate::config::TransportMode::WsH1,
+        vless_ws_url: None,
+        vless_xhttp_url: None,
+        vless_mode: crate::config::TransportMode::WsH1,
+        ss_ws_url: None,
+        ss_xhttp_url: None,
+        ss_mode: None,
+        owf_secret: Some(secret),
+        owf_url: Some(owf_url),
+        owf_mode: crate::config::TransportMode::XhttpH1,
+        owf_cookie_name: "sid".to_string(),
+        cipher: crate::config::CipherKind::Chacha20IetfPoly1305,
+        password: String::new(),
+        weight: 1.0,
+        fwmark: None,
+        dscp: None,
+        disable_udp_gso: false,
+        ipv6_first: false,
+        ipv4_only: true,
+        vless_id: None,
+        fingerprint_profile: None,
+        fallbacks: Vec::new(),
+        shuffle_wires: false,
+        carrier_downgrade: true,
+        padding: None,
+        shuffle_timer: None,
+        allow_exit: true,
+    };
+    let probe_cfg = crate::config::DnsProbeConfig {
+        server: "1.1.1.1".to_string(),
+        port: 53,
+        name: "example.com".to_string(),
+    };
+    let cache = Arc::new(outline_transport::DnsCache::default());
+    let dial_uplink_label = format!("uplink=\"{uplink_name}\"");
+    let cancel_before = prometheus_metric_total(
+        "outline_ws_owf_stream_close_total",
+        &["cause=\"client_cancel\"", "transport=\"udp\"", &dial_uplink_label],
+    );
+    let dropped_before = prometheus_metric_total(
+        "outline_ws_owf_stream_close_total",
+        &["cause=\"dropped\"", "transport=\"udp\"", &dial_uplink_label],
+    );
+    let dial_before = prometheus_metric_total(
+        "outline_ws_owf_dial_total",
+        &["carrier=\"h1\"", "source=\"probe\"", "stage=\"ok\"", &dial_uplink_label],
+    );
+
+    let _ = run_dns_probe(
+        &cache,
+        "test-group",
+        &uplink,
+        &probe_cfg,
+        Arc::new(Semaphore::new(4)),
+        TransportMode::XhttpH1,
+        None,
+        Duration::from_millis(300),
+        None,
+        None,
+    )
+    .await;
+
+    let mut cancel_after = cancel_before;
+    for _ in 0..100 {
+        cancel_after = prometheus_metric_total(
+            "outline_ws_owf_stream_close_total",
+            &["cause=\"client_cancel\"", "transport=\"udp\"", &dial_uplink_label],
+        );
+        if cancel_after > cancel_before {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let dropped_after = prometheus_metric_total(
+        "outline_ws_owf_stream_close_total",
+        &["cause=\"dropped\"", "transport=\"udp\"", &dial_uplink_label],
+    );
+    let dial_after = prometheus_metric_total(
+        "outline_ws_owf_dial_total",
+        &["carrier=\"h1\"", "source=\"probe\"", "stage=\"ok\"", &dial_uplink_label],
+    );
+
+    srv.abort();
+    assert!(
+        dial_after > dial_before,
+        "OWF UDP DNS probe dial must be attributed to the uplink, got before={dial_before} after={dial_after}"
+    );
+    assert!(
+        cancel_after > cancel_before,
+        "aborted OWF UDP DNS probe must record client_cancel under its uplink, got before={cancel_before} after={cancel_after}"
+    );
+    assert_eq!(
+        dropped_after, dropped_before,
+        "OWF UDP DNS probe teardown must not record dropped under its uplink"
+    );
+}
