@@ -8,6 +8,10 @@ use outline_transport::TransportMode;
 use outline_uplink::UplinkTransport;
 use shadowsocks_crypto::CipherKind;
 
+#[cfg(test)]
+#[path = "tests/args.rs"]
+mod tests;
+
 #[derive(Debug, Clone, Parser)]
 #[command(version, about = "SOCKS5 -> Outline over XHTTP/OWF proxy")]
 pub struct Args {
@@ -56,10 +60,10 @@ pub struct Args {
     /// link (`owf://<base64url(owf_secret)>@HOST:PORT/BASE_PATH?sni=...&fp=...`)
     /// sets `transport = "owf"` and is mutually exclusive with `owf_url` /
     /// `owf_secret` / `owf_mode` / `owf_cookie_name`. A `vless://…`
-    /// link (`vless://UUID@HOST:PORT?type=ws|xhttp|quic&...`) sets
+    /// link (`vless://UUID@HOST:PORT?type=xhttp&...`) sets
     /// `transport = "vless"` and is mutually exclusive with `--vless-id` /
     /// `--vless-xhttp-url` / `--vless-mode`. An `ss://…`
-    /// link (`ss://BASE64(method:password)@HOST:PORT?type=ws|xhttp&...`,
+    /// link (`ss://BASE64(method:password)@HOST:PORT?type=xhttp&...`,
     /// SIP002 userinfo) sets `transport = "ss"` (combined-path) and is
     /// mutually exclusive with `--method` / `--password` and the SS URL
     /// fields. The scheme selects which.
