@@ -1,4 +1,4 @@
-//! Minimal XHTTP/HTTP-1.1 mock server for the standby-pool and resume tests.
+//! Minimal XHTTP/H1 and H2 mock server for the standby-pool and resume tests.
 //!
 //! The WebSocket carriers were removed, so the integration tests that used to
 //! stand up a mock WebSocket server (`tokio_tungstenite::accept_async` /
@@ -7,7 +7,8 @@
 //! GET and serialised uplink POSTs), and this mock answers both with hyper's
 //! HTTP/1.1 server. On the anchor GET it captures the request path + headers
 //! (so tests can assert the resume headers and the combined-SS token) and,
-//! when asked, mints a session id echoed in `X-Outline-Session`.
+//! when asked, mints a session id echoed in `X-Outline-Session`. Loss-probe
+//! tests use H2: H1 deliberately exposes no single-carrier loss probe.
 
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -18,9 +19,9 @@ use bytes::Bytes;
 use http::{HeaderMap, Method, Request, Response, StatusCode};
 use http_body_util::{BodyExt, Full, StreamBody, combinators::BoxBody};
 use hyper::body::Incoming;
-use hyper::server::conn::http1;
+use hyper::server::conn::{http1, http2};
 use hyper::service::service_fn;
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioExecutor, TokioIo};
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -65,6 +66,15 @@ pub(crate) struct MockXhttpOpts {
 /// Spawn an XHTTP/H1 mock server. `url` is the base URL (`http://addr/base`)
 /// the caller dials.
 pub(crate) async fn spawn_xhttp_mock(opts: MockXhttpOpts) -> MockXhttp {
+    spawn_xhttp_mock_with_protocol(opts, false).await
+}
+
+/// Spawn a cleartext H2 packet-up server for carrier loss-probe tests.
+pub(crate) async fn spawn_xhttp_h2_mock(opts: MockXhttpOpts) -> MockXhttp {
+    spawn_xhttp_mock_with_protocol(opts, true).await
+}
+
+async fn spawn_xhttp_mock_with_protocol(opts: MockXhttpOpts, http2: bool) -> MockXhttp {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (captured_tx, captured_rx) = mpsc::unbounded_channel();
@@ -115,13 +125,23 @@ pub(crate) async fn spawn_xhttp_mock(opts: MockXhttpOpts) -> MockXhttp {
                 // A keep-alive server connection serves the session's GET, then
                 // any subsequent POSTs on that socket. `serve_connection`
                 // returns when the client closes the socket.
-                let _ = http1::Builder::new().serve_connection(io, svc).await;
+                if http2 {
+                    let _ = http2::Builder::new(TokioExecutor::new())
+                        .serve_connection(io, svc)
+                        .await;
+                } else {
+                    let _ = http1::Builder::new().serve_connection(io, svc).await;
+                }
             });
         }
     });
 
     MockXhttp {
-        url: Url::parse(&format!("http://{addr}/base")).unwrap(),
+        url: Url::parse(&format!(
+            "http://{addr}/base{}",
+            if http2 { "?mode=packet-up" } else { "" }
+        ))
+        .unwrap(),
         captured: captured_rx,
         accepted,
         shutdown: shutdown_tx,

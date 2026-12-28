@@ -46,7 +46,7 @@ url = { workspace = true, features = ["serde"] }
 async-trait = { workspace = true }
 http = { workspace = true }
 http-body-util = { workspace = true }
-hyper = { workspace = true, features = ["server"] }
+hyper = { workspace = true, features = ["server", "http1", "http2"] }
 hyper-util = { workspace = true, features = ["tokio"] }
 outline-transport = { path = "../outline-transport", features = ["test-helpers"] }
 tempfile = { workspace = true }

@@ -7,7 +7,8 @@
 
 use std::time::Duration;
 
-use crate::tests::xhttp_mock::{MockXhttpOpts, spawn_xhttp_mock};
+use crate::config::TransportMode;
+use crate::tests::xhttp_mock::{MockXhttpOpts, spawn_xhttp_h2_mock, spawn_xhttp_mock};
 
 /// A dial on wire 2 must file every piece of attribution it produces under
 /// wire 2, never under the parent's primary slot.
@@ -27,9 +28,10 @@ use crate::tests::xhttp_mock::{MockXhttpOpts, spawn_xhttp_mock};
 /// piece gated to `target_os = "linux"` rather than the whole test.
 #[tokio::test]
 async fn a_fallback_wire_dial_attributes_itself_to_wire_two_not_primary() {
-    let mock = spawn_xhttp_mock(MockXhttpOpts::default()).await;
+    let mock = spawn_xhttp_h2_mock(MockXhttpOpts::default()).await;
 
-    let manager = super::sample_manager_with_live_wire_two(mock.url.clone()).await;
+    let manager =
+        super::sample_manager_with_live_wire_two(mock.url.clone(), TransportMode::XhttpH2).await;
     let candidate = manager.tcp_candidates_for_test(0).await;
 
     manager
@@ -81,7 +83,8 @@ async fn a_fallback_wire_dial_attributes_itself_to_wire_two_not_primary() {
 async fn a_wire_redial_dials_the_given_wire_not_primary() {
     let mock = spawn_xhttp_mock(MockXhttpOpts::default()).await;
 
-    let manager = super::sample_manager_with_live_wire_two(mock.url.clone()).await;
+    let manager =
+        super::sample_manager_with_live_wire_two(mock.url.clone(), TransportMode::XhttpH1).await;
     let candidate = manager.tcp_candidates_for_test(0).await;
 
     manager

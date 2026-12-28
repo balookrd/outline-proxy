@@ -20,6 +20,8 @@ use outline_wire::xhttp::{SsPathKind, decode_kind};
 use crate::config::{TransportMode, UplinkConfig};
 use crate::types::{TransportKind, UplinkCandidate, UplinkManager};
 
+#[cfg(target_os = "linux")]
+use super::xhttp_mock::spawn_xhttp_h2_mock;
 use super::xhttp_mock::{MockXhttpOpts, next_captured_get, spawn_xhttp_mock};
 use super::{lb, make_uplink, probe_disabled};
 
@@ -85,18 +87,15 @@ async fn combined_ss_udp_standby_refill_dials_udp_leg() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn refill_registers_a_carrier_loss_probe() {
-    let mock = spawn_xhttp_mock(MockXhttpOpts::default()).await;
+    let mock = spawn_xhttp_h2_mock(MockXhttpOpts::default()).await;
 
     let mut config = lb();
     config.warm_standby_tcp = 1;
     config.warm_standby_udp = 0;
-    let manager = UplinkManager::new_for_test(
-        "test",
-        vec![make_uplink("standby", mock.url.as_str())],
-        probe_disabled(),
-        config,
-    )
-    .unwrap();
+    let mut uplink = make_uplink("standby", mock.url.as_str());
+    uplink.tcp_mode = TransportMode::XhttpH2;
+    let manager =
+        UplinkManager::new_for_test("test", vec![uplink], probe_disabled(), config).unwrap();
 
     manager.maintain_pool(0, TransportKind::Tcp).await;
 

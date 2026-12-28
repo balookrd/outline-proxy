@@ -281,9 +281,14 @@ pub(super) async fn closed_port_url() -> Url {
 /// which needs the wire-2 dial to actually succeed against a live mock
 /// server so the post-dial bookkeeping (RTT EWMA, loss probe) really runs
 /// rather than bailing out at `connect_transport`'s `?`.
-pub(super) async fn sample_manager_with_live_wire_two(wire2_url: Url) -> UplinkManager {
+pub(super) async fn sample_manager_with_live_wire_two(
+    wire2_url: Url,
+    mode: TransportMode,
+) -> UplinkManager {
     let closed_url = closed_port_url().await;
-    let uplink = uplink_with_two_fallbacks(&closed_url, &closed_url, &wire2_url);
+    let mut uplink = uplink_with_two_fallbacks(&closed_url, &closed_url, &wire2_url);
+    uplink.fallbacks[1].tcp_mode = mode;
+    uplink.fallbacks[1].udp_mode = mode;
     UplinkManager::new_for_test("test", vec![uplink], probe_cfg(), lb()).unwrap()
 }
 

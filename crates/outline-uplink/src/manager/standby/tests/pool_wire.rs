@@ -125,7 +125,22 @@ async fn the_combined_ss_discriminator_comes_from_the_wire_not_the_parent() {
 async fn a_pool_take_on_a_fallback_wire_registers_its_loss_probe_under_that_wire() {
     let manager = sample_manager_with_three_fallbacks().await;
     manager.test_set_active_wire(0, TransportKind::Tcp, 2);
-    manager.fill_pool_for_test(0, TransportKind::Tcp, 2, 1).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let tcp = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    let (_peer, _) = listener.accept().await.unwrap();
+    let probe = outline_transport::CarrierLossProbe::from_tcp_stream(&tcp)
+        .expect("Linux TCP socket must provide a loss probe");
+    let stream = outline_transport::TransportStream::for_test_with_loss_probe(Some(probe));
+    {
+        let mut pool = manager.inner.standby_pools[0]
+            .wire_pool(TransportKind::Tcp)
+            .lock()
+            .await;
+        pool.claim_wire(2);
+        pool.stage_carrier_for_test(2, stream);
+    }
     let candidate = manager.tcp_candidates_for_test(0).await;
 
     let taken = manager.try_take_tcp_standby(&candidate, 2).await;

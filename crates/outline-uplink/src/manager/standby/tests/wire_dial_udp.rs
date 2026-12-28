@@ -7,7 +7,8 @@ use std::time::Duration;
 
 use outline_transport::UdpSessionTransport;
 
-use crate::tests::xhttp_mock::{MockXhttpOpts, spawn_xhttp_mock};
+use crate::config::TransportMode;
+use crate::tests::xhttp_mock::{MockXhttpOpts, spawn_xhttp_h2_mock};
 
 use super::{
     sample_manager_with_live_wire_two, sample_manager_with_vless_fallback, udp_candidate_for_test,
@@ -91,9 +92,9 @@ async fn a_wire_without_a_udp_path_is_rejected_by_index_not_by_family() {
 /// out at `connect_transport`'s `?`.
 #[tokio::test]
 async fn a_fallback_wire_udp_dial_attributes_itself_to_wire_two_not_primary() {
-    let mock = spawn_xhttp_mock(MockXhttpOpts::default()).await;
+    let mock = spawn_xhttp_h2_mock(MockXhttpOpts::default()).await;
 
-    let manager = sample_manager_with_live_wire_two(mock.url.clone()).await;
+    let manager = sample_manager_with_live_wire_two(mock.url.clone(), TransportMode::XhttpH2).await;
     let candidate = udp_candidate_for_test(&manager, 0).await;
 
     manager
