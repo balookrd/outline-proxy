@@ -66,9 +66,8 @@ pub(super) fn build(registry: &Registry) -> TransportFields {
     // `max_udp_payload_size * gro_segments * BATCH_SIZE` — 2.87 MiB on Linux
     // with GRO. That makes the endpoint count, not the flow count, the thing
     // that sizes this process's memory, and it is invisible in every metric we
-    // had. Split by who dialed: the `ws_h3` pool keeps carriers alive across
-    // idle periods (a reaper could shrink it), while `xhttp_h3` has no pool at
-    // all and its endpoints live exactly as long as their session.
+    // had. The endpoint gauge makes the live endpoint count and its buffer cost
+    // visible, including endpoints retained by the shared H3 carrier pool.
     let h3_endpoints_active = register_labeled!(
         registry,
         IntGaugeVec,
@@ -78,9 +77,8 @@ pub(super) fn build(registry: &Registry) -> TransportFields {
     );
     // `idle` carriers hold an endpoint while carrying nothing: keep-alive PINGs
     // stop QUIC's idle timeout from ever closing them, so they persist until
-    // something evicts them. Labelled by pool because the two behave very
-    // differently — `ws_h3` carriers outlive their traffic, `xhttp_h3` ones are
-    // opened on demand by sessions.
+    // something evicts them. The pool gauge exposes idle and active carriers
+    // separately so their lifetime and current load can be observed.
     let h3_pool_carriers = register_labeled!(
         registry,
         IntGaugeVec,

@@ -93,7 +93,7 @@ async fn fixture_with(gate: Option<Arc<DatagramGate>>) -> Fixture {
     };
     let mock = Arc::new(MockChannel::waiting());
     let fallback: Arc<dyn DatagramChannel> = mock.clone();
-    let channel = H3DatagramChannel::new(binding, fallback, "ws_h3", "ss");
+    let channel = H3DatagramChannel::new(binding, fallback, "xhttp_h3", "ss");
     let channel = match gate {
         Some(gate) => channel.with_gate(gate),
         None => channel,

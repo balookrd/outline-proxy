@@ -245,9 +245,9 @@ UniFFI bindings.
 
 ## Where the config comes from
 
-The node generates a client config per user: `<user>.toml`, next to `.conf`,
-`.json`, and `<user>.txt` (`access-keys/generate_keys.py`; the report calls its
-link `ws_url`). It carries the full carrier chain for every entry node, failover
+The node generates a client config per user: `<user>.toml`, next to `.json` and
+`<user>.txt` (`access-keys/generate_keys.py`; the report calls its link
+`ws_url`). It carries the full carrier chain for every entry node, failover
 between nodes and live-flow migration. The structured profile form cannot
 express that: a single `owf://` / `vless://` / `ss://` link describes one
 carrier of one node (an `owf://` profile enforces `[padding] enabled = true`

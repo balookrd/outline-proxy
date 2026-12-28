@@ -277,8 +277,8 @@ pub fn last_error() -> Option<String> {
 
 /// The tunnel's currently active carriers, one per transport. `*_family` is the
 /// uplink family (`ss` / `vless`) and `*_carrier` the wire's effective mode
-/// (`ws_h3`, `xhttp_h2`, …) — independent axes, since either family can ride
-/// either carrier. A `None` field means that transport has no active wire.
+/// (`xhttp_h1`, `xhttp_h2`, `xhttp_h3`) — independent axes, since either family
+/// can ride either carrier. `None` means that transport has no active wire.
 ///
 /// Byte counters are deliberately absent: the slim Android build compiles out
 /// the Prometheus `metrics` feature, so throughput is measured on the Kotlin

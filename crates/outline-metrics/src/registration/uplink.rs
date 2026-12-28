@@ -448,7 +448,7 @@ pub(super) fn build(registry: &Registry) -> UplinkFields {
         "outline_ws_uplink_mode_downgrade_capped_to_info",
         "Family-aware ceiling carrier the dispatcher returns from `effective_*_mode` \
          while the per-uplink mode-downgrade window is active. The label `mode` \
-         carries the capped carrier (one of `ws_h2`, `ws_h1`, `xhttp_h2`, `xhttp_h1`, \
+         carries the capped carrier (one of `xhttp_h2`, `xhttp_h1`, \
          `quic`); the gauge is 1 on the active cap and 0 on every other mode. All \
          labels are 0 when no cap is set.",
         ["group", "transport", "uplink", "mode"]

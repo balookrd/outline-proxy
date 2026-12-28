@@ -4,10 +4,10 @@
 //!
 //! `bootstrap` publishes the registry here right after it is built and clears
 //! it on shutdown; [`active_carriers`] reads the default group's active TCP and
-//! UDP wires and reports each one's effective transport mode (`ws_h3`,
-//! `xhttp_h2`, …). All of this rides ungated core accessors, so it works in the
-//! slim Android build where the `metrics` feature — and its Prometheus byte
-//! counters — is compiled out.
+//! UDP wires and reports each one's effective transport mode (`xhttp_h1`,
+//! `xhttp_h2`, `xhttp_h3`). All of this rides ungated core accessors, so it
+//! works in the slim Android build where the `metrics` feature — and its
+//! Prometheus byte counters — is compiled out.
 
 use std::sync::{Mutex, OnceLock};
 
@@ -48,15 +48,13 @@ pub async fn notify_network_changed() {
 }
 
 /// The active carrier on one transport: the transport family and the effective
-/// carrier mode of the wire currently carrying it. These are independent axes — either family
-/// (`ss` / `vless` / `owf`) can ride `ws_*` / `xhttp_*` carriers, so both are
-/// needed to name the carrier.
+/// carrier mode of the wire currently carrying it. These are independent axes:
+/// SS and VLESS wires can use XHTTP carrier modes, while OWF has its own mode.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Carrier {
     /// Transport family: `"ss"`, `"vless"`, or `"owf"`.
     pub family: String,
-    /// Effective transport mode: `ws_h1`/`ws_h2`/`ws_h3`/`xhttp_h1`/`xhttp_h2`/
-    /// `xhttp_h3`.
+    /// Effective transport mode: `xhttp_h1`, `xhttp_h2`, or `xhttp_h3`.
     pub mode: String,
 }
 

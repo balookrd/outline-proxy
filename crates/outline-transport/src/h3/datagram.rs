@@ -59,7 +59,7 @@ enum Inbound {
 }
 
 impl H3DatagramChannel {
-    /// `transport` is `"ws_h3"` or `"xhttp_h3"`, `proto` `"ss"` or `"vless"`
+    /// `transport` is `"xhttp_h3"`, `proto` `"ss"` or `"vless"`
     /// (metric labels).
     pub(crate) fn new(
         binding: H3DatagramBinding,

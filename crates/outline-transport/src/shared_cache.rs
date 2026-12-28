@@ -419,7 +419,7 @@ pub(crate) const POOLED_CARRIER_MAX_AGE_MAX: std::time::Duration =
 
 /// Draw a jittered soft-retirement lifetime in
 /// `[POOLED_CARRIER_MAX_AGE_MIN, POOLED_CARRIER_MAX_AGE_MAX]` for a freshly
-/// dialed pooled carrier (`ws_h2`, `ws_h3`, `xhttp_h3`).
+/// dialed pooled XHTTP carrier (`xhttp_h3`).
 pub(crate) fn sample_pooled_carrier_max_age() -> std::time::Duration {
     use rand::RngExt;
     let min_secs = POOLED_CARRIER_MAX_AGE_MIN.as_secs();

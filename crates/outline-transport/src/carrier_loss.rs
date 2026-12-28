@@ -88,7 +88,7 @@ pub trait CarrierLossCounters: Send + Sync {
 /// braces), but nothing here depends on it for QUIC to close on its own.
 #[derive(Debug)]
 pub enum CarrierLossProbe {
-    /// QUIC carrier (`ws_h3`, `xhttp_h3`). `counters` is a `Weak` handle onto
+    /// XHTTP QUIC carrier (`xhttp_h3`). `counters` is a `Weak` handle onto
     /// the connection wrapper that owns the real `quinn::Connection` (see
     /// [`CarrierLossCounters`]) — upgrading it fails, rather than reading
     /// stale data, once the transport has dropped its last strong reference.
