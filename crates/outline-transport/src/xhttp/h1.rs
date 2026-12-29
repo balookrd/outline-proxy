@@ -362,9 +362,7 @@ async fn driver_loop_h1(
             Some(queued) => queued,
             None => break,
         };
-        // The permit is held for the whole POST: the bytes stay resident until
-        // hyper has written them out.
-        let (msg, _permit) = queued.into_parts();
+        let (msg, permit) = queued.into_parts();
         let mut bytes = match msg {
             Message::Binary(b) => b,
             Message::Ping(_) | Message::Pong(_) => continue,
@@ -376,34 +374,49 @@ async fn driver_loop_h1(
             },
             Message::Close(_) => break,
         };
-        // While the previous POST was in flight, producers may have queued
-        // several frames. Combine immediately available stream bytes without
-        // delaying an idle flow or exceeding the packet-up body limit.
-        let mut extra_permits = Vec::new();
-        let mut combined = None;
-        if bytes.len() < MAX_POST_BYTES {
-            loop {
-                let Ok(next) = out_rx.try_recv() else { break };
-                let fits = matches!(next.item(), Message::Binary(b)
-                    if b.len() <= MAX_POST_BYTES - combined.as_ref().map_or(bytes.len(), |b: &bytes::BytesMut| b.len()));
-                if !fits {
-                    pending = Some(next);
-                    break;
-                }
-                let (message, permit) = next.into_parts();
-                let Message::Binary(part) = message else { unreachable!("checked above") };
-                let buffer = combined.get_or_insert_with(|| bytes::BytesMut::from(bytes.as_ref()));
-                buffer.extend_from_slice(&part);
-                extra_permits.push(permit);
-            }
-        }
-        if let Some(buffer) = combined {
-            bytes = buffer.freeze();
-        }
-        // A coalesced carrier frame may exceed the packet-up body cap.
-        // Slice the existing buffer and keep the sequence continuous.
+        // Keep each frame's byte budget until its last byte has been written to
+        // the POST socket; frames may cross POST boundaries.
+        let mut permits = std::collections::VecDeque::from([(bytes.len(), permit)]);
+        let mut tail = None;
         loop {
+            if bytes.is_empty()
+                && let Some(part) = tail.take()
+            {
+                bytes = part;
+            }
+            // While the previous POST was in flight, producers may have queued
+            // more frames. Fill the current POST (including any short tail from
+            // an oversized frame) from already-queued data without waiting.
+            if bytes.len() < MAX_POST_BYTES && pending.is_none() && tail.is_none() {
+                let mut combined = None;
+                loop {
+                    let len = combined.as_ref().map_or(bytes.len(), |b: &bytes::BytesMut| b.len());
+                    if len >= MAX_POST_BYTES {
+                        break;
+                    }
+                    let Ok(next) = out_rx.try_recv() else { break };
+                    if !matches!(next.item(), Message::Binary(_)) {
+                        pending = Some(next);
+                        break;
+                    }
+                    let (message, permit) = next.into_parts();
+                    let Message::Binary(mut part) = message else { unreachable!("checked above") };
+                    permits.push_back((part.len(), permit));
+                    let buffer =
+                        combined.get_or_insert_with(|| bytes::BytesMut::from(bytes.as_ref()));
+                    let take = part.len().min(MAX_POST_BYTES - len);
+                    buffer.extend_from_slice(&part.split_to(take));
+                    if !part.is_empty() {
+                        tail = Some(part);
+                        break;
+                    }
+                }
+                if let Some(buffer) = combined {
+                    bytes = buffer.freeze();
+                }
+            }
             let payload = super::take_post_chunk(&mut bytes);
+            let mut sent = payload.len();
             let seq = next_seq.fetch_add(1, Ordering::Relaxed);
             let mut send = up_send.lock().await;
             if let Err(error) = send.ready().await {
@@ -453,7 +466,18 @@ async fn driver_loop_h1(
                 fin.disarm();
                 break 'uplink;
             }
-            if bytes.is_empty() {
+            while let Some((remaining, _)) = permits.front_mut() {
+                if *remaining > sent {
+                    *remaining -= sent;
+                    break;
+                }
+                sent -= *remaining;
+                permits.pop_front();
+                if sent == 0 {
+                    break;
+                }
+            }
+            if bytes.is_empty() && tail.is_none() {
                 break;
             }
         }

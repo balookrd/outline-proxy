@@ -170,6 +170,56 @@ async fn xhttp_h1_combines_queued_data_while_a_post_is_in_flight() -> Result<()>
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn xhttp_h1_combines_oversized_frame_tail_with_queued_data() -> Result<()> {
+    let captured = Arc::new(Mutex::new(CapturedPosts::default()));
+    let (_down_tx, down_rx) = mpsc::channel::<Bytes>(8);
+    let (release, gate) = tokio::sync::oneshot::channel();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let base_url = format!("http://{}/xh", listener.local_addr()?).parse()?;
+    let _server = spawn_mock_server_with_gate(
+        listener,
+        Arc::clone(&captured),
+        Arc::new(tokio::sync::Mutex::new(Some(down_rx))),
+        Some(Arc::new(tokio::sync::Mutex::new(Some(gate)))),
+    );
+    let cache = DnsCache::new(Duration::from_secs(30));
+    let super::ConnectedXhttp { mut stream, .. } = super::connect_xhttp(
+        &cache,
+        &base_url,
+        TransportMode::XhttpH1,
+        DialNetworkOptions::default(),
+        super::SessionOpen::default(),
+        None,
+        false,
+    )
+    .await?;
+    stream.send(Message::Binary(Bytes::from_static(b"first"))).await?;
+    wait_for_posts(&captured, 1).await;
+    let large = Bytes::from(vec![b'a'; 256 * 1024 + 17]);
+    stream.send(Message::Binary(large.clone())).await?;
+    stream.send(Message::Binary(Bytes::from_static(b"next"))).await?;
+    let another = Bytes::from(vec![b'b'; 256 * 1024 + 23]);
+    stream.send(Message::Binary(another.clone())).await?;
+    stream.close().await?;
+    release.send(()).expect("mock is waiting");
+    let posts = wait_for_posts(&captured, 5).await;
+    assert_eq!(posts.bodies[0].as_ref(), b"first");
+    assert_eq!(posts.bodies[1].as_ref(), &large[..256 * 1024]);
+    assert_eq!(posts.bodies[2].len(), 256 * 1024);
+    assert_eq!(posts.fins, vec![false, false, false, false, true]);
+    assert!(posts.bodies[4].is_empty());
+    let received: Vec<u8> = posts.bodies[1..4].iter().flat_map(|b| b.iter().copied()).collect();
+    let expected: Vec<u8> = large
+        .iter()
+        .copied()
+        .chain(b"next".iter().copied())
+        .chain(another.iter().copied())
+        .collect();
+    assert_eq!(received, expected);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn xhttp_h1_queued_frame_sizes_preserve_the_byte_stream() -> Result<()> {
     let captured = Arc::new(Mutex::new(CapturedPosts::default()));
     let (_down_tx, down_rx) = mpsc::channel::<Bytes>(8);
