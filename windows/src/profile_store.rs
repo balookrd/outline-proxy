@@ -111,6 +111,8 @@ pub struct ServerProfile {
     pub cached_toml: String,
     #[serde(default)]
     pub updated_at: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_interval_hours: Option<u32>,
 }
 
 impl Default for ServerProfile {
@@ -126,14 +128,39 @@ impl Default for ServerProfile {
             config_url: String::new(),
             cached_toml: String::new(),
             updated_at: current_timestamp(),
+            update_interval_hours: None,
         }
     }
 }
+
+pub const DEFAULT_SUBSCRIPTION_UPDATE_INTERVAL_HOURS: u32 = 12;
 
 impl ServerProfile {
     /// Returns true if this profile is backed by an HTTP(S) subscription.
     pub fn is_subscription(&self) -> bool {
         !self.config_url.trim().is_empty()
+    }
+
+    /// Returns the effective subscription refresh interval in hours.
+    pub fn effective_update_interval_hours(&self) -> u32 {
+        self.update_interval_hours
+            .filter(|&h| h > 0)
+            .unwrap_or(DEFAULT_SUBSCRIPTION_UPDATE_INTERVAL_HOURS)
+    }
+
+    /// Returns true if this subscription needs a refresh (empty cache, legacy `type=ws`, or expired interval).
+    pub fn needs_auto_refresh(&self, now_secs: f64) -> bool {
+        if !self.is_subscription() {
+            return false;
+        }
+        if self.cached_toml.trim().is_empty() {
+            return true;
+        }
+        if contains_removed_ws_fallback(&self.cached_toml) {
+            return true;
+        }
+        let interval_secs = f64::from(self.effective_update_interval_hours()) * 3600.0;
+        now_secs - self.updated_at >= interval_secs
     }
 
     /// Derives a display name for the profile.
@@ -247,6 +274,7 @@ impl ServerProfile {
                 config_url: trimmed,
                 cached_toml: String::new(),
                 updated_at: current_timestamp(),
+                update_interval_hours: None,
             });
         }
 
@@ -297,6 +325,7 @@ impl ServerProfile {
             config_url: String::new(),
             cached_toml: String::new(),
             updated_at: current_timestamp(),
+            update_interval_hours: None,
         })
     }
 }
@@ -815,18 +844,30 @@ impl ProfileStore {
         self.save()
     }
 
-    /// Ensures a subscription profile has cached TOML before it is handed to
-    /// `outline-client`. An empty cache (profile created before caching existed,
-    /// or an initial fetch that failed) is refreshed on demand and persisted.
+    /// Ensures a subscription profile has up-to-date cached TOML before it is handed to
+    /// `outline-client`. Empty caches, legacy `type=ws` caches, and expired subscriptions
+    /// (per `profile-update-interval`) are refreshed on demand; if a non-empty cache
+    /// already exists and the network refresh fails, it falls back to the cached config.
     pub async fn ensure_subscription_cached(
         &self,
         profile: &ServerProfile,
     ) -> Result<ServerProfile> {
-        if profile.is_subscription()
-            && profile.cached_toml.trim().is_empty()
-            && profile.raw_toml_override.trim().is_empty()
-        {
-            return SubscriptionFetcher::update_subscription(self, &profile.id).await;
+        if !profile.is_subscription() || !profile.raw_toml_override.trim().is_empty() {
+            return Ok(profile.clone());
+        }
+        let has_cache = !profile.cached_toml.trim().is_empty();
+        if profile.needs_auto_refresh(current_timestamp()) {
+            match SubscriptionFetcher::update_subscription(self, &profile.id).await {
+                Ok(updated) => return Ok(updated),
+                Err(e) if has_cache => {
+                    tracing::warn!(
+                        "Failed to refresh subscription '{}', falling back to cache: {e:#}",
+                        profile.name
+                    );
+                    return Ok(profile.clone());
+                },
+                Err(e) => return Err(e),
+            }
         }
         Ok(profile.clone())
     }
@@ -950,6 +991,101 @@ fn build_toml_from_links(profiles: &[ServerProfile]) -> String {
 
 pub const MAX_SUBSCRIPTION_BYTES: usize = 512 * 1024;
 
+/// Parses the `profile-update-interval` HTTP response header (positive integer hours).
+pub fn parse_update_interval_hours(header_value: Option<&str>) -> Option<u32> {
+    let raw = header_value?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    raw.parse::<u32>().ok().filter(|&h| h > 0)
+}
+
+fn contains_ws_query_param(s: &str) -> bool {
+    let lower = s.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    for needle in ["?type=ws", "&type=ws"] {
+        let mut offset = 0;
+        while let Some(pos) = lower[offset..].find(needle) {
+            let end = offset + pos + needle.len();
+            if end == bytes.len()
+                || matches!(bytes[end], b'&' | b'#' | b'"' | b'\'' | b' ' | b'\t' | b'\r' | b'\n')
+            {
+                return true;
+            }
+            offset += pos + needle.len();
+        }
+    }
+    false
+}
+
+fn is_ws_transport_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    let Some(rest) = trimmed.strip_prefix("transport") else {
+        return false;
+    };
+    let rest = rest.trim_start();
+    let Some(rest) = rest.strip_prefix('=') else {
+        return false;
+    };
+    let val = rest.trim();
+    val.eq_ignore_ascii_case("\"ws\"") || val.eq_ignore_ascii_case("'ws'")
+}
+
+/// Returns true if the TOML snippet references the removed WebSocket (`type=ws` or `transport = "ws"`) carrier.
+pub fn contains_removed_ws_fallback(toml: &str) -> bool {
+    contains_ws_query_param(toml) || toml.lines().any(is_ws_transport_line)
+}
+
+/// Strips `[[outline.uplinks.fallbacks]]` blocks referencing the removed WebSocket (`type=ws`) carrier.
+pub fn strip_removed_ws_fallbacks(toml: &str) -> String {
+    if !contains_removed_ws_fallback(toml) {
+        return toml.to_string();
+    }
+
+    fn flush_fallback<'a>(block: Option<Vec<&'a str>>, out: &mut Vec<&'a str>) {
+        if let Some(lines) = block {
+            let joined = lines.join("\n");
+            if !contains_removed_ws_fallback(&joined) {
+                out.extend(lines);
+            }
+        }
+    }
+
+    let mut output: Vec<&str> = Vec::new();
+    let mut current_fallback: Option<Vec<&str>> = None;
+
+    for line in toml.lines() {
+        let trimmed = line.trim();
+        let is_fallback_header = trimmed == "[[outline.uplinks.fallbacks]]"
+            || trimmed.starts_with("[[outline.uplinks.fallbacks]] ")
+            || trimmed.starts_with("[[outline.uplinks.fallbacks]]#");
+
+        if is_fallback_header {
+            flush_fallback(current_fallback.take(), &mut output);
+            current_fallback = Some(vec![line]);
+            continue;
+        }
+
+        if let Some(ref mut block) = current_fallback {
+            if trimmed.starts_with('[') {
+                flush_fallback(current_fallback.take(), &mut output);
+                output.push(line);
+            } else {
+                block.push(line);
+            }
+        } else {
+            output.push(line);
+        }
+    }
+
+    flush_fallback(current_fallback.take(), &mut output);
+    let mut result = output.join("\n");
+    if toml.ends_with('\n') && !result.is_empty() {
+        result.push('\n');
+    }
+    result
+}
+
 /// Normalizes a subscription response body (TOML or plain/base64 `.txt` list of share links)
 /// into an `outline-client` TOML configuration, rejecting HTML/XML error pages and malformed links.
 pub fn normalize_subscription_payload(raw: &str) -> Result<String> {
@@ -965,7 +1101,7 @@ pub fn normalize_subscription_payload(raw: &str) -> Result<String> {
         bail!("subscription response contains HTML/XML instead of configuration");
     }
     if looks_like_toml_config(trimmed) {
-        return Ok(content.to_string());
+        return Ok(strip_removed_ws_fallbacks(content));
     }
     if let Some(profiles) = extract_share_links(trimmed)? {
         return Ok(build_toml_from_links(&profiles));
@@ -975,10 +1111,11 @@ pub fn normalize_subscription_payload(raw: &str) -> Result<String> {
     if let Ok(decoded_bytes) = decode_base64_flexible(&compact)
         && let Ok(decoded) = std::str::from_utf8(&decoded_bytes)
     {
-        let decoded_trimmed = decoded.strip_prefix('\u{feff}').unwrap_or(decoded).trim();
+        let decoded_content = decoded.strip_prefix('\u{feff}').unwrap_or(decoded);
+        let decoded_trimmed = decoded_content.trim();
         if !decoded_trimmed.is_empty() && !is_html_or_xml_response(decoded_trimmed) {
             if looks_like_toml_config(decoded_trimmed) {
-                return Ok(decoded.strip_prefix('\u{feff}').unwrap_or(decoded).to_string());
+                return Ok(strip_removed_ws_fallbacks(decoded_content));
             }
             if let Some(profiles) = extract_share_links(decoded_trimmed)? {
                 return Ok(build_toml_from_links(&profiles));
@@ -1000,6 +1137,12 @@ impl SubscriptionFetcher {
     /// Accepts ready TOML configs as well as plain-text or base64-encoded `.txt` lists
     /// of `owf://`, `vless://`, and `ss://` share links. Rejects HTML/XML error pages.
     pub async fn fetch_subscription_content(url: &str) -> Result<String> {
+        let (content, _) = Self::fetch_subscription_with_meta(url).await?;
+        Ok(content)
+    }
+
+    /// Fetches and normalizes a subscription along with the server-provided `profile-update-interval`.
+    pub async fn fetch_subscription_with_meta(url: &str) -> Result<(String, Option<u32>)> {
         let trimmed_url = url.trim();
         if strip_prefix_ascii_ci(trimmed_url, "https://").is_none() {
             bail!("subscription URL must use https://");
@@ -1021,6 +1164,13 @@ impl SubscriptionFetcher {
             bail!("subscription HTTP request failed with status: {}", response.status());
         }
 
+        let update_interval_hours = parse_update_interval_hours(
+            response
+                .headers()
+                .get("profile-update-interval")
+                .and_then(|v| v.to_str().ok()),
+        );
+
         if response
             .content_length()
             .is_some_and(|len| len > MAX_SUBSCRIPTION_BYTES as u64)
@@ -1041,7 +1191,7 @@ impl SubscriptionFetcher {
         let body =
             std::str::from_utf8(&raw_bytes).context("subscription response is not valid UTF-8")?;
 
-        normalize_subscription_payload(body)
+        Ok((normalize_subscription_payload(body)?, update_interval_hours))
     }
 
     /// Updates the specified subscription profile in the store with freshly downloaded content.
@@ -1061,9 +1211,11 @@ impl SubscriptionFetcher {
             bail!("profile '{}' is not a subscription", profile_id);
         }
 
-        let content = Self::fetch_subscription_content(&profile.config_url).await?;
+        let (content, update_interval_hours) =
+            Self::fetch_subscription_with_meta(&profile.config_url).await?;
         profile.cached_toml = content;
         profile.updated_at = current_timestamp();
+        profile.update_interval_hours = update_interval_hours;
         store.update_profile(profile.clone())?;
         Ok(profile)
     }

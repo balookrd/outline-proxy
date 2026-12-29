@@ -404,7 +404,7 @@ private fun StatusCard(
                                     stringResource(
                                         R.string.home_sub_updated_every,
                                         ageShort(profile.updatedAt),
-                                        SubscriptionWorker.REFRESH_PERIOD_HOURS,
+                                        SubscriptionRefresh.effectiveUpdateIntervalHours(profile),
                                     ),
                                     fontSize = 11.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,

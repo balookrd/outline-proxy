@@ -1082,7 +1082,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             if profile.isSubscription {
                 subTypeLabel.stringValue = "Подписка\(tcpNote)"
                 badgeContainer.isHidden = false
-                refreshSubtitleLabel.stringValue = "Обновлено недавно · каждые 12 ч"
+                let hours = SubscriptionFetcher.effectiveUpdateIntervalHours(for: profile)
+                refreshSubtitleLabel.stringValue = "Обновлено недавно · каждые \(hours) ч"
             } else {
                 subTypeLabel.stringValue = "\(profile.transport.uppercased())\(tcpNote)"
                 badgeContainer.isHidden = true

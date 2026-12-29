@@ -33,7 +33,8 @@ impl ConfigGenerator {
 
         // Subscriptions return their cached TOML directly if available
         if profile.is_subscription() && !profile.cached_toml.trim().is_empty() {
-            let config = apply_mode_configuration(&profile.cached_toml, tun_enabled, socks_port);
+            let sanitized = crate::profile_store::strip_removed_ws_fallbacks(&profile.cached_toml);
+            let config = apply_mode_configuration(&sanitized, tun_enabled, socks_port);
             let result = if effective_tcp_only {
                 TcpOnlyConfig::apply(&config)
             } else {
@@ -44,8 +45,9 @@ impl ConfigGenerator {
 
         // Raw override escape hatch
         if !profile.raw_toml_override.trim().is_empty() {
-            let config =
-                apply_mode_configuration(&profile.raw_toml_override, tun_enabled, socks_port);
+            let sanitized =
+                crate::profile_store::strip_removed_ws_fallbacks(&profile.raw_toml_override);
+            let config = apply_mode_configuration(&sanitized, tun_enabled, socks_port);
             let result = if effective_tcp_only {
                 TcpOnlyConfig::apply(&config)
             } else {

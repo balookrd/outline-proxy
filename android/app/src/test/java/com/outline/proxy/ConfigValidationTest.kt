@@ -206,4 +206,45 @@ class ConfigValidationTest {
         assertNotNull(normalized)
         assertFalse(normalized!!.contains('\uFEFF'))
     }
+
+    @Test
+    fun `normalizeSubscriptionBody strips removed type=ws fallbacks`() {
+        val toml = """
+            [tun]
+            path = "vpn"
+
+            [[outline.uplinks]]
+            name = "cloud1"
+            link = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@cloud1.example.com:443/api/v1/sync?sni=cloud1.example.com&fp=chrome#cloud1"
+
+              [[outline.uplinks.fallbacks]]
+              link = "vless://11111111-1111-1111-1111-111111111111@cloud1.example.com:443?type=xhttp&mode=stream-one&security=tls#xhttp1"
+
+              [[outline.uplinks.fallbacks]]
+              link = "vless://11111111-1111-1111-1111-111111111111@cloud1.example.com:443?type=ws&security=tls#ws-vless"
+
+              [[outline.uplinks.fallbacks]]
+              link = "ss://YWVzLTI1Ni1nY206cGFzcw@cloud1.example.com:443?type=ws&security=tls#ws-ss"
+
+            [[outline.uplinks]]
+            name = "cloud2"
+            link = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@cloud2.example.com:443/api/v1/sync?sni=cloud2.example.com&fp=chrome#cloud2"
+        """.trimIndent()
+
+        val normalized = ConfigValidation.normalizeSubscriptionBody(toml)
+        assertNotNull(normalized)
+        assertFalse("type=ws fallbacks must be stripped", normalized!!.contains("type=ws"))
+        assertTrue(normalized.contains("type=xhttp"))
+        assertTrue(normalized.contains("name = \"cloud2\""))
+    }
+
+    @Test
+    fun `parseUpdateIntervalHours validates positive integer headers`() {
+        assertEquals(12, ConfigValidation.parseUpdateIntervalHours("12"))
+        assertEquals(6, ConfigValidation.parseUpdateIntervalHours(" 6 "))
+        assertNull(ConfigValidation.parseUpdateIntervalHours("0"))
+        assertNull(ConfigValidation.parseUpdateIntervalHours("-2"))
+        assertNull(ConfigValidation.parseUpdateIntervalHours("abc"))
+        assertNull(ConfigValidation.parseUpdateIntervalHours(null))
+    }
 }

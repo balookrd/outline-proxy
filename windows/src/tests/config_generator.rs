@@ -16,6 +16,7 @@ fn test_generate_socks5_config_vless() {
         config_url: "".into(),
         cached_toml: "".into(),
         updated_at: 0.0,
+        update_interval_hours: None,
     };
 
     let toml = ConfigGenerator::generate(&profile, false, 1080, false).expect("generate config");
@@ -43,6 +44,7 @@ fn test_generate_tun_config_vless() {
         config_url: "".into(),
         cached_toml: "".into(),
         updated_at: 0.0,
+        update_interval_hours: None,
     };
 
     let toml = ConfigGenerator::generate(&profile, false, 2080, true).expect("generate config");
@@ -70,6 +72,7 @@ fn test_generate_tcp_only_replaces_h3_and_alpn() {
         config_url: "".into(),
         cached_toml: "".into(),
         updated_at: 0.0,
+        update_interval_hours: None,
     };
 
     let toml = ConfigGenerator::generate(&profile, true, 1080, false).expect("generate config");
@@ -104,6 +107,7 @@ link = "vless://uuid@host:443?type=xhttp&alpn=h3"
         config_url: "https://sub.example.com/api".into(),
         cached_toml: cached.into(),
         updated_at: 0.0,
+        update_interval_hours: None,
     };
 
     let toml = ConfigGenerator::generate(&profile, false, 1080, false).expect("generate config");
@@ -128,6 +132,7 @@ fn test_generate_rejects_subscription_without_cached_toml() {
         config_url: "https://sub.example.com/api".into(),
         cached_toml: "".into(),
         updated_at: 0.0,
+        update_interval_hours: None,
     };
 
     let err = ConfigGenerator::generate(&profile, false, 1080, true)
@@ -162,6 +167,7 @@ mtu = 1500
         config_url: "https://sub.example.com/api".into(),
         cached_toml: cached.into(),
         updated_at: 0.0,
+        update_interval_hours: None,
     };
 
     let toml = ConfigGenerator::generate(&profile, false, 1080, true).expect("generate config");
@@ -187,6 +193,7 @@ fn test_generate_owf_config_forces_padding_and_tcp_only_alpn() {
         config_url: "".into(),
         cached_toml: "".into(),
         updated_at: 0.0,
+        update_interval_hours: None,
     };
 
     let normal_toml =
@@ -283,6 +290,7 @@ fn test_normalized_txt_subscription_respects_custom_socks_port() {
         config_url: "https://sub.example.com/list.txt".into(),
         cached_toml,
         updated_at: 0.0,
+        update_interval_hours: None,
     };
 
     let socks_toml =
@@ -354,6 +362,7 @@ fn test_generate_strips_utf8_bom_before_apply_mode_configuration() {
         config_url: "".into(),
         cached_toml: "".into(),
         updated_at: 0.0,
+        update_interval_hours: None,
     };
     let rendered =
         ConfigGenerator::generate(&profile, false, 1080, false).expect("generate config");

@@ -26,6 +26,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // Startup & weekly update check, cleanup after a finished update, reconnect after a restart for one
         UpdateController.shared.start()
+
+        // Background auto-refresh for subscription profiles based on server profile-update-interval
+        AppState.shared.startSubscriptionAutoRefresh()
     }
 
     /// Invoked when user clicks the Dock/taskbar icon while the application is already running.

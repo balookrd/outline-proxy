@@ -84,6 +84,7 @@ pub fn run() {
                 app_handle.clone(),
                 app_state_for_setup.clone(),
             );
+            spawn_subscription_auto_refresh(app_handle.clone(), app_state_for_setup.clone());
 
             let settings = app_state_for_setup.profile_store.settings();
             if !settings.start_minimized
@@ -135,6 +136,36 @@ pub fn run() {
             tauri::async_runtime::block_on(async {
                 let _ = state.process_controller.stop(None).await;
             });
+        }
+    });
+}
+
+fn spawn_subscription_auto_refresh(app_handle: tauri::AppHandle, state: Arc<AppState>) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs_f64())
+                .unwrap_or(0.0);
+            let profiles = state.profile_store.profiles();
+            let mut updated_any = false;
+            for profile in profiles {
+                if profile.needs_auto_refresh(now)
+                    && profile_store::SubscriptionFetcher::update_subscription(
+                        &state.profile_store,
+                        &profile.id,
+                    )
+                    .await
+                    .is_ok()
+                {
+                    updated_any = true;
+                }
+            }
+            if updated_any {
+                let _ = tray::update_tray_menu(&app_handle, &state);
+                let _ = app_handle.emit("profiles-updated", ());
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(900)).await;
         }
     });
 }

@@ -42,6 +42,7 @@ data class ServerProfile(
     val configUrl: String = "",
     val cachedToml: String = "",
     val updatedAt: Long = 0L,
+    val updateIntervalHours: Int? = null,
 ) {
     /** This profile's config is fetched from [configUrl] rather than built locally. */
     val isSubscription: Boolean get() = configUrl.isNotBlank()
@@ -51,10 +52,12 @@ data class ServerProfile(
         // A subscription's config is whatever was last fetched — nothing else may
         // leak into it, so this wins over both the override and the fields.
         if (isSubscription) {
-            return if (effectiveTcpOnly) TcpOnlyConfig.apply(cachedToml) else cachedToml
+            val sanitized = ConfigValidation.stripRemovedWebSocketFallbacks(cachedToml)
+            return if (effectiveTcpOnly) TcpOnlyConfig.apply(sanitized) else sanitized
         }
         if (rawTomlOverride.isNotBlank()) {
-            return if (effectiveTcpOnly) TcpOnlyConfig.apply(rawTomlOverride) else rawTomlOverride
+            val sanitized = ConfigValidation.stripRemovedWebSocketFallbacks(rawTomlOverride)
+            return if (effectiveTcpOnly) TcpOnlyConfig.apply(sanitized) else sanitized
         }
 
         val sb = StringBuilder()
@@ -107,6 +110,9 @@ data class ServerProfile(
         put("configUrl", configUrl)
         put("cachedToml", cachedToml)
         put("updatedAt", updatedAt)
+        if (updateIntervalHours != null) {
+            put("updateIntervalHours", updateIntervalHours)
+        }
     }
 
     companion object {
@@ -135,6 +141,7 @@ data class ServerProfile(
                 configUrl = o.optStringOrDefault("configUrl", ""),
                 cachedToml = o.optStringOrDefault("cachedToml", ""),
                 updatedAt = o.optLong("updatedAt", 0L),
+                updateIntervalHours = o.optInt("updateIntervalHours", 0).takeIf { it > 0 },
             )
         }
 

@@ -28,12 +28,17 @@ class SubscriptionWorker(
         if (profiles.none { it.isSubscription }) return Result.success()
 
         var changed = false
+        val now = nowMs()
         val updated = profiles.map { profile ->
-            if (!profile.isSubscription) return@map profile
+            if (!SubscriptionRefresh.isExpired(profile, now)) return@map profile
             when (val result = ConfigFetcher.fetch(profile.configUrl)) {
                 is FetchResult.Success -> {
                     changed = true
-                    profile.copy(cachedToml = result.toml, updatedAt = nowMs())
+                    profile.copy(
+                        cachedToml = result.toml,
+                        updatedAt = nowMs(),
+                        updateIntervalHours = result.updateIntervalHours,
+                    )
                 }
                 is FetchResult.Failure -> {
                     Log.w(TAG, "keeping cached config for '${profile.name}': ${result.reason}")
@@ -53,19 +58,20 @@ class SubscriptionWorker(
         private const val TAG = "SubscriptionWorker"
         private const val WORK_NAME = "outline-subscription"
 
-        /** How often a subscription's config is refreshed in the background. */
+        /** Default refresh period when the server omits `profile-update-interval`. */
         const val REFRESH_PERIOD_HOURS = 12L
+        private const val WORKER_WAKEUP_HOURS = 1L
 
         /** Idempotent: safe to call on every save; keeps a single periodic work. */
         fun schedule(context: Context) {
             val request =
-                PeriodicWorkRequestBuilder<SubscriptionWorker>(REFRESH_PERIOD_HOURS, TimeUnit.HOURS)
+                PeriodicWorkRequestBuilder<SubscriptionWorker>(WORKER_WAKEUP_HOURS, TimeUnit.HOURS)
                 .addTag(WORK_NAME)
                 .build()
             runCatching {
                 WorkManager.getInstance(context).enqueueUniquePeriodicWork(
                     WORK_NAME,
-                    ExistingPeriodicWorkPolicy.KEEP,
+                    ExistingPeriodicWorkPolicy.UPDATE,
                     request,
                 )
             }.onFailure { Log.w(TAG, "could not schedule subscription refresh", it) }

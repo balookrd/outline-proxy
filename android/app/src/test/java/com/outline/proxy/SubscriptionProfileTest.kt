@@ -111,4 +111,47 @@ class SubscriptionProfileTest {
     // JSON round-trip is not unit-testable here: org.json is a stubbed android.jar
     // class under `isReturnDefaultValues`, so put/opt are no-ops on the JVM. The
     // new fields' serialization is verified on-device instead.
+
+    @Test
+    fun `subscription toToml strips legacy type=ws fallbacks and respects server updateIntervalHours`() {
+        val wsToml = """
+            [tun]
+            path = "vpn"
+
+            [[outline.uplinks]]
+            name = "cloud1"
+            link = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@cloud1.example.com:443/sync"
+
+              [[outline.uplinks.fallbacks]]
+              link = "vless://11111111-1111-1111-1111-111111111111@cloud1.example.com:443?type=ws&security=tls#ws"
+        """.trimIndent()
+        val nowMs = 1_800_000_000_000L
+        val wsSub = ServerProfile(
+            name = "sub",
+            configUrl = "https://example.com/sub.toml",
+            cachedToml = wsToml,
+            updatedAt = nowMs,
+        )
+        assertFalse(wsSub.toToml().contains("type=ws"))
+        assertTrue(SubscriptionRefresh.isExpired(wsSub, nowMs = nowMs))
+
+        val freshToml = "[tun]\npath = \"vpn\"\n[[outline.uplinks]]\nlink = \"owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@cloud1.example.com:443/sync\"\n"
+        val oneHourFresh = ServerProfile(
+            name = "1h",
+            configUrl = "https://example.com/sub.toml",
+            cachedToml = freshToml,
+            updatedAt = nowMs - 1_800_000L,
+            updateIntervalHours = 1,
+        )
+        assertFalse(SubscriptionRefresh.isExpired(oneHourFresh, nowMs = nowMs))
+
+        val oneHourExpired = oneHourFresh.copy(updatedAt = nowMs - 3_700_000L)
+        assertTrue(SubscriptionRefresh.isExpired(oneHourExpired, nowMs = nowMs))
+
+        val dayFresh = oneHourFresh.copy(
+            updatedAt = nowMs - 14L * 3_600_000L,
+            updateIntervalHours = 24,
+        )
+        assertFalse(SubscriptionRefresh.isExpired(dayFresh, nowMs = nowMs))
+    }
 }

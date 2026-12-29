@@ -324,6 +324,7 @@ class MainActivity : ComponentActivity() {
                                             profiles[idx] = profile.copy(
                                                 cachedToml = result.toml,
                                                 updatedAt = System.currentTimeMillis(),
+                                                updateIntervalHours = result.updateIntervalHours,
                                             )
                                             persist()
                                         }
@@ -625,7 +626,7 @@ private fun ProfileCard(
                         stringResource(
                             R.string.srv_sub_summary,
                             formatAge(profile.updatedAt),
-                            SubscriptionWorker.REFRESH_PERIOD_HOURS,
+                            SubscriptionRefresh.effectiveUpdateIntervalHours(profile),
                         )
                     } else {
                         profile.transport
@@ -788,7 +789,13 @@ private fun ProfileEditorDialog(
             when (val result = ConfigFetcher.fetch(base.configUrl)) {
                 is FetchResult.Success -> {
                     fetching = false
-                    onConfirm(base.copy(cachedToml = result.toml, updatedAt = System.currentTimeMillis()))
+                    onConfirm(
+                        base.copy(
+                            cachedToml = result.toml,
+                            updatedAt = System.currentTimeMillis(),
+                            updateIntervalHours = result.updateIntervalHours,
+                        )
+                    )
                 }
                 is FetchResult.Failure -> {
                     fetching = false

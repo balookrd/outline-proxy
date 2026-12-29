@@ -24,8 +24,6 @@ object SubscriptionRefresh {
 
     private const val TAG = "SubscriptionRefresh"
 
-    private val MAX_AGE_MS = TimeUnit.HOURS.toMillis(SubscriptionWorker.REFRESH_PERIOD_HOURS)
-
     /**
      * Budget for the pre-connect fetch. `ConfigFetcher` allows 15s connect +
      * 15s read, which on a dead network would stall the connect for half a
@@ -34,9 +32,17 @@ object SubscriptionRefresh {
      */
     private const val FETCH_BUDGET_MS = 4_000L
 
-    /** Whether [profile] is a subscription whose cached config is past its refresh interval. */
-    fun isExpired(profile: ServerProfile, nowMs: Long = System.currentTimeMillis()): Boolean =
-        profile.isSubscription && (nowMs - profile.updatedAt) >= MAX_AGE_MS
+    fun effectiveUpdateIntervalHours(profile: ServerProfile): Int =
+        profile.updateIntervalHours?.takeIf { it > 0 } ?: SubscriptionWorker.REFRESH_PERIOD_HOURS.toInt()
+
+    /** Whether [profile] is a subscription whose cached config is past its refresh interval or has legacy WS fallbacks. */
+    fun isExpired(profile: ServerProfile, nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (!profile.isSubscription) return false
+        if (profile.cachedToml.isBlank()) return true
+        if (ConfigValidation.containsRemovedWebSocketFallback(profile.cachedToml)) return true
+        val maxAgeMs = TimeUnit.HOURS.toMillis(effectiveUpdateIntervalHours(profile).toLong())
+        return (nowMs - profile.updatedAt) >= maxAgeMs
+    }
 
     /**
      * Return the config to connect with, refreshing an expired subscription
@@ -57,7 +63,7 @@ object SubscriptionRefresh {
 
         return when (result) {
             is FetchResult.Success -> {
-                persist(context, profile, result.toml)
+                persist(context, profile, result.toml, result.updateIntervalHours)
                 Log.i(TAG, "refreshed expired subscription '${profile.name}' before connect")
                 result.toml
             }
@@ -71,13 +77,17 @@ object SubscriptionRefresh {
     }
 
     /** Write the freshly fetched config back to the store, leaving other profiles alone. */
-    private fun persist(context: Context, profile: ServerProfile, toml: String) {
+    private fun persist(context: Context, profile: ServerProfile, toml: String, updateIntervalHours: Int?) {
         val store = ProfileStore(context)
         val profiles = store.load()
         val index = profiles.indexOfFirst { it.id == profile.id }
         if (index < 0) return
         val updated = profiles.toMutableList()
-        updated[index] = profiles[index].copy(cachedToml = toml, updatedAt = System.currentTimeMillis())
+        updated[index] = profiles[index].copy(
+            cachedToml = toml,
+            updatedAt = System.currentTimeMillis(),
+            updateIntervalHours = updateIntervalHours,
+        )
         store.save(updated)
     }
 }

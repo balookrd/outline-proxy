@@ -4,6 +4,37 @@ import Foundation
 public enum SubscriptionFetcher {
 
     public static let maxResponseBytes = 512 * 1024 // 512 KiB max config size
+    public static let defaultUpdateIntervalHours = 12
+
+    public static func parseUpdateIntervalHours(_ headerValue: String?) -> Int? {
+        guard let raw = headerValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty,
+              let hours = Int(raw),
+              hours > 0 else {
+            return nil
+        }
+        return hours
+    }
+
+    public static func effectiveUpdateIntervalHours(for profile: ServerProfile) -> Int {
+        if let hours = profile.updateIntervalHours, hours > 0 {
+            return hours
+        }
+        return defaultUpdateIntervalHours
+    }
+
+    public static func needsAutoRefresh(_ profile: ServerProfile, now: Date = Date()) -> Bool {
+        guard profile.isSubscription else { return false }
+        let cached = profile.cachedToml.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cached.isEmpty {
+            return true
+        }
+        if containsRemovedWebSocketFallback(cached) {
+            return true
+        }
+        let intervalSeconds = TimeInterval(effectiveUpdateIntervalHours(for: profile)) * 3600
+        return now.timeIntervalSince1970 - profile.updatedAt >= intervalSeconds
+    }
 
     public static func updateSubscription(_ profile: ServerProfile) async throws -> ServerProfile {
         guard let url = URL(string: profile.configUrl),
@@ -73,6 +104,9 @@ public enum SubscriptionFetcher {
         var updated = profile
         updated.cachedToml = normalizedToml
         updated.updatedAt = Date().timeIntervalSince1970
+        updated.updateIntervalHours = parseUpdateIntervalHours(
+            httpResponse.value(forHTTPHeaderField: "profile-update-interval")
+        )
         ProfileStore.shared.updateProfile(updated)
         return updated
     }
@@ -107,7 +141,7 @@ public enum SubscriptionFetcher {
         }
 
         if looksLikeTomlConfig(trimmed) {
-            return cleanContent
+            return stripRemovedWebSocketFallbacks(from: cleanContent)
         }
 
         if let links = extractShareLinks(from: trimmed) {
@@ -205,5 +239,72 @@ public enum SubscriptionFetcher {
         }
 
         return lines.joined(separator: "\n")
+    }
+
+    private static let removedWsQueryRegex = try! NSRegularExpression(
+        pattern: #"[?&]type=ws(?:[&#"'\s]|$)"#,
+        options: [.caseInsensitive]
+    )
+    private static let removedWsTransportRegex = try! NSRegularExpression(
+        pattern: #"^\s*transport\s*=\s*["']ws["']"#,
+        options: [.caseInsensitive]
+    )
+
+    public static func containsRemovedWebSocketFallback(_ toml: String) -> Bool {
+        let range = NSRange(toml.startIndex..<toml.endIndex, in: toml)
+        if removedWsQueryRegex.firstMatch(in: toml, options: [], range: range) != nil {
+            return true
+        }
+        for line in toml.components(separatedBy: .newlines) {
+            let lineRange = NSRange(line.startIndex..<line.endIndex, in: line)
+            if removedWsTransportRegex.firstMatch(in: line, options: [], range: lineRange) != nil {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Drops `[[outline.uplinks.fallbacks]]` blocks referencing the removed WebSocket (`type=ws`) carrier
+    /// so `outline-client` does not fail startup on legacy subscription configs.
+    public static func stripRemovedWebSocketFallbacks(from toml: String) -> String {
+        let lines = toml.components(separatedBy: .newlines)
+        var output: [String] = []
+        var currentFallback: [String]? = nil
+
+        func flushFallback() {
+            guard let block = currentFallback else { return }
+            let joined = block.joined(separator: "\n")
+            if !containsRemovedWebSocketFallback(joined) {
+                output.append(contentsOf: block)
+            }
+            currentFallback = nil
+        }
+
+        for line in lines {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            let isFallbackHeader = trimmed == "[[outline.uplinks.fallbacks]]"
+                || trimmed.hasPrefix("[[outline.uplinks.fallbacks]] ")
+                || trimmed.hasPrefix("[[outline.uplinks.fallbacks]]#")
+
+            if isFallbackHeader {
+                flushFallback()
+                currentFallback = [line]
+                continue
+            }
+
+            if currentFallback != nil {
+                if trimmed.hasPrefix("[") {
+                    flushFallback()
+                    output.append(line)
+                } else {
+                    currentFallback?.append(line)
+                }
+            } else {
+                output.append(line)
+            }
+        }
+
+        flushFallback()
+        return output.joined(separator: "\n")
     }
 }

@@ -47,11 +47,67 @@ object ConfigValidation {
      *   comments) is converted into a complete client TOML.
      * - HTML error pages and arbitrary non-config bodies return `null`.
      */
+    private val REMOVED_WS_QUERY_REGEX = Regex("""[?&]type=ws(?:[&#"'\s]|$)""", RegexOption.IGNORE_CASE)
+    private val REMOVED_WS_TRANSPORT_REGEX = Regex("""^\s*transport\s*=\s*["']ws["']""", RegexOption.IGNORE_CASE)
+
+    fun parseUpdateIntervalHours(headerValue: String?): Int? {
+        val raw = headerValue?.trim().orEmpty()
+        if (raw.isEmpty()) return null
+        return raw.toIntOrNull()?.takeIf { it > 0 }
+    }
+
+    fun containsRemovedWebSocketFallback(toml: String): Boolean {
+        if (REMOVED_WS_QUERY_REGEX.containsMatchIn(toml)) return true
+        return toml.lineSequence().any { REMOVED_WS_TRANSPORT_REGEX.containsMatchIn(it) }
+    }
+
+    fun stripRemovedWebSocketFallbacks(toml: String): String {
+        val lines = toml.lines()
+        val output = mutableListOf<String>()
+        var currentFallback: MutableList<String>? = null
+
+        fun flushFallback() {
+            val block = currentFallback ?: return
+            val joined = block.joinToString("\n")
+            if (!containsRemovedWebSocketFallback(joined)) {
+                output.addAll(block)
+            }
+            currentFallback = null
+        }
+
+        for (line in lines) {
+            val trimmed = line.trim()
+            val isFallbackHeader = trimmed == "[[outline.uplinks.fallbacks]]" ||
+                trimmed.startsWith("[[outline.uplinks.fallbacks]] ") ||
+                trimmed.startsWith("[[outline.uplinks.fallbacks]]#")
+
+            if (isFallbackHeader) {
+                flushFallback()
+                currentFallback = mutableListOf(line)
+                continue
+            }
+
+            if (currentFallback != null) {
+                if (trimmed.startsWith("[")) {
+                    flushFallback()
+                    output.add(line)
+                } else {
+                    currentFallback?.add(line)
+                }
+            } else {
+                output.add(line)
+            }
+        }
+
+        flushFallback()
+        return output.joinToString("\n")
+    }
+
     fun normalizeSubscriptionBody(text: String): String? {
         val clean = text.removePrefix("\uFEFF")
         val trimmed = clean.trim()
         if (trimmed.isEmpty() || isHtmlOrXml(trimmed)) return null
-        if (looksLikeConfig(clean)) return clean
+        if (looksLikeConfig(clean)) return stripRemovedWebSocketFallbacks(clean)
 
         val links = extractShareLinks(clean)
             ?: decodeBase64(clean)?.removePrefix("\uFEFF")?.let(::extractShareLinks)
@@ -159,7 +215,7 @@ object ConfigValidation {
 
 /** Outcome of a subscription fetch; never throws to the caller. */
 sealed interface FetchResult {
-    data class Success(val toml: String) : FetchResult
+    data class Success(val toml: String, val updateIntervalHours: Int? = null) : FetchResult
     data class Failure(val reason: String) : FetchResult
 }
 
@@ -221,8 +277,11 @@ object ConfigFetcher {
                 return@withContext FetchResult.Failure("response is not a config")
             }
 
-            Log.i(TAG, "fetch ${mask(url)} -> ok, ${normalized.length} chars")
-            FetchResult.Success(normalized)
+            val updateIntervalHours = ConfigValidation.parseUpdateIntervalHours(
+                connection.getHeaderField("profile-update-interval")
+            )
+            Log.i(TAG, "fetch ${mask(url)} -> ok, ${normalized.length} chars, interval=${updateIntervalHours ?: "default"}h")
+            FetchResult.Success(normalized, updateIntervalHours)
         } catch (e: Exception) {
             Log.w(TAG, "fetch ${mask(url)} failed: ${e.javaClass.simpleName}")
             FetchResult.Failure(e.message ?: e.javaClass.simpleName)

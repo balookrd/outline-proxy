@@ -15,14 +15,16 @@ public enum ConfigGenerator {
 
         // Subscriptions return their cached TOML directly if available
         if profile.isSubscription && !profile.cachedToml.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let config = applyModeConfiguration(to: profile.cachedToml, mode: mode, socksPort: socksPort)
+            let sanitizedToml = SubscriptionFetcher.stripRemovedWebSocketFallbacks(from: profile.cachedToml)
+            let config = applyModeConfiguration(to: sanitizedToml, mode: mode, socksPort: socksPort)
             let result = effectiveTcpOnly ? TcpOnlyConfig.apply(to: config) : config
             return DeviceIdStore.injectIntoToml(result, deviceId: deviceId)
         }
 
         // Raw override escape hatch
         if !profile.rawTomlOverride.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let config = applyModeConfiguration(to: profile.rawTomlOverride, mode: mode, socksPort: socksPort)
+            let sanitizedToml = SubscriptionFetcher.stripRemovedWebSocketFallbacks(from: profile.rawTomlOverride)
+            let config = applyModeConfiguration(to: sanitizedToml, mode: mode, socksPort: socksPort)
             let result = effectiveTcpOnly ? TcpOnlyConfig.apply(to: config) : config
             return DeviceIdStore.injectIntoToml(result, deviceId: deviceId)
         }

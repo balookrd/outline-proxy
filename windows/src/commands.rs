@@ -72,9 +72,10 @@ pub async fn add_profile(
     let mut profile = ServerProfile::from_link(&link).map_err(|e| e.to_string())?;
 
     if profile.is_subscription() {
-        match SubscriptionFetcher::fetch_subscription_content(&profile.config_url).await {
-            Ok(content) => {
+        match SubscriptionFetcher::fetch_subscription_with_meta(&profile.config_url).await {
+            Ok((content, update_interval_hours)) => {
                 profile.cached_toml = content;
+                profile.update_interval_hours = update_interval_hours;
             },
             Err(e) => {
                 tracing::warn!("Failed to fetch initial subscription content: {e}");

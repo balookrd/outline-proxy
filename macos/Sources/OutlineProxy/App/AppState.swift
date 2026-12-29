@@ -18,6 +18,7 @@ public final class AppState: ObservableObject {
     @Published public private(set) var mode: ProxyMode = .socks5
     @Published public private(set) var tcpOnly: Bool = false
     @Published public private(set) var currentLogs: [String] = []
+    private var subscriptionRefreshTask: Task<Void, Never>?
 
     private init() {
         // Load saved proxy mode preference
@@ -131,16 +132,22 @@ public final class AppState: ObservableObject {
         Task.detached(priority: .userInitiated) {
             var currentProfile = profile
 
-            // 1. If subscription and cache is empty, fetch it first
-            if currentProfile.isSubscription && currentProfile.cachedToml.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            // 1. Fetch or auto-refresh subscription if cache is empty, stale (per profile-update-interval), or contains removed type=ws
+            let hasCachedToml = !currentProfile.cachedToml.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            if currentProfile.isSubscription && SubscriptionFetcher.needsAutoRefresh(currentProfile) {
                 do {
                     currentProfile = try await SubscriptionFetcher.updateSubscription(currentProfile)
                 } catch {
-                    await MainActor.run {
-                        AppState.shared.status = .error("Ошибка загрузки подписки: \(error.localizedDescription)")
-                        NotificationCenter.default.post(name: NSNotification.Name("AppStateUpdated"), object: nil)
+                    if !hasCachedToml {
+                        await MainActor.run {
+                            AppState.shared.status = .error("Ошибка загрузки подписки: \(error.localizedDescription)")
+                            NotificationCenter.default.post(name: NSNotification.Name("AppStateUpdated"), object: nil)
+                        }
+                        return
                     }
-                    return
+                    await MainActor.run {
+                        AppState.shared.currentLogs.append("[WARN] Не удалось обновить подписку, используется кэш: \(error.localizedDescription)")
+                    }
                 }
             }
 
@@ -202,7 +209,30 @@ public final class AppState: ObservableObject {
         }
     }
 
+    public func startSubscriptionAutoRefresh() {
+        subscriptionRefreshTask?.cancel()
+        subscriptionRefreshTask = Task.detached(priority: .utility) {
+            while !Task.isCancelled {
+                let profiles = ProfileStore.shared.profiles
+                var updatedAny = false
+                for profile in profiles where SubscriptionFetcher.needsAutoRefresh(profile) {
+                    if (try? await SubscriptionFetcher.updateSubscription(profile)) != nil {
+                        updatedAny = true
+                    }
+                }
+                if updatedAny {
+                    await MainActor.run {
+                        NotificationCenter.default.post(name: NSNotification.Name("AppStateUpdated"), object: nil)
+                    }
+                }
+                try? await Task.sleep(nanoseconds: 900 * 1_000_000_000)
+            }
+        }
+    }
+
     public func cleanupOnExit() {
+        subscriptionRefreshTask?.cancel()
+        subscriptionRefreshTask = nil
         SystemProxyManager.shared.disableProxy()
         ProcessController.shared.stopSync(timeout: 2.0)
     }

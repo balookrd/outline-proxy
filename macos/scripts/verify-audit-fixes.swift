@@ -486,6 +486,130 @@ func testSubscriptionNormalizationAndConfigGenerator() {
             if let normBom = SubscriptionFetcher.normalizeSubscriptionBody(bomRawToml), normBom.contains("\u{FEFF}") {
                 fail("SubscriptionFetcher.normalizeSubscriptionBody must strip UTF-8 BOM:\n\(normBom)")
             }
+
+            // 11. Strip removed WebSocket (type=ws) fallbacks & subscription 12h auto-refresh check
+            let subTomlWithWsFallbacks = """
+            [tun]
+            path = "utun"
+
+            [[outline.uplinks]]
+            name = "cloud1"
+            link = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@cloud1.example.com:443/api/v1/sync?sni=cloud1.example.com&fp=chrome#cloud1"
+
+              [[outline.uplinks.fallbacks]]
+              link = "vless://11111111-1111-1111-1111-111111111111@cloud1.example.com:443?type=xhttp&mode=stream-one&security=tls#xhttp1"
+
+              [[outline.uplinks.fallbacks]]
+              link = "vless://11111111-1111-1111-1111-111111111111@cloud1.example.com:443?type=ws&security=tls#ws-vless"
+
+              [[outline.uplinks.fallbacks]]
+              link = "ss://YWVzLTI1Ni1nY206cGFzcw@cloud1.example.com:443?type=ws&security=tls#ws-ss"
+
+              [[outline.uplinks.fallbacks]]
+              link = "ss://YWVzLTI1Ni1nY206cGFzcw@cloud1.example.com:443?type=xhttp&mode=stream-one&security=tls#xhttp2"
+
+            [[outline.uplinks]]
+            name = "cloud2"
+            link = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@cloud2.example.com:443/api/v1/sync?sni=cloud2.example.com&fp=chrome#cloud2"
+            """
+            guard let normalizedSub = SubscriptionFetcher.normalizeSubscriptionBody(subTomlWithWsFallbacks) else {
+                fail("SubscriptionFetcher.normalizeSubscriptionBody must accept TOML subscription with fallbacks")
+            }
+            if normalizedSub.contains("type=ws") {
+                fail("SubscriptionFetcher.normalizeSubscriptionBody must strip type=ws fallbacks:\n\(normalizedSub)")
+            }
+            if !normalizedSub.contains("type=xhttp") || !normalizedSub.contains("name = \"cloud2\"") {
+                fail("SubscriptionFetcher.normalizeSubscriptionBody must keep xhttp fallbacks and subsequent uplinks:\n\(normalizedSub)")
+            }
+
+            let cachedWsProfile = ServerProfile(
+                name: "sub",
+                transport: "vless",
+                configUrl: "https://example.com/sub.toml",
+                cachedToml: subTomlWithWsFallbacks,
+                updatedAt: Date().timeIntervalSince1970
+            )
+            let generatedSub = ConfigGenerator.generateConfig(for: cachedWsProfile, mode: .socks5, socksPort: 1080)
+            if generatedSub.contains("type=ws") {
+                fail("ConfigGenerator.generateConfig must strip type=ws fallbacks from cachedToml:\n\(generatedSub)")
+            }
+            if !generatedSub.contains("type=xhttp") || !generatedSub.contains("name = \"cloud2\"") {
+                fail("ConfigGenerator.generateConfig must preserve xhttp fallbacks and subsequent uplinks:\n\(generatedSub)")
+            }
+
+            let now = Date(timeIntervalSince1970: 1_800_000_000)
+            let freshSub = ServerProfile(
+                name: "fresh",
+                configUrl: "https://example.com/sub.toml",
+                cachedToml: "[[outline.uplinks]]\nlink = \"owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@cloud1.example.com:443/sync\"\n",
+                updatedAt: now.timeIntervalSince1970 - 3600
+            )
+            if SubscriptionFetcher.needsAutoRefresh(freshSub, now: now) {
+                fail("Fresh subscription updated 1h ago must not require auto-refresh")
+            }
+            let staleSub = ServerProfile(
+                name: "stale",
+                configUrl: "https://example.com/sub.toml",
+                cachedToml: "[[outline.uplinks]]\nlink = \"owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@cloud1.example.com:443/sync\"\n",
+                updatedAt: now.timeIntervalSince1970 - (12 * 3600 + 60)
+            )
+            if !SubscriptionFetcher.needsAutoRefresh(staleSub, now: now) {
+                fail("Subscription older than 12h must require auto-refresh")
+            }
+            let emptySub = ServerProfile(
+                name: "empty",
+                configUrl: "https://example.com/sub.toml",
+                cachedToml: "",
+                updatedAt: now.timeIntervalSince1970
+            )
+            if !SubscriptionFetcher.needsAutoRefresh(emptySub, now: now) {
+                fail("Subscription with empty cachedToml must require auto-refresh")
+            }
+            if !SubscriptionFetcher.needsAutoRefresh(cachedWsProfile, now: now) {
+                fail("Subscription with cached type=ws must trigger refresh")
+            }
+
+            // 12. Server-provided profile-update-interval header
+            if SubscriptionFetcher.parseUpdateIntervalHours("12") != 12 {
+                fail("parseUpdateIntervalHours(\"12\") must return 12")
+            }
+            if SubscriptionFetcher.parseUpdateIntervalHours(" 6 ") != 6 {
+                fail("parseUpdateIntervalHours(\" 6 \") must trim whitespace and return 6")
+            }
+            if SubscriptionFetcher.parseUpdateIntervalHours("0") != nil || SubscriptionFetcher.parseUpdateIntervalHours("-2") != nil || SubscriptionFetcher.parseUpdateIntervalHours("abc") != nil || SubscriptionFetcher.parseUpdateIntervalHours(nil) != nil {
+                fail("parseUpdateIntervalHours must reject non-positive, non-numeric, and nil values")
+            }
+
+            let oneHourSubFresh = ServerProfile(
+                name: "1h-fresh",
+                configUrl: "https://example.com/sub.toml",
+                cachedToml: "[[outline.uplinks]]\nlink = \"owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@cloud1.example.com:443/sync\"\n",
+                updatedAt: now.timeIntervalSince1970 - 1800,
+                updateIntervalHours: 1
+            )
+            if SubscriptionFetcher.needsAutoRefresh(oneHourSubFresh, now: now) {
+                fail("1h subscription updated 30m ago must not require auto-refresh")
+            }
+            let oneHourSubStale = ServerProfile(
+                name: "1h-stale",
+                configUrl: "https://example.com/sub.toml",
+                cachedToml: "[[outline.uplinks]]\nlink = \"owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@cloud1.example.com:443/sync\"\n",
+                updatedAt: now.timeIntervalSince1970 - 3700,
+                updateIntervalHours: 1
+            )
+            if !SubscriptionFetcher.needsAutoRefresh(oneHourSubStale, now: now) {
+                fail("1h subscription updated >1h ago must require auto-refresh")
+            }
+            let daySubStillFresh = ServerProfile(
+                name: "24h-fresh",
+                configUrl: "https://example.com/sub.toml",
+                cachedToml: "[[outline.uplinks]]\nlink = \"owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@cloud1.example.com:443/sync\"\n",
+                updatedAt: now.timeIntervalSince1970 - (14 * 3600),
+                updateIntervalHours: 24
+            )
+            if SubscriptionFetcher.needsAutoRefresh(daySubStillFresh, now: now) {
+                fail("24h subscription updated 14h ago must not require auto-refresh")
+            }
         }
     }
     """#

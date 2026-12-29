@@ -85,6 +85,7 @@ fn test_profile_store_crud_and_persistence() {
         config_url: "".into(),
         cached_toml: "".into(),
         updated_at: 100.0,
+        update_interval_hours: None,
     };
     store.add_profile(p1).expect("add p1");
 
@@ -103,6 +104,7 @@ fn test_profile_store_crud_and_persistence() {
         config_url: "".into(),
         cached_toml: "".into(),
         updated_at: 200.0,
+        update_interval_hours: None,
     };
     store.add_profile(p2).expect("add p2");
     assert_eq!(store.profiles().len(), 2);
@@ -293,6 +295,7 @@ owf_mode = "xhttp_h3"
 "#
         .into(),
         updated_at: 0.0,
+        update_interval_hours: None,
     };
 
     assert_eq!(profile.server_host(), Some("owf.example.com".to_string()));
@@ -423,4 +426,84 @@ fn test_normalize_subscription_base64_toml_strips_utf8_bom() {
         !norm.contains('\u{feff}'),
         "base64-decoded TOML must have UTF-8 BOM stripped:\n{norm}"
     );
+}
+
+#[test]
+fn test_normalize_subscription_strips_removed_ws_fallbacks() {
+    let toml = r#"
+[tun]
+path = "vpn"
+
+[[outline.uplinks]]
+name = "cloud1"
+link = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@cloud1.example.com:443/api/v1/sync?sni=cloud1.example.com&fp=chrome#cloud1"
+
+  [[outline.uplinks.fallbacks]]
+  link = "vless://11111111-1111-1111-1111-111111111111@cloud1.example.com:443?type=xhttp&mode=stream-one&security=tls#xhttp1"
+
+  [[outline.uplinks.fallbacks]]
+  link = "vless://11111111-1111-1111-1111-111111111111@cloud1.example.com:443?type=ws&security=tls#ws-vless"
+
+  [[outline.uplinks.fallbacks]]
+  link = "ss://YWVzLTI1Ni1nY206cGFzcw@cloud1.example.com:443?type=ws&security=tls#ws-ss"
+
+[[outline.uplinks]]
+name = "cloud2"
+link = "owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@cloud2.example.com:443/api/v1/sync?sni=cloud2.example.com&fp=chrome#cloud2"
+"#;
+    let normalized = normalize_subscription_payload(toml).expect("TOML should normalize");
+    assert!(
+        !normalized.contains("type=ws"),
+        "type=ws fallbacks must be stripped:\n{normalized}"
+    );
+    assert!(normalized.contains("type=xhttp"), "xhttp fallback must remain:\n{normalized}");
+    assert!(
+        normalized.contains("name = \"cloud2\""),
+        "next uplink must remain:\n{normalized}"
+    );
+}
+
+#[test]
+fn test_parse_update_interval_hours_and_needs_auto_refresh() {
+    use crate::profile_store::parse_update_interval_hours;
+
+    assert_eq!(parse_update_interval_hours(Some("12")), Some(12));
+    assert_eq!(parse_update_interval_hours(Some(" 6 ")), Some(6));
+    assert_eq!(parse_update_interval_hours(Some("0")), None);
+    assert_eq!(parse_update_interval_hours(Some("-3")), None);
+    assert_eq!(parse_update_interval_hours(Some("abc")), None);
+    assert_eq!(parse_update_interval_hours(None), None);
+
+    let now = 1_800_000_000.0;
+    let one_hour_fresh = ServerProfile {
+        id: "1".into(),
+        name: "1h".into(),
+        transport: "subscription".into(),
+        config_url: "https://example.com/sub.toml".into(),
+        cached_toml: "[tun]\n[[outline.uplinks]]\nlink = \"owf://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@cloud1.example.com:443/sync\"\n".into(),
+        updated_at: now - 1800.0,
+        update_interval_hours: Some(1),
+        ..Default::default()
+    };
+    assert!(!one_hour_fresh.needs_auto_refresh(now));
+
+    let one_hour_stale = ServerProfile {
+        updated_at: now - 3700.0,
+        ..one_hour_fresh.clone()
+    };
+    assert!(one_hour_stale.needs_auto_refresh(now));
+
+    let day_fresh = ServerProfile {
+        updated_at: now - 14.0 * 3600.0,
+        update_interval_hours: Some(24),
+        ..one_hour_fresh.clone()
+    };
+    assert!(!day_fresh.needs_auto_refresh(now));
+
+    let ws_cached = ServerProfile {
+        cached_toml: "[[outline.uplinks]]\n  [[outline.uplinks.fallbacks]]\n  link = \"vless://id@host:443?type=ws\"".into(),
+        updated_at: now,
+        ..one_hour_fresh
+    };
+    assert!(ws_cached.needs_auto_refresh(now));
 }

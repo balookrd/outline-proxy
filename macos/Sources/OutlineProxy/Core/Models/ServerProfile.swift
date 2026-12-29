@@ -15,9 +15,10 @@ public struct ServerProfile: Identifiable, Codable, Equatable, Sendable {
     public var configUrl: String
     public var cachedToml: String
     public var updatedAt: Double
+    public var updateIntervalHours: Int?
 
     enum CodingKeys: String, CodingKey {
-        case id, name, transport, link, paddingEnabled, tcpOnly, rawTomlOverride, configUrl, cachedToml, updatedAt
+        case id, name, transport, link, paddingEnabled, tcpOnly, rawTomlOverride, configUrl, cachedToml, updatedAt, updateIntervalHours
     }
 
     public init(
@@ -30,7 +31,8 @@ public struct ServerProfile: Identifiable, Codable, Equatable, Sendable {
         rawTomlOverride: String = "",
         configUrl: String = "",
         cachedToml: String = "",
-        updatedAt: Double = Date().timeIntervalSince1970
+        updatedAt: Double = Date().timeIntervalSince1970,
+        updateIntervalHours: Int? = nil
     ) {
         self.id = id
         self.name = name
@@ -42,6 +44,7 @@ public struct ServerProfile: Identifiable, Codable, Equatable, Sendable {
         self.configUrl = configUrl
         self.cachedToml = cachedToml
         self.updatedAt = updatedAt
+        self.updateIntervalHours = updateIntervalHours
     }
 
     public init(from decoder: Decoder) throws {
@@ -57,6 +60,7 @@ public struct ServerProfile: Identifiable, Codable, Equatable, Sendable {
         configUrl = try container.decodeIfPresent(String.self, forKey: .configUrl) ?? ""
         cachedToml = try container.decodeIfPresent(String.self, forKey: .cachedToml) ?? ""
         updatedAt = try container.decodeIfPresent(Double.self, forKey: .updatedAt) ?? Date().timeIntervalSince1970
+        updateIntervalHours = try container.decodeIfPresent(Int.self, forKey: .updateIntervalHours)
     }
 
     public var isSubscription: Bool {
