@@ -16,7 +16,7 @@ It supports:
 - SOCKS5 `CONNECT`
 - SOCKS5 `UDP ASSOCIATE` and `hev-socks5` `UDP-in-TCP` (`CMD=0x05`)
 - several uplinks with failover and load balancing
-- XHTTP (`xhttp_h1` / `xhttp_h2` / `xhttp_h3`) for Shadowsocks and VLESS
+- XHTTP (`xhttp_h1` / `xhttp_h2` / `xhttp_h3`) for Shadowsocks and VLESS. The client splits larger H1 uplink frames into consecutive POSTs with at most 256 KiB of body each.
 - OWF (`transport = "owf"`): TCP and multi-target UDP (`H3 DATAGRAM` + stream `0x06 UDP` fallback) across `owf_h3 ↔ owf_h2 ↔ owf_h1` (`stream-one` on H3/H2, `packet-up` capped at 6 concurrent flows per server on H1) with cookie auth, always-on padding, `EarlyShaper`, native `OPEN` / `OPEN_OK` cross-transport TCP & UDP `Resume` (`retire_for_migration`), and cluster `shared_resume` / `home_affinity`
 - VLESS uplinks (UUID auth, per-destination UDP session-mux)
 - one-line uplink config from an `owf://…`, `vless://…`, or `ss://…` share-link URI (TOML `link = "..."`, CLI `--link` / `--vless-link`, control-plane `link` payload field)
@@ -109,7 +109,7 @@ tun2udp + tun2tcp"]
 
 ### Outline transports
 
-- XHTTP (`xhttp_h1` / `xhttp_h2` / `xhttp_h3`) for SS (`tcp_xhttp_url` / `udp_xhttp_url`) and VLESS (`vless_xhttp_url`); pairs with the XHTTP endpoints of `outline-server`. H2 and H3 default to `stream-one` (a single bidirectional POST) unless `?mode=packet-up` is set in the query string; the h1 carrier supports `packet-up` only (GET plus sequenced POSTs) and coerces `stream-one` to `packet-up`.
+- XHTTP (`xhttp_h1` / `xhttp_h2` / `xhttp_h3`) for SS (`tcp_xhttp_url` / `udp_xhttp_url`) and VLESS (`vless_xhttp_url`); pairs with the XHTTP endpoints of `outline-server`. H2 and H3 default to `stream-one` (a single bidirectional POST) unless `?mode=packet-up` is set in the query string; the h1 carrier supports `packet-up` only (GET plus sequenced POSTs) and coerces `stream-one` to `packet-up`. The client combines already queued binary frames into POST bodies up to 256 KiB without waiting for more data.
 - VLESS uplinks (`transport = "vless"`, UUID auth, per-destination UDP session-mux bounded by `vless_udp_max_sessions`)
 - OWF uplinks (`transport = "owf"`): pairs with server `[[endpoint]] kind = "owf"`, configured via `owf_url`, `owf_secret`, `owf_mode` (`xhttp_h3`, `xhttp_h2`, or `xhttp_h1`, default `xhttp_h3`), and optional `owf_cookie_name` (default `"sid"`). Carries TCP and multi-target UDP (RFC 9297 `H3 DATAGRAM` on H3 with stream `0x06 UDP` fallback) across the full `owf_h3 ↔ owf_h2 ↔ owf_h1` ladder (`stream-one` on H3/H2, `packet-up` capped at 6 concurrent flows per server on H1) with always-on `0..=256` B padding, `EarlyShaper`, built-in `OPEN` / `OPEN_OK` cross-transport TCP & UDP `Resume`, and cluster `shared_resume` / `home_affinity`.
 - carrier fallback on dial failure:

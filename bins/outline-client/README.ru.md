@@ -16,7 +16,7 @@
 - SOCKS5 `CONNECT`
 - SOCKS5 `UDP ASSOCIATE` и `hev-socks5` `UDP-in-TCP` (`CMD=0x05`)
 - несколько аплинков с failover и балансировкой
-- XHTTP (`xhttp_h1` / `xhttp_h2` / `xhttp_h3`) для Shadowsocks и VLESS
+- XHTTP (`xhttp_h1` / `xhttp_h2` / `xhttp_h3`) для Shadowsocks и VLESS. Клиент разбивает более крупные кадры H1 на последовательные POST-запросы с телом до 256 КиБ.
 - OWF (`transport = "owf"`): TCP и multi-target UDP (`H3 DATAGRAM` + fallback в потоковый кадр `0x06 UDP`) на лестнице `owf_h3 ↔ owf_h2 ↔ owf_h1` (`stream-one` на H3/H2, `packet-up` с лимитом 6 одновременных потоков на сервер на H1) с cookie-аутентификацией, всегда активным паддингом, `EarlyShaper`, встроенным `OPEN` / `OPEN_OK` кросс-транспортным TCP и UDP `Resume` (`retire_for_migration`) и кластерным `shared_resume` / `home_affinity`
 - VLESS-аплинки (UUID-аутентификация, per-destination UDP session-mux)
 - конфигурацию аплинка одной строкой из share-link URI `owf://…`, `vless://…` или `ss://…` (TOML `link = "..."`, CLI `--link` / `--vless-link`, поле `link` в control-plane payload)
@@ -109,7 +109,7 @@ tun2udp + tun2tcp"]
 
 ### Outline-транспорты
 
-- XHTTP (`xhttp_h1` / `xhttp_h2` / `xhttp_h3`) для SS (`tcp_xhttp_url` / `udp_xhttp_url`) и VLESS (`vless_xhttp_url`); парные эндпоинты — XHTTP-эндпоинты `outline-server`. На H2 и H3 по умолчанию используется `stream-one` (один двунаправленный POST), если в query-строке явно не задан `?mode=packet-up`; носитель h1 поддерживает `packet-up` (GET плюс последовательные POST'ы) и переводит `stream-one` в `packet-up`.
+- XHTTP (`xhttp_h1` / `xhttp_h2` / `xhttp_h3`) для SS (`tcp_xhttp_url` / `udp_xhttp_url`) и VLESS (`vless_xhttp_url`); парные эндпоинты — XHTTP-эндпоинты `outline-server`. На H2 и H3 по умолчанию используется `stream-one` (один двунаправленный POST), если в query-строке явно не задан `?mode=packet-up`; носитель h1 поддерживает `packet-up` (GET плюс последовательные POST'ы) и переводит `stream-one` в `packet-up`. Клиент объединяет уже доступные бинарные кадры в POST размером до 256 КиБ без ожидания новых данных.
 - VLESS-аплинки (`transport = "vless"`, UUID-аутентификация, per-destination UDP session-mux с лимитом `vless_udp_max_sessions`)
 - OWF-аплинки (`transport = "owf"`): работают в паре с серверным `[[endpoint]] kind = "owf"`, настраиваются через `owf_url`, `owf_secret`, `owf_mode` (`xhttp_h3`, `xhttp_h2` или `xhttp_h1`, по умолчанию `xhttp_h3`) и опциональный `owf_cookie_name` (по умолчанию `"sid"`). Передают TCP и multi-target UDP (RFC 9297 `H3 DATAGRAM` на H3 с fallback'ом в потоковый кадр `0x06 UDP`) по полной лестнице `owf_h3 ↔ owf_h2 ↔ owf_h1` (`stream-one` на H3/H2, `packet-up` с лимитом 6 одновременных потоков на сервер на H1) со всегда активным паддингом `0..=256` Б, `EarlyShaper`, встроенным `OPEN` / `OPEN_OK` кросс-транспортным TCP и UDP `Resume` и кластерным `shared_resume` / `home_affinity`.
 - fallback носителя при неудаче дозвона:

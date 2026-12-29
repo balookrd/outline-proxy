@@ -61,6 +61,7 @@ use std::time::Duration;
 /// uniform across carriers.
 use crate::dial_timeouts::fresh_connect_timeout;
 
+const MAX_POST_BYTES: usize = 256 * 1024;
 const POST_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn h1_tls_config() -> Arc<rustls::ClientConfig> {
@@ -352,15 +353,19 @@ async fn driver_loop_h1(
             Box::pin(send_fin(up_send, uri_prefix, base_headers, seq, profile))
         })
     };
-    loop {
-        let queued = match out_rx.recv().await {
+    let mut pending = None;
+    'uplink: loop {
+        let queued = match match pending.take() {
+            Some(queued) => Some(queued),
+            None => out_rx.recv().await,
+        } {
             Some(queued) => queued,
             None => break,
         };
         // The permit is held for the whole POST: the bytes stay resident until
         // hyper has written them out.
         let (msg, _permit) = queued.into_parts();
-        let bytes = match msg {
+        let mut bytes = match msg {
             Message::Binary(b) => b,
             Message::Ping(_) | Message::Pong(_) => continue,
             Message::Text(_) => {
@@ -371,48 +376,86 @@ async fn driver_loop_h1(
             },
             Message::Close(_) => break,
         };
-        let seq = next_seq.fetch_add(1, Ordering::Relaxed);
-        let mut send = up_send.lock().await;
-        if let Err(error) = send.ready().await {
-            warn!(?error, "xhttp h1 uplink connection lost while waiting for capacity");
-            let _ = in_tx.send_control(Err(io_ws_err("xhttp/h1 uplink not ready"))).await;
-            fin.disarm();
-            break;
-        }
-        // Re-sent while the server answers busy (503, see `super::post_status`).
-        let attempts = async {
-            let mut retry = BusyRetry::new();
+        // While the previous POST was in flight, producers may have queued
+        // several frames. Combine immediately available stream bytes without
+        // delaying an idle flow or exceeding the packet-up body limit.
+        let mut extra_permits = Vec::new();
+        let mut combined = None;
+        if bytes.len() < MAX_POST_BYTES {
             loop {
-                let result =
-                    post_one(&mut send, &uri_prefix, &base_headers, seq, bytes.clone(), profile)
-                        .await;
-                if !retry.again(&result).await {
-                    return result;
+                let Ok(next) = out_rx.try_recv() else { break };
+                let fits = matches!(next.item(), Message::Binary(b)
+                    if b.len() <= MAX_POST_BYTES - combined.as_ref().map_or(bytes.len(), |b: &bytes::BytesMut| b.len()));
+                if !fits {
+                    pending = Some(next);
+                    break;
                 }
-                if let Err(error) = send.ready().await {
-                    return Err(anyhow::Error::new(error)
-                        .context("xhttp h1 uplink connection lost before a POST retry"));
-                }
+                let (message, permit) = next.into_parts();
+                let Message::Binary(part) = message else { unreachable!("checked above") };
+                let buffer = combined.get_or_insert_with(|| bytes::BytesMut::from(bytes.as_ref()));
+                buffer.extend_from_slice(&part);
+                extra_permits.push(permit);
             }
-        };
-        let result = match timeout(POST_TIMEOUT, attempts).await {
-            Ok(r) => r,
-            Err(_) => Err(anyhow::anyhow!(
-                "xhttp/h1 POST seq={seq} timed out after {}s",
-                POST_TIMEOUT.as_secs()
-            )),
-        };
-        if let Err(error) = result {
-            warn!(?error, seq, "xhttp/h1 POST failed");
-            let _ = in_tx
-                .send_control(Err(io_ws_err("xhttp/h1 uplink POST failed")))
-                .await;
-            // A single POST failure tears the keep-alive socket down
-            // (hyper's connection task will exit on the next read), so
-            // breaking the driver loop here matches reality — we
-            // can't recover the in-flight stream without re-dialing.
-            fin.disarm();
-            break;
+        }
+        if let Some(buffer) = combined {
+            bytes = buffer.freeze();
+        }
+        // A coalesced carrier frame may exceed the packet-up body cap.
+        // Slice the existing buffer and keep the sequence continuous.
+        loop {
+            let payload = bytes.split_to(bytes.len().min(MAX_POST_BYTES));
+            let seq = next_seq.fetch_add(1, Ordering::Relaxed);
+            let mut send = up_send.lock().await;
+            if let Err(error) = send.ready().await {
+                warn!(?error, "xhttp h1 uplink connection lost while waiting for capacity");
+                let _ = in_tx.send_control(Err(io_ws_err("xhttp/h1 uplink not ready"))).await;
+                fin.disarm();
+                break 'uplink;
+            }
+            // Re-sent while the server answers busy (503, see `super::post_status`).
+            let attempts = async {
+                let mut retry = BusyRetry::new();
+                loop {
+                    let result = post_one(
+                        &mut send,
+                        &uri_prefix,
+                        &base_headers,
+                        seq,
+                        payload.clone(),
+                        profile,
+                    )
+                    .await;
+                    if !retry.again(&result).await {
+                        return result;
+                    }
+                    if let Err(error) = send.ready().await {
+                        return Err(anyhow::Error::new(error)
+                            .context("xhttp h1 uplink connection lost before a POST retry"));
+                    }
+                }
+            };
+            let result = match timeout(POST_TIMEOUT, attempts).await {
+                Ok(r) => r,
+                Err(_) => Err(anyhow::anyhow!(
+                    "xhttp/h1 POST seq={seq} timed out after {}s",
+                    POST_TIMEOUT.as_secs()
+                )),
+            };
+            if let Err(error) = result {
+                warn!(?error, seq, "xhttp/h1 POST failed");
+                let _ = in_tx
+                    .send_control(Err(io_ws_err("xhttp/h1 uplink POST failed")))
+                    .await;
+                // A single POST failure tears the keep-alive socket down
+                // (hyper's connection task will exit on the next read), so
+                // breaking the driver loop here matches reality — we
+                // can't recover the in-flight stream without re-dialing.
+                fin.disarm();
+                break 'uplink;
+            }
+            if bytes.is_empty() {
+                break;
+            }
         }
     }
     // The uplink is serialised here, so the loop exit *is* the point where every

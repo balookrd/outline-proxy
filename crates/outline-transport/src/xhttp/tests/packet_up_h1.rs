@@ -74,6 +74,7 @@ async fn xhttp_h1_client_round_trip_through_mock_server() -> Result<()> {
     assert!(issued.is_none());
 
     stream.send(Message::Binary(Bytes::from_static(b"hello"))).await?;
+    wait_for_posts(&captured, 1).await;
     stream.send(Message::Binary(Bytes::from_static(b"world"))).await?;
 
     down_tx.send(Bytes::from_static(b"alpha")).await?;
@@ -95,6 +96,76 @@ async fn xhttp_h1_client_round_trip_through_mock_server() -> Result<()> {
     assert_eq!(posts.bodies[1].as_ref(), b"world");
     assert_eq!(posts.fins, vec![false, false], "a data POST must not carry the FIN hint");
 
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn xhttp_h1_packet_up_limits_post_bodies_to_256_kib() -> Result<()> {
+    const POST_CAP: usize = 256 * 1024;
+    let captured = Arc::new(Mutex::new(CapturedPosts::default()));
+    let (_down_tx, down_rx) = mpsc::channel::<Bytes>(8);
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let base_url = format!("http://{}/xh", listener.local_addr()?).parse()?;
+    let _server = spawn_mock_server(
+        listener,
+        Arc::clone(&captured),
+        Arc::new(tokio::sync::Mutex::new(Some(down_rx))),
+    );
+    let cache = DnsCache::new(Duration::from_secs(30));
+    let super::ConnectedXhttp { mut stream, .. } = super::connect_xhttp(
+        &cache,
+        &base_url,
+        TransportMode::XhttpH1,
+        DialNetworkOptions::default(),
+        super::SessionOpen::default(),
+        None,
+        false,
+    )
+    .await?;
+
+    let mut payload = vec![0xA5; POST_CAP];
+    payload.extend_from_slice(b"overflow");
+    stream.send(Message::Binary(Bytes::from(payload.clone()))).await?;
+
+    let posts = wait_for_posts(&captured, 2).await;
+    assert!(posts.bodies.iter().all(|body| body.len() <= POST_CAP));
+    assert_eq!(posts.seqs, vec![0, 1]);
+    assert_eq!(posts.bodies.concat(), payload);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn xhttp_h1_combines_queued_data_while_a_post_is_in_flight() -> Result<()> {
+    let captured = Arc::new(Mutex::new(CapturedPosts::default()));
+    let (_down_tx, down_rx) = mpsc::channel::<Bytes>(8);
+    let (release, gate) = tokio::sync::oneshot::channel();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let base_url = format!("http://{}/xh", listener.local_addr()?).parse()?;
+    let _server = spawn_mock_server_with_gate(
+        listener,
+        Arc::clone(&captured),
+        Arc::new(tokio::sync::Mutex::new(Some(down_rx))),
+        Some(Arc::new(tokio::sync::Mutex::new(Some(gate)))),
+    );
+    let cache = DnsCache::new(Duration::from_secs(30));
+    let super::ConnectedXhttp { mut stream, .. } = super::connect_xhttp(
+        &cache,
+        &base_url,
+        TransportMode::XhttpH1,
+        DialNetworkOptions::default(),
+        super::SessionOpen::default(),
+        None,
+        false,
+    )
+    .await?;
+    stream.send(Message::Binary(Bytes::from_static(b"first"))).await?;
+    wait_for_posts(&captured, 1).await;
+    stream.send(Message::Binary(Bytes::from_static(b"second"))).await?;
+    stream.send(Message::Binary(Bytes::from_static(b"third"))).await?;
+    release.send(()).expect("mock is waiting");
+    let posts = wait_for_posts(&captured, 2).await;
+    assert_eq!(posts.bodies[0].as_ref(), b"first");
+    assert_eq!(posts.bodies[1].as_ref(), b"secondthird");
     Ok(())
 }
 
@@ -151,6 +222,15 @@ fn spawn_mock_server(
     captured: Arc<Mutex<CapturedPosts>>,
     down_rx: Arc<tokio::sync::Mutex<Option<mpsc::Receiver<Bytes>>>>,
 ) -> tokio::task::JoinHandle<()> {
+    spawn_mock_server_with_gate(listener, captured, down_rx, None)
+}
+
+fn spawn_mock_server_with_gate(
+    listener: TcpListener,
+    captured: Arc<Mutex<CapturedPosts>>,
+    down_rx: Arc<tokio::sync::Mutex<Option<mpsc::Receiver<Bytes>>>>,
+    gate: Option<Arc<tokio::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>>>,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         loop {
             let (stream, _) = match listener.accept().await {
@@ -159,12 +239,28 @@ fn spawn_mock_server(
             };
             let captured = Arc::clone(&captured);
             let down_rx_slot = Arc::clone(&down_rx);
+            let gate = gate.clone();
             tokio::spawn(async move {
                 let io = TokioIo::new(stream);
                 let svc = service_fn(move |req: Request<Incoming>| {
                     let captured = Arc::clone(&captured);
                     let down_rx_slot = Arc::clone(&down_rx_slot);
-                    async move { handle(req, captured, down_rx_slot).await }
+                    let gate = gate.clone();
+                    async move {
+                        let wait = if req.method() == Method::POST {
+                            match gate {
+                                Some(gate) => gate.lock().await.take(),
+                                None => None,
+                            }
+                        } else {
+                            None
+                        };
+                        let response = handle(req, captured, down_rx_slot).await;
+                        if let Some(wait) = wait {
+                            let _ = wait.await;
+                        }
+                        response
+                    }
                 });
                 let _ = ServerBuilder::new().serve_connection(io, svc).await;
             });
