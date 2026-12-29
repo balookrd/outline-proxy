@@ -701,6 +701,24 @@ async fn bbr_metrics_export_loss_cap_gauges_and_episode_counter() {
 }
 
 #[tokio::test]
+async fn zero_window_metric_tracks_exhausted_right_edge() {
+    let mut state = tcp_flow_state_for_tests().await;
+    state.routing.group_name = Arc::from("zw_metrics_grp");
+    state.routing.uplink_name = Arc::from("zw_metrics_up");
+    state.client_window = 1024;
+    state.client_window_end = state.server_seq;
+    state.pending_server_data.push_back(Bytes::from_static(b"pending"));
+    state.charge_pending_server(7);
+
+    super::state_machine::sync_flow_metrics(&mut state);
+    let rendered = outline_metrics::render_prometheus(&[]).expect("render metrics");
+    let expected =
+        "outline_ws_tun_tcp_zero_window_flows{group=\"zw_metrics_grp\",uplink=\"zw_metrics_up\"} 1";
+    assert!(rendered.contains(expected), "missing `{expected}` in:\n{rendered}");
+    super::state_machine::clear_flow_metrics(&mut state);
+}
+
+#[tokio::test]
 async fn flush_server_data_emits_gso_super_segment_tracked_per_mss() {
     let mut state = tcp_flow_state_for_tests().await;
     state.gso_enabled = true;

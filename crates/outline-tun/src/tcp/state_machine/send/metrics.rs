@@ -5,6 +5,7 @@ use outline_metrics as metrics;
 
 use super::super::bbr::pacing_rate;
 use super::super::congestion::{bytes_in_pipe, count_segments_in_pipe};
+use super::super::packets::send_window_remaining;
 use super::super::types::{CachedFlowGauges, TcpFlowState};
 use super::buffer::pending_server_bytes;
 
@@ -36,7 +37,7 @@ pub(in crate::tcp) fn sync_flow_metrics(state: &mut TcpFlowState) {
     let pending_server_bytes = pending_server_bytes(state);
     let buffered_client_segments =
         state.pending_client_segments.len() + state.pending_client_data.len();
-    let zero_window = state.client_window == 0 && pending_server_bytes > 0;
+    let zero_window = send_window_remaining(state) == 0 && pending_server_bytes > 0;
     let backlog_pressure = state.backlog_limit_exceeded_since.is_some();
     let backlog_pressure_us = state
         .backlog_limit_exceeded_since
