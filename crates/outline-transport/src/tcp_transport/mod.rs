@@ -1,8 +1,8 @@
 mod reader;
 mod writer;
 
-pub use reader::{SocketTcpReader, TcpShadowsocksReader, WsReadDiag, WsTcpReader};
-pub use writer::{SocketTcpWriter, TcpShadowsocksWriter, WsTcpWriter};
+pub use reader::{CarrierReadDiag, CarrierTcpReader, SocketTcpReader, TcpShadowsocksReader};
+pub use writer::{CarrierTcpWriter, SocketTcpWriter, TcpShadowsocksWriter};
 
 use crate::owf::{OwfTcpReader, OwfTcpWriter};
 use crate::vless::{VlessTcpReader, VlessTcpWriter};
@@ -16,10 +16,10 @@ use bytes::Bytes;
 // ---------------------------------------------------------------------------
 
 /// Owns either a WebSocket, plain-socket Shadowsocks, VLESS, or OWF writer.
-/// Use the concrete aliases (`WsTcpWriter` / `SocketTcpWriter`) when the
+/// Use the concrete aliases (`CarrierTcpWriter` / `SocketTcpWriter`) when the
 /// transport kind is statically known at the call site.
 pub enum TcpWriter {
-    Ws(WsTcpWriter),
+    Carrier(CarrierTcpWriter),
     Socket(SocketTcpWriter),
     Vless(VlessTcpWriter),
     Owf(OwfTcpWriter),
@@ -28,7 +28,7 @@ pub enum TcpWriter {
 impl TcpWriter {
     pub fn request_salt(&self) -> Option<[u8; 32]> {
         match self {
-            Self::Ws(w) => w.request_salt(),
+            Self::Carrier(w) => w.request_salt(),
             Self::Socket(w) => w.request_salt(),
             Self::Vless(_) | Self::Owf(_) => None,
         }
@@ -36,7 +36,7 @@ impl TcpWriter {
 
     pub fn supports_half_close(&self) -> bool {
         match self {
-            Self::Ws(w) => w.supports_half_close(),
+            Self::Carrier(w) => w.supports_half_close(),
             Self::Socket(w) => w.supports_half_close(),
             Self::Vless(w) => w.supports_half_close(),
             Self::Owf(w) => w.supports_half_close(),
@@ -67,7 +67,7 @@ impl TcpWriter {
 
     pub async fn send_chunk(&mut self, payload: &[u8]) -> Result<()> {
         match self {
-            Self::Ws(w) => w.send_chunk(payload).await,
+            Self::Carrier(w) => w.send_chunk(payload).await,
             Self::Socket(w) => w.send_chunk(payload).await,
             Self::Vless(w) => w.send_chunk(payload).await,
             Self::Owf(w) => w.send_chunk(payload).await,
@@ -76,7 +76,7 @@ impl TcpWriter {
 
     pub async fn send_keepalive(&mut self) -> Result<()> {
         match self {
-            Self::Ws(w) => w.send_keepalive().await,
+            Self::Carrier(w) => w.send_keepalive().await,
             Self::Socket(w) => w.send_keepalive().await,
             Self::Vless(w) => w.send_keepalive().await,
             Self::Owf(w) => w.send_keepalive().await,
@@ -85,7 +85,7 @@ impl TcpWriter {
 
     pub async fn close(&mut self) -> Result<()> {
         match self {
-            Self::Ws(w) => w.close().await,
+            Self::Carrier(w) => w.close().await,
             Self::Socket(w) => w.close().await,
             Self::Vless(w) => w.close().await,
             Self::Owf(w) => w.finish().await,
@@ -114,10 +114,10 @@ impl TcpWriter {
 
 /// Owns either a WebSocket, plain-socket Shadowsocks, VLESS, or OWF reader.
 pub enum TcpReader {
-    // Boxed: `WsTcpReader` is by far the largest variant (WS stream + decode
+    // Boxed: `CarrierTcpReader` is by far the largest variant (WS stream + decode
     // buffer + padding decoder + diag), so inlining it would bloat every
     // `TcpReader` move. The box keeps the enum small.
-    Ws(Box<WsTcpReader>),
+    Carrier(Box<CarrierTcpReader>),
     Socket(SocketTcpReader),
     Vless(VlessTcpReader),
     Owf(OwfTcpReader),
@@ -134,7 +134,7 @@ impl TcpReader {
 
     pub fn with_request_salt(self, salt: Option<[u8; 32]>) -> Self {
         match self {
-            Self::Ws(r) => Self::Ws(Box::new(r.with_request_salt(salt))),
+            Self::Carrier(r) => Self::Carrier(Box::new(r.with_request_salt(salt))),
             Self::Socket(r) => Self::Socket(r.with_request_salt(salt)),
             Self::Vless(r) => Self::Vless(r),
             Self::Owf(r) => Self::Owf(r),
@@ -148,7 +148,7 @@ impl TcpReader {
     pub fn with_throttle_handle(self, handle: crate::ThrottleSignalHandle) -> Self {
         match self {
             Self::Vless(r) => Self::Vless(r.with_throttle_handle(handle)),
-            Self::Ws(r) => Self::Ws(Box::new(r.with_throttle_handle(handle))),
+            Self::Carrier(r) => Self::Carrier(Box::new(r.with_throttle_handle(handle))),
             other => other,
         }
     }
@@ -156,9 +156,9 @@ impl TcpReader {
     /// Attach diagnostic context to a WebSocket reader; no-op for socket readers.
     /// VLESS reader takes its diag at construction (in `vless_tcp_pair_from_ws`),
     /// so this is a no-op for `Vless` here.
-    pub fn with_diag(self, diag: WsReadDiag) -> Self {
+    pub fn with_diag(self, diag: CarrierReadDiag) -> Self {
         match self {
-            Self::Ws(r) => Self::Ws(Box::new(r.with_diag(diag))),
+            Self::Carrier(r) => Self::Carrier(Box::new(r.with_diag(diag))),
             other => other,
         }
     }
@@ -170,7 +170,7 @@ impl TcpReader {
     /// unconditionally regardless of negotiation outcome.
     pub fn with_expect_ack_prefix(self, expect: bool) -> Self {
         match self {
-            Self::Ws(r) => Self::Ws(Box::new(r.with_expect_ack_prefix(expect))),
+            Self::Carrier(r) => Self::Carrier(Box::new(r.with_expect_ack_prefix(expect))),
             Self::Vless(r) => Self::Vless(r.with_expect_ack_prefix(expect)),
             other => other,
         }
@@ -181,7 +181,7 @@ impl TcpReader {
     /// to the WS / VLESS variants; Socket ignores it.
     pub fn with_expect_downlink_replay(self, expect: bool) -> Self {
         match self {
-            Self::Ws(r) => Self::Ws(Box::new(r.with_expect_downlink_replay(expect))),
+            Self::Carrier(r) => Self::Carrier(Box::new(r.with_expect_downlink_replay(expect))),
             Self::Vless(r) => Self::Vless(r.with_expect_downlink_replay(expect)),
             other => other,
         }
@@ -214,7 +214,7 @@ impl TcpReader {
     /// has not yet been parsed.
     pub fn upstream_acked_offset(&self) -> Option<u64> {
         match self {
-            Self::Ws(r) => r.upstream_acked_offset(),
+            Self::Carrier(r) => r.upstream_acked_offset(),
             Self::Vless(r) => r.upstream_acked_offset(),
             Self::Owf(r) => r.upstream_acked_offset(),
             Self::Socket(_) => None,
@@ -235,7 +235,7 @@ impl TcpReader {
         timeout: std::time::Duration,
     ) -> anyhow::Result<Option<u64>> {
         match self {
-            Self::Ws(r) => r.consume_ack_prefix_with_timeout(timeout).await,
+            Self::Carrier(r) => r.consume_ack_prefix_with_timeout(timeout).await,
             Self::Vless(r) => r.consume_ack_prefix_with_timeout(timeout).await,
             Self::Owf(r) => r.consume_ack_prefix_with_timeout(timeout).await,
             Self::Socket(_) => Ok(None),
@@ -252,7 +252,7 @@ impl TcpReader {
         max_bytes: usize,
     ) -> anyhow::Result<Option<crate::downlink_replay::DownlinkReplayOutcome>> {
         match self {
-            Self::Ws(r) => r.consume_downlink_replay_with_timeout(timeout, max_bytes).await,
+            Self::Carrier(r) => r.consume_downlink_replay_with_timeout(timeout, max_bytes).await,
             Self::Vless(r) => r.consume_downlink_replay_with_timeout(timeout, max_bytes).await,
             Self::Owf(r) => r.consume_downlink_replay_with_timeout(timeout, max_bytes).await,
             Self::Socket(_) => Ok(None),
@@ -261,7 +261,7 @@ impl TcpReader {
 
     pub fn closed_cleanly(&self) -> bool {
         match self {
-            Self::Ws(r) => r.closed_cleanly,
+            Self::Carrier(r) => r.closed_cleanly,
             Self::Socket(r) => r.closed_cleanly,
             Self::Vless(r) => r.closed_cleanly(),
             Self::Owf(r) => r.closed_cleanly(),
@@ -279,12 +279,12 @@ impl TcpReader {
 
     pub async fn read_chunk(&mut self) -> Result<Bytes> {
         match self {
-            Self::Ws(r) => r.read_chunk().await,
+            Self::Carrier(r) => r.read_chunk().await,
             Self::Socket(r) => r.read_chunk().await,
             Self::Vless(r) => r.read_chunk().await,
             Self::Owf(r) => match r.read_chunk().await? {
                 Some(chunk) => Ok(chunk),
-                None => Err(anyhow::Error::from(crate::WsClosed)),
+                None => Err(anyhow::Error::from(crate::CarrierClosed)),
             },
         }
     }

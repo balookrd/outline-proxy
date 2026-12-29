@@ -62,7 +62,7 @@ impl<'a> StandbyCtx<'a> {
     ///
     /// A pooled SS-UDP stream is handed to a datagram session, so it has to
     /// negotiate record boundaries at dial time exactly like an on-demand
-    /// `UdpWsTransport::connect` does — the negotiation rides the dial's
+    /// `UdpCarrierTransport::connect` does — the negotiation rides the dial's
     /// request headers and cannot be added afterwards. VLESS frames its own
     /// records and opts out.
     ///
@@ -173,13 +173,13 @@ impl<'a> StandbyCtx<'a> {
                 match timeout(STANDBY_WS_PEEK_TIMEOUT, ws.next()).await {
                     Err(_elapsed) => Ok(()), // still open — nothing to read
                     Ok(None) => Err(anyhow::Error::from(StandbyProbeExpected)
-                        .context("standby websocket stream ended")),
+                        .context("standby carrier stream ended")),
                     Ok(Some(Err(e))) => {
-                        Err(anyhow::Error::from(e).context("standby websocket error"))
+                        Err(anyhow::Error::from(e).context("standby carrier error"))
                     },
                     Ok(Some(Ok(CarrierFrame::Close(frame)))) => {
                         Err(anyhow::Error::from(StandbyProbeExpected)
-                            .context(format!("standby websocket closed by server: {:?}", frame)))
+                            .context(format!("standby carrier closed by server: {:?}", frame)))
                     },
                     Ok(Some(Ok(_))) => Ok(()), // unexpected data frame — still alive
                 }
@@ -200,14 +200,14 @@ impl<'a> StandbyCtx<'a> {
                             uplink = %self.uplink.name,
                             transport = ?self.transport,
                             error = %format!("{error:#}"),
-                            "dropping stale warm-standby websocket"
+                            "dropping stale warm-standby carrier"
                         );
                     } else {
                         warn!(
                             uplink = %self.uplink.name,
                             transport = ?self.transport,
                             error = %format!("{error:#}"),
-                            "dropping stale warm-standby websocket"
+                            "dropping stale warm-standby carrier"
                         );
                     }
                 },
@@ -484,7 +484,7 @@ impl<'a> StandbyCtx<'a> {
                                 uplink = %self.uplink.name,
                                 transport = ?self.transport,
                                 desired = self.desired,
-                                "warm-standby websocket replenished"
+                                "warm-standby carrier replenished"
                             );
                         },
                         None => {
@@ -509,7 +509,7 @@ impl<'a> StandbyCtx<'a> {
                         uplink = %self.uplink.name,
                         transport = ?self.transport,
                         error = %format!("{error:#}"),
-                        "failed to replenish warm-standby websocket"
+                        "failed to replenish warm-standby carrier"
                     );
                     break;
                 },

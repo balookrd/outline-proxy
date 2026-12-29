@@ -35,18 +35,18 @@ impl std::error::Error for DownstreamThrottle {}
 
 /// Typed marker placed in an `anyhow` error chain whenever a carrier
 /// connection closes cleanly (Close frame or EOF from the peer). Classifiers
-/// can match this via `error.chain().any(|e| e.downcast_ref::<WsClosed>().is_some())`
+/// can match this via `error.chain().any(|e| e.downcast_ref::<CarrierClosed>().is_some())`
 /// instead of pattern-matching on the formatted string.
 #[derive(Debug)]
-pub struct WsClosed;
+pub struct CarrierClosed;
 
-impl fmt::Display for WsClosed {
+impl fmt::Display for CarrierClosed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "ws closed")
+        write!(f, "carrier closed")
     }
 }
 
-impl std::error::Error for WsClosed {}
+impl std::error::Error for CarrierClosed {}
 
 /// Typed marker placed in an `anyhow` error chain when the upstream closed the
 /// stream with close code 1013 "Try Again Later". This is the server telling
@@ -319,8 +319,8 @@ pub fn is_owf_resume_miss(err: &anyhow::Error) -> bool {
 /// formatted error string.
 #[derive(Debug)]
 pub enum TransportOperation {
-    WebSocketRead,
-    WebSocketSend,
+    CarrierRead,
+    CarrierSend,
     SocketShutdown,
     Connect { target: String },
     DnsResolveNoAddresses { host: String },
@@ -329,8 +329,8 @@ pub enum TransportOperation {
 impl fmt::Display for TransportOperation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            TransportOperation::WebSocketRead => write!(f, "websocket read failed"),
-            TransportOperation::WebSocketSend => write!(f, "failed to send websocket frame"),
+            TransportOperation::CarrierRead => write!(f, "carrier read failed"),
+            TransportOperation::CarrierSend => write!(f, "failed to send carrier frame"),
             TransportOperation::SocketShutdown => write!(f, "socket shutdown failed"),
             TransportOperation::Connect { target } => write!(f, "failed to connect {target}"),
             TransportOperation::DnsResolveNoAddresses { host } => {
@@ -422,11 +422,11 @@ mod udp_transport;
 pub mod uplink_replay;
 pub mod vless;
 // Note: protocol-agnostic socket helpers now live in the `outline-net` crate.
+mod carrier_writer;
+mod carrier_writer_diag;
 mod mode_health;
 pub mod owf;
 mod request_headers;
-mod ws_writer;
-mod ws_writer_diag;
 mod xhttp;
 mod xhttp_mode_cache;
 mod xhttp_submode_cache;
@@ -529,12 +529,12 @@ pub use dial_plan::{
     DialNetworkOptions, DialResumeOptions, TransportDialOptions, connect_transport,
 };
 pub use udp_transport::{
-    OversizedUdpDatagram, UdpSessionTransport, UdpWsTransport, is_dropped_oversized_udp_error,
+    OversizedUdpDatagram, UdpCarrierTransport, UdpSessionTransport, is_dropped_oversized_udp_error,
     udp_datagram_requested,
 };
 pub use vless::{
     VlessTcpReader, VlessTcpWriter, VlessUdpCarrierNotifier, VlessUdpDowngradeNotifier,
-    VlessUdpMuxLimits, VlessUdpSessionMux, VlessUdpWsTransport,
+    VlessUdpMuxLimits, VlessUdpSessionMux, VlessUdpTransport,
 };
 // `TargetAddr` is the input type for VLESS / SS dialers — re-exporting it
 // spares callers from depending on the `socks5-proto` workspace crate directly.
@@ -553,11 +553,11 @@ pub use carrier_frame::{CLOSE_CODE_TRY_AGAIN, CarrierClose, CarrierError, Carrie
 
 // TCP transport primitives. `TcpReader` / `TcpWriter` are the unified enums
 // TUN and the proxy plumb through; the `TcpShadowsocks*` helpers construct
-// them. The half-specific variants (`WsTcpWriter`, `SocketTcpWriter`) are
+// them. The half-specific variants (`CarrierTcpWriter`, `SocketTcpWriter`) are
 // re-exported for TUN's state-machine pattern matching.
 pub use tcp_transport::{
-    SocketTcpWriter, TcpReader, TcpShadowsocksReader, TcpShadowsocksWriter, TcpWriter, WsReadDiag,
-    WsTcpWriter,
+    CarrierReadDiag, CarrierTcpWriter, SocketTcpWriter, TcpReader, TcpShadowsocksReader,
+    TcpShadowsocksWriter, TcpWriter,
 };
 
 // Error-chain inspection helpers shared across crates.

@@ -2,8 +2,8 @@ use crate::TransportOperation;
 use crate::carrier_frame::{CarrierError as WsError, CarrierFrame as Message};
 use crate::carrier_padding;
 use crate::carrier_queue::BudgetedSender;
-use crate::ws_writer::{WsWriterOptions, spawn_ws_writer};
-use crate::ws_writer_diag::WRITER_SS;
+use crate::carrier_writer::{CarrierWriterOptions, spawn_carrier_writer};
+use crate::carrier_writer_diag::WRITER_SS;
 use crate::{AbortOnDrop, TransportStream};
 use anyhow::{Context, Result, anyhow};
 use futures_util::stream::SplitSink;
@@ -34,7 +34,7 @@ pub trait WriteTransport: Send + 'static {
 }
 
 #[doc(hidden)]
-pub struct WsWriteTransport {
+pub struct CarrierWriteTransport {
     data_tx: Option<BudgetedSender<Message>>,
     /// Hand-off for the held SS2022 request header (see `write_frame_held`).
     held_tx: Option<mpsc::Sender<Vec<u8>>>,
@@ -49,7 +49,7 @@ pub struct WsWriteTransport {
     hold_header: bool,
 }
 
-impl WsWriteTransport {
+impl CarrierWriteTransport {
     /// Build a WS write transport by spawning the multiplexing writer task and
     /// returning the control-channel sender alongside it.  The control sender
     /// must be passed to the paired reader so that Pong responses go through
@@ -77,9 +77,9 @@ impl WsWriteTransport {
         // Shadowsocks daemon actually sees is provided by `send_keepalive`
         // (a 0-length encrypted SS2022 chunk) driven from the SOCKS uplink
         // task; nothing here injects WebSocket control frames.
-        let handles = spawn_ws_writer(
+        let handles = spawn_carrier_writer(
             sink,
-            WsWriterOptions {
+            CarrierWriterOptions {
                 cover: padding.cover_params(),
                 hold_header: hold_header.then_some(SS2022_HEADER_HOLD),
                 diag_writer: WRITER_SS,
@@ -109,7 +109,7 @@ impl WsWriteTransport {
     }
 }
 
-impl WriteTransport for WsWriteTransport {
+impl WriteTransport for CarrierWriteTransport {
     async fn write_frame(&mut self, frame: Vec<u8>) -> Result<()> {
         let tx = self
             .data_tx

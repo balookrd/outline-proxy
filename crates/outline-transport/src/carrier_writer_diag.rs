@@ -148,5 +148,5 @@ where
 }
 
 #[cfg(test)]
-#[path = "tests/ws_writer_diag.rs"]
+#[path = "tests/carrier_writer_diag.rs"]
 mod tests;

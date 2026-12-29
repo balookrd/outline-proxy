@@ -122,7 +122,7 @@ fn typed_connect_and_dns_failures_are_classified() {
 
 #[test]
 fn typed_connect_survives_outer_context_wrapping() {
-    let inner = Error::new(TransportOperation::Connect { target: "to wss://host".into() });
+    let inner = Error::new(TransportOperation::Connect { target: "to https://host".into() });
     let wrapped = inner.context("probe_http");
     assert_eq!(classify_runtime_failure_signature(&wrapped), "connect_failed");
 }
@@ -156,9 +156,9 @@ fn chunk0_upstream_did_not_respond_classifies_as_timeout() {
 
 #[test]
 fn try_again_typed_marker_is_detected() {
-    // The XHTTP carrier frames a 1013 "Try Again Later" close as WsClosed +
+    // The XHTTP carrier frames a 1013 "Try Again Later" close as CarrierClosed +
     // TryAgain exactly like this.
-    let err = anyhow::Error::from(WsClosed).context(TryAgain);
+    let err = anyhow::Error::from(CarrierClosed).context(TryAgain);
     assert!(
         is_try_again_close(&err),
         "typed TryAgain marker (1013 carrier close) must be detected",
@@ -185,8 +185,8 @@ fn try_again_string_wording_is_detected() {
 fn plain_close_and_unrelated_errors_are_not_try_again() {
     // A normal clean close (no 1013) must keep the regular cooldown path.
     assert!(
-        !is_try_again_close(&anyhow::Error::from(WsClosed)),
-        "a plain WsClosed (clean close) must NOT be classified as try-again",
+        !is_try_again_close(&anyhow::Error::from(CarrierClosed)),
+        "a plain CarrierClosed (clean close) must NOT be classified as try-again",
     );
     // A genuine transport error must still escalate normally.
     assert!(

@@ -39,7 +39,7 @@ use crate::{
     resumption::UdpResumeStore,
 };
 
-use super::udp::VlessUdpWsTransport;
+use super::udp::VlessUdpTransport;
 use super::udp_mux_core::{
     VlessUdpMuxCore, VlessUdpMuxDial, VlessUdpMuxLimits, VlessUdpMuxSession,
 };
@@ -52,17 +52,17 @@ fn vless_udp_resume_key(scope: &str, target: &TargetAddr) -> String {
     format!("{scope}#{target}")
 }
 
-impl VlessUdpMuxSession for VlessUdpWsTransport {
+impl VlessUdpMuxSession for VlessUdpTransport {
     async fn send_packet(&self, payload: &[u8]) -> Result<()> {
-        VlessUdpWsTransport::send_packet(self, payload).await
+        VlessUdpTransport::send_packet(self, payload).await
     }
 
     async fn read_packet(&self) -> Result<Bytes> {
-        VlessUdpWsTransport::read_packet(self).await
+        VlessUdpTransport::read_packet(self).await
     }
 
     async fn close(&self) -> Result<()> {
-        VlessUdpWsTransport::close(self).await
+        VlessUdpTransport::close(self).await
     }
 }
 
@@ -149,9 +149,9 @@ struct WsVlessUdpDialer {
 }
 
 impl VlessUdpMuxDial for WsVlessUdpDialer {
-    type Session = VlessUdpWsTransport;
+    type Session = VlessUdpTransport;
 
-    async fn dial(&self, target: &TargetAddr) -> Result<Arc<VlessUdpWsTransport>> {
+    async fn dial(&self, target: &TargetAddr) -> Result<Arc<VlessUdpTransport>> {
         // Cross-transport / cross-node resumption: present the previously-issued
         // Session ID for this `<scope>#<target>` so a feature-enabled server can
         // re-attach its parked `Arc<UdpSocket>` instead of binding a fresh
@@ -171,7 +171,7 @@ impl VlessUdpMuxDial for WsVlessUdpDialer {
         } else {
             None
         };
-        let connect = VlessUdpWsTransport::connect_with_resume_and_affinity(
+        let connect = VlessUdpTransport::connect_with_resume_and_affinity(
             &self.dns_cache,
             &self.url,
             self.mode,
@@ -388,7 +388,7 @@ impl VlessUdpSessionMux {
     /// Attribute the mux's lifetime guard to a concrete uplink so it
     /// participates in `outline_ws_uplink_open_connections` and the
     /// matching close-classification counter alongside per-session lifetimes.
-    /// Same constraints as [`crate::UdpWsTransport::with_uplink_binding`].
+    /// Same constraints as [`crate::UdpCarrierTransport::with_uplink_binding`].
     pub fn with_uplink_binding(mut self, binding: UplinkConnectionBinding) -> Self {
         self.core.attach_uplink_binding(binding);
         self

@@ -746,7 +746,7 @@ async fn do_tcp_ss_setup(
     presented_resume_id: bool,
 ) -> Result<(TcpWriter, TcpReader)> {
     let lifetime = UpstreamTransportGuard::new_with_uplink(source, "tcp", binding);
-    let diag = outline_transport::WsReadDiag {
+    let diag = outline_transport::CarrierReadDiag {
         conn_id: None,
         mode: if ws_stream.is_h3() {
             "h3"
@@ -822,8 +822,8 @@ async fn do_tcp_ss_setup(
     .await?;
     let writer = writer.with_h2_uplink_cap(h2_uplink);
     let reader = TcpShadowsocksReader::new(ws_stream, setup.cipher, &master_key, lifetime, ctrl_tx);
-    let mut writer = TcpWriter::Ws(writer);
-    let reader = TcpReader::Ws(Box::new(reader))
+    let mut writer = TcpWriter::Carrier(writer);
+    let reader = TcpReader::Carrier(Box::new(reader))
         .with_request_salt(writer.request_salt())
         .with_diag(diag)
         .with_expect_ack_prefix(expect_ack_prefix)

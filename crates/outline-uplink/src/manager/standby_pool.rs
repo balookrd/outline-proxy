@@ -10,8 +10,8 @@
 //! prewarms moves underneath it — `shuffle_wires` rerolls it, wire failover
 //! advances it. A carrier dialed on one wire must never be handed to a flow
 //! the manager considers to be landing on another: on TCP that fails
-//! `do_tcp_ss_setup` and silently retries, but on UDP `UdpWsTransport::
-//! from_websocket` is built off the pop with the *wanted* wire's credentials
+//! `do_tcp_ss_setup` and silently retries, but on UDP `UdpCarrierTransport::
+//! from_stream` is built off the pop with the *wanted* wire's credentials
 //! and every reused datagram is then silently dropped, with no protocol-level
 //! recovery.
 //!

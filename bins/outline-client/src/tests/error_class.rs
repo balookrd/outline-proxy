@@ -34,8 +34,8 @@ fn h3_no_error_remote_close_is_classified_as_clean_close() {
 
 #[test]
 fn typed_websocket_closed_is_detected() {
-    use outline_transport::WsClosed;
-    let error = anyhow::Error::from(WsClosed).context("websocket read failed");
+    use outline_transport::CarrierClosed;
+    let error = anyhow::Error::from(CarrierClosed).context("websocket read failed");
     assert!(is_ws_closed(&error));
     assert!(!is_upstream_runtime_failure(&error));
 }
@@ -112,7 +112,7 @@ fn socks5_write_failure_is_not_expected_client_disconnect() {
 #[test]
 fn string_fallback_still_works_for_external_websocket_strings() {
     let error = anyhow!("websocket read failed: early eof");
-    // No ClientIo/WsClosed in chain, but transport disconnect string matches
+    // No ClientIo/CarrierClosed in chain, but transport disconnect string matches
     // and there's no client-read marker → not an expected client disconnect
     assert!(!is_expected_client_disconnect(&error));
     // And not a websocket close either

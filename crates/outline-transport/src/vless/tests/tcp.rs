@@ -30,7 +30,7 @@ fn reader(frames: &[&[u8]]) -> VlessTcpReader {
 }
 
 fn is_ws_closed(result: Result<Bytes>) -> bool {
-    result.is_err_and(|error| error.downcast_ref::<WsClosed>().is_some())
+    result.is_err_and(|error| error.downcast_ref::<CarrierClosed>().is_some())
 }
 
 // The server holds the response header back to ship it with the first upstream

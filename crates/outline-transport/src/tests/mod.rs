@@ -46,7 +46,7 @@ async fn tcp_writer_splits_large_aead_payload_into_multiple_chunks() {
 #[tokio::test]
 async fn udp_socket_transport_close_wakes_blocked_reader() {
     let transport = Arc::new(
-        UdpWsTransport::from_socket(
+        UdpCarrierTransport::from_socket(
             UdpSocket::bind(("127.0.0.1", 0)).await.unwrap(),
             CipherKind::Chacha20IetfPoly1305,
             "password",

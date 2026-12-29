@@ -31,8 +31,8 @@ use tracing::debug;
 use crate::carrier_frame::{CLOSE_CODE_TRY_AGAIN, CarrierFrame};
 use crate::carrier_padding;
 use crate::carrier_queue::BudgetedSender;
-use crate::ws_writer::{WsWriterOptions, spawn_ws_writer};
-use crate::ws_writer_diag::WRITER_FRAME;
+use crate::carrier_writer::{CarrierWriterOptions, spawn_carrier_writer};
+use crate::carrier_writer_diag::WRITER_FRAME;
 
 /// How long `close()` waits for the writer task to put the queued Close frame
 /// on the wire before giving up on it. A Close is a handful of bytes, so on any
@@ -42,7 +42,7 @@ use crate::ws_writer_diag::WRITER_FRAME;
 const WS_CLOSE_FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
 
 use crate::frame_io::{DatagramChannel, FrameSink, FrameSource};
-use crate::{AbortOnDrop, TransportOperation, TransportStream, TryAgain, WsClosed};
+use crate::{AbortOnDrop, CarrierClosed, TransportOperation, TransportStream, TryAgain};
 
 /// Default idle watchdog for WS transports. If no inbound frame arrives
 /// within this window the reader tears the session down — the only way
@@ -138,7 +138,7 @@ impl FrameSink for WsFrameSink {
             let bytes = payload.len();
             tx.send(CarrierFrame::Binary(payload), bytes)
                 .await
-                .context(TransportOperation::WebSocketSend)?;
+                .context(TransportOperation::CarrierSend)?;
         }
         Ok(())
     }
@@ -220,7 +220,7 @@ impl FrameSource for WsFrameSource {
                     return Ok(None);
                 },
                 Some(Ok(m)) => m,
-                Some(Err(e)) => return Err(e).context(TransportOperation::WebSocketRead),
+                Some(Err(e)) => return Err(e).context(TransportOperation::CarrierRead),
             };
             match msg {
                 CarrierFrame::Binary(bytes) => match self.padding.as_mut() {
@@ -264,9 +264,9 @@ impl FrameSource for WsFrameSource {
                     if try_again {
                         // Tag a per-target 1013 so the uplink-health classifier
                         // can retry the flow without stamping an uplink cooldown.
-                        return Err(anyhow::Error::from(WsClosed).context(TryAgain));
+                        return Err(anyhow::Error::from(CarrierClosed).context(TryAgain));
                     }
-                    return Err(anyhow::Error::from(WsClosed));
+                    return Err(anyhow::Error::from(CarrierClosed));
                 },
                 CarrierFrame::Ping(payload) => {
                     let _ = self.ctrl_tx.try_send(CarrierFrame::Pong(payload));
@@ -316,9 +316,9 @@ pub fn from_ws_frames(
     });
     let framer = OutboundFramer::new(padding.scheme, shaper, h2_cap);
     let (sink, stream) = ws_stream.split();
-    let handles = spawn_ws_writer(
+    let handles = spawn_carrier_writer(
         sink,
-        WsWriterOptions {
+        CarrierWriterOptions {
             cover,
             hold_header: None,
             diag_writer: WRITER_FRAME,
@@ -371,7 +371,7 @@ impl DatagramChannel for WsDatagramChannel {
         self.data_tx
             .send(CarrierFrame::Binary(data), bytes)
             .await
-            .context(TransportOperation::WebSocketSend)
+            .context(TransportOperation::CarrierSend)
     }
 
     async fn recv_datagram(&self) -> Result<Option<Bytes>> {
@@ -432,9 +432,9 @@ pub fn from_ws_datagrams(
     // would fire during live traffic (the server writer does this through
     // its datagram activity counter).
     let (sink, mut stream) = ws_stream.split();
-    let handles = spawn_ws_writer(
+    let handles = spawn_carrier_writer(
         sink,
-        WsWriterOptions {
+        CarrierWriterOptions {
             cover: None,
             hold_header: None,
             diag_writer: WRITER_FRAME,
@@ -465,7 +465,7 @@ pub fn from_ws_datagrams(
                 None => return,
                 Some(Ok(m)) => m,
                 Some(Err(e)) => {
-                    let err: anyhow::Result<()> = Err(e).context(TransportOperation::WebSocketRead);
+                    let err: anyhow::Result<()> = Err(e).context(TransportOperation::CarrierRead);
                     let _ = downlink_tx.send(Err(err.unwrap_err())).await;
                     return;
                 },
@@ -477,7 +477,7 @@ pub fn from_ws_datagrams(
                     }
                 },
                 CarrierFrame::Close(_) => {
-                    let _ = downlink_tx.send(Err(anyhow::Error::from(WsClosed))).await;
+                    let _ = downlink_tx.send(Err(anyhow::Error::from(CarrierClosed))).await;
                     return;
                 },
                 CarrierFrame::Ping(payload) => {

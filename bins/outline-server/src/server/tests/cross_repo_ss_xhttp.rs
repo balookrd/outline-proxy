@@ -26,7 +26,8 @@ use url::Url;
 
 use outline_transport::{
     DnsCache as ClientDnsCache, SsPathKind, TcpShadowsocksReader, TcpShadowsocksWriter,
-    TransportDialOptions, TransportMode, UdpWsTransport, UpstreamTransportGuard, connect_transport,
+    TransportDialOptions, TransportMode, UdpCarrierTransport, UpstreamTransportGuard,
+    connect_transport,
 };
 
 use super::super::bootstrap::serve_listener;
@@ -197,7 +198,7 @@ async fn cross_repo_ss_xhttp_stream_one_h2_round_trip() -> Result<()> {
 }
 
 /// SS-UDP-over-XHTTP packet-up round trip. The client uses the same
-/// `UdpWsTransport` the real proxy dials with — its datagram channel
+/// `UdpCarrierTransport` the real proxy dials with — its datagram channel
 /// rides the XHTTP carrier (`from_ws_datagrams` over the XHTTP
 /// `TransportStream`). The server routes the base on `xhttp_ss_udp`,
 /// so `spawn_relay` runs `run_udp_relay` over `XhttpDuplex`.
@@ -216,7 +217,7 @@ async fn cross_repo_ss_udp_xhttp_packet_up_h2_round_trip() -> Result<()> {
     let (listen_addr, server) = setup_ss_xhttp_server("/ssu", true).await?;
     let url = Url::parse(&format!("http://{listen_addr}/ssu"))?;
     let cache = ClientDnsCache::new(Duration::from_secs(30));
-    let transport = UdpWsTransport::connect(
+    let transport = UdpCarrierTransport::connect(
         &cache,
         &url,
         TransportMode::XhttpH2,
@@ -271,7 +272,7 @@ async fn cross_repo_ss_udp_xhttp_multi_datagram_round_trip() -> Result<()> {
     let (listen_addr, server) = setup_ss_xhttp_server("/ssub", true).await?;
     let url = Url::parse(&format!("http://{listen_addr}/ssub"))?;
     let cache = ClientDnsCache::new(Duration::from_secs(30));
-    // Dial through `connect_transport` (what `UdpWsTransport::connect` does
+    // Dial through `connect_transport` (what `UdpCarrierTransport::connect` does
     // internally) so the negotiated state is observable before the SS layer
     // consumes the stream.
     let stream = connect_transport(
@@ -283,8 +284,13 @@ async fn cross_repo_ss_udp_xhttp_multi_datagram_round_trip() -> Result<()> {
         stream.xhttp_udp_records(),
         "server must echo the datagram-record capability on an SS-UDP xhttp path"
     );
-    let transport =
-        UdpWsTransport::from_websocket(stream, TEST_CIPHER, TEST_PASSWORD, "cross-repo-udp", None)?;
+    let transport = UdpCarrierTransport::from_stream(
+        stream,
+        TEST_CIPHER,
+        TEST_PASSWORD,
+        "cross-repo-udp",
+        None,
+    )?;
 
     for index in 0..BURST {
         let payload = format!("ping-{index}");
@@ -423,7 +429,7 @@ async fn cross_repo_ss_combined_xhttp_both_legs_one_path() -> Result<()> {
         Result::<_, anyhow::Error>::Ok(buf[..n].to_vec())
     });
 
-    let transport = UdpWsTransport::connect(
+    let transport = UdpCarrierTransport::connect(
         &cache,
         &url,
         TransportMode::XhttpH2,

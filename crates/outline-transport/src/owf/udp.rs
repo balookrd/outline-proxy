@@ -23,8 +23,8 @@ use crate::guards::AbortOnDrop;
 use crate::resumption::{OwfUdpResumeEntry, SessionId};
 use crate::vless::{VlessUdpCarrierNotifier, VlessUdpDowngradeNotifier};
 use crate::{
-    DnsCache, OwfCarrierBroken, OwfConfigRejected, TargetConnectRejected, UdpResumeStore,
-    UplinkConnectionBinding, UpstreamTransportGuard, WsClosed, find_typed,
+    CarrierClosed, DnsCache, OwfCarrierBroken, OwfConfigRejected, TargetConnectRejected,
+    UdpResumeStore, UplinkConnectionBinding, UpstreamTransportGuard, find_typed,
 };
 
 use super::cookie_cache::OwfCookieCache;
@@ -246,7 +246,7 @@ impl OwfUdpTransport {
     async fn dial_lazy(&self, cfg: &LazyDialConfig) -> Result<ActiveOwfUdp> {
         let home_affinity = cfg.home_affinity_fn.as_ref().and_then(|f| f());
         let Some(down_tx) = self.down_tx.lock().as_ref().cloned() else {
-            bail!(WsClosed);
+            bail!(CarrierClosed);
         };
         let opened = open_active_owf_udp(
             OwfUdpDialOptions {
@@ -296,13 +296,13 @@ impl OwfUdpTransport {
         }
         let _dial_guard = self.dial_lock.lock().await;
         if self.closed.load(Ordering::Acquire) {
-            bail!(WsClosed);
+            bail!(CarrierClosed);
         }
         if let Some(active) = self.session.lock().clone() {
             return Ok(active);
         }
         let Some(cfg) = self.lazy.as_ref() else {
-            bail!(WsClosed);
+            bail!(CarrierClosed);
         };
         let active = Arc::new(self.dial_lazy(cfg).await?);
         let raced_close = {
@@ -333,7 +333,7 @@ impl OwfUdpTransport {
                         let _ = reader_handle.await;
                     }
                 }
-                bail!(WsClosed);
+                bail!(CarrierClosed);
             }
             if self.retired.load(Ordering::Acquire) {
                 let _ = active.writer.lock().await.retire_for_migration().await;
@@ -343,7 +343,7 @@ impl OwfUdpTransport {
                     reader_handle.abort();
                     let _ = reader_handle.await;
                 }
-                bail!(WsClosed);
+                bail!(CarrierClosed);
             }
             let sent_fin = active.default_target.get().is_some();
             let finish_ok = if sent_fin {
@@ -377,7 +377,7 @@ impl OwfUdpTransport {
                     handle.abort();
                 }
             }
-            bail!(WsClosed);
+            bail!(CarrierClosed);
         }
         Ok(active)
     }
@@ -385,7 +385,7 @@ impl OwfUdpTransport {
     /// Sends a SOCKS5-framed UDP packet (`atyp || addr || port || payload`).
     pub async fn send_packet(&self, socks5_payload: &[u8]) -> Result<()> {
         if self.closed.load(Ordering::Acquire) {
-            bail!(WsClosed);
+            bail!(CarrierClosed);
         }
         let (pkt_target, consumed) = TargetAddr::from_wire_bytes(socks5_payload)
             .with_context(|| "invalid SOCKS5 UDP TargetAddr in OWF send_packet")?;
@@ -393,7 +393,7 @@ impl OwfUdpTransport {
 
         let active = self.get_or_dial_session().await?;
         if self.closed.load(Ordering::Acquire) {
-            bail!(WsClosed);
+            bail!(CarrierClosed);
         }
 
         if active.terminal.get().is_some() {
@@ -410,7 +410,7 @@ impl OwfUdpTransport {
         if active.default_target.get().is_none() {
             let mut writer = active.writer.lock().await;
             if self.closed.load(Ordering::Acquire) {
-                bail!(WsClosed);
+                bail!(CarrierClosed);
             }
             if active.default_target.get().is_none() {
                 if outline_wire::owf::udp_frame_body_len(None, payload.len())
@@ -441,7 +441,7 @@ impl OwfUdpTransport {
         let default_target = active.default_target.get().expect("default_target initialized above");
         let wire_target = (pkt_target != *default_target).then_some(pkt_target);
         if self.closed.load(Ordering::Acquire) {
-            bail!(WsClosed);
+            bail!(CarrierClosed);
         }
 
         #[cfg(feature = "h3")]
@@ -513,7 +513,7 @@ impl OwfUdpTransport {
 
         let mut writer = active.writer.lock().await;
         if self.closed.load(Ordering::Acquire) {
-            bail!(WsClosed);
+            bail!(CarrierClosed);
         }
         let res = writer
             .send_udp_frame(wire_target, Bytes::copy_from_slice(payload))
@@ -542,13 +542,13 @@ impl OwfUdpTransport {
                 Ok(pkt) => Ok(pkt),
                 Err(err) => Err(err),
             },
-            None => Err(anyhow::Error::from(WsClosed)),
+            None => Err(anyhow::Error::from(CarrierClosed)),
         }
     }
 
     /// Reads the next buffered downlink datagram without waiting.
     ///
-    /// Terminal errors (`WsClosed` or carrier errors) dequeued here are stashed in
+    /// Terminal errors (`CarrierClosed` or carrier errors) dequeued here are stashed in
     /// [`Self::pending_err`] and `Ok(None)` is returned so an already-collected USO/GSO
     /// batch is flushed before [`Self::read_packet`] surfaces the error.
     pub fn try_read_packet(&self) -> Result<Option<Bytes>> {
@@ -1244,7 +1244,7 @@ fn spawn_owf_udp_reader(
                     {
                         resume_store.owf().forget_owf_udp_if_id(key, sid);
                     }
-                    let _ = down_tx.send_control(Err(anyhow::Error::from(WsClosed))).await;
+                    let _ = down_tx.send_control(Err(anyhow::Error::from(CarrierClosed))).await;
                     return;
                 },
                 Err(err) => {

@@ -14,7 +14,7 @@ use tokio::time::{Instant, timeout, timeout_at};
 use tracing::debug;
 
 use outline_transport::owf::{DialSource, OwfUdpDialOptions, connect_owf_udp, global_cookie_cache};
-use outline_transport::{DnsCache, TransportOperation, UdpWsTransport, VlessUdpWsTransport};
+use outline_transport::{DnsCache, TransportOperation, UdpCarrierTransport, VlessUdpTransport};
 use outline_wire::owf::OwfAuthKey;
 
 use crate::config::{
@@ -255,7 +255,7 @@ async fn run_dns_probe_once(
                         // `effective_carrier_padding` at build). The global
                         // default is unaffected by an absent override — mirrors
                         // the VLESS-UDP probe.
-                        let connect = UdpWsTransport::connect_with_resume(
+                        let connect = UdpCarrierTransport::connect_with_resume(
                             cache,
                             udp_dial_url,
                             effective_udp_mode,
@@ -271,10 +271,7 @@ async fn run_dns_probe_once(
                             crate::dial::with_uplink_padding_scope(uplink, connect)
                                 .await
                                 .with_context(|| TransportOperation::Connect {
-                                    target: format!(
-                                        "DNS probe websocket for uplink {}",
-                                        uplink.name
-                                    ),
+                                    target: format!("DNS probe carrier for uplink {}", uplink.name),
                                 })?;
                         (t, downgraded)
                     };
@@ -374,7 +371,7 @@ async fn run_dns_probe_once(
                         // path frames its datagrams (the transport reads
                         // `effective_carrier_padding` at build). The global
                         // default is unaffected by an absent override.
-                        let connect = VlessUdpWsTransport::connect_with_resume(
+                        let connect = VlessUdpTransport::connect_with_resume(
                             cache,
                             udp_dial_url,
                             effective_udp_mode,
@@ -394,7 +391,7 @@ async fn run_dns_probe_once(
                                 .await
                                 .with_context(|| TransportOperation::Connect {
                                     target: format!(
-                                        "DNS probe VLESS websocket for uplink {}",
+                                        "DNS probe VLESS carrier for uplink {}",
                                         uplink.name
                                     ),
                                 })?;

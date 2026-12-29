@@ -1,5 +1,5 @@
 //! End-to-end SS-UDP over HTTP/3 DATAGRAM (RFC 9297) on the XHTTP H3 carrier:
-//! the real client transport (`UdpWsTransport` on `TransportMode::XhttpH3` in
+//! the real client transport (`UdpCarrierTransport` on `TransportMode::XhttpH3` in
 //! its packet-up and stream-one submodes) against
 //! the production HTTP/3 accept path (`serve_h3_server` on an endpoint built
 //! with the production QUIC transport config), over loopback.
@@ -30,7 +30,7 @@ use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 use url::Url;
 
-use outline_transport::{DnsCache as ClientDnsCache, TransportMode, UdpWsTransport};
+use outline_transport::{DnsCache as ClientDnsCache, TransportMode, UdpCarrierTransport};
 
 use super::super::endpoint_routes::{
     build_route_registry, build_ss_user_pool, build_vless_user_pool,
@@ -288,7 +288,11 @@ pub(super) fn payload(len: usize, tag: u8) -> Vec<u8> {
 }
 
 /// One echo round trip: the reply is `[SOCKS5 source][echoed payload]`.
-async fn round_trip(transport: &UdpWsTransport, upstream: SocketAddr, data: &[u8]) -> Result<()> {
+async fn round_trip(
+    transport: &UdpCarrierTransport,
+    upstream: SocketAddr,
+    data: &[u8],
+) -> Result<()> {
     transport.send_packet(&ss_first_chunk(upstream, data)).await?;
     let reply = tokio::time::timeout(Duration::from_secs(5), transport.read_packet())
         .await
@@ -297,9 +301,9 @@ async fn round_trip(transport: &UdpWsTransport, upstream: SocketAddr, data: &[u8
     Ok(())
 }
 
-async fn connect(server: &DatagramTestServer, carrier: Carrier) -> Result<UdpWsTransport> {
+async fn connect(server: &DatagramTestServer, carrier: Carrier) -> Result<UdpCarrierTransport> {
     let cache = ClientDnsCache::new(Duration::from_secs(30));
-    let transport = UdpWsTransport::connect(
+    let transport = UdpCarrierTransport::connect(
         &cache,
         &server.url(carrier)?,
         carrier.mode(),
@@ -331,9 +335,9 @@ async fn connect_with_resume(
     server: &DatagramTestServer,
     carrier: Carrier,
     resume: Option<outline_transport::SessionId>,
-) -> Result<(UdpWsTransport, Option<outline_transport::SessionId>)> {
+) -> Result<(UdpCarrierTransport, Option<outline_transport::SessionId>)> {
     let cache = ClientDnsCache::new(Duration::from_secs(30));
-    let (transport, issued, downgraded) = UdpWsTransport::connect_with_resume(
+    let (transport, issued, downgraded) = UdpCarrierTransport::connect_with_resume(
         &cache,
         &server.url(carrier)?,
         carrier.mode(),
@@ -522,7 +526,7 @@ async fn resume_moves_datagrams_to_the_new_anchor(carrier: Carrier) -> Result<()
 /// and waits for [`BUSY_RECEIVED`] downlink packets. Echoes are not waited for:
 /// under the blast one may be lost to a full socket buffer.
 async fn downlink_flows(
-    transport: &UdpWsTransport,
+    transport: &UdpCarrierTransport,
     upstream: SocketAddr,
     data: &[u8],
 ) -> Result<()> {

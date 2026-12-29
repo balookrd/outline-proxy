@@ -128,7 +128,7 @@ fn cover_requires_enabled_scheme() {
 /// `frame_payload_into` call per packet, one `Message::Binary` on the wire.
 /// The receiver decodes each datagram on its own and must recover the exact
 /// bytes — packet boundaries survive because the sender never splits a record
-/// across datagrams. A single shared streaming decoder (`UdpWsTransport` and
+/// across datagrams. A single shared streaming decoder (`UdpCarrierTransport` and
 /// `VlessUdpTransport` on the client, `run_udp_relay` / `run_vless_relay` on
 /// the server) lands on a clean frame boundary after every datagram, so the
 /// next datagram starts a fresh frame. SS-UDP wraps an opaque AEAD packet
@@ -156,7 +156,7 @@ fn per_datagram_framing_round_trips() {
 }
 
 /// A pad-only cover frame interleaved between real datagrams decodes to
-/// nothing; the surrounding read loop skips it. `UdpWsTransport` and
+/// nothing; the surrounding read loop skips it. `UdpCarrierTransport` and
 /// `VlessUdpTransport` (`read_packet`) and the WS frame source all treat an
 /// empty decode as "read the next datagram", so a cover frame never surfaces
 /// as a spurious empty packet.

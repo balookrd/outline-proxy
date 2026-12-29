@@ -3,7 +3,7 @@ use std::time::Duration;
 use arc_swap::ArcSwap;
 use tokio::net::UdpSocket;
 
-use outline_transport::{UdpSessionTransport, UdpWsTransport};
+use outline_transport::{UdpCarrierTransport, UdpSessionTransport};
 use shadowsocks_crypto::CipherKind;
 
 use super::*;
@@ -11,7 +11,7 @@ use super::*;
 #[tokio::test]
 async fn replacing_active_udp_transport_closes_previous_reader() {
     let old_transport = Arc::new(UdpSessionTransport::Ss(
-        UdpWsTransport::from_socket(
+        UdpCarrierTransport::from_socket(
             UdpSocket::bind(("127.0.0.1", 0)).await.unwrap(),
             CipherKind::Chacha20IetfPoly1305,
             "password",
@@ -20,7 +20,7 @@ async fn replacing_active_udp_transport_closes_previous_reader() {
         .unwrap(),
     ));
     let new_transport = Arc::new(UdpSessionTransport::Ss(
-        UdpWsTransport::from_socket(
+        UdpCarrierTransport::from_socket(
             UdpSocket::bind(("127.0.0.1", 0)).await.unwrap(),
             CipherKind::Chacha20IetfPoly1305,
             "password",

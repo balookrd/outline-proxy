@@ -104,13 +104,13 @@ enum UdpTransport {
         /// reader, so the lock is uncontended — it exists solely to reach the
         /// buffer through `&self`. Sized for the largest datagram the socket
         /// can deliver: a short window would truncate it. Boxed to keep
-        /// `UdpWsTransport` (and every enum that carries it by value) the same
+        /// `UdpCarrierTransport` (and every enum that carries it by value) the same
         /// size as before — the raw-socket path allocates it exactly once.
         recv_buf: Box<Mutex<RelayReadBuf>>,
     },
 }
 
-pub struct UdpWsTransport {
+pub struct UdpCarrierTransport {
     transport: UdpTransport,
     cipher: CipherKind,
     /// Session master key, wiped on drop: it lives as long as the transport
@@ -121,7 +121,7 @@ pub struct UdpWsTransport {
     /// enabled, each already-encrypted SS-AEAD packet is wrapped in one padding
     /// frame (`real` = the ciphertext, plus a random pad tail) before
     /// `send_datagram`, and inbound datagrams are decoded before SS decrypt.
-    /// Only set on the WS / XHTTP datagram carrier (`from_websocket`); the raw
+    /// Only set on the WS / XHTTP datagram carrier (`from_stream`); the raw
     /// socket stays plain (padding is a WS-carrier fingerprint feature,
     /// mirroring VLESS-UDP). Per-datagram, no cover frames
     /// on the uplink: one frame wraps one packet. On a WS carrier the frame
@@ -152,7 +152,7 @@ pub struct UdpWsTransport {
     /// capture from) and for a WS-family carrier whose family cannot
     /// surrender one (see [`crate::CarrierLossProbe::from_tcp_stream`]).
     /// Captured rather than read live off a stored `TransportStream` because
-    /// `from_websocket` consumes the stream while building the datagram
+    /// `from_stream` consumes the stream while building the datagram
     /// channel — unlike the TCP side, there is no live stream left to read
     /// `.loss_probe()` from after construction.
     loss_probe: Option<crate::CarrierLossProbe>,
@@ -189,8 +189,8 @@ pub fn udp_datagram_requested(mode: TransportMode) -> bool {
     matches!(mode, TransportMode::XhttpH3)
 }
 
-impl UdpWsTransport {
-    pub fn from_websocket(
+impl UdpCarrierTransport {
+    pub fn from_stream(
         #[cfg_attr(not(feature = "h3"), allow(unused_mut))] mut ws_stream: TransportStream,
         cipher: CipherKind,
         password: &str,
@@ -237,7 +237,7 @@ impl UdpWsTransport {
     /// Build an SS UDP transport over an arbitrary [`DatagramChannel`]. The
     /// channel is opaque — the SS layer cares only about send/recv of
     /// already-encrypted datagrams. `padding` is resolved by the caller:
-    /// [`Self::from_websocket`] reads the per-dial carrier padding; a channel that
+    /// [`Self::from_stream`] reads the per-dial carrier padding; a channel that
     /// is not a WS carrier passes [`CarrierPadding::disabled`] (never framed —
     /// same scope as VLESS-UDP).
     pub fn from_channel(
@@ -283,7 +283,7 @@ impl UdpWsTransport {
     }
 
     /// Attach the loss probe captured from the `TransportStream` this
-    /// transport was built from. Builder form, called by [`Self::from_websocket`]
+    /// transport was built from. Builder form, called by [`Self::from_stream`]
     /// right after construction — the raw stream no longer exists by then, so
     /// this is the only point the probe can be handed in. `None` is a normal
     /// value here (other callers of [`Self::from_channel`]
@@ -374,7 +374,7 @@ impl UdpWsTransport {
         )
         .await
         .with_context(|| TransportOperation::Connect { target: format!("to {}", url) })?;
-        Self::from_websocket(ws_stream, cipher, password, source, keepalive_interval)
+        Self::from_stream(ws_stream, cipher, password, source, keepalive_interval)
     }
 
     /// Same as [`Self::connect`] but participates in cross-transport
@@ -467,8 +467,7 @@ impl UdpWsTransport {
         // the caller does.
         let issued = ws_stream.issued_session_id();
         let downgraded_from = ws_stream.downgraded_from();
-        let transport =
-            Self::from_websocket(ws_stream, cipher, password, source, keepalive_interval)?;
+        let transport = Self::from_stream(ws_stream, cipher, password, source, keepalive_interval)?;
         Ok((transport, issued, downgraded_from))
     }
 
@@ -580,7 +579,7 @@ impl UdpWsTransport {
                 let bytes = chan
                     .recv_datagram()
                     .await?
-                    .ok_or_else(|| anyhow::Error::from(crate::WsClosed))?;
+                    .ok_or_else(|| anyhow::Error::from(crate::CarrierClosed))?;
                 if let Some(packet) = self.decode_channel_datagram(bytes)? {
                     return Ok(packet);
                 }
@@ -695,7 +694,7 @@ pub(crate) mod tests;
 /// (strip on send, prepend on receive) so the rest of the stack stays
 /// protocol-unaware.
 pub enum UdpSessionTransport {
-    Ss(UdpWsTransport),
+    Ss(UdpCarrierTransport),
     Vless(crate::vless::VlessUdpSessionMux),
     Owf(crate::owf::OwfUdpTransport),
 }

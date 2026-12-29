@@ -425,7 +425,7 @@ async fn do_tcp_ss_setup(
     resume_was_requested: bool,
 ) -> Result<(TcpWriter, TcpReader, Option<SessionId>)> {
     let lifetime = UpstreamTransportGuard::new_with_uplink("tun_tcp", "tcp", binding);
-    let diag = outline_transport::WsReadDiag {
+    let diag = outline_transport::CarrierReadDiag {
         conn_id: None,
         mode: if ws_stream.is_h3() {
             "h3"
@@ -514,5 +514,9 @@ async fn do_tcp_ss_setup(
         .send_chunk(&target.to_wire_bytes()?)
         .await
         .context("failed to send target address")?;
-    Ok((TcpWriter::Ws(writer), TcpReader::Ws(Box::new(reader)), issued_session_id))
+    Ok((
+        TcpWriter::Carrier(writer),
+        TcpReader::Carrier(Box::new(reader)),
+        issued_session_id,
+    ))
 }

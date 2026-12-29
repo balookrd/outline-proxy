@@ -146,9 +146,10 @@ impl futures_util::Sink<Message> for RecordingSink {
     }
 }
 
-fn ws_transport() -> (WsWriteTransport, mpsc::Sender<Message>, mpsc::UnboundedReceiver<Message>) {
+fn ws_transport() -> (CarrierWriteTransport, mpsc::Sender<Message>, mpsc::UnboundedReceiver<Message>)
+{
     let (tx, rx) = mpsc::unbounded_channel();
-    let (transport, ctrl_tx) = WsWriteTransport::spawn(RecordingSink(tx), false, true);
+    let (transport, ctrl_tx) = CarrierWriteTransport::spawn(RecordingSink(tx), false, true);
     (transport, ctrl_tx, rx)
 }
 
@@ -289,7 +290,7 @@ async fn lead_in_cover_rides_with_the_held_header_on_about_half_of_sessions() {
     for _ in 0..200 {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let mut t = crate::carrier_padding::with_uplink_padding_override(true, async {
-            let (t, _ctrl) = WsWriteTransport::spawn(RecordingSink(tx), true, true);
+            let (t, _ctrl) = CarrierWriteTransport::spawn(RecordingSink(tx), true, true);
             t
         })
         .await;
@@ -334,7 +335,7 @@ async fn lead_in_cover_rides_with_the_held_header_on_about_half_of_sessions() {
 #[tokio::test(start_paused = true)]
 async fn shaped_write_without_padding_splits_into_plain_messages() {
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let (mut t, _ctrl) = WsWriteTransport::spawn(RecordingSink(tx), true, true);
+    let (mut t, _ctrl) = CarrierWriteTransport::spawn(RecordingSink(tx), true, true);
     let frame: Vec<u8> = (0..1964u32).map(|i| i as u8).collect();
     t.write_frame(frame.clone()).await.unwrap();
     t.close().await.unwrap();
@@ -360,7 +361,7 @@ async fn shaped_write_without_padding_splits_into_plain_messages() {
 #[tokio::test(start_paused = true)]
 async fn header_is_not_held_when_holding_is_off() {
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let (mut t, _ctrl) = WsWriteTransport::spawn(RecordingSink(tx), false, false);
+    let (mut t, _ctrl) = CarrierWriteTransport::spawn(RecordingSink(tx), false, false);
     t.write_frame_held(b"HEADER".to_vec()).await.unwrap();
     tokio::task::yield_now().await;
 
@@ -391,7 +392,7 @@ async fn h2_cap_cuts_a_large_frame_into_even_messages_that_fit_one_record() {
     use crate::carrier_padding::{H2_DATA_PAYLOAD_MAX, H2_WS_CLIENT_HEADER_LEN};
 
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let (mut t, _ctrl) = WsWriteTransport::spawn(RecordingSink(tx), false, false);
+    let (mut t, _ctrl) = CarrierWriteTransport::spawn(RecordingSink(tx), false, false);
     t.set_h2_uplink_cap(true);
     let frame: Vec<u8> = (0..65_536u32).map(|i| (i % 251) as u8).collect();
     t.write_frame(frame.clone()).await.unwrap();
@@ -411,7 +412,7 @@ async fn h2_cap_cuts_a_large_frame_into_even_messages_that_fit_one_record() {
 async fn h2_cap_leaves_small_frames_and_other_carriers_alone() {
     for (h2, len) in [(true, 16_000), (false, 65_536)] {
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let (mut t, _ctrl) = WsWriteTransport::spawn(RecordingSink(tx), false, false);
+        let (mut t, _ctrl) = CarrierWriteTransport::spawn(RecordingSink(tx), false, false);
         t.set_h2_uplink_cap(h2);
         let frame = vec![0x5A; len];
         t.write_frame(frame.clone()).await.unwrap();
@@ -426,7 +427,7 @@ async fn h2_cap_also_cuts_the_tail_of_a_shaped_first_write() {
     use crate::carrier_padding::{H2_DATA_PAYLOAD_MAX, H2_WS_CLIENT_HEADER_LEN};
 
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let (mut t, _ctrl) = WsWriteTransport::spawn(RecordingSink(tx), true, false);
+    let (mut t, _ctrl) = CarrierWriteTransport::spawn(RecordingSink(tx), true, false);
     t.set_h2_uplink_cap(true);
     let frame: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
     t.write_frame(frame.clone()).await.unwrap();

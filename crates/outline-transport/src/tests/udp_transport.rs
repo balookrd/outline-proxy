@@ -20,7 +20,7 @@ use parking_lot::Mutex;
 use shadowsocks_crypto::CipherKind;
 use tokio::sync::Notify;
 
-use super::UdpWsTransport;
+use super::UdpCarrierTransport;
 use crate::carrier_padding::CarrierPadding;
 use crate::frame_io::DatagramChannel;
 
@@ -130,7 +130,7 @@ fn build_server_aes_packet(
 // semantics so a closed session leaves no key material behind.
 #[test]
 fn udp_transport_master_key_is_zeroizing() {
-    let transport = UdpWsTransport::from_channel(
+    let transport = UdpCarrierTransport::from_channel(
         Arc::new(MockChannel::default()),
         CipherKind::Aes256Gcm2022,
         "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=",
@@ -163,7 +163,7 @@ async fn ss2022_udp_replay_protection_rejects_duplicate_and_reorder() {
     let master_key = cipher.derive_master_key(password).unwrap();
 
     let channel = Arc::new(MockChannel::default());
-    let transport = UdpWsTransport::from_channel(
+    let transport = UdpCarrierTransport::from_channel(
         channel.clone(),
         cipher,
         password,
@@ -240,7 +240,7 @@ async fn read_packet_payload_failures_classify_as_payload_integrity() {
     let master_key = cipher.derive_master_key(password).unwrap();
 
     let channel = Arc::new(MockChannel::default());
-    let transport = UdpWsTransport::from_channel(
+    let transport = UdpCarrierTransport::from_channel(
         channel.clone(),
         cipher,
         password,
@@ -327,7 +327,7 @@ async fn try_read_packet_drains_ss2022_burst_without_dropping_under_concurrent_s
 
     let channel = Arc::new(MockChannel::waiting());
     let transport = Arc::new(
-        UdpWsTransport::from_channel(
+        UdpCarrierTransport::from_channel(
             channel.clone(),
             cipher,
             password,
@@ -410,7 +410,8 @@ async fn try_read_packet_skips_padding_cover_frames_and_returns_none_when_empty(
 
     let channel = Arc::new(MockChannel::waiting());
     let transport =
-        UdpWsTransport::from_channel(channel.clone(), cipher, password, "test", padding).unwrap();
+        UdpCarrierTransport::from_channel(channel.clone(), cipher, password, "test", padding)
+            .unwrap();
     let client_session_id = transport.ss2022.as_ref().unwrap().client_session_id;
     let target = [1_u8, 127, 0, 0, 1, 1, 187];
 

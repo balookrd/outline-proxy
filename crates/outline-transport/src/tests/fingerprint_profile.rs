@@ -33,13 +33,13 @@ fn pool_is_non_empty_and_contains_chrome_firefox_safari() {
 
 #[test]
 fn select_with_none_strategy_returns_none() {
-    let url = Url::parse("wss://example.test/x").unwrap();
+    let url = Url::parse("https://example.test/x").unwrap();
     assert!(select_with_strategy(&url, Strategy::None).is_none());
 }
 
 #[test]
 fn select_with_per_host_stable_returns_same_profile_for_same_host() {
-    let url = Url::parse("wss://stable-host.test:443/path").unwrap();
+    let url = Url::parse("https://stable-host.test:443/path").unwrap();
     let a = select_with_strategy(&url, Strategy::PerHostStable).expect("some");
     let b = select_with_strategy(&url, Strategy::PerHostStable).expect("some");
     assert_eq!(a.name, b.name);
@@ -51,8 +51,8 @@ fn select_with_per_host_stable_ignores_path_and_query() {
     // same authority but different paths must land on the same
     // profile so a single peer never sees two identities for two
     // dials to the same host.
-    let url_a = Url::parse("wss://same-host.test:443/foo").unwrap();
-    let url_b = Url::parse("wss://same-host.test:443/bar?mode=stream-one").unwrap();
+    let url_a = Url::parse("https://same-host.test:443/foo").unwrap();
+    let url_b = Url::parse("https://same-host.test:443/bar?mode=stream-one").unwrap();
     let a = select_with_strategy(&url_a, Strategy::PerHostStable).unwrap();
     let b = select_with_strategy(&url_b, Strategy::PerHostStable).unwrap();
     assert_eq!(a.name, b.name);
@@ -63,11 +63,11 @@ fn select_with_per_host_stable_varies_across_hosts() {
     // A single hostname pair can collide on the same profile (the host OS
     // pool is small); a sweep makes the test reliably hit the "different
     // profile" case at least once.
-    let url1 = Url::parse("wss://alpha.test:443/").unwrap();
+    let url1 = Url::parse("https://alpha.test:443/").unwrap();
     let p1 = select_with_strategy(&url1, Strategy::PerHostStable).unwrap();
     let mut found_different = false;
     for tag in ["beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota"] {
-        let url2 = Url::parse(&format!("wss://{tag}.test:443/")).unwrap();
+        let url2 = Url::parse(&format!("https://{tag}.test:443/")).unwrap();
         let p2 = select_with_strategy(&url2, Strategy::PerHostStable).unwrap();
         if p2.name != p1.name {
             found_different = true;
@@ -131,8 +131,8 @@ fn select_with_process_stable_returns_same_profile_across_hosts() {
     // the same profile — that's the entire point compared to
     // PerHostStable, where a single source IP would otherwise leak
     // multiple browser identities to a global on-path observer.
-    let url_a: Url = "wss://edge-a.example.com/SECRET/tcp".parse().unwrap();
-    let url_b: Url = "wss://exit-c.example.com:8443/different/path".parse().unwrap();
+    let url_a: Url = "https://edge-a.example.com/SECRET/tcp".parse().unwrap();
+    let url_b: Url = "https://exit-c.example.com:8443/different/path".parse().unwrap();
     let url_c: Url = "https://exit-a.example.com:443/xhttp".parse().unwrap();
     let pa = select_with_strategy(&url_a, Strategy::ProcessStable).unwrap();
     let pb = select_with_strategy(&url_b, Strategy::ProcessStable).unwrap();
@@ -167,7 +167,7 @@ fn select_with_process_stable_is_idempotent_within_process() {
     // the picked profile. (Tests can't validate cross-process
     // stability, only within-process; the cross-restart guarantee
     // is documented behaviour driven by `$HOSTNAME` seeding.)
-    let url: Url = "wss://example.com/SECRET/tcp".parse().unwrap();
+    let url: Url = "https://example.com/SECRET/tcp".parse().unwrap();
     let first = select_with_strategy(&url, Strategy::ProcessStable).unwrap();
     for _ in 0..16 {
         let again = select_with_strategy(&url, Strategy::ProcessStable).unwrap();
@@ -189,7 +189,7 @@ fn current_strategy_returns_default_when_init_was_skipped() {
 fn note_first_use_returns_true_only_on_first_call() {
     // Hostname is unique per test so the process-global dedup set is
     // not poisoned by other tests in this binary.
-    let url: Url = "wss://note-first-use-once.test:443/".parse().unwrap();
+    let url: Url = "https://note-first-use-once.test:443/".parse().unwrap();
     let profile = &PROFILES[0];
     assert!(crate::fingerprint_profile::note_first_use(&url, profile));
     assert!(!crate::fingerprint_profile::note_first_use(&url, profile));
@@ -201,7 +201,7 @@ fn note_first_use_treats_distinct_profiles_as_distinct_entries() {
     // Same host, different profile — both must log on first use,
     // because operators rotating the strategy at startup should see
     // both identities pop up in logs without per-process restart.
-    let url: Url = "wss://note-first-use-profiles.test:443/".parse().unwrap();
+    let url: Url = "https://note-first-use-profiles.test:443/".parse().unwrap();
     let p1 = &PROFILES[0];
     let p2 = PROFILES
         .iter()
@@ -215,8 +215,8 @@ fn note_first_use_treats_distinct_profiles_as_distinct_entries() {
 
 #[test]
 fn note_first_use_treats_distinct_hosts_as_distinct_entries() {
-    let url1: Url = "wss://note-first-use-host-a.test:443/".parse().unwrap();
-    let url2: Url = "wss://note-first-use-host-b.test:443/".parse().unwrap();
+    let url1: Url = "https://note-first-use-host-a.test:443/".parse().unwrap();
+    let url2: Url = "https://note-first-use-host-b.test:443/".parse().unwrap();
     let profile = &PROFILES[0];
     assert!(crate::fingerprint_profile::note_first_use(&url1, profile));
     assert!(crate::fingerprint_profile::note_first_use(&url2, profile));
@@ -358,8 +358,8 @@ fn note_first_use_treats_distinct_ports_as_distinct_entries() {
     // Two URLs with the same host but different ports are different
     // peers — `ws_mode_cache` keys them apart, so the deduper should
     // mirror that to keep log granularity consistent.
-    let url1: Url = "wss://note-first-use-port.test:443/".parse().unwrap();
-    let url2: Url = "wss://note-first-use-port.test:8443/".parse().unwrap();
+    let url1: Url = "https://note-first-use-port.test:443/".parse().unwrap();
+    let url2: Url = "https://note-first-use-port.test:8443/".parse().unwrap();
     let profile = &PROFILES[0];
     assert!(crate::fingerprint_profile::note_first_use(&url1, profile));
     assert!(crate::fingerprint_profile::note_first_use(&url2, profile));
@@ -371,7 +371,7 @@ async fn task_local_override_supersedes_default_global() {
     // called (which the test binary never does). A per-call
     // task-local override must therefore flip select() from None
     // to Some without touching the global.
-    let url: Url = "wss://task-local-override.example/".parse().unwrap();
+    let url: Url = "https://task-local-override.example/".parse().unwrap();
     let outer = crate::fingerprint_profile::select(&url);
     let inner =
         crate::fingerprint_profile::with_strategy_override(Strategy::PerHostStable, async {
@@ -392,7 +392,7 @@ async fn task_local_none_override_disables_inside_scope() {
     // `with_strategy_override(Strategy::None, …)`. Verify the inner
     // select() returns None even if a higher-priority scope or future
     // global default would otherwise pick a profile.
-    let url: Url = "wss://task-local-none-override.example/".parse().unwrap();
+    let url: Url = "https://task-local-none-override.example/".parse().unwrap();
     let inner = crate::fingerprint_profile::with_strategy_override(Strategy::None, async {
         crate::fingerprint_profile::select(&url)
     })
@@ -406,7 +406,7 @@ async fn nested_task_local_override_uses_innermost_value() {
     // `task_local!::scope` already guarantees, but the test pins the
     // contract so a future refactor that swaps the storage primitive
     // does not silently change semantics.
-    let url: Url = "wss://nested-override.example/".parse().unwrap();
+    let url: Url = "https://nested-override.example/".parse().unwrap();
     let inner =
         crate::fingerprint_profile::with_strategy_override(Strategy::PerHostStable, async {
             crate::fingerprint_profile::with_strategy_override(Strategy::None, async {
@@ -433,7 +433,7 @@ async fn random_dial_scope_pins_one_profile_for_tls_and_headers() {
     use crate::h2_profile::h2_shape;
     use crate::tls::{build_client_config, build_client_config_for};
 
-    let url: Url = "wss://random-dial-pin.example/ws".parse().unwrap();
+    let url: Url = "https://random-dial-pin.example/ws".parse().unwrap();
     let pool_len = pool_for(host_os()).count();
     let picked = with_strategy_override(Strategy::Random, async {
         let mut picked = HashSet::new();
@@ -477,7 +477,7 @@ async fn select_outside_dial_scope_is_not_pinned() {
     if pool_for(host_os()).count() < 2 {
         return;
     }
-    let url: Url = "wss://random-unpinned.example/".parse().unwrap();
+    let url: Url = "https://random-unpinned.example/".parse().unwrap();
     let picked: HashSet<_> = with_strategy_override(Strategy::Random, async {
         (0..200).map(|_| select(&url).expect("random picks").name).collect()
     })
@@ -494,7 +494,7 @@ async fn dial_scope_without_profile_pins_none() {
         current_dial_fingerprint, select, with_dial_profile, with_strategy_override,
     };
 
-    let url: Url = "wss://dial-pin-none.example/".parse().unwrap();
+    let url: Url = "https://dial-pin-none.example/".parse().unwrap();
     let (profile, fp) = with_strategy_override(Strategy::None, async {
         with_dial_profile(&url, async { (select(&url), current_dial_fingerprint()) }).await
     })
@@ -537,11 +537,11 @@ fn linux_and_android_pools_have_no_safari() {
 fn selection_stays_inside_the_requested_os_pool() {
     for os in ALL_OS {
         for i in 0..50 {
-            let url = Url::parse(&format!("wss://host-{i}.test:443/")).unwrap();
+            let url = Url::parse(&format!("https://host-{i}.test:443/")).unwrap();
             let p = select_with_strategy_for_os(&url, Strategy::PerHostStable, os).unwrap();
             assert_eq!(p.os, os, "per_host_stable {os:?} -> {}", p.name);
         }
-        let url = Url::parse("wss://process.test/").unwrap();
+        let url = Url::parse("https://process.test/").unwrap();
         let p = select_with_strategy_for_os(&url, Strategy::ProcessStable, os).unwrap();
         assert_eq!(p.os, os);
         for _ in 0..200 {
@@ -554,7 +554,7 @@ fn selection_stays_inside_the_requested_os_pool() {
 
 #[test]
 fn default_selection_uses_the_host_os_pool() {
-    let url = Url::parse("wss://host-os.test/").unwrap();
+    let url = Url::parse("https://host-os.test/").unwrap();
     for s in [Strategy::PerHostStable, Strategy::ProcessStable, Strategy::Random] {
         assert_eq!(select_with_strategy(&url, s).unwrap().os, host_os());
     }
@@ -676,7 +676,7 @@ fn stable_seed_is_pinned_across_toolchains() {
 
 #[test]
 fn per_host_seed_is_pinned_across_toolchains() {
-    let url = Url::parse("wss://example.com/path?q=1").unwrap();
+    let url = Url::parse("https://example.com/path?q=1").unwrap();
     assert_eq!(crate::fingerprint_profile::host_seed(&url), 0xa88b_026a_c3b1_2678);
 }
 
@@ -784,7 +784,7 @@ fn each_os_pool_has_at_most_one_profile_per_browser() {
 #[test]
 fn pin_overrides_only_process_stable() {
     let pin = by_name("chrome-159-linux");
-    let url = Url::parse("wss://pinned.test/").unwrap();
+    let url = Url::parse("https://pinned.test/").unwrap();
     let os = ProfileOs::Linux;
     assert_eq!(
         select_pinned_for_os(&url, Strategy::ProcessStable, os, Some(pin))
@@ -807,7 +807,7 @@ fn pin_overrides_only_process_stable() {
 #[test]
 fn pin_of_another_os_is_ignored() {
     let pin = by_name("safari-27-macos");
-    let url = Url::parse("wss://pinned.test/").unwrap();
+    let url = Url::parse("https://pinned.test/").unwrap();
     let p =
         select_pinned_for_os(&url, Strategy::ProcessStable, ProfileOs::Linux, Some(pin)).unwrap();
     assert_eq!(p.os, ProfileOs::Linux);

@@ -407,7 +407,7 @@ pub(super) fn build(registry: &Registry) -> UplinkFields {
         registry,
         IntGaugeVec,
         "outline_ws_uplink_standby_ready",
-        "Currently available warm-standby websocket connections.",
+        "Currently available warm-standby carrier connections.",
         ["group", "transport", "uplink"]
     );
     let uplink_active_wire_index = register_labeled!(

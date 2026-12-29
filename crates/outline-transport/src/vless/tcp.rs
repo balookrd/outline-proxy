@@ -8,7 +8,9 @@ use bytes::Bytes;
 use socks5_proto::TargetAddr;
 
 use crate::carrier_queue::FRAME_SOFT_CAP;
-use crate::{TransportStream, UpstreamTransportGuard, WsClosed, frame_io_stream::carrier_liveness};
+use crate::{
+    CarrierClosed, TransportStream, UpstreamTransportGuard, frame_io_stream::carrier_liveness,
+};
 use outline_wire::resume::{FRAME_LEN_V1, ParseResult, parse_v1};
 
 use super::header::{VLESS_CMD_TCP, VLESS_VERSION, build_request_header};
@@ -242,7 +244,7 @@ impl VlessTcpReader {
                 self.header_buf = buffered;
             }
             let bytes = match self.source.recv_frame().await? {
-                None => return Err(anyhow::Error::from(WsClosed)),
+                None => return Err(anyhow::Error::from(CarrierClosed)),
                 Some(b) => b,
             };
             self.header_buf.extend_from_slice(&bytes);
@@ -398,7 +400,7 @@ impl VlessTcpReader {
                     self.header_buf = buffered;
                 }
                 let bytes = match self.source.recv_frame().await? {
-                    None => return Err(anyhow::Error::from(WsClosed)),
+                    None => return Err(anyhow::Error::from(CarrierClosed)),
                     Some(b) => b,
                 };
                 self.header_buf.extend_from_slice(&bytes);
@@ -413,7 +415,7 @@ impl VlessTcpReader {
             return Ok(Bytes::from(std::mem::take(&mut self.header_buf)));
         }
         let bytes = match self.source.recv_frame().await? {
-            None => return Err(anyhow::Error::from(WsClosed)),
+            None => return Err(anyhow::Error::from(CarrierClosed)),
             Some(b) => b,
         };
         Ok(bytes)
@@ -429,7 +431,7 @@ impl VlessTcpReader {
         }
         loop {
             let bytes = match self.source.recv_frame().await? {
-                None => return Err(anyhow::Error::from(WsClosed)),
+                None => return Err(anyhow::Error::from(CarrierClosed)),
                 Some(b) => b,
             };
             self.header_buf.extend_from_slice(&bytes);
@@ -532,7 +534,7 @@ pub fn vless_tcp_pair_from_ws(
     uuid: &[u8; 16],
     target: &TargetAddr,
     lifetime: Arc<UpstreamTransportGuard>,
-    diag: crate::WsReadDiag,
+    diag: crate::CarrierReadDiag,
     keepalive_interval: Option<Duration>,
 ) -> Result<(VlessTcpWriter, VlessTcpReader)> {
     // On H3 the QUIC layer owns liveness; disable the WS watchdog and the

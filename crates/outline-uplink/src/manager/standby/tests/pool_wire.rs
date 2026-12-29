@@ -230,7 +230,7 @@ async fn a_stream_dialed_before_a_rotation_is_not_pooled_once_the_marker_moves()
 
 /// UDP counterpart of the test above. This is the transport where the bug is
 /// fatal rather than merely wasteful: `acquire_udp_standby_or_connect` builds
-/// `UdpWsTransport::from_websocket` directly off whatever a pool take hands
+/// `UdpCarrierTransport::from_stream` directly off whatever a pool take hands
 /// it, with no protocol-level recovery the way a failed TCP setup gets — a
 /// carrier dialed for one wire, handed out under another wire's credentials,
 /// means every reused datagram is silently dropped.
@@ -306,7 +306,7 @@ async fn a_carrier_from_another_wire_is_refused_however_the_pool_is_marked() {
 
 /// UDP twin of the test above — the transport where the bug is fatal rather
 /// than merely wasteful. `acquire_udp_standby_or_connect` builds
-/// `UdpWsTransport::from_websocket` straight off the pop, with the *wanted*
+/// `UdpCarrierTransport::from_stream` straight off the pop, with the *wanted*
 /// wire's cipher and password; a carrier from another wire means every reused
 /// datagram is silently dropped, with no protocol-level recovery.
 #[tokio::test]

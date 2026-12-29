@@ -91,8 +91,8 @@ async fn send_legacy_diagnostic_batch(
     use bytes::BytesMut;
     use futures_util::StreamExt;
     use outline_transport::{
-        TcpReader, TcpShadowsocksReader, TcpShadowsocksWriter, TcpWriter, TransportDialOptions,
-        UpstreamTransportGuard, WsReadDiag, connect_transport,
+        CarrierReadDiag, TcpReader, TcpShadowsocksReader, TcpShadowsocksWriter, TcpWriter,
+        TransportDialOptions, UpstreamTransportGuard, connect_transport,
     };
     use outline_wire::owf::{OwfFrame, OwfOpenMode, try_encode_frame_into};
     use outline_wire::xhttp::SsPathKind;
@@ -115,7 +115,7 @@ async fn send_legacy_diagnostic_batch(
                 id,
                 &target,
                 lifetime,
-                WsReadDiag::default(),
+                CarrierReadDiag::default(),
                 None,
             )?;
             (TcpWriter::Vless(writer), TcpReader::Vless(reader))
@@ -135,8 +135,9 @@ async fn send_legacy_diagnostic_batch(
             )
             .await?;
             let reader = TcpShadowsocksReader::new(stream, spec.cipher, &key, lifetime, ctrl);
-            let writer = TcpWriter::Ws(writer.with_h2_uplink_cap(cap));
-            let reader = TcpReader::Ws(Box::new(reader)).with_request_salt(writer.request_salt());
+            let writer = TcpWriter::Carrier(writer.with_h2_uplink_cap(cap));
+            let reader =
+                TcpReader::Carrier(Box::new(reader)).with_request_salt(writer.request_salt());
             (writer, reader)
         };
         if spec.transport == UplinkTransport::Ss {

@@ -255,8 +255,9 @@ async fn owf_udp_close_before_first_send_unblocks_pending_read() {
         .expect("join")
         .expect_err("read_packet after close must return Err");
     assert!(
-        err.chain().any(|e| e.downcast_ref::<crate::WsClosed>().is_some()),
-        "expected WsClosed in error chain, got: {err:#}"
+        err.chain()
+            .any(|e| e.downcast_ref::<crate::CarrierClosed>().is_some()),
+        "expected CarrierClosed in error chain, got: {err:#}"
     );
     assert_eq!(
         session
@@ -820,7 +821,7 @@ async fn owf_udp_h3_datagram_and_stream_fallback() {
 fn is_clean_ws_close_chain(error: &anyhow::Error) -> bool {
     error
         .chain()
-        .any(|cause| cause.downcast_ref::<crate::WsClosed>().is_some())
+        .any(|cause| cause.downcast_ref::<crate::CarrierClosed>().is_some())
         || error.to_string().to_ascii_lowercase().contains("h3_no_error")
 }
 
@@ -955,19 +956,19 @@ async fn owf_udp_abrupt_stream_eof_or_reset_surfaces_non_clean_error_without_ws_
     let eof_err = run_owf_udp_close_scenario(UdpDownlinkCloseMode::AbruptEof).await;
     assert!(
         !is_clean_ws_close_chain(&eof_err),
-        "abrupt EOF without FIN must NOT carry WsClosed, got: {eof_err:#}"
+        "abrupt EOF without FIN must NOT carry CarrierClosed, got: {eof_err:#}"
     );
 
     let reset_err = run_owf_udp_close_scenario(UdpDownlinkCloseMode::ResetUpstream).await;
     assert!(
         !is_clean_ws_close_chain(&reset_err),
-        "UpstreamReset must NOT carry WsClosed, got: {reset_err:#}"
+        "UpstreamReset must NOT carry CarrierClosed, got: {reset_err:#}"
     );
 
     let fin_err = run_owf_udp_close_scenario(UdpDownlinkCloseMode::CleanFinWithTrailingPad).await;
     assert!(
         is_clean_ws_close_chain(&fin_err),
-        "clean FIN must carry WsClosed, got: {fin_err:#}"
+        "clean FIN must carry CarrierClosed, got: {fin_err:#}"
     );
 }
 
@@ -1088,7 +1089,7 @@ async fn owf_udp_try_read_packet_returns_ok_none_on_fin_so_uso_batch_is_not_drop
         .expect("pkt1");
     assert_eq!(socks5_udp_unpack(&pkt1), (target_a.clone(), b"pkt1".as_slice()));
 
-    // Give the reader task a brief moment to push pkt2 and WsClosed into down_rx.
+    // Give the reader task a brief moment to push pkt2 and CarrierClosed into down_rx.
     tokio::time::sleep(Duration::from_millis(30)).await;
 
     let pkt2 = transport
@@ -1105,8 +1106,8 @@ async fn owf_udp_try_read_packet_returns_ok_none_on_fin_so_uso_batch_is_not_drop
     let err = tokio::time::timeout(Duration::from_secs(2), transport.read_packet())
         .await
         .expect("read_packet after FIN timeout")
-        .expect_err("next read_packet must surface WsClosed");
-    assert!(is_clean_ws_close_chain(&err), "expected WsClosed, got: {err:#}");
+        .expect_err("next read_packet must surface CarrierClosed");
+    assert!(is_clean_ws_close_chain(&err), "expected CarrierClosed, got: {err:#}");
 }
 
 #[tokio::test]
@@ -2253,8 +2254,8 @@ async fn owf_udp_close_during_lazy_dial_does_not_leak_session() {
     assert!(
         send_err
             .chain()
-            .any(|e| e.downcast_ref::<crate::WsClosed>().is_some()),
-        "expected WsClosed in error chain, got: {send_err:#}"
+            .any(|e| e.downcast_ref::<crate::CarrierClosed>().is_some()),
+        "expected CarrierClosed in error chain, got: {send_err:#}"
     );
     assert!(
         !transport.test_has_active_session(),
@@ -2380,8 +2381,8 @@ async fn owf_udp_terminal_send_drops_down_tx_for_reader_eof() {
     assert!(
         read_err
             .chain()
-            .any(|e| e.downcast_ref::<crate::WsClosed>().is_some()),
-        "expected WsClosed EOF in error chain, got: {read_err:#}"
+            .any(|e| e.downcast_ref::<crate::CarrierClosed>().is_some()),
+        "expected CarrierClosed EOF in error chain, got: {read_err:#}"
     );
 }
 

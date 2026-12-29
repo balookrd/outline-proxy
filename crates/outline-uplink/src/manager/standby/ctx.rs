@@ -289,7 +289,7 @@ impl<'a> StandbyCtx<'a> {
             // Ask for `self.wire` explicitly rather than popping blind: the
             // pop is the last point at which a carrier's wire can still be
             // checked before it is handed to a flow, and on UDP it is the
-            // only one — `UdpWsTransport::from_websocket` is built off this
+            // only one — `UdpCarrierTransport::from_stream` is built off this
             // stream with the wanted wire's credentials, and a mismatch there
             // silently drops every reused datagram with no recovery.
             let popped = self.pool.lock().await.pop_front_for_wire(self.wire);
@@ -328,7 +328,7 @@ impl<'a> StandbyCtx<'a> {
                 debug!(
                     uplink = %candidate_name,
                     transport = ?self.transport,
-                    "discarded stale warm-standby websocket at acquisition time"
+                    "discarded stale warm-standby carrier at acquisition time"
                 );
                 self.record_acquire("stale");
                 // drop `ws`, loop to try the next pool entry
@@ -338,7 +338,7 @@ impl<'a> StandbyCtx<'a> {
             debug!(
                 uplink = %candidate_name,
                 transport = ?self.transport,
-                "using warm-standby websocket"
+                "using warm-standby carrier"
             );
             break Some(ws);
         };

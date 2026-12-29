@@ -15,7 +15,7 @@ use crate::TunRoute;
 use crate::utils::{maybe_shrink_vec, maybe_shrink_vecdeque};
 use crate::vnet::VirtioNetHdr;
 use outline_transport::owf::OwfTcpWriter;
-use outline_transport::{SocketTcpWriter, TransportMode, VlessTcpWriter, WsTcpWriter};
+use outline_transport::{CarrierTcpWriter, SocketTcpWriter, TransportMode, VlessTcpWriter};
 use outline_uplink::UplinkManager;
 
 use super::super::TcpFlowKey;
@@ -25,12 +25,12 @@ use super::resume::FlowResume;
 /// Abstraction over the upstream TCP write half — tunneled (Shadowsocks
 /// framing) or direct (plain bytes).
 ///
-/// `TunneledWs` and `TunneledSocket` are kept as separate variants so that
+/// `TunneledCarrier` and `TunneledSocket` are kept as separate variants so that
 /// each arm of `send_chunk` / `close` dispatches directly into a
 /// monomorphized, branch-free implementation rather than going through a
 /// second runtime check inside the writer.
 pub enum UpstreamWriter {
-    TunneledWs(WsTcpWriter),
+    TunneledCarrier(CarrierTcpWriter),
     TunneledSocket(SocketTcpWriter),
     TunneledVless(VlessTcpWriter),
     TunneledOwf(OwfTcpWriter),
@@ -54,7 +54,7 @@ impl UpstreamWriter {
 
     pub(in crate::tcp) async fn send_chunk(&mut self, data: &[u8]) -> Result<()> {
         match self {
-            Self::TunneledWs(w) => w.send_chunk(data).await,
+            Self::TunneledCarrier(w) => w.send_chunk(data).await,
             Self::TunneledSocket(w) => w.send_chunk(data).await,
             Self::TunneledVless(w) => w.send_chunk(data).await,
             Self::TunneledOwf(w) => w.send_chunk(data).await,
@@ -68,7 +68,7 @@ impl UpstreamWriter {
     /// full-window allocation + memcpy the uplink hot path used to pay per iteration.
     pub(in crate::tcp) async fn send_chunks(&mut self, chunks: &[Bytes]) -> Result<()> {
         match self {
-            Self::TunneledWs(w) => w.send_chunks(chunks).await,
+            Self::TunneledCarrier(w) => w.send_chunks(chunks).await,
             Self::TunneledSocket(w) => w.send_chunks(chunks).await,
             Self::TunneledVless(w) => w.send_chunks(chunks).await,
             Self::TunneledOwf(w) => w.send_chunks(chunks).await,
@@ -83,7 +83,7 @@ impl UpstreamWriter {
 
     pub(in crate::tcp) async fn close(&mut self) -> Result<()> {
         match self {
-            Self::TunneledWs(w) => w.close().await,
+            Self::TunneledCarrier(w) => w.close().await,
             Self::TunneledSocket(w) => w.close().await,
             Self::TunneledVless(w) => w.close().await,
             Self::TunneledOwf(w) => w.finish().await,

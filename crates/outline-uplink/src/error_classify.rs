@@ -3,10 +3,10 @@ use std::io::ErrorKind;
 
 use anyhow::Error;
 use outline_transport::{
-    DownstreamThrottle, OversizedUdpDatagram, OwfConfigRejectKind, OwfConfigRejected,
-    OwfH1FlowCapReached, OwfServerReset, OwfUpstreamReset, TargetConnectRejected,
-    TransportOperation, TryAgain, WsClosed, contains_any, find_io_error_kind, find_typed,
-    is_transport_level_disconnect, lower_error,
+    CarrierClosed, DownstreamThrottle, OversizedUdpDatagram, OwfConfigRejectKind,
+    OwfConfigRejected, OwfH1FlowCapReached, OwfServerReset, OwfUpstreamReset,
+    TargetConnectRejected, TransportOperation, TryAgain, contains_any, find_io_error_kind,
+    find_typed, is_transport_level_disconnect, lower_error,
 };
 use outline_wire::ss2022::Ss2022Error;
 use shadowsocks_crypto::CryptoError;
@@ -35,7 +35,7 @@ pub(crate) fn is_expected_standby_probe_failure(error: &Error) -> bool {
         return true;
     }
     // Typed WebSocket close from outline-transport.
-    if find_typed::<WsClosed>(error).is_some() {
+    if find_typed::<CarrierClosed>(error).is_some() {
         return true;
     }
     // Transport-level disconnect via io::ErrorKind (covers "timed out" on ping
@@ -59,7 +59,7 @@ pub(crate) fn is_expected_standby_probe_failure(error: &Error) -> bool {
 /// keeps incrementing.
 ///
 /// Matches the typed [`TryAgain`] marker (the XHTTP carrier frames a 1013 close
-/// as `WsClosed` + `TryAgain`) and, as a fallback, the string wording
+/// as `CarrierClosed` + `TryAgain`) and, as a fallback, the string wording
 /// "invalid close code: 1013" from stacks that reject 1013 as unknown instead of
 /// surfacing a typed close.
 pub(crate) fn is_try_again_close(error: &Error) -> bool {
@@ -100,7 +100,7 @@ pub(crate) fn classify_runtime_failure_cause(error: &Error) -> &'static str {
         return "server_reset";
     }
     // Typed: WebSocket close frame.
-    if find_typed::<WsClosed>(error).is_some() {
+    if find_typed::<CarrierClosed>(error).is_some() {
         return "closed";
     }
     // Typed: transport-level disconnect via io::ErrorKind.
@@ -143,7 +143,7 @@ pub(crate) fn classify_runtime_failure_cause(error: &Error) -> &'static str {
         || lower.contains("stream reset")
     {
         "reset"
-    } else if lower.contains("websocket closed")
+    } else if lower.contains("carrier closed")
         || lower.contains("stream ended")
         || lower.contains("eof")
         || lower.contains("closed by server")
@@ -197,7 +197,7 @@ pub(crate) fn classify_runtime_failure_signature(error: &Error) -> &'static str 
         return "owf_server_reset";
     }
     // Typed: WebSocket closed cleanly.
-    if find_typed::<WsClosed>(error).is_some() {
+    if find_typed::<CarrierClosed>(error).is_some() {
         return "ws_closed";
     }
     // Typed: transport-level disconnect.

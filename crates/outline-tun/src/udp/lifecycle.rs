@@ -13,7 +13,7 @@ use crate::h1_offload::{H1_OFFLOAD_CHECK_INTERVAL, is_h1_offload_due};
 use outline_metrics as metrics;
 use outline_transport::TransportMode;
 use outline_transport::{
-    AbortOnDrop, UdpSessionTransport, WsClosed, is_dropped_oversized_udp_error,
+    AbortOnDrop, CarrierClosed, UdpSessionTransport, is_dropped_oversized_udp_error,
     payload_integrity_cause,
 };
 use outline_uplink::{TransportKind, UplinkCandidate, UplinkManager, WireAttempt};
@@ -1458,7 +1458,7 @@ pub(super) fn queue_client_datagram(tx: &mpsc::Sender<Bytes>, payload: Bytes) {
 #[derive(Debug)]
 pub(super) enum ReaderStop {
     /// A clean WebSocket close (Close frame / EOF from the peer, surfaced as
-    /// [`WsClosed`]). UDP associations are ephemeral and the server closing
+    /// [`CarrierClosed`]). UDP associations are ephemeral and the server closing
     /// the mux carrier — e.g. on its own idle timeout — is normal lifecycle,
     /// not an outage. Mirrors the TCP downlink's `closed_cleanly()`.
     CleanClose,
@@ -1526,7 +1526,7 @@ impl ReaderStop {
 /// runtime failure stamps a cooldown and flaps the UDP health indicator on every
 /// routine close. The TCP downlink already distinguishes this via
 /// `closed_cleanly()`; this mirrors that on the connectionless path by matching
-/// the typed [`WsClosed`] marker anywhere in the error chain (the documented
+/// the typed [`CarrierClosed`] marker anywhere in the error chain (the documented
 /// detection path, robust to added context layers). A *dirty* read error
 /// returns `false` and escalates as before.
 fn is_clean_ws_close(error: &anyhow::Error) -> bool {
@@ -1536,7 +1536,10 @@ fn is_clean_ws_close(error: &anyhow::Error) -> bool {
     {
         return false;
     }
-    if error.chain().any(|cause| cause.downcast_ref::<WsClosed>().is_some()) {
+    if error
+        .chain()
+        .any(|cause| cause.downcast_ref::<CarrierClosed>().is_some())
+    {
         return true;
     }
     let lower = error.to_string().to_ascii_lowercase();

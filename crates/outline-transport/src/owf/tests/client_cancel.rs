@@ -514,8 +514,8 @@ async fn cancel_local_close_h3_send_half_taken_fresh_cause_returns_ws_closed() {
         .await
         .expect_err("missing H3 send half must fail after recording ClientCancelled");
     assert!(
-        find_typed::<crate::WsClosed>(&err).is_some(),
-        "unexpected error (expected WsClosed): {err:#}"
+        find_typed::<crate::CarrierClosed>(&err).is_some(),
+        "unexpected error (expected CarrierClosed): {err:#}"
     );
     assert!(
         find_typed::<crate::OwfCarrierBroken>(&err).is_none(),

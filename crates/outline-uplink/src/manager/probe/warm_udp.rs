@@ -1,6 +1,6 @@
 //! Long-lived UDP transport reused across DNS probe cycles.
 //!
-//! The DNS probe used to dial a fresh `VlessUdpWsTransport` for every cycle,
+//! The DNS probe used to dial a fresh `VlessUdpTransport` for every cycle,
 //! which on the server side meant: bind a new NAT socket, spawn a new reader
 //! task, and pay a cold DNS resolve for the probe target. With one probe
 //! every few seconds those costs dominate the measured latency and skew
@@ -23,7 +23,7 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 
 use outline_transport::owf::OwfUdpTransport;
-use outline_transport::{UdpWsTransport, VlessUdpWsTransport};
+use outline_transport::{UdpCarrierTransport, VlessUdpTransport};
 
 use crate::config::TransportMode;
 
@@ -34,7 +34,7 @@ use crate::config::TransportMode;
 /// different mode (a `mode_downgrade` clamp shifted the effective carrier
 /// while the slot was idle).
 ///
-/// `VlessUdpWsTransport` underlies both VLESS/WS and VLESS/XHTTP carriers
+/// `VlessUdpTransport` underlies both VLESS/WS and VLESS/XHTTP carriers
 /// (the type alias name is a historical leftover from the WS-only era); a
 /// single `Vless` variant covers both because the only thing that
 /// distinguishes them at this layer is `mode`.
@@ -44,11 +44,11 @@ use crate::config::TransportMode;
 /// is just "keep the WS open" — no per-session prefix to worry about.
 pub(crate) enum WarmUdpProbe {
     Vless {
-        transport: VlessUdpWsTransport,
+        transport: VlessUdpTransport,
         mode: TransportMode,
     },
     Ws {
-        transport: UdpWsTransport,
+        transport: UdpCarrierTransport,
         mode: TransportMode,
     },
     Owf {
@@ -223,7 +223,7 @@ async fn owf_round_trip(transport: &OwfUdpTransport, ss_payload: &[u8], query: &
     .is_some()
 }
 
-async fn vless_round_trip(transport: &VlessUdpWsTransport, query: &[u8]) -> bool {
+async fn vless_round_trip(transport: &VlessUdpTransport, query: &[u8]) -> bool {
     async {
         transport.send_packet(query).await.ok()?;
         let response = transport.read_packet().await.ok()?;
@@ -233,7 +233,7 @@ async fn vless_round_trip(transport: &VlessUdpWsTransport, query: &[u8]) -> bool
     .is_some()
 }
 
-async fn ws_round_trip(transport: &UdpWsTransport, ss_payload: &[u8], query: &[u8]) -> bool {
+async fn ws_round_trip(transport: &UdpCarrierTransport, ss_payload: &[u8], query: &[u8]) -> bool {
     use crate::config::TargetAddr;
     async {
         transport.send_packet(ss_payload).await.ok()?;

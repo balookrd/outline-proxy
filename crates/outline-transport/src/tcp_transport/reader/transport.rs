@@ -1,7 +1,7 @@
 use crate::TransportOperation;
 use crate::TransportStream;
 use crate::carrier_frame::{CLOSE_CODE_TRY_AGAIN, CarrierFrame};
-use crate::{TryAgain, WsClosed};
+use crate::{CarrierClosed, TryAgain};
 use anyhow::{Context, Result, bail};
 use bytes::BytesMut;
 use futures_util::StreamExt;
@@ -59,7 +59,7 @@ pub trait ReadTransport: Send + 'static {
 /// distinguishes "underlying transport died" from "server reset individual
 /// streams at the app layer".
 #[derive(Clone, Debug, Default)]
-pub struct WsReadDiag {
+pub struct CarrierReadDiag {
     pub conn_id: Option<u64>,
     /// Human-readable carrier mode (`h1`/`h2`/`h3`/…) for EOF / idle-timeout
     /// logs only. Do not gate behaviour on this string — use `is_h3` below.
@@ -80,7 +80,7 @@ pub struct WsReadTransport {
     pub(super) stream: WsStream,
     pub(super) ctrl_tx: mpsc::Sender<CarrierFrame>,
     pub(super) buffer: BytesMut,
-    pub(super) diag: WsReadDiag,
+    pub(super) diag: CarrierReadDiag,
     /// `Some` when carrier padding is on: each inbound binary frame is run
     /// through the streaming decoder (which strips pad and yields the original
     /// SS bytes into `buffer`) instead of copied verbatim. `None` keeps the
@@ -166,7 +166,7 @@ impl ReadTransport for WsReadTransport {
                         conn_id = ?self.diag.conn_id,
                         "reader: websocket stream returned None (EOF without Close frame)"
                     );
-                    return Err(anyhow::Error::from(WsClosed));
+                    return Err(anyhow::Error::from(CarrierClosed));
                 },
                 Some(Ok(msg)) => msg,
                 Some(Err(e)) => {
@@ -185,7 +185,7 @@ impl ReadTransport for WsReadTransport {
                     // preserved in the anyhow chain for downcast_ref (anyhow
                     // only preserves typed context when applied to Result,
                     // not when applied to an already-constructed Error).
-                    return Err(e).context(TransportOperation::WebSocketRead);
+                    return Err(e).context(TransportOperation::CarrierRead);
                 },
             };
 
@@ -234,9 +234,9 @@ impl ReadTransport for WsReadTransport {
                     if try_again {
                         // Tag a per-target 1013 so the uplink-health classifier
                         // can retry the flow without stamping an uplink cooldown.
-                        return Err(anyhow::Error::from(WsClosed).context(TryAgain));
+                        return Err(anyhow::Error::from(CarrierClosed).context(TryAgain));
                     }
-                    return Err(anyhow::Error::from(WsClosed));
+                    return Err(anyhow::Error::from(CarrierClosed));
                 },
                 CarrierFrame::Ping(payload) => {
                     let _ = self.ctrl_tx.try_send(CarrierFrame::Pong(payload));

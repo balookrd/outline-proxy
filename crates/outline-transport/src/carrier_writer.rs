@@ -15,14 +15,14 @@ use tokio::time::{Sleep, sleep};
 
 use crate::AbortOnDrop;
 use crate::carrier_queue::{self, BudgetedSender};
-use crate::ws_writer_diag::{KIND_COVER, KIND_CTRL, KIND_DATA, send_or_report};
+use crate::carrier_writer_diag::{KIND_COVER, KIND_CTRL, KIND_DATA, send_or_report};
 
 /// Control frames are tiny and rare (Ping/Pong/Close); a deeper queue would
 /// only delay close propagation.
-const WS_CTRL_CHANNEL_CAPACITY: usize = 8;
+const CARRIER_CTRL_CHANNEL_CAPACITY: usize = 8;
 
-/// Configuration for [`spawn_ws_writer`].
-pub(crate) struct WsWriterOptions {
+/// Configuration for [`spawn_carrier_writer`].
+pub(crate) struct CarrierWriterOptions {
     /// Idle cover traffic parameters; `None` disables cover frames.
     pub cover: Option<CoverParams>,
     /// Optional hold window for coalescing an initial header (`held_tx`) with
@@ -35,8 +35,8 @@ pub(crate) struct WsWriterOptions {
     pub stop_on_data_close_frame: bool,
 }
 
-/// Handles returned by [`spawn_ws_writer`].
-pub(crate) struct WsWriterHandles {
+/// Handles returned by [`spawn_carrier_writer`].
+pub(crate) struct CarrierWriterHandles {
     pub task: AbortOnDrop,
     pub data_tx: BudgetedSender<Message>,
     pub ctrl_tx: mpsc::Sender<Message>,
@@ -92,12 +92,15 @@ async fn wait_hold(hold_sleep: &mut Option<Pin<Box<Sleep>>>) {
 }
 
 /// Spawns the WebSocket writer loop over `sink`.
-pub(crate) fn spawn_ws_writer<S>(sink: S, options: WsWriterOptions) -> WsWriterHandles
+pub(crate) fn spawn_carrier_writer<S>(
+    sink: S,
+    options: CarrierWriterOptions,
+) -> CarrierWriterHandles
 where
     S: Sink<Message, Error = WsError> + Unpin + Send + 'static,
 {
     let (data_tx, mut data_rx) = carrier_queue::channel::<Message>();
-    let (ctrl_tx, mut ctrl_rx) = mpsc::channel::<Message>(WS_CTRL_CHANNEL_CAPACITY);
+    let (ctrl_tx, mut ctrl_rx) = mpsc::channel::<Message>(CARRIER_CTRL_CHANNEL_CAPACITY);
     let (held_tx, mut held_rx) = match options.hold_header {
         Some(_) => {
             let (tx, rx) = mpsc::channel::<Vec<u8>>(1);
@@ -221,7 +224,7 @@ where
         }
     });
 
-    WsWriterHandles {
+    CarrierWriterHandles {
         task: AbortOnDrop::new(task),
         data_tx,
         ctrl_tx,
@@ -241,8 +244,8 @@ mod tests {
     use futures_util::Sink;
     use tokio::time::Duration;
 
-    use super::{WsWriterOptions, spawn_ws_writer};
-    use crate::ws_writer_diag::WRITER_SS;
+    use super::{CarrierWriterOptions, spawn_carrier_writer};
+    use crate::carrier_writer_diag::WRITER_SS;
 
     #[derive(Clone, Default)]
     struct MockSink {
@@ -285,9 +288,9 @@ mod tests {
     async fn held_header_coalesces_with_first_binary_message() {
         let sink = MockSink::default();
         let sent = sink.sent.clone();
-        let mut handles = spawn_ws_writer(
+        let mut handles = spawn_carrier_writer(
             sink,
-            WsWriterOptions {
+            CarrierWriterOptions {
                 cover: None,
                 hold_header: Some(Duration::from_millis(50)),
                 diag_writer: WRITER_SS,
@@ -316,9 +319,9 @@ mod tests {
     async fn held_header_flushes_after_hold_timeout() {
         let sink = MockSink::default();
         let sent = sink.sent.clone();
-        let mut handles = spawn_ws_writer(
+        let mut handles = spawn_carrier_writer(
             sink,
-            WsWriterOptions {
+            CarrierWriterOptions {
                 cover: None,
                 hold_header: Some(Duration::from_millis(50)),
                 diag_writer: WRITER_SS,
@@ -350,9 +353,9 @@ mod tests {
     async fn exit_rx_notifies_and_sink_closes_on_data_close_or_drop() {
         let sink = MockSink::default();
         let closed = sink.closed.clone();
-        let mut handles = spawn_ws_writer(
+        let mut handles = spawn_carrier_writer(
             sink,
-            WsWriterOptions {
+            CarrierWriterOptions {
                 cover: None,
                 hold_header: None,
                 diag_writer: WRITER_SS,

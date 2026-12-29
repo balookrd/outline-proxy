@@ -260,8 +260,8 @@ async fn candidate_ordering_ranks_a_lossy_fast_uplink_behind_a_clean_slower_one(
     let manager = UplinkManager::new_for_test(
         "test",
         vec![
-            make_uplink("lossy", "wss://lossy.example.com/tcp"),
-            make_uplink("clean", "wss://clean.example.com/tcp"),
+            make_uplink("lossy", "https://lossy.example.com/tcp"),
+            make_uplink("clean", "https://clean.example.com/tcp"),
         ],
         probe_disabled(),
         config,
@@ -291,8 +291,8 @@ async fn active_passive_keeps_current_healthy_uplink() {
     let manager = UplinkManager::new_for_test(
         "test",
         vec![
-            make_uplink("primary", "wss://primary.example.com/tcp"),
-            make_uplink("backup", "wss://backup.example.com/tcp"),
+            make_uplink("primary", "https://primary.example.com/tcp"),
+            make_uplink("backup", "https://backup.example.com/tcp"),
         ],
         probe_disabled(),
         config,
@@ -316,10 +316,10 @@ async fn cold_start_active_active_prefers_higher_weight_without_probe_data() {
     let manager = UplinkManager::new_for_test(
         "test",
         vec![
-            make_uplink("light", "wss://light.example.com/tcp"),
+            make_uplink("light", "https://light.example.com/tcp"),
             UplinkConfig {
                 weight: 2.0,
-                ..make_uplink("heavy", "wss://heavy.example.com/tcp")
+                ..make_uplink("heavy", "https://heavy.example.com/tcp")
             },
         ],
         probe_disabled(),
@@ -340,10 +340,10 @@ async fn cold_start_active_passive_prefers_higher_weight_without_probe_data() {
     let manager = UplinkManager::new_for_test(
         "test",
         vec![
-            make_uplink("light", "wss://light.example.com/tcp"),
+            make_uplink("light", "https://light.example.com/tcp"),
             UplinkConfig {
                 weight: 2.0,
-                ..make_uplink("heavy", "wss://heavy.example.com/tcp")
+                ..make_uplink("heavy", "https://heavy.example.com/tcp")
             },
         ],
         probe_disabled(),
@@ -365,10 +365,10 @@ async fn cold_start_active_passive_prefers_higher_weight_over_better_rtt() {
     let manager = UplinkManager::new_for_test(
         "test",
         vec![
-            make_uplink("light", "wss://light.example.com/tcp"),
+            make_uplink("light", "https://light.example.com/tcp"),
             UplinkConfig {
                 weight: 2.0,
-                ..make_uplink("heavy", "wss://heavy.example.com/tcp")
+                ..make_uplink("heavy", "https://heavy.example.com/tcp")
             },
         ],
         probe_disabled(),
@@ -407,15 +407,15 @@ async fn global_failover_respects_weight_against_extreme_rtt_gap() {
         vec![
             UplinkConfig {
                 weight: 2.0,
-                ..make_uplink("primary", "wss://primary.example.com/tcp")
+                ..make_uplink("primary", "https://primary.example.com/tcp")
             },
             UplinkConfig {
                 weight: 0.1,
-                ..make_uplink("low", "wss://low.example.com/tcp")
+                ..make_uplink("low", "https://low.example.com/tcp")
             },
             UplinkConfig {
                 weight: 1.0,
-                ..make_uplink("regular", "wss://regular.example.com/tcp")
+                ..make_uplink("regular", "https://regular.example.com/tcp")
             },
         ],
         probe_enabled(),
@@ -455,15 +455,15 @@ async fn global_failover_prefers_higher_weight_over_better_rtt() {
         vec![
             UplinkConfig {
                 weight: 2.0,
-                ..make_uplink("primary", "wss://primary.example.com/tcp")
+                ..make_uplink("primary", "https://primary.example.com/tcp")
             },
             UplinkConfig {
                 weight: 0.1,
-                ..make_uplink("low", "wss://low.example.com/tcp")
+                ..make_uplink("low", "https://low.example.com/tcp")
             },
             UplinkConfig {
                 weight: 1.0,
-                ..make_uplink("regular", "wss://regular.example.com/tcp")
+                ..make_uplink("regular", "https://regular.example.com/tcp")
             },
         ],
         probe_enabled(),
@@ -510,15 +510,15 @@ async fn global_failover_prefers_higher_weight_uplink() {
         vec![
             UplinkConfig {
                 weight: 2.0,
-                ..make_uplink("primary", "wss://primary.example.com/tcp")
+                ..make_uplink("primary", "https://primary.example.com/tcp")
             },
             UplinkConfig {
                 weight: 0.1,
-                ..make_uplink("low", "wss://low.example.com/tcp")
+                ..make_uplink("low", "https://low.example.com/tcp")
             },
             UplinkConfig {
                 weight: 1.0,
-                ..make_uplink("regular", "wss://regular.example.com/tcp")
+                ..make_uplink("regular", "https://regular.example.com/tcp")
             },
         ],
         probe_enabled(),
@@ -555,8 +555,8 @@ async fn per_uplink_scope_shares_selected_uplink_across_targets() {
     let manager = UplinkManager::new_for_test(
         "test",
         vec![
-            make_uplink("primary", "wss://primary.example.com/tcp"),
-            make_uplink("backup", "wss://backup.example.com/tcp"),
+            make_uplink("primary", "https://primary.example.com/tcp"),
+            make_uplink("backup", "https://backup.example.com/tcp"),
         ],
         probe_disabled(),
         config,
@@ -584,8 +584,8 @@ async fn strict_tcp_failover_candidates_include_backup_before_failure_is_recorde
     let manager = UplinkManager::new_for_test(
         "test",
         vec![
-            make_uplink("primary", "wss://primary.example.com/tcp"),
-            make_uplink("backup", "wss://backup.example.com/tcp"),
+            make_uplink("primary", "https://primary.example.com/tcp"),
+            make_uplink("backup", "https://backup.example.com/tcp"),
         ],
         probe_disabled(),
         config,
@@ -623,8 +623,8 @@ async fn per_uplink_scope_does_not_expire_with_sticky_ttl() {
     let manager = UplinkManager::new_for_test(
         "test",
         vec![
-            make_uplink("primary", "wss://primary.example.com/tcp"),
-            make_uplink("backup", "wss://backup.example.com/tcp"),
+            make_uplink("primary", "https://primary.example.com/tcp"),
+            make_uplink("backup", "https://backup.example.com/tcp"),
         ],
         probe_disabled(),
         config,
@@ -665,8 +665,8 @@ async fn per_uplink_scope_ignores_penalty_in_selection_score() {
     let manager = UplinkManager::new_for_test(
         "test",
         vec![
-            make_uplink("primary", "wss://primary.example.com/tcp"),
-            make_uplink("backup", "wss://backup.example.com/tcp"),
+            make_uplink("primary", "https://primary.example.com/tcp"),
+            make_uplink("backup", "https://backup.example.com/tcp"),
         ],
         probe_disabled(),
         config,
@@ -695,8 +695,8 @@ async fn global_scope_shares_selected_uplink_across_tcp_and_udp() {
     let manager = UplinkManager::new_for_test(
         "test",
         vec![
-            make_uplink("primary", "wss://primary.example.com/tcp"),
-            make_uplink("backup", "wss://backup.example.com/tcp"),
+            make_uplink("primary", "https://primary.example.com/tcp"),
+            make_uplink("backup", "https://backup.example.com/tcp"),
         ],
         probe_disabled(),
         config,
@@ -725,8 +725,8 @@ async fn global_scope_keeps_tcp_available_when_udp_is_down() {
     let manager = UplinkManager::new_for_test(
         "test",
         vec![
-            make_uplink("primary", "wss://primary.example.com/tcp"),
-            make_uplink("backup", "wss://backup.example.com/tcp"),
+            make_uplink("primary", "https://primary.example.com/tcp"),
+            make_uplink("backup", "https://backup.example.com/tcp"),
         ],
         probe_disabled(),
         config,
@@ -752,8 +752,8 @@ async fn global_scope_prioritizes_tcp_quality_over_udp_quality() {
     let manager = UplinkManager::new_for_test(
         "test",
         vec![
-            make_uplink("primary", "wss://primary.example.com/tcp"),
-            make_uplink("backup", "wss://backup.example.com/tcp"),
+            make_uplink("primary", "https://primary.example.com/tcp"),
+            make_uplink("backup", "https://backup.example.com/tcp"),
         ],
         probe_disabled(),
         config,
@@ -784,8 +784,8 @@ async fn global_scope_with_strict_udp_switches_udp_away_from_tcp_selected_uplink
     let manager = UplinkManager::new_for_test(
         "test",
         vec![
-            make_uplink("primary", "wss://primary.example.com/tcp"),
-            make_uplink("backup", "wss://backup.example.com/tcp"),
+            make_uplink("primary", "https://primary.example.com/tcp"),
+            make_uplink("backup", "https://backup.example.com/tcp"),
         ],
         probe_disabled(),
         config,
@@ -816,8 +816,8 @@ async fn global_scope_keeps_active_when_udp_unhealthy_by_default() {
     let manager = UplinkManager::new_for_test(
         "test",
         vec![
-            make_uplink("primary", "wss://primary.example.com/tcp"),
-            make_uplink("backup", "wss://backup.example.com/tcp"),
+            make_uplink("primary", "https://primary.example.com/tcp"),
+            make_uplink("backup", "https://backup.example.com/tcp"),
         ],
         probe_disabled(),
         config,
@@ -846,8 +846,8 @@ async fn global_scope_with_strict_udp_switches_when_active_udp_probe_is_unhealth
     let manager = UplinkManager::new_for_test(
         "test",
         vec![
-            make_uplink("primary", "wss://primary.example.com/tcp"),
-            make_uplink("backup", "wss://backup.example.com/tcp"),
+            make_uplink("primary", "https://primary.example.com/tcp"),
+            make_uplink("backup", "https://backup.example.com/tcp"),
         ],
         ProbeConfig {
             interval: Duration::from_secs(30),
@@ -895,8 +895,8 @@ async fn global_scope_with_strict_udp_switches_when_active_udp_runtime_cooldown_
     let manager = UplinkManager::new_for_test(
         "test",
         vec![
-            make_uplink("primary", "wss://primary.example.com/tcp"),
-            make_uplink("backup", "wss://backup.example.com/tcp"),
+            make_uplink("primary", "https://primary.example.com/tcp"),
+            make_uplink("backup", "https://backup.example.com/tcp"),
         ],
         probe_disabled(),
         config,
@@ -931,8 +931,8 @@ async fn global_scope_keeps_current_active_uplink_until_cooldown_when_probe_disa
     let manager = UplinkManager::new_for_test(
         "test",
         vec![
-            make_uplink("primary", "wss://primary.example.com/tcp"),
-            make_uplink("backup", "wss://backup.example.com/tcp"),
+            make_uplink("primary", "https://primary.example.com/tcp"),
+            make_uplink("backup", "https://backup.example.com/tcp"),
         ],
         probe_disabled(),
         config,
@@ -964,8 +964,8 @@ async fn global_scope_switches_only_on_probe_confirmed_failure_when_probe_enable
     let manager = UplinkManager::new_for_test(
         "test",
         vec![
-            make_uplink("primary", "wss://primary.example.com/tcp"),
-            make_uplink("backup", "wss://backup.example.com/tcp"),
+            make_uplink("primary", "https://primary.example.com/tcp"),
+            make_uplink("backup", "https://backup.example.com/tcp"),
         ],
         ProbeConfig {
             interval: Duration::from_secs(30),
@@ -1027,8 +1027,8 @@ async fn global_scope_ignores_penalty_in_selection_score_when_auto_failback() {
     let manager = UplinkManager::new_for_test(
         "test",
         vec![
-            make_uplink("primary", "wss://primary.example.com/tcp"),
-            make_uplink("backup", "wss://backup.example.com/tcp"),
+            make_uplink("primary", "https://primary.example.com/tcp"),
+            make_uplink("backup", "https://backup.example.com/tcp"),
         ],
         probe_disabled(),
         config,
@@ -1068,8 +1068,8 @@ async fn global_scope_includes_penalty_in_selection_score_without_auto_failback(
     let manager = UplinkManager::new_for_test(
         "test",
         vec![
-            make_uplink("primary", "wss://primary.example.com/tcp"),
-            make_uplink("backup", "wss://backup.example.com/tcp"),
+            make_uplink("primary", "https://primary.example.com/tcp"),
+            make_uplink("backup", "https://backup.example.com/tcp"),
         ],
         probe_disabled(),
         config,
@@ -1105,8 +1105,8 @@ async fn global_scope_does_not_expire_with_sticky_ttl() {
     let manager = UplinkManager::new_for_test(
         "test",
         vec![
-            make_uplink("primary", "wss://primary.example.com/tcp"),
-            make_uplink("backup", "wss://backup.example.com/tcp"),
+            make_uplink("primary", "https://primary.example.com/tcp"),
+            make_uplink("backup", "https://backup.example.com/tcp"),
         ],
         probe_disabled(),
         config,
@@ -1134,8 +1134,8 @@ async fn confirm_selected_uplink_updates_global_sticky_route() {
     let manager = UplinkManager::new_for_test(
         "test",
         vec![
-            make_uplink("primary", "wss://primary.example.com/tcp"),
-            make_uplink("backup", "wss://backup.example.com/tcp"),
+            make_uplink("primary", "https://primary.example.com/tcp"),
+            make_uplink("backup", "https://backup.example.com/tcp"),
         ],
         probe_disabled(),
         config,
@@ -1159,13 +1159,13 @@ async fn snapshot_reports_fingerprint_profile_name_per_strategy() {
     // override (we can't flip the process-wide global from a test
     // because `init_strategy` wraps a `OnceLock`, and other tests
     // in this binary may have already set it).
-    let mut none = make_uplink("none-uplink", "wss://none.example.com/tcp");
+    let mut none = make_uplink("none-uplink", "https://none.example.com/tcp");
     none.fingerprint_profile = None;
-    let mut per_host = make_uplink("per-host-uplink", "wss://per-host.example.com/tcp");
+    let mut per_host = make_uplink("per-host-uplink", "https://per-host.example.com/tcp");
     per_host.fingerprint_profile = Some(FingerprintProfileStrategy::PerHostStable);
-    let mut process = make_uplink("process-uplink", "wss://process.example.com/tcp");
+    let mut process = make_uplink("process-uplink", "https://process.example.com/tcp");
     process.fingerprint_profile = Some(FingerprintProfileStrategy::ProcessStable);
-    let mut random = make_uplink("random-uplink", "wss://random.example.com/tcp");
+    let mut random = make_uplink("random-uplink", "https://random.example.com/tcp");
     random.fingerprint_profile = Some(FingerprintProfileStrategy::Random);
 
     let manager = UplinkManager::new_for_test(
@@ -1219,19 +1219,19 @@ async fn snapshot_reports_fingerprint_profile_name_per_strategy() {
 async fn snapshot_reports_owf_url_fp_pin_over_strategy() {
     use outline_transport::FingerprintProfileStrategy;
 
-    let mut pinned_over_random = make_uplink("owf-ff", "wss://edge-a.example.com/unused");
+    let mut pinned_over_random = make_uplink("owf-ff", "https://edge-a.example.com/unused");
     pinned_over_random.transport = UplinkTransport::Owf;
     pinned_over_random.owf_url =
         Some(Url::parse("https://edge-a.example.com:443/api/v1/sync?fp=firefox").unwrap());
     pinned_over_random.fingerprint_profile = Some(FingerprintProfileStrategy::Random);
 
-    let mut pinned_over_none = make_uplink("owf-chrome", "wss://edge-b.example.com/unused");
+    let mut pinned_over_none = make_uplink("owf-chrome", "https://edge-b.example.com/unused");
     pinned_over_none.transport = UplinkTransport::Owf;
     pinned_over_none.owf_url =
         Some(Url::parse("https://edge-b.example.com:443/api/v1/sync?fp=chrome").unwrap());
     pinned_over_none.fingerprint_profile = None;
 
-    let mut unpinned = make_uplink("owf-auto", "wss://edge-c.example.com/unused");
+    let mut unpinned = make_uplink("owf-auto", "https://edge-c.example.com/unused");
     unpinned.transport = UplinkTransport::Owf;
     unpinned.owf_url = Some(Url::parse("https://edge-c.example.com:443/api/v1/sync").unwrap());
     unpinned.fingerprint_profile = Some(FingerprintProfileStrategy::Random);
@@ -1280,11 +1280,11 @@ async fn snapshot_process_stable_yields_same_profile_for_all_uplinks() {
     // surfacing four distinct browsers from the same source IP —
     // an instant red flag for any global on-path observer.
     // ProcessStable must collapse those to one.
-    let mut a = make_uplink("edge-a", "wss://edge-a.example.com/SECRET/tcp");
+    let mut a = make_uplink("edge-a", "https://edge-a.example.com/SECRET/tcp");
     a.fingerprint_profile = Some(FingerprintProfileStrategy::ProcessStable);
-    let mut b = make_uplink("garage", "wss://garage.example.com/SECRET/tcp");
+    let mut b = make_uplink("garage", "https://garage.example.com/SECRET/tcp");
     b.fingerprint_profile = Some(FingerprintProfileStrategy::ProcessStable);
-    let mut c = make_uplink("exit-a", "wss://exit-a.example.com/different/tcp");
+    let mut c = make_uplink("exit-a", "https://exit-a.example.com/different/tcp");
     c.fingerprint_profile = Some(FingerprintProfileStrategy::ProcessStable);
 
     let manager =
@@ -1314,9 +1314,9 @@ async fn snapshot_fingerprint_profile_name_is_stable_for_same_host() {
     // same profile under PerHostStable — that's the point of the
     // strategy. The dashboard chip would lie if a refresh moved the
     // identity around.
-    let mut a = make_uplink("a", "wss://shared.example.com/tcp");
+    let mut a = make_uplink("a", "https://shared.example.com/tcp");
     a.fingerprint_profile = Some(FingerprintProfileStrategy::PerHostStable);
-    let mut b = make_uplink("b", "wss://shared.example.com/udp");
+    let mut b = make_uplink("b", "https://shared.example.com/udp");
     b.fingerprint_profile = Some(FingerprintProfileStrategy::PerHostStable);
 
     let manager = UplinkManager::new_for_test("test", vec![a, b], probe_disabled(), lb()).unwrap();
@@ -1336,8 +1336,8 @@ async fn runtime_failover_does_not_promote_global_active_when_probe_enabled() {
     let manager = UplinkManager::new_for_test(
         "test",
         vec![
-            make_uplink("primary", "wss://primary.example.com/tcp"),
-            make_uplink("backup", "wss://backup.example.com/tcp"),
+            make_uplink("primary", "https://primary.example.com/tcp"),
+            make_uplink("backup", "https://backup.example.com/tcp"),
         ],
         ProbeConfig {
             interval: Duration::from_secs(30),
@@ -1393,8 +1393,8 @@ async fn runtime_failover_promotes_global_active_when_probe_disabled() {
     let manager = UplinkManager::new_for_test(
         "test",
         vec![
-            make_uplink("primary", "wss://primary.example.com/tcp"),
-            make_uplink("backup", "wss://backup.example.com/tcp"),
+            make_uplink("primary", "https://primary.example.com/tcp"),
+            make_uplink("backup", "https://backup.example.com/tcp"),
         ],
         probe_disabled(),
         config,
@@ -1420,8 +1420,8 @@ async fn initialize_strict_global_active_selection_sets_initial_active_before_tr
     let manager = UplinkManager::new_for_test(
         "test",
         vec![
-            make_uplink("primary", "wss://primary.example.com/tcp"),
-            make_uplink("backup", "wss://backup.example.com/tcp"),
+            make_uplink("primary", "https://primary.example.com/tcp"),
+            make_uplink("backup", "https://backup.example.com/tcp"),
         ],
         probe_disabled(),
         config,
@@ -1450,8 +1450,8 @@ async fn initialize_strict_global_active_selection_does_not_override_existing_ac
     let manager = UplinkManager::new_for_test(
         "test",
         vec![
-            make_uplink("primary", "wss://primary.example.com/tcp"),
-            make_uplink("backup", "wss://backup.example.com/tcp"),
+            make_uplink("primary", "https://primary.example.com/tcp"),
+            make_uplink("backup", "https://backup.example.com/tcp"),
         ],
         probe_disabled(),
         config,
@@ -1495,8 +1495,8 @@ async fn sparse_runtime_failures_do_not_escalate_to_health_flip() {
     let manager = UplinkManager::new_for_test(
         "test",
         vec![
-            make_uplink("primary", "wss://primary.example.com/tcp"),
-            make_uplink("backup", "wss://backup.example.com/tcp"),
+            make_uplink("primary", "https://primary.example.com/tcp"),
+            make_uplink("backup", "https://backup.example.com/tcp"),
         ],
         probe,
         config,
@@ -1556,8 +1556,8 @@ async fn sparse_runtime_failures_still_escalate_when_window_is_zero() {
     let manager = UplinkManager::new_for_test(
         "test",
         vec![
-            make_uplink("primary", "wss://primary.example.com/tcp"),
-            make_uplink("backup", "wss://backup.example.com/tcp"),
+            make_uplink("primary", "https://primary.example.com/tcp"),
+            make_uplink("backup", "https://backup.example.com/tcp"),
         ],
         probe,
         config,
@@ -1613,8 +1613,8 @@ async fn sparse_chunk0_timeouts_escalate_via_dedicated_window() {
     let manager = UplinkManager::new_for_test(
         "test",
         vec![
-            make_uplink("primary", "wss://primary.example.com/tcp"),
-            make_uplink("backup", "wss://backup.example.com/tcp"),
+            make_uplink("primary", "https://primary.example.com/tcp"),
+            make_uplink("backup", "https://backup.example.com/tcp"),
         ],
         probe,
         config,
@@ -1675,8 +1675,8 @@ async fn sparse_chunk0_timeouts_do_not_escalate_when_window_is_zero() {
     let manager = UplinkManager::new_for_test(
         "test",
         vec![
-            make_uplink("primary", "wss://primary.example.com/tcp"),
-            make_uplink("backup", "wss://backup.example.com/tcp"),
+            make_uplink("primary", "https://primary.example.com/tcp"),
+            make_uplink("backup", "https://backup.example.com/tcp"),
         ],
         probe,
         config,
@@ -1731,7 +1731,7 @@ async fn active_traffic_clears_both_runtime_and_chunk0_streaks() {
     probe.min_failures = 5;
     let manager = UplinkManager::new_for_test(
         "test",
-        vec![make_uplink("primary", "wss://primary.example.com/tcp")],
+        vec![make_uplink("primary", "https://primary.example.com/tcp")],
         probe,
         config,
     )
@@ -1763,7 +1763,7 @@ async fn active_traffic_clears_both_runtime_and_chunk0_streaks() {
 async fn repeated_runtime_failure_during_cooldown_does_not_extend_penalty_or_cooldown() {
     let manager = UplinkManager::new_for_test(
         "test",
-        vec![make_uplink("primary", "wss://primary.example.com/tcp")],
+        vec![make_uplink("primary", "https://primary.example.com/tcp")],
         probe_disabled(),
         lb(),
     )
@@ -1795,7 +1795,7 @@ async fn probe_wakeup_is_rate_limited_across_fresh_cooldowns() {
     probe.ws.enabled = true;
     let manager = UplinkManager::new_for_test(
         "test",
-        vec![make_uplink("primary", "wss://primary.example.com/tcp")],
+        vec![make_uplink("primary", "https://primary.example.com/tcp")],
         probe,
         lb(),
     )
@@ -1845,8 +1845,8 @@ async fn global_active_active_does_not_switch_back_during_penalty_window() {
     let manager = UplinkManager::new_for_test(
         "test",
         vec![
-            make_uplink("primary", "wss://primary.example.com/tcp"),
-            make_uplink("backup", "wss://backup.example.com/tcp"),
+            make_uplink("primary", "https://primary.example.com/tcp"),
+            make_uplink("backup", "https://backup.example.com/tcp"),
         ],
         probe_disabled(),
         config,
@@ -1902,9 +1902,9 @@ async fn global_scope_avoids_oscillation_via_penalty_aware_fallback() {
     let manager = UplinkManager::new_for_test(
         "test",
         vec![
-            make_uplink("primary", "wss://primary.example.com/tcp"),
-            make_uplink("backup1", "wss://backup1.example.com/tcp"),
-            make_uplink("backup2", "wss://backup2.example.com/tcp"),
+            make_uplink("primary", "https://primary.example.com/tcp"),
+            make_uplink("backup1", "https://backup1.example.com/tcp"),
+            make_uplink("backup2", "https://backup2.example.com/tcp"),
         ],
         probe_disabled(),
         config,
@@ -2063,9 +2063,9 @@ fn make_ss_over_ws_uplink(name: &str) -> UplinkConfig {
     UplinkConfig {
         name: name.to_string(),
         transport: UplinkTransport::Ss,
-        tcp_xhttp_url: Some(Url::parse("wss://ss.example.com/tcp").unwrap()),
+        tcp_xhttp_url: Some(Url::parse("https://ss.example.com/tcp").unwrap()),
         tcp_mode: TransportMode::XhttpH1,
-        udp_xhttp_url: Some(Url::parse("wss://ss.example.com/udp").unwrap()),
+        udp_xhttp_url: Some(Url::parse("https://ss.example.com/udp").unwrap()),
         udp_mode: TransportMode::XhttpH1,
         vless_xhttp_url: None,
         vless_mode: TransportMode::XhttpH1,
@@ -2100,7 +2100,7 @@ async fn note_silent_transport_fallback_clamps_effective_tcp_mode_to_h2() {
         "test",
         vec![make_ws_uplink_with_modes(
             "primary",
-            "wss://primary.example.com/tcp",
+            "https://primary.example.com/tcp",
             TransportMode::XhttpH3,
             TransportMode::XhttpH1,
         )],
@@ -2123,7 +2123,7 @@ async fn note_silent_transport_fallback_clamps_effective_udp_mode_to_h2() {
         "test",
         vec![make_ws_uplink_with_modes(
             "primary",
-            "wss://primary.example.com/tcp",
+            "https://primary.example.com/tcp",
             TransportMode::XhttpH1,
             TransportMode::XhttpH3,
         )],
@@ -2145,7 +2145,7 @@ async fn note_silent_transport_fallback_works_for_vless_uplink() {
     // on H3 until UDP also reports its own downgrade.
     let manager = UplinkManager::new_for_test(
         "test",
-        vec![make_vless_h3_uplink("vless1", "wss://vless.example.com/v")],
+        vec![make_vless_h3_uplink("vless1", "https://vless.example.com/v")],
         probe_disabled(),
         lb(),
     )
@@ -2171,7 +2171,7 @@ async fn note_silent_transport_fallback_is_noop_when_mode_is_not_advanced() {
         "test",
         vec![make_ws_uplink_with_modes(
             "h2_only",
-            "wss://h2.example.com/tcp",
+            "https://h2.example.com/tcp",
             TransportMode::XhttpH2,
             TransportMode::XhttpH1,
         )],
@@ -2316,7 +2316,7 @@ async fn note_silent_transport_fallback_marker_expires_after_window() {
         "test",
         vec![make_ws_uplink_with_modes(
             "primary",
-            "wss://primary.example.com/tcp",
+            "https://primary.example.com/tcp",
             TransportMode::XhttpH3,
             TransportMode::XhttpH1,
         )],
@@ -2336,7 +2336,7 @@ async fn note_silent_transport_fallback_marker_expires_after_window() {
 async fn note_udp_blocked_h3_fallback_caps_both_planes_and_same_fwmark_and_resets() {
     let mut u0 = make_ws_uplink_with_modes(
         "primary",
-        "wss://primary.example.com/tcp",
+        "https://primary.example.com/tcp",
         TransportMode::XhttpH3,
         TransportMode::XhttpH3,
     );
@@ -2366,13 +2366,13 @@ async fn note_udp_blocked_h3_fallback_caps_both_planes_and_same_fwmark_and_reset
     });
     let u1 = make_ws_uplink_with_modes(
         "sibling",
-        "wss://sibling.example.com/tcp",
+        "https://sibling.example.com/tcp",
         TransportMode::XhttpH3,
         TransportMode::XhttpH3,
     );
     let mut u2 = make_ws_uplink_with_modes(
         "other-isp",
-        "wss://isp2.example.com/tcp",
+        "https://isp2.example.com/tcp",
         TransportMode::XhttpH3,
         TransportMode::XhttpH3,
     );
@@ -2408,11 +2408,11 @@ async fn tcp_candidates_are_grouped_by_transport_kind() {
     let manager = UplinkManager::new_for_test(
         "test",
         vec![
-            make_vless_h3_uplink("vless1", "wss://vless1.example.com/v"),
-            make_uplink("ws1", "wss://ws1.example.com/tcp"),
-            make_vless_h3_uplink("vless2", "wss://vless2.example.com/v"),
+            make_vless_h3_uplink("vless1", "https://vless1.example.com/v"),
+            make_uplink("ws1", "https://ws1.example.com/tcp"),
+            make_vless_h3_uplink("vless2", "https://vless2.example.com/v"),
             make_ss_over_ws_uplink("ss1"),
-            make_uplink("ws2", "wss://ws2.example.com/tcp"),
+            make_uplink("ws2", "https://ws2.example.com/tcp"),
         ],
         probe_disabled(),
         lb(),
@@ -2438,10 +2438,10 @@ async fn udp_candidates_are_grouped_by_transport_kind() {
     let manager = UplinkManager::new_for_test(
         "test",
         vec![
-            make_uplink("ws1", "wss://ws1.example.com/tcp"),
+            make_uplink("ws1", "https://ws1.example.com/tcp"),
             make_ss_over_ws_uplink("ss1"),
-            make_vless_h3_uplink("vless1", "wss://vless1.example.com/v"),
-            make_uplink("ws2", "wss://ws2.example.com/tcp"),
+            make_vless_h3_uplink("vless1", "https://vless1.example.com/v"),
+            make_uplink("ws2", "https://ws2.example.com/tcp"),
         ],
         probe_disabled(),
         lb(),
@@ -2470,8 +2470,8 @@ async fn active_uplinks_watch_publishes_snapshot_on_set() {
     let manager = UplinkManager::new_for_test(
         "watch-test",
         vec![
-            make_uplink("primary", "wss://primary.example.com/tcp"),
-            make_uplink("backup", "wss://backup.example.com/tcp"),
+            make_uplink("primary", "https://primary.example.com/tcp"),
+            make_uplink("backup", "https://backup.example.com/tcp"),
         ],
         probe_disabled(),
         config,
@@ -2545,8 +2545,8 @@ fn per_client_manager() -> UplinkManager {
     UplinkManager::new_for_test(
         "test",
         vec![
-            make_uplink("primary", "wss://primary.example.com/tcp"),
-            make_uplink("backup", "wss://backup.example.com/tcp"),
+            make_uplink("primary", "https://primary.example.com/tcp"),
+            make_uplink("backup", "https://backup.example.com/tcp"),
         ],
         probe_disabled(),
         config,
@@ -2638,8 +2638,8 @@ fn loss_failover_manager(ratio: f64, duration: Option<Duration>) -> (UplinkManag
     let manager = UplinkManager::new_for_test(
         "test",
         vec![
-            make_uplink("primary", "wss://primary.example.com/tcp"),
-            make_uplink("backup", "wss://backup.example.com/tcp"),
+            make_uplink("primary", "https://primary.example.com/tcp"),
+            make_uplink("backup", "https://backup.example.com/tcp"),
         ],
         probe_enabled(),
         config,
@@ -2678,7 +2678,7 @@ async fn stage_tcp_probe_streak(manager: &UplinkManager, index: usize, successes
 fn dead_fallback() -> FallbackTransport {
     FallbackTransport {
         transport: UplinkTransport::Ss,
-        tcp_xhttp_url: Some(Url::parse("wss://dead-standby.example.com/fallback/tcp").unwrap()),
+        tcp_xhttp_url: Some(Url::parse("https://dead-standby.example.com/fallback/tcp").unwrap()),
         tcp_mode: TransportMode::XhttpH1,
         udp_xhttp_url: None,
         udp_mode: TransportMode::XhttpH1,
@@ -2775,10 +2775,10 @@ async fn loss_failover_does_not_move_to_a_bootstrap_admitted_dead_standby() {
     let manager = UplinkManager::new_for_test(
         "test",
         vec![
-            make_uplink("primary", "wss://primary.example.com/tcp"),
+            make_uplink("primary", "https://primary.example.com/tcp"),
             UplinkConfig {
                 fallbacks: vec![dead_fallback()],
-                ..make_uplink("dead-standby", "wss://dead-standby.example.com/tcp")
+                ..make_uplink("dead-standby", "https://dead-standby.example.com/tcp")
             },
         ],
         probe_enabled(),
@@ -2876,10 +2876,10 @@ async fn loss_failover_does_not_move_to_a_lower_weight_candidate() {
     let manager = UplinkManager::new_for_test(
         "test",
         vec![
-            make_uplink("primary", "wss://primary.example.com/tcp"),
+            make_uplink("primary", "https://primary.example.com/tcp"),
             UplinkConfig {
                 weight: 0.5,
-                ..make_uplink("backup", "wss://backup.example.com/tcp")
+                ..make_uplink("backup", "https://backup.example.com/tcp")
             },
         ],
         probe_enabled(),
@@ -3032,9 +3032,9 @@ fn latency_failover_manager(
     let manager = UplinkManager::new_for_test(
         "test",
         vec![
-            make_uplink("primary", "wss://primary.example.com/tcp"),
-            make_uplink("slow_backup", "wss://slow.example.com/tcp"),
-            make_uplink("fast_backup", "wss://fast.example.com/tcp"),
+            make_uplink("primary", "https://primary.example.com/tcp"),
+            make_uplink("slow_backup", "https://slow.example.com/tcp"),
+            make_uplink("fast_backup", "https://fast.example.com/tcp"),
         ],
         probe_enabled(),
         config,

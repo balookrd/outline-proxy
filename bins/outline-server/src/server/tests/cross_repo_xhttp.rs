@@ -384,7 +384,7 @@ async fn cross_repo_xhttp_h2_ack_prefix_reports_up_acked_offset() -> Result<()> 
     // ::Xhttp` too — `from_ws_frames` is generic over the variant.
     let lifetime_b = UpstreamTransportGuard::new("cross-repo-xhttp-ack-prefix-b", "vless-xhttp-h2");
     let target_b = TargetAddr::IpV4(Ipv4Addr::LOCALHOST, upstream_addr.port());
-    let diag_b = outline_transport::WsReadDiag::default();
+    let diag_b = outline_transport::CarrierReadDiag::default();
     let uuid_b = parse_uuid(TEST_UUID)?;
     let (mut writer_b, mut reader_b) = vless_tcp_pair_from_ws(
         stream_b,
@@ -522,7 +522,7 @@ async fn cross_repo_xhttp_h2_symmetric_replay_returns_downlink_suffix() -> Resul
     let lifetime_b =
         UpstreamTransportGuard::new("cross-repo-xhttp-symmetric-replay-b", "vless-xhttp-h2");
     let target_b = TargetAddr::IpV4(Ipv4Addr::LOCALHOST, upstream_addr.port());
-    let diag_b = outline_transport::WsReadDiag::default();
+    let diag_b = outline_transport::CarrierReadDiag::default();
     let uuid_b = parse_uuid(TEST_UUID)?;
     let (mut writer_b, mut reader_b) = vless_tcp_pair_from_ws(
         stream_b,

@@ -40,7 +40,7 @@ pub const CLOSE_CODE_TRY_AGAIN: u16 = 1013;
 
 /// Error type of the carrier frame streams (formerly `tungstenite::Error`).
 ///
-/// The writer diagnostics (`ws_writer_diag`) match the typed variants to
+/// The writer diagnostics (`carrier_writer_diag`) match the typed variants to
 /// separate "the carrier was already closed" (quiet) from a genuine write
 /// failure (kept at `warn!`).
 #[derive(Debug)]

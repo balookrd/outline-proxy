@@ -44,7 +44,7 @@ use tracing::debug;
 
 use outline_transport::{
     DialResumeOptions, SessionId, TransportDialOptions, TransportOperation, TransportStream,
-    UdpSessionTransport, UdpWsTransport, VlessUdpSessionMux, connect_transport,
+    UdpCarrierTransport, UdpSessionTransport, VlessUdpSessionMux, connect_transport,
 };
 
 use crate::config::{SsPathKind, UplinkTransport};
@@ -1053,12 +1053,12 @@ impl UplinkManager {
                 resume_store
                     .ss()
                     .store_if_issued(udp_resume_key, ws.issued_session_id());
-                // `from_websocket` reads the carrier padding at build time, which on
+                // `from_stream` reads the carrier padding at build time, which on
                 // the hot path runs after the dial returns — outside any dial scope.
                 // Wrap the build in the per-uplink padding scope so a padded uplink's
                 // reused standby stream frames its datagrams (mirrors VLESS-UDP).
                 let transport = crate::dial::with_uplink_padding_scope(&candidate.uplink, async {
-                    UdpWsTransport::from_websocket(
+                    UdpCarrierTransport::from_stream(
                         ws,
                         spec.cipher,
                         spec.password,
@@ -1097,12 +1097,12 @@ impl UplinkManager {
         let mode = self.effective_udp_mode_for_wire(candidate.index, spec.wire).await;
         let started = Instant::now();
         // Scope the per-uplink padding override over the dial + build: padding
-        // is read when `from_websocket` builds the transport (after the dial
+        // is read when `from_stream` builds the transport (after the dial
         // returns), so the scope must wrap the whole future. The global default
         // is unaffected by an absent override.
         let (affinity, affinity_epoch) = self.current_home_affinity_with_epoch();
         let home_affinity = if udp_resume_request.is_none() { affinity } else { None };
-        let connect = UdpWsTransport::connect_with_resume_and_affinity(
+        let connect = UdpCarrierTransport::connect_with_resume_and_affinity(
             cache,
             udp_dial_url,
             mode,

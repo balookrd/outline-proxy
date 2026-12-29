@@ -409,18 +409,12 @@ pub(crate) fn h1_wire_name<'a>(name: &'a HeaderName, profile: Option<&Profile>) 
     Cow::Owned(canonical_case(lower))
 }
 
-/// `user-agent` → `User-Agent`; the `websocket` segment of a `sec-websocket-*`
-/// name is `WebSocket`, as every browser spells it.
+/// `user-agent` → `User-Agent`.
 fn canonical_case(lower: &str) -> String {
-    let websocket = lower.starts_with("sec-websocket-");
     let mut out = String::with_capacity(lower.len());
     for (i, segment) in lower.split('-').enumerate() {
         if i > 0 {
             out.push('-');
-        }
-        if websocket && i == 1 {
-            out.push_str("WebSocket");
-            continue;
         }
         let mut chars = segment.chars();
         if let Some(first) = chars.next() {

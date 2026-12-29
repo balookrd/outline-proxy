@@ -22,7 +22,7 @@ use super::transport::{
 /// Each `Tunnel(group)` resolution lazily opens a [`GroupUdpContext`] the
 /// first time a packet targets that group. The context owns the
 /// [`ActiveUdpTransport`] (so each group reconciles / fails over within its
-/// own manager) and hands out `Arc<UdpWsTransport>` clones to the send path.
+/// own manager) and hands out `Arc<UdpCarrierTransport>` clones to the send path.
 #[derive(Clone)]
 pub(super) struct GroupUdpContext {
     pub(super) manager: UplinkManager,

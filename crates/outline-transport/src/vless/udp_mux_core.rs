@@ -24,7 +24,7 @@ use socks5_proto::TargetAddr;
 use tokio::sync::{Mutex as AsyncMutex, OnceCell, mpsc, watch};
 use tracing::debug;
 
-use crate::{AbortOnDrop, UplinkConnectionBinding, UpstreamTransportGuard, WsClosed};
+use crate::{AbortOnDrop, CarrierClosed, UplinkConnectionBinding, UpstreamTransportGuard};
 
 /// Tuning parameters for the per-target session map. Defaults are picked
 /// for a SOCKS/TUN client handling typical desktop workloads — DNS fan-out,
@@ -201,7 +201,7 @@ impl<D: VlessUdpMuxDial> VlessUdpMuxCore<D> {
         }
     }
 
-    /// See [`crate::UdpWsTransport::with_uplink_binding`] for the
+    /// See [`crate::UdpCarrierTransport::with_uplink_binding`] for the
     /// constraints; both muxes expose this via their own builder method.
     pub(crate) fn attach_uplink_binding(&mut self, binding: UplinkConnectionBinding) {
         UpstreamTransportGuard::attach_uplink_binding(&mut self.lifetime, binding);
@@ -227,7 +227,7 @@ impl<D: VlessUdpMuxDial> VlessUdpMuxCore<D> {
     /// it exactly like the SS UDP path.
     pub(crate) async fn read_packet(&self) -> Result<Bytes> {
         let mut rx = self.downlink_rx.lock().await;
-        rx.recv().await.ok_or_else(|| anyhow::Error::from(WsClosed))?
+        rx.recv().await.ok_or_else(|| anyhow::Error::from(CarrierClosed))?
     }
 
     /// Non-blocking dequeue of the next already-queued downlink datagram.

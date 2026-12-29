@@ -3143,7 +3143,7 @@ pub(in crate::tcp) async fn tcp_flow_state_for_tests() -> super::TcpFlowState {
             },
             target: socks5_proto::TargetAddr::IpV4("8.8.8.8".parse().unwrap(), 443),
             upstream_carrier: Some(Arc::new(Mutex::new(crate::tcp::UpstreamCarrier::new(
-                crate::tcp::UpstreamWriter::TunneledWs({
+                crate::tcp::UpstreamWriter::TunneledCarrier({
                     let (writer, _ctrl_tx) = TcpShadowsocksWriter::connect(
                         sink,
                         cipher,

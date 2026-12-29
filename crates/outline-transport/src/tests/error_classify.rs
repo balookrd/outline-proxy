@@ -11,7 +11,7 @@ use outline_wire::ss2022::Ss2022Error;
 use shadowsocks_crypto::CryptoError;
 
 use super::super::error_classify::payload_integrity_cause;
-use crate::{TransportOperation, WsClosed};
+use crate::{CarrierClosed, TransportOperation};
 
 #[test]
 fn aead_open_failure_is_payload_integrity() {
@@ -51,9 +51,9 @@ fn carrier_reset_is_not_payload_integrity() {
 
 #[test]
 fn carrier_close_and_send_failures_are_not_payload_integrity() {
-    assert_eq!(payload_integrity_cause(&anyhow::Error::new(WsClosed)), None);
+    assert_eq!(payload_integrity_cause(&anyhow::Error::new(CarrierClosed)), None);
     assert_eq!(
-        payload_integrity_cause(&anyhow!("boom").context(TransportOperation::WebSocketSend)),
+        payload_integrity_cause(&anyhow!("boom").context(TransportOperation::CarrierSend)),
         None,
     );
     assert_eq!(payload_integrity_cause(&anyhow!("ws upstream read idle for 300s")), None);

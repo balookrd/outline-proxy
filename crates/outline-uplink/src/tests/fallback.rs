@@ -52,7 +52,7 @@ fn ws_tcp_only_primary() -> UplinkConfig {
     UplinkConfig {
         name: "edge".to_string(),
         transport: UplinkTransport::Ss,
-        tcp_xhttp_url: Some(Url::parse("wss://ws.example.com/tcp").unwrap()),
+        tcp_xhttp_url: Some(Url::parse("https://ws.example.com/tcp").unwrap()),
         tcp_mode: TransportMode::XhttpH1,
         udp_xhttp_url: None,
         udp_mode: TransportMode::XhttpH1,
@@ -86,10 +86,10 @@ fn ws_tcp_only_primary() -> UplinkConfig {
 fn ws_fallback(udp: bool) -> FallbackTransport {
     FallbackTransport {
         transport: UplinkTransport::Ss,
-        tcp_xhttp_url: Some(Url::parse("wss://ws.example.com/tcp").unwrap()),
+        tcp_xhttp_url: Some(Url::parse("https://ws.example.com/tcp").unwrap()),
         tcp_mode: TransportMode::XhttpH2,
         udp_xhttp_url: if udp {
-            Some(Url::parse("wss://ws.example.com/udp").unwrap())
+            Some(Url::parse("https://ws.example.com/udp").unwrap())
         } else {
             None
         },
@@ -128,10 +128,10 @@ fn ws_floor_primary(udp: bool) -> UplinkConfig {
     UplinkConfig {
         name: "edge".to_string(),
         transport: UplinkTransport::Ss,
-        tcp_xhttp_url: Some(Url::parse("wss://floor.example.com/tcp").unwrap()),
+        tcp_xhttp_url: Some(Url::parse("https://floor.example.com/tcp").unwrap()),
         tcp_mode: TransportMode::XhttpH1,
         udp_xhttp_url: if udp {
-            Some(Url::parse("wss://floor.example.com/udp").unwrap())
+            Some(Url::parse("https://floor.example.com/udp").unwrap())
         } else {
             None
         },
@@ -172,10 +172,10 @@ fn ws_floor_primary(udp: bool) -> UplinkConfig {
 fn ws_alt_floor_fallback(udp: bool) -> FallbackTransport {
     FallbackTransport {
         transport: UplinkTransport::Ss,
-        tcp_xhttp_url: Some(Url::parse("wss://alt-floor.example.com/tcp").unwrap()),
+        tcp_xhttp_url: Some(Url::parse("https://alt-floor.example.com/tcp").unwrap()),
         tcp_mode: TransportMode::XhttpH1,
         udp_xhttp_url: if udp {
-            Some(Url::parse("wss://alt-floor.example.com/udp").unwrap())
+            Some(Url::parse("https://alt-floor.example.com/udp").unwrap())
         } else {
             None
         },
@@ -206,10 +206,10 @@ fn ws_alt_floor_fallback(udp: bool) -> FallbackTransport {
 fn ws_floor_fallback(udp: bool) -> FallbackTransport {
     FallbackTransport {
         transport: UplinkTransport::Ss,
-        tcp_xhttp_url: Some(Url::parse("wss://floor.example.com/tcp").unwrap()),
+        tcp_xhttp_url: Some(Url::parse("https://floor.example.com/tcp").unwrap()),
         tcp_mode: TransportMode::XhttpH1,
         udp_xhttp_url: if udp {
-            Some(Url::parse("wss://floor.example.com/udp").unwrap())
+            Some(Url::parse("https://floor.example.com/udp").unwrap())
         } else {
             None
         },
@@ -238,7 +238,7 @@ fn ws_floor_fallback(udp: bool) -> FallbackTransport {
 fn ws_fallback_dial_url_picks_tcp_url_for_tcp() {
     let fb = ws_fallback(true);
     let url = fb.tcp_dial_url().unwrap();
-    assert_eq!(url.as_str(), "wss://ws.example.com/tcp");
+    assert_eq!(url.as_str(), "https://ws.example.com/tcp");
     assert_eq!(fb.tcp_dial_mode(), TransportMode::XhttpH2);
 }
 
@@ -246,7 +246,7 @@ fn ws_fallback_dial_url_picks_tcp_url_for_tcp() {
 fn ws_fallback_dial_url_picks_udp_url_for_udp() {
     let fb = ws_fallback(true);
     let url = fb.udp_dial_url().unwrap();
-    assert_eq!(url.as_str(), "wss://ws.example.com/udp");
+    assert_eq!(url.as_str(), "https://ws.example.com/udp");
     assert_eq!(fb.udp_dial_mode(), TransportMode::XhttpH1);
 }
 

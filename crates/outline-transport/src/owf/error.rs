@@ -13,8 +13,8 @@ use url::Url;
 use super::http_date::parse_http_date_unix;
 use crate::fingerprint_profile::{Profile, TlsFingerprint};
 use crate::{
-    OwfCarrierBroken, OwfH1FlowCapReached, OwfProtocolReset, OwfServerReset, OwfUpstreamReset,
-    TargetConnectRejected, WsClosed, find_typed,
+    CarrierClosed, OwfCarrierBroken, OwfH1FlowCapReached, OwfProtocolReset, OwfServerReset,
+    OwfUpstreamReset, TargetConnectRejected, find_typed,
 };
 
 pub(in crate::owf) fn tag_endpoint_unreachable_if_l4(err: anyhow::Error) -> anyhow::Error {
@@ -216,10 +216,10 @@ impl OwfTerminalState {
     ) -> anyhow::Error {
         match self.get() {
             Some(OwfTerminalCause::CleanFin) => {
-                anyhow!("{context}: OWF stream closed by FIN").context(WsClosed)
+                anyhow!("{context}: OWF stream closed by FIN").context(CarrierClosed)
             },
             Some(OwfTerminalCause::ClientCancelled) => {
-                anyhow!("{context}: OWF stream cancelled locally").context(WsClosed)
+                anyhow!("{context}: OWF stream cancelled locally").context(CarrierClosed)
             },
             Some(OwfTerminalCause::UpstreamReset) => {
                 anyhow!("{context}: OWF upstream target reset").context(OwfUpstreamReset)

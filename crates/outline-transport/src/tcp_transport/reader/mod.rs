@@ -4,7 +4,7 @@ mod transport;
 #[cfg(test)]
 mod tests;
 
-pub use transport::WsReadDiag;
+pub use transport::CarrierReadDiag;
 
 use crate::UpstreamTransportGuard;
 use crate::carrier_padding;
@@ -87,7 +87,7 @@ pub struct TcpShadowsocksReader<T: ReadTransport> {
     expect_downlink_replay: bool,
 }
 
-pub type WsTcpReader = TcpShadowsocksReader<WsReadTransport>;
+pub type CarrierTcpReader = TcpShadowsocksReader<WsReadTransport>;
 pub type SocketTcpReader = TcpShadowsocksReader<SocketReadTransport>;
 
 impl TcpShadowsocksReader<WsReadTransport> {
@@ -105,7 +105,7 @@ impl TcpShadowsocksReader<WsReadTransport> {
                 stream,
                 ctrl_tx,
                 buffer: BytesMut::new(),
-                diag: WsReadDiag::default(),
+                diag: CarrierReadDiag::default(),
                 padding: carrier_padding::effective_carrier_padding()
                     .scheme
                     .is_enabled()
@@ -129,7 +129,7 @@ impl TcpShadowsocksReader<WsReadTransport> {
 
     /// Attach diagnostic context so that stream-level EOF logs can be
     /// correlated against the underlying shared H2/H3 connection.
-    pub fn with_diag(mut self, diag: WsReadDiag) -> Self {
+    pub fn with_diag(mut self, diag: CarrierReadDiag) -> Self {
         self.transport.diag = diag;
         self
     }

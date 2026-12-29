@@ -12,8 +12,8 @@ use url::Url;
 use outline_wire::padding::PaddingDecoder;
 
 use crate::{
-    DialNetworkOptions, DialResumeOptions, DnsCache, TransportDialOptions, TransportOperation,
-    TransportStream, UplinkConnectionBinding, UpstreamTransportGuard, WsClosed,
+    CarrierClosed, DialNetworkOptions, DialResumeOptions, DnsCache, TransportDialOptions,
+    TransportOperation, TransportStream, UplinkConnectionBinding, UpstreamTransportGuard,
     carrier_padding::{self, CarrierPadding},
     config::TransportMode,
     connect_transport,
@@ -90,12 +90,8 @@ struct VlessUdpRecvState {
     padding_decoder: Option<PaddingDecoder>,
 }
 
-/// Public alias kept for backwards compatibility with the previous
-/// `VlessUdpWsTransport` name. New code should use `VlessUdpTransport`.
-pub type VlessUdpWsTransport = VlessUdpTransport;
-
 impl VlessUdpTransport {
-    pub fn from_websocket(
+    pub fn from_stream(
         #[cfg_attr(not(feature = "h3"), allow(unused_mut))] mut ws_stream: TransportStream,
         uuid: &[u8; 16],
         target: &TargetAddr,
@@ -216,7 +212,7 @@ impl VlessUdpTransport {
         )
         .await
         .with_context(|| TransportOperation::Connect { target: format!("to {}", url) })?;
-        Self::from_websocket(ws_stream, uuid, target, source, keepalive_interval)
+        Self::from_stream(ws_stream, uuid, target, source, keepalive_interval)
     }
 
     /// Same as [`Self::connect`] but participates in cross-transport
@@ -312,14 +308,14 @@ impl VlessUdpTransport {
         // here is a carrier that is never measured — which on a VLESS-only
         // fleet means the entire UDP plane goes unmeasured.
         let loss_probe = ws_stream.loss_probe();
-        let transport = Self::from_websocket(ws_stream, uuid, target, source, keepalive_interval)?;
+        let transport = Self::from_stream(ws_stream, uuid, target, source, keepalive_interval)?;
         Ok((transport, issued, downgraded_from, loss_probe))
     }
 
     /// Attribute this VLESS UDP session to a concrete uplink so its lifetime
     /// drives `outline_ws_uplink_open_connections` and the matching
     /// close-classification counter. Same constraints as
-    /// [`crate::UdpWsTransport::with_uplink_binding`] — call before sharing
+    /// [`crate::UdpCarrierTransport::with_uplink_binding`] — call before sharing
     /// the inner guard `Arc`.
     pub fn with_uplink_binding(mut self, binding: UplinkConnectionBinding) -> Self {
         UpstreamTransportGuard::attach_uplink_binding(&mut self._lifetime, binding);
@@ -380,7 +376,7 @@ impl VlessUdpTransport {
                 .chan
                 .recv_datagram_with_source()
                 .await?
-                .ok_or_else(|| anyhow::Error::from(WsClosed))?;
+                .ok_or_else(|| anyhow::Error::from(CarrierClosed))?;
             if source == PacketSource::Datagram {
                 // Bypassed the stream, so it stays out of the stream's
                 // reassembly buffer (which may hold the head of a record an

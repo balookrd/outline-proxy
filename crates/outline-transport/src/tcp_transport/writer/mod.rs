@@ -15,7 +15,7 @@ use tokio::sync::mpsc;
 use tracing::debug;
 
 use ss2022::{Ss2022TcpWriterState, build_ss2022_request_header};
-use transport::{SocketWriteTransport, WriteTransport, WsSink, WsWriteTransport};
+use transport::{CarrierWriteTransport, SocketWriteTransport, WriteTransport, WsSink};
 
 pub struct TcpShadowsocksWriter<T: WriteTransport> {
     transport: T,
@@ -29,10 +29,10 @@ pub struct TcpShadowsocksWriter<T: WriteTransport> {
     _lifetime: Arc<UpstreamTransportGuard>,
 }
 
-pub type WsTcpWriter = TcpShadowsocksWriter<WsWriteTransport>;
+pub type CarrierTcpWriter = TcpShadowsocksWriter<CarrierWriteTransport>;
 pub type SocketTcpWriter = TcpShadowsocksWriter<SocketWriteTransport>;
 
-impl TcpShadowsocksWriter<WsWriteTransport> {
+impl TcpShadowsocksWriter<CarrierWriteTransport> {
     /// Connects the TCP shadowsocks writer.  Returns `(writer, ctrl_tx)` where
     /// `ctrl_tx` must be passed to the paired `TcpShadowsocksReader` so that
     /// Pong responses are sent through the priority channel in the writer task.
@@ -50,7 +50,7 @@ impl TcpShadowsocksWriter<WsWriteTransport> {
         let mut salt = [0u8; 32];
         rand::rng().fill_bytes(&mut salt[..cipher.salt_len()]);
 
-        let (transport, ctrl_tx) = WsWriteTransport::spawn(sink, shape, hold_header);
+        let (transport, ctrl_tx) = CarrierWriteTransport::spawn(sink, shape, hold_header);
 
         let key = derive_subkey(cipher, master_key, &salt[..cipher.salt_len()])?;
         let cipher_state = AeadCipher::new(cipher, &key[..cipher.key_len()])?;
@@ -71,7 +71,7 @@ impl TcpShadowsocksWriter<WsWriteTransport> {
     }
 }
 
-impl TcpShadowsocksWriter<WsWriteTransport> {
+impl TcpShadowsocksWriter<CarrierWriteTransport> {
     /// Cuts every uplink message to one h2 DATA frame of one TLS record when
     /// `on` — pass `TransportStream::caps_h2_uplink` of the carrier this writer
     /// was split from. Off by default, which keeps one message per frame.

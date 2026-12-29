@@ -819,7 +819,7 @@ fn uplink_name_at(manager: &UplinkManager, index: usize) -> Arc<str> {
 
 fn to_upstream_writer(writer: TcpWriter) -> UpstreamWriter {
     match writer {
-        TcpWriter::Ws(w) => UpstreamWriter::TunneledWs(w),
+        TcpWriter::Carrier(w) => UpstreamWriter::TunneledCarrier(w),
         TcpWriter::Socket(w) => UpstreamWriter::TunneledSocket(w),
         TcpWriter::Vless(w) => UpstreamWriter::TunneledVless(w),
         TcpWriter::Owf(w) => UpstreamWriter::TunneledOwf(w),

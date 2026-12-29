@@ -629,7 +629,7 @@ impl TunTcpEngine {
             let carrier_mode = upstream_reader.owf_carrier_mode();
             let upstream_carrier =
                 Arc::new(Mutex::new(UpstreamCarrier::new(match upstream_writer {
-                    TcpWriter::Ws(w) => UpstreamWriter::TunneledWs(w),
+                    TcpWriter::Carrier(w) => UpstreamWriter::TunneledCarrier(w),
                     TcpWriter::Socket(w) => UpstreamWriter::TunneledSocket(w),
                     TcpWriter::Vless(w) => UpstreamWriter::TunneledVless(w),
                     TcpWriter::Owf(w) => UpstreamWriter::TunneledOwf(w),

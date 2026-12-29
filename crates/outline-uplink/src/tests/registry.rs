@@ -13,7 +13,7 @@ fn make_uplink(name: &str) -> UplinkConfig {
     UplinkConfig {
         name: name.to_string(),
         transport: UplinkTransport::Ss,
-        tcp_xhttp_url: Some(Url::parse("wss://127.0.0.1:1/tcp").unwrap()),
+        tcp_xhttp_url: Some(Url::parse("https://127.0.0.1:1/tcp").unwrap()),
         tcp_mode: TransportMode::XhttpH1,
         udp_xhttp_url: None,
         udp_mode: TransportMode::XhttpH1,
@@ -49,7 +49,7 @@ fn make_uplink(name: &str) -> UplinkConfig {
 fn make_fallback(host: &str) -> FallbackTransport {
     FallbackTransport {
         transport: UplinkTransport::Ss,
-        tcp_xhttp_url: Some(Url::parse(&format!("wss://{host}/tcp")).unwrap()),
+        tcp_xhttp_url: Some(Url::parse(&format!("https://{host}/tcp")).unwrap()),
         tcp_mode: TransportMode::XhttpH1,
         udp_xhttp_url: None,
         udp_mode: TransportMode::XhttpH1,

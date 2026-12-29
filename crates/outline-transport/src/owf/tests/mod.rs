@@ -4690,13 +4690,13 @@ async fn owf_url_fp_pin_chrome_sends_chrome_headers_and_strips_fp_from_request_t
 async fn owf_terminal_state_classifies_writer_errors_without_carrier_broken() {
     use crate::owf::tcp::{OwfTerminalCause, OwfTerminalState};
     use crate::{
-        OwfCarrierBroken, OwfServerReset, OwfUpstreamReset, TargetConnectRejected, WsClosed,
+        CarrierClosed, OwfCarrierBroken, OwfServerReset, OwfUpstreamReset, TargetConnectRejected,
     };
 
     let clean = OwfTerminalState::default();
     clean.set(OwfTerminalCause::CleanFin);
     let clean_err = clean.writer_error("OWF H3 writer sink closed", None);
-    assert!(find_typed::<WsClosed>(&clean_err).is_some());
+    assert!(find_typed::<CarrierClosed>(&clean_err).is_some());
     assert!(find_typed::<OwfCarrierBroken>(&clean_err).is_none());
 
     let reset = OwfTerminalState::default();
@@ -5029,11 +5029,11 @@ async fn tcp_reader_owf_eof_returns_ws_closed_instead_of_empty_chunk() {
 
     for attempt in 0..2 {
         let err = tcp_reader.read_chunk().await.expect_err(&format!(
-            "attempt {attempt}: EOF must return WsClosed error, not empty Ok"
+            "attempt {attempt}: EOF must return CarrierClosed error, not empty Ok"
         ));
         assert!(
-            find_typed::<crate::WsClosed>(&err).is_some(),
-            "attempt {attempt}: expected WsClosed in error chain, got: {err:#}"
+            find_typed::<crate::CarrierClosed>(&err).is_some(),
+            "attempt {attempt}: expected CarrierClosed in error chain, got: {err:#}"
         );
         assert!(tcp_reader.closed_cleanly());
     }
