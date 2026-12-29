@@ -169,6 +169,74 @@ async fn xhttp_h1_combines_queued_data_while_a_post_is_in_flight() -> Result<()>
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn xhttp_h1_queued_frame_sizes_preserve_the_byte_stream() -> Result<()> {
+    let captured = Arc::new(Mutex::new(CapturedPosts::default()));
+    let (_down_tx, down_rx) = mpsc::channel::<Bytes>(8);
+    let (release, gate) = tokio::sync::oneshot::channel();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let base_url = format!("http://{}/xh", listener.local_addr()?).parse()?;
+    let _server = spawn_mock_server_with_gate(
+        listener,
+        Arc::clone(&captured),
+        Arc::new(tokio::sync::Mutex::new(Some(down_rx))),
+        Some(Arc::new(tokio::sync::Mutex::new(Some(gate)))),
+    );
+    let cache = DnsCache::new(Duration::from_secs(30));
+    let super::ConnectedXhttp { mut stream, .. } = super::connect_xhttp(
+        &cache,
+        &base_url,
+        TransportMode::XhttpH1,
+        DialNetworkOptions::default(),
+        super::SessionOpen::default(),
+        None,
+        false,
+    )
+    .await?;
+    stream.send(Message::Binary(Bytes::from_static(b"first"))).await?;
+    wait_for_posts(&captured, 1).await;
+
+    let mut expected = Vec::new();
+    let mut seed = 0x1234_5678u32;
+    for len in [0, 1, 255, 262_143, 262_144, 262_145, 524_291, 17, 131_071, 65_536] {
+        let frame: Vec<u8> = (0..len)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 24) as u8
+            })
+            .collect();
+        expected.extend_from_slice(&frame);
+        stream.send(Message::Binary(Bytes::from(frame))).await?;
+    }
+    stream.close().await?;
+    release.send(()).expect("mock is waiting");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if captured.lock().fins.last() == Some(&true) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await?;
+    let posts = wait_for_posts(&captured, 1).await;
+    assert_eq!(posts.seqs, (0..posts.seqs.len() as u64).collect::<Vec<_>>());
+    assert_eq!(posts.fins.last(), Some(&true));
+    assert!(posts.fins[..posts.fins.len() - 1].iter().all(|fin| !fin));
+    assert!(posts.bodies.last().expect("FIN body").is_empty());
+    assert!(
+        posts.bodies[1..posts.bodies.len() - 1]
+            .iter()
+            .all(|body| body.len() <= 256 * 1024)
+    );
+    let received: Vec<u8> = posts.bodies[1..posts.bodies.len() - 1]
+        .iter()
+        .flat_map(|b| b.iter().copied())
+        .collect();
+    assert_eq!(received, expected);
+    Ok(())
+}
+
 /// Closing the sink must put an `X-Xhttp-Fin` POST on the wire: packet-up has no
 /// transport-level end-of-stream, so this header is the server's only prompt
 /// signal that the carrier is done. Without it the session (and, on an SS-UDP
