@@ -264,20 +264,24 @@ fn write_tun_packet(
     }
 
     let vnet_header = vnet.map(|h| h.encode());
-    let mut iovecs: Vec<IoSlice<'_>> = Vec::with_capacity(3);
+    let mut iovecs = [IoSlice::new(&[]); 3];
+    let mut count = 0;
     let mut expected = 0;
     if af_hdr {
-        iovecs.push(IoSlice::new(&af_prefix));
+        iovecs[count] = IoSlice::new(&af_prefix);
+        count += 1;
         expected += 4;
     }
     if let Some(vh) = vnet_header.as_ref() {
-        iovecs.push(IoSlice::new(vh));
+        iovecs[count] = IoSlice::new(vh);
+        count += 1;
         expected += vh.len();
     }
-    iovecs.push(IoSlice::new(packet));
+    iovecs[count] = IoSlice::new(packet);
+    count += 1;
     expected += packet.len();
 
-    let written = w.write_vectored(&iovecs)?;
+    let written = w.write_vectored(&iovecs[..count])?;
     if written != expected {
         return Err(std::io::Error::other(format!("short TUN write: {written}/{expected} bytes")));
     }

@@ -29,16 +29,9 @@ impl TunTcpEngine {
         packet: ParsedTcpPacket,
         read_at: Instant,
     ) -> Result<()> {
-        let (uplink_index, manager, flow_key) = {
-            let state = flow.lock().await;
-            (state.routing.uplink_index, state.routing.manager.clone(), state.key.clone())
-        };
-        match active_uplink_verdict(&manager, uplink_index) {
-            ActiveUplinkVerdict::Stay => {},
-            ActiveUplinkVerdict::Abort => {
-                self.abort_flow_with_rst(&flow_key, "global_switch").await;
-                return Ok(());
-            },
+        let ip_family = ip_family_from_version(packet.version);
+        let mut state = flow.lock().await;
+        match active_uplink_verdict(&state.routing.manager, state.routing.uplink_index) {
             // An operator soft switch migrates the flow instead of killing it,
             // and the migration belongs to the flow's upstream reader — it owns
             // the carrier and the resume handshake. All the ingress path has to
@@ -46,11 +39,14 @@ impl TunTcpEngine {
             // killing it here is what made a soft switch indistinguishable from
             // a hard one, and it also removed the flow (status `Closed`) so the
             // reader's own attempt silently short-circuited.
-            ActiveUplinkVerdict::SoftMigrate { .. } => {},
+            ActiveUplinkVerdict::Stay | ActiveUplinkVerdict::SoftMigrate { .. } => {},
+            ActiveUplinkVerdict::Abort => {
+                let flow_key = state.key.clone();
+                drop(state);
+                self.abort_flow_with_rst(&flow_key, "global_switch").await;
+                return Ok(());
+            },
         }
-
-        let ip_family = ip_family_from_version(packet.version);
-        let mut state = flow.lock().await;
 
         // Env-gated ingress-latency diag (Step 1). `read_to_lock` isolates the
         // time spent reaching the per-flow lock (contention / read-loop HoL)
