@@ -859,15 +859,19 @@ fn render_prometheus_exports_mode_downgrade_state() {
     // missed".
     assert!(
         rendered.contains(
-            "outline_ws_uplink_mode_downgrade_capped_to_info{group=\"main\",mode=\"ws_h3\",transport=\"tcp\",uplink=\"exit-a\"} 0",
+            "outline_ws_uplink_mode_downgrade_capped_to_info{group=\"main\",mode=\"xhttp_h3\",transport=\"tcp\",uplink=\"exit-a\"} 0",
         ),
         "non-active cap label not zeroed in:\n{rendered}"
     );
     assert!(
         rendered.contains(
-            "outline_ws_uplink_mode_downgrade_capped_to_info{group=\"main\",mode=\"quic\",transport=\"tcp\",uplink=\"exit-a\"} 0",
+            "outline_ws_uplink_mode_downgrade_capped_to_info{group=\"main\",mode=\"xhttp_h1\",transport=\"tcp\",uplink=\"exit-a\"} 0",
         ),
         "non-active cap label not zeroed in:\n{rendered}"
+    );
+    assert!(
+        !rendered.contains("mode=\"ws_h3\"") && !rendered.contains("mode=\"quic\""),
+        "removed carrier modes must not be exported in:\n{rendered}"
     );
 }
 
@@ -1524,19 +1528,19 @@ fn tun_tcp_bbr_handles_emit_gauges_and_a_monotonic_loss_counter() {
 #[test]
 fn render_prometheus_exports_udp_h3_datagram_series() {
     let _guard = test_guard();
-    record_udp_h3_datagram("up", "ws_h3", "ss");
-    record_udp_h3_datagram_fallback("down", "ws_h3", "ss", "stream");
-    record_udp_h3_datagram_fallback("up", "ws_h3", "vless", "unarmed");
+    record_udp_h3_datagram("up", "xhttp_h3", "ss");
+    record_udp_h3_datagram_fallback("down", "xhttp_h3", "ss", "stream");
+    record_udp_h3_datagram_fallback("up", "xhttp_h3", "vless", "unarmed");
     record_udp_h3_datagram_dropped("unknown_stream");
-    record_udp_h3_datagram_session("ws_h3", "negotiated");
+    record_udp_h3_datagram_session("xhttp_h3", "negotiated");
 
     let rendered = render_prometheus(&[empty_snapshot()]).expect("render metrics");
     for series in [
-        "outline_ws_udp_h3_datagrams_total{direction=\"up\",proto=\"ss\",transport=\"ws_h3\"}",
-        "outline_ws_udp_h3_datagram_fallback_total{direction=\"down\",proto=\"ss\",reason=\"stream\",transport=\"ws_h3\"}",
-        "outline_ws_udp_h3_datagram_fallback_total{direction=\"up\",proto=\"vless\",reason=\"unarmed\",transport=\"ws_h3\"}",
+        "outline_ws_udp_h3_datagrams_total{direction=\"up\",proto=\"ss\",transport=\"xhttp_h3\"}",
+        "outline_ws_udp_h3_datagram_fallback_total{direction=\"down\",proto=\"ss\",reason=\"stream\",transport=\"xhttp_h3\"}",
+        "outline_ws_udp_h3_datagram_fallback_total{direction=\"up\",proto=\"vless\",reason=\"unarmed\",transport=\"xhttp_h3\"}",
         "outline_ws_udp_h3_datagram_dropped_total{reason=\"unknown_stream\"}",
-        "outline_ws_udp_h3_datagram_sessions_total{state=\"negotiated\",transport=\"ws_h3\"}",
+        "outline_ws_udp_h3_datagram_sessions_total{state=\"negotiated\",transport=\"xhttp_h3\"}",
     ] {
         let value = metric_value(&rendered, series).unwrap_or_else(|| panic!("{series} missing"));
         assert!(value >= 1.0, "{series} = {value}");
@@ -1575,9 +1579,10 @@ fn init_exports_zero_value_udp_h3_datagram_series() {
     ));
     for reason in ["unarmed", "too_large", "send_failed"] {
         assert!(rendered.contains(&format!(
-            "outline_ws_udp_h3_datagram_fallback_total{{direction=\"up\",proto=\"ss\",reason=\"{reason}\",transport=\"ws_h3\"}} 0"
+            "outline_ws_udp_h3_datagram_fallback_total{{direction=\"up\",proto=\"ss\",reason=\"{reason}\",transport=\"xhttp_h3\"}} 0"
         )));
     }
+    assert!(!rendered.contains("transport=\"ws_h3\""));
     assert!(rendered.contains(
         "outline_ws_udp_h3_datagram_fallback_total{direction=\"down\",proto=\"vless\",reason=\"stream\",transport=\"xhttp_h3\"} 0"
     ));

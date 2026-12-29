@@ -37,8 +37,6 @@ pub fn record_carrier_writer_termination(writer: &'static str, reason: &'static 
         .inc();
 }
 
-/// Label for endpoints dialed by the pooled WS-over-H3 carrier.
-pub const H3_ENDPOINT_KIND_WS: &str = "ws_h3";
 /// Label for endpoints dialed by an XHTTP-over-H3 session.
 pub const H3_ENDPOINT_KIND_XHTTP: &str = "xhttp_h3";
 /// Label for endpoints dialed by an OWF-over-H3 session.

@@ -1,6 +1,6 @@
-//! Shared diagnostics for the WebSocket writer tasks.
+//! Shared diagnostics for the carrier writer tasks.
 //!
-//! Both WS writer tasks — `tcp_transport::writer::transport` (SS-over-WS) and
+//! Both carrier writer tasks — `tcp_transport::writer::transport` (SS-over-XHTTP) and
 //! `frame_io_stream` (VLESS byte-chunk and datagram pipes) — terminate as soon as a
 //! sink write fails. The overwhelming majority of those failures are not faults
 //! at all: the carrier was already gone (peer closed it, our own `close()` ran
@@ -39,19 +39,14 @@ pub(crate) const KIND_COVER: &str = "cover";
 
 /// Substrings that identify an already-closed carrier in an error whose type no
 /// longer carries that information — most importantly the H3 bridge, which maps
-/// every sockudo-ws error into `WsError::Io(io::Error::other(text))`, so a
-/// perfectly normal `Error::ConnectionClosed` reaches us as the opaque string
-/// `IO error: Connection closed`. Matched against a lowercased haystack.
+/// carrier close errors into `WsError::Io(io::Error::other(text))`, so a
+/// normal close reaches us as the opaque string `IO error: Connection closed`.
+/// Matched against a lowercased haystack.
 ///
 /// Deliberately narrow: a stream reset, a protocol violation, or a TLS fault is
 /// a genuine failure and must keep its `warn!`.
 const EXPECTED_WS_CLOSE_STRINGS: &[&str] = &[
-    // sockudo-ws `ConnectionClosed` / `Closed(_)`, tungstenite `ConnectionClosed`.
     "connection closed",
-    // tungstenite `AlreadyClosed`.
-    "trying to work with closed connection",
-    // tungstenite `ProtocolError::SendAfterClosing`.
-    "sending after closing is not allowed",
     "broken pipe",
     // Tokio / std EOF wording for a peer that hung up mid-write.
     "early eof",

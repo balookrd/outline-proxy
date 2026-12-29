@@ -74,7 +74,7 @@ test-hooks = []
 [dev-dependencies]
 proptest = { workspace = true }
 # `test-util` enables tokio's paused virtual clock so timer-driven paths
-# (e.g. the WebSocket writer's control-flush cadence) can be tested without
+# (e.g. the frame writer's control-flush cadence) can be tested without
 # real-time sleeps.
 tokio = { workspace = true, features = ["test-util"] }
 # Drives axum routers directly in control-plane tests via `ServiceExt::oneshot`,

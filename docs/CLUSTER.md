@@ -20,7 +20,7 @@ socket to the target with its kernel sequence numbers, source address and
 connection state (`ParkedTcp`), or a bound `UdpSocket`
 (`ParkedVlessUdpSingle`). None of that can be serialized and recreated on a
 different machine. So the session stays on the home server, and the carrier
-(the client-facing WebSocket / HTTP/3 transport) is what becomes anycast: it
+(the client-facing XHTTP / HTTP/3 transport) is what becomes anycast: it
 may land on any edge, which relays the bytes back to home. To the client this
 looks like "park on server A, unpark on server B"; physically the state lived
 on home the whole time.
@@ -219,7 +219,7 @@ registry entry, and half of it on each node is a session neither node could park
 again.
 
 On a relayed mux the client sees frames coalesce and split. The direct path
-emits one mux frame per binary WebSocket message; a relayed one forwards mesh
+emits one mux frame per carrier chunk; a relayed one forwards mesh
 chunks, so one message may carry several frames or part of one. A
 stream-oriented mux client (which mux.cool framing implies; `outline-client`
 implements no mux at all) sees no difference. A third-party client that parses

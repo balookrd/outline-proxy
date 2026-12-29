@@ -194,7 +194,7 @@ async fn browser_initials_recover_on_an_uplink_limited_to_1200_bytes() {
         let _relay = AbortOnDrop::new(relay);
         let dial = with_dial_fingerprint(Some(profile), async {
             super::connect_hedged(
-                outline_metrics::H3_ENDPOINT_KIND_WS,
+                outline_metrics::H3_ENDPOINT_KIND_XHTTP,
                 "QUIC",
                 via,
                 "localhost",

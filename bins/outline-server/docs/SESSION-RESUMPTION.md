@@ -6,7 +6,7 @@ This document specifies the wire format and runtime semantics of cross-transport
 
 ## Purpose and scope
 
-Session resumption lets a compatible client move an existing logical session from one ingress transport to another (for example from WebSocket over HTTP/3 to WebSocket over HTTP/2) without re-establishing the upstream connection to the destination host. The use case is a path between client and server where intermittent UDP loss breaks QUIC but TCP still works, or the other way round.
+Session resumption lets a compatible client move an existing logical session from one ingress transport to another (for example from XHTTP over HTTP/3 to XHTTP over HTTP/2) without re-establishing the upstream connection to the destination host. The use case is a path between client and server where intermittent UDP loss breaks QUIC but TCP still works, or the other way round.
 
 The same mechanism lets the `outline-client` TUN client survive the death of a shared carrier. Many flows are multiplexed onto one QUIC connection; when it collapses (connection-level `H3_INTERNAL_ERROR`, idle timeout), every flow on it would otherwise be reset. Instead the client redials the same uplink, presents each flow's Session ID and reattaches its parked upstream, so the application sees no disconnect. This consumer needs both protocol halves: v1 (Ack-Prefix) replays the uplink tail, v2 (Symmetric Downlink Replay) replays the downstream bytes the server had already written to the dead carrier. For a download or SSE flow, where the payload travels downstream, a resume without v2 leaves a gap in the server's reply. v2 is off by default on the server (`downlink_buffer_bytes = 0`), so this consumer needs a non-zero `downlink_buffer_bytes`. The TUN client also parks many flows of one user at once, so `orphan_per_user_cap` must be set well above its default of 4 (see [Resource exhaustion](#resource-exhaustion)).
 
@@ -28,7 +28,7 @@ The same mechanism lets the `outline-client` TUN client survive the death of a s
 
 Session resumption is opt-in on both sides. Clients that do not advertise it get the same behaviour as without the feature. Third-party clients (sing-box, v2ray-core, the official Outline client) are unaffected:
 
-- WebSocket and XHTTP negotiation uses `X-Outline-*` headers that other clients do not send and ignore in responses;
+- XHTTP negotiation uses `X-Outline-*` headers that other clients do not send and ignore in responses;
 - OWF carries resumption fields natively inside its `OPEN` / `OPEN_OK` TLV frames (no `X-Outline-*` HTTP headers and no in-band `"ORSM"` / `"ORDR"` control frames);
 - no bytes are added to handshakes that do not negotiate.
 
@@ -51,9 +51,9 @@ A Session ID is owned by exactly one authenticated user. A resume request for a 
 
 ## Wire format
 
-### WebSocket and XHTTP transports (HTTP/1.1, HTTP/2, HTTP/3)
+### XHTTP transports (HTTP/1.1, HTTP/2, HTTP/3)
 
-The negotiation rides on HTTP request and response headers of the WebSocket Upgrade, the Extended CONNECT (h2/h3) or the XHTTP request. Header names are defined in `crates/outline-wire/src/resume.rs`.
+The negotiation rides on HTTP request and response headers of the XHTTP request (`GET`/`POST`). Header names are defined in `crates/outline-wire/src/resume.rs`.
 
 #### Request headers
 
@@ -188,7 +188,7 @@ When a client transport stream closes and a Session ID was issued for it:
 
 #### Close signal per carrier
 
-On WebSocket carriers (h1/h2/h3) the close is visible to the relay: a Close frame, or the death of the TCP/QUIC stream under it, ends the relay's carrier read and the park sequence starts within milliseconds.
+On XHTTP `stream-one` carriers (h2/h3) the close is visible to the relay: `END_STREAM`, a stream reset, or the death of the TCP/QUIC connection under it ends the relay's carrier read and the park sequence starts within milliseconds.
 
 XHTTP packet-up has no such signal. The downlink GET and each uplink POST are separate requests; a client that stops POSTing looks the same as one that has gone quiet, and a dropped GET only frees the downlink slot for a reattach. The close is therefore sent as a header: the client's final POST carries `X-Xhttp-Fin`, which closes the session's uplink, so the relay reads EOF and parks. `outline-client` sends it on an explicit `close()` and on a plain drop of the transport (which is how the TUN data plane tears flows down). A client that is killed, or whose network dies, sends nothing; the session is then removed only by the XHTTP session idle eviction (3 × the relay keepalive interval, 180 s in production), which is too late for a soft switch that needs the park to exist when the redial arrives. The FIN closes the uplink, so it must be the session's last POST; otherwise the rest of the upload is discarded.
 
@@ -282,7 +282,7 @@ The SOCKS mid-session retry path bounds the number of redials per session with `
 
 ## Ack-Prefix protocol (v1)
 
-Base resumption parks the upstream `TcpStream` and reattaches it on a later connect with `X-Outline-Resume`. Bytes the client sent in WebSocket frames that never reached the server before the client–server connection died are not retransmitted: the client cannot tell which of its bytes were forwarded upstream and which were lost, so a plain replay would duplicate bytes.
+Base resumption parks the upstream `TcpStream` and reattaches it on a later connect with `X-Outline-Resume`. Bytes the client sent in transport frames that never reached the server before the client–server connection died are not retransmitted: the client cannot tell which of its bytes were forwarded upstream and which were lost, so a plain replay would duplicate bytes.
 
 The Ack-Prefix protocol closes this gap for the upstream direction: on every resume hit the server reports the exact byte count it has forwarded upstream, and the client replays only the bytes after that offset.
 
@@ -378,7 +378,7 @@ v1 covers only the upstream direction. Bytes the server wrote to the carrier tha
 
 ## Symmetric downlink replay (v2)
 
-v1 recovers upstream bytes (client → server → upstream) that crossed the WebSocket but never reached the upstream before the carrier died. v2 does the same for the downstream direction: bytes the server wrote to the carrier that the client never received.
+v1 recovers upstream bytes (client → server → upstream) that crossed the client carrier but never reached the upstream before the carrier died. v2 does the same for the downstream direction: bytes the server wrote to the carrier that the client never received.
 
 v2 builds on v1. Both capabilities are negotiated separately, and the v2 frame is sent after the v1 frame on every resume hit where v2 is active. v2 without v1 is not a valid configuration: the server does not echo `X-Outline-Resume-Symmetric-Replay: 1` unless the client also advertised `X-Outline-Resume-Ack-Prefix: 1`, and the client does not advertise v2 without v1.
 

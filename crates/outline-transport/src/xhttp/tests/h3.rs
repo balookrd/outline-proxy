@@ -471,19 +471,19 @@ async fn xhttp_h3_binds_a_fresh_socket_per_dial() {
 }
 
 #[tokio::test]
-async fn xhttp_h3_does_not_share_a_socket_with_the_native_ws_h3_carrier() {
+async fn xhttp_h3_endpoints_do_not_share_a_udp_source_port() {
     let xhttp = dial_endpoint(wildcard_v4()).expect("xhttp/h3 endpoint binds");
-    let ws = crate::h3::client_endpoint(
+    let owf = crate::h3::client_endpoint(
         wildcard_v4(),
         crate::SocketMark::default(),
         false,
-        outline_metrics::H3_ENDPOINT_KIND_WS,
+        outline_metrics::H3_ENDPOINT_KIND_OWF,
     )
-    .expect("ws_h3 endpoint binds");
+    .expect("owf_h3 endpoint binds");
 
     assert_ne!(
         xhttp.local_addr().expect("xhttp endpoint has a local addr"),
-        ws.local_addr().expect("ws endpoint has a local addr"),
+        owf.local_addr().expect("owf endpoint has a local addr"),
         "carriers must not share a UDP source port either"
     );
 }

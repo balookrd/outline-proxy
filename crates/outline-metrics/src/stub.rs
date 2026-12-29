@@ -58,7 +58,6 @@ pub fn record_transport_connect(_source: &'static str, _mode: &'static str, _res
 }
 pub fn add_transport_connects_active(_source: &'static str, _mode: &'static str, _delta: i64) {}
 pub fn record_carrier_writer_termination(_writer: &'static str, _reason: &'static str) {}
-pub const H3_ENDPOINT_KIND_WS: &str = "ws_h3";
 pub const H3_ENDPOINT_KIND_XHTTP: &str = "xhttp_h3";
 pub const H3_ENDPOINT_KIND_OWF: &str = "owf_h3";
 pub fn record_h3_endpoint_opened(_kind: &'static str) {}

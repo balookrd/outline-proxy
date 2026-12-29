@@ -92,11 +92,7 @@ pub fn init() {
     for cause in ["parse", "reassembly"] {
         let _ = METRICS.udp_malformed_dropped_total.with_label_values(&[cause]);
     }
-    for (transport, protos) in [
-        ("ws_h3", &["ss", "vless"][..]),
-        ("xhttp_h3", &["ss", "vless"][..]),
-        ("owf_h3", &["owf"][..]),
-    ] {
+    for (transport, protos) in [("xhttp_h3", &["ss", "vless"][..]), ("owf_h3", &["owf"][..])] {
         for direction in ["up", "down"] {
             for proto in protos {
                 let labels = [direction, transport, *proto];
