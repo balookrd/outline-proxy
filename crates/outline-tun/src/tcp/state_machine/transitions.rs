@@ -2,7 +2,7 @@ use std::time::Instant;
 
 use super::super::TCP_ZERO_WINDOW_PROBE_BASE_INTERVAL;
 use super::super::wire::ParsedTcpPacket;
-use super::packets::update_client_send_window;
+use super::packets::{send_window_remaining, update_client_send_window};
 use super::types::{TcpFlowState, TcpFlowStatus};
 
 pub(in crate::tcp) fn set_flow_status(state: &mut TcpFlowState, status: TcpFlowStatus) {
@@ -118,7 +118,7 @@ pub(in crate::tcp) fn absorb_accepted_client_packet(
     state.keepalive_probes_sent = 0;
     state.last_keepalive_probe_at = None;
     update_client_send_window(state, packet);
-    if state.client_window > 0 {
+    if send_window_remaining(state) > 0 {
         reset_zero_window_persist(state);
     }
 }

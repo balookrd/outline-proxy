@@ -866,7 +866,7 @@ async fn tun_tcp_sends_zero_window_probe_and_resumes_after_window_reopens() {
     upstream.send_chunk(b"AB").await;
     let probe = parse_tcp_packet_unverified(&capture.next_packet().await).unwrap();
     assert_eq!(probe.payload, b"A"[..]);
-    assert_eq!(probe.sequence_number, server_next_seq);
+    assert_eq!(probe.sequence_number, server_next_seq.wrapping_sub(1));
 
     engine
         .handle_packet_unverified(&build_client_packet(

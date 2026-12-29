@@ -175,3 +175,24 @@ fn keepalive_exhausted_needs_budget_spent_and_interval_elapsed() {
         now,
     ));
 }
+
+#[tokio::test]
+async fn persist_retries_when_the_advertised_window_right_edge_is_exhausted() {
+    let mut state = crate::tcp::tests::tcp_flow_state_for_tests().await;
+    state.client_window = 1024;
+    state.client_window_end = state.server_seq;
+    state
+        .pending_server_data
+        .push_back(bytes::Bytes::from_static(b"pending"));
+    state.charge_pending_server(7);
+    state.unacked_server_segments.clear();
+    state.next_zero_window_probe_at = Some(Instant::now() - Duration::from_millis(1));
+    assert!(zero_window_probe_is_due(&state, Instant::now()));
+    let deadline = crate::tcp::maintenance::next_flow_deadline(
+        &state,
+        &crate::tcp::tests::test_tun_tcp_config(),
+        Duration::from_secs(300),
+    )
+    .expect("exhausted window must keep persist scheduled");
+    assert!(deadline <= Instant::now());
+}

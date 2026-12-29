@@ -2,6 +2,7 @@ use std::time::{Duration, Instant};
 
 use super::super::{ParsedTcpPacket, TCP_FLAG_ACK, TCP_FLAG_FIN, TCP_TIME_WAIT_TIMEOUT};
 use super::congestion::next_retransmission_deadline;
+use super::packets::send_window_remaining;
 use super::recv::{TrimmedSegment, trim_packet_to_receive_window};
 use super::send::next_keepalive_deadline;
 use super::seq::{seq_gt, seq_lt};
@@ -138,7 +139,7 @@ pub(in crate::tcp) fn retransmit_is_due(state: &TcpFlowState, now: Instant) -> b
 // it's time to poke with a one-byte probe.
 pub(in crate::tcp) fn zero_window_probe_is_due(state: &TcpFlowState, now: Instant) -> bool {
     zero_window_probe_is_due_from_primitives(
-        state.client_window,
+        send_window_remaining(state),
         !state.pending_server_data.is_empty(),
         state.unacked_server_segments.is_empty(),
         state.next_zero_window_probe_at,

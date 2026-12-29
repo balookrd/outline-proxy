@@ -407,9 +407,11 @@ pub(in crate::tcp) fn maybe_emit_zero_window_probe(
     let Some(&probe_byte) = front.first() else {
         return Ok(None);
     };
+    // Probe below SND.NXT: an open peer window must not accept a new byte
+    // that our send sequence and retransmit scoreboard have not accounted for.
     let packet = build_flow_packet(
         state,
-        state.server_seq,
+        state.server_seq.wrapping_sub(1),
         state.rcv_nxt,
         TCP_FLAG_ACK | TCP_FLAG_PSH,
         &[probe_byte],

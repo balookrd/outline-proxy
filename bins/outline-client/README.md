@@ -992,7 +992,7 @@ The TCP maintenance scheduler keeps at most one deadline per flow. Earlier deadl
 - receive-window enforcement
 - SACK-aware receive/send
 - adaptive RTO
-- zero-window persist/backoff
+- zero-window persist/backoff uses the remaining receive window, retries when its right edge is exhausted, and probes the previous sequence number without advancing the data stream
 - bounded buffers and retransmit budget (`[tun.tcp] max_retransmits`, default 12)
 - flow termination on timeout, overflow or relay failure
 - transport errors feed the uplink penalty system: abrupt upstream closes (e.g. QUIC `APPLICATION_CLOSE` / `H3_INTERNAL_ERROR`) go to `report_runtime_failure`, so the H3→H2 downgrade and failure penalty apply to TUN TCP flows as they do to SOCKS5 flows; a clean XHTTP stream close is not a carrier failure
