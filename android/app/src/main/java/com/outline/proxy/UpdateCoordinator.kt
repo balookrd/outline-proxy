@@ -194,7 +194,7 @@ object UpdateCoordinator {
                 _state.update { current ->
                     if (current.downloading) {
                         current.copy(
-                            status = if (percent > 0) {
+                            status = if (percent >= 0) {
                                 appCtx.getString(R.string.upd_downloading_pct, percent)
                             } else {
                                 appCtx.getString(R.string.upd_downloading)
