@@ -10,8 +10,8 @@ use super::state_machine::{
     idle_timed_out, is_half_closed_status, keepalive_probe_eligible, keepalive_probe_is_due,
     keepalive_probes_exhausted, maybe_emit_keepalive_probe, maybe_emit_zero_window_probe,
     next_keepalive_deadline, next_retransmission_deadline, note_congestion_event,
-    retransmit_budget_exhausted, retransmit_due_segment, retransmit_is_due, sync_flow_metrics,
-    time_wait_expired, zero_window_probe_is_due,
+    retransmit_budget_exhausted, retransmit_due_segment, retransmit_is_due, server_window_stalled,
+    sync_flow_metrics, time_wait_expired, zero_window_probe_is_due,
 };
 use super::{TCP_FLAG_ACK, TCP_TIME_WAIT_TIMEOUT};
 
@@ -54,34 +54,10 @@ pub(super) fn commit_flow_changes(state: &mut TcpFlowState, tcp: &TunTcpConfig) 
     reschedule_flow(state, tcp);
 }
 
-/// Recompute the flow's next maintenance deadline and push it onto the
-/// scheduler.  Old heap entries are never removed — the loop re-validates
-/// popped entries against `next_scheduled_deadline` and discards true
-/// orphans.  To avoid unbounded heap growth we only push when the deadline
-/// moves earlier (or no entry exists).
-///
-/// A *later* deadline needs neither a push nor a wake-up. That matters on the
-/// hot path: committing new data moves the RTO deadline out, so this is the
-/// common case on essentially every packet, and nudging the single maintenance
-/// task here made it spin once per packet (wake → lock the heap in `drain_due`
-/// → nothing due → lock it again in `peek_deadline` → sleep against the very
-/// same horizon).
-///
-/// Safe because of this invariant: **every live flow whose canonical deadline
-/// is `Some(d)` has a heap entry at or before `d`.** It holds inductively:
-///
-/// * the push branch inserts an entry at exactly `d`;
-/// * the no-push branch only ever moves `d` *later*, so the entry that covered
-///   the previous (earlier) canonical deadline still covers the new one;
-/// * the maintenance loop processes any popped entry with `scheduled_at <= d`
-///   (`2ec72b5`) and re-arms the flow at its current deadline via the `Wait`
-///   arm, which restores the invariant for the entry it consumed.
-///
-/// So a flow is always revisited at or before its deadline — including the
-/// partial-ACK case where the RTO deadline recedes and nothing is pushed for
-/// it, which is exactly what `2ec72b5` fixed. And since a later deadline leaves
-/// the heap untouched, the loop's sleep target (the heap minimum) is still
-/// valid: there is nothing for a wake-up to re-evaluate.
+/// Recompute the canonical deadline. The scheduler keeps at most one entry
+/// per flow, and an earlier entry covers a later canonical deadline. Avoid
+/// waking the maintenance task on every packet when the deadline moves later.
+/// The maintenance loop re-plans an early wake-up and re-arms the deadline.
 fn reschedule_flow(state: &mut TcpFlowState, tcp: &TunTcpConfig) {
     if state.status == TcpFlowStatus::Closed {
         state.next_scheduled_deadline = None;
@@ -106,10 +82,7 @@ fn reschedule_flow(state: &mut TcpFlowState, tcp: &TunTcpConfig) {
 }
 
 fn next_zero_window_probe_deadline(state: &TcpFlowState) -> Option<Instant> {
-    if state.client_window == 0
-        && !state.pending_server_data.is_empty()
-        && state.unacked_server_segments.is_empty()
-    {
+    if server_window_stalled(state) && state.unacked_server_segments.is_empty() {
         Some(state.next_zero_window_probe_at.unwrap_or_else(Instant::now))
     } else {
         None

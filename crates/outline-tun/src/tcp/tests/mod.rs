@@ -2561,16 +2561,8 @@ async fn note_recent_client_timestamp_records_when_enabled() {
 
 // --- Maintenance rescheduling ----------------------------------------------
 //
-// `reschedule_flow` pushes a scheduler entry only when the deadline moves
-// *earlier*; a later deadline (the common case — committing new data pushes the
-// RTO out) rides on the entry that is already on the heap, and does not even
-// wake the maintenance loop, whose sleep target is the unchanged heap minimum.
-// The whole construction rests on one invariant: a live flow whose canonical
-// deadline is `Some(d)` always has a heap entry at or before `d`, which the
-// loop's `scheduled_at <= d` filter turns into a re-plan that re-arms the flow.
-// Losing that is what `2ec72b5` fixed (the flow fell off the scheduler and its
-// RTO retransmit never fired); `tun_tcp_retransmits_after_partial_ack_moves_
-// deadline_later` guards the end-to-end symptom, this one guards the invariant.
+// A later deadline is covered by the existing entry. An earlier deadline
+// replaces that entry, keeping the scheduler bounded per flow.
 
 #[tokio::test]
 async fn later_deadline_keeps_the_flow_covered_by_the_existing_heap_entry() {
@@ -2614,7 +2606,7 @@ async fn later_deadline_keeps_the_flow_covered_by_the_existing_heap_entry() {
     let earlier = state.next_scheduled_deadline.expect("still live");
     assert!(earlier < later);
     let entries = scheduler.entries_for_tests();
-    assert_eq!(entries.len(), 2, "an earlier deadline is pushed");
+    assert_eq!(entries.len(), 1, "an earlier deadline replaces the previous entry");
     assert!(entries.iter().any(|(deadline, _)| *deadline == earlier));
 }
 

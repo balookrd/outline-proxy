@@ -968,6 +968,8 @@ Supported:
 
 The process attaches to an existing TUN device. Interface creation, addresses, routes and policy routing are configured outside the app.
 
+The TCP maintenance scheduler keeps at most one deadline per flow. Earlier deadlines replace the queued entry; later deadlines are covered by the existing wake-up.
+
 ### tun2udp
 
 - IPv4 and IPv6 UDP forwarding

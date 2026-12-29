@@ -30,6 +30,7 @@ mod health_recovery;
 mod local_close;
 mod migrate;
 mod resume;
+mod scheduler;
 mod window_autotune;
 mod wire_fallback;
 
