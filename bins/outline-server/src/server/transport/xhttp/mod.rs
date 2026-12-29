@@ -988,29 +988,39 @@ impl XhttpSession {
         if data.is_empty() {
             return Ok(());
         }
-        let len = data.len();
-        let mut data = Some(data);
-        loop {
-            // Subscribe before checking so a drain that happens between
-            // the room-check and the await cannot lose its wake-up.
-            let notified = self.downlink_drain_notify.notified();
-            {
-                let mut state = self.downlink.lock();
-                if state.closed {
-                    return Err(DownlinkPushError::Closed);
+        // HTTP bodies carry a byte stream. Ciphertext buffers may exceed the
+        // ring cap, so enqueue bounded slices in order without copying.
+        let mut remaining = data;
+        while !remaining.is_empty() {
+            let bytes = if remaining.len() <= DOWNLINK_BUFFER_BYTES_CAP {
+                std::mem::take(&mut remaining)
+            } else {
+                remaining.split_to(DOWNLINK_BUFFER_BYTES_CAP)
+            };
+            let len = bytes.len();
+            let mut chunk = Some(bytes);
+            loop {
+                // Subscribe before checking so a drain between the room-check
+                // and the await cannot lose its wake-up.
+                let notified = self.downlink_drain_notify.notified();
+                {
+                    let mut state = self.downlink.lock();
+                    if state.closed {
+                        return Err(DownlinkPushError::Closed);
+                    }
+                    if state.pending_bytes.saturating_add(len) <= DOWNLINK_BUFFER_BYTES_CAP {
+                        state.pending.push_back(chunk.take().expect("chunk enqueued once"));
+                        state.pending_bytes = state.pending_bytes.saturating_add(len);
+                        drop(state);
+                        self.downlink_notify.notify_one();
+                        self.touch_progress();
+                        break;
+                    }
                 }
-                if state.pending_bytes.saturating_add(len) <= DOWNLINK_BUFFER_BYTES_CAP {
-                    let bytes = data.take().expect("push_downlink: data taken twice");
-                    state.pending.push_back(bytes);
-                    state.pending_bytes = state.pending_bytes.saturating_add(len);
-                    drop(state);
-                    self.downlink_notify.notify_one();
-                    self.touch_progress();
-                    return Ok(());
-                }
+                notified.await;
             }
-            notified.await;
         }
+        Ok(())
     }
 }
 

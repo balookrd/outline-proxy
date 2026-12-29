@@ -575,3 +575,31 @@ async fn uplink_datagrams_count_as_progress_downlink_ones_do_not() {
     let cutoff = Instant::now() - Duration::from_millis(20);
     assert!(session.is_evictable(cutoff), "a session whose datagrams stopped ages out");
 }
+
+#[tokio::test]
+async fn oversized_downlink_chunk_is_drained_in_order_within_the_cap() {
+    let session = Arc::new(XhttpSession::new(Arc::from("large-downlink"), None, None, None));
+    let payload = Bytes::from(
+        (0..super::DOWNLINK_BUFFER_BYTES_CAP + 257)
+            .map(|index| (index % 251) as u8)
+            .collect::<Vec<_>>(),
+    );
+    let producer = tokio::spawn({
+        let session = Arc::clone(&session);
+        let payload = payload.clone();
+        async move { session.push_downlink(payload).await }
+    });
+    let mut drained = Vec::new();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while drained.iter().map(Bytes::len).sum::<usize>() < payload.len() {
+            assert!(session.downlink_pending_bytes() <= super::DOWNLINK_BUFFER_BYTES_CAP);
+            session.drain_downlink(&mut drained);
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("an oversized chunk must make progress");
+    producer.await.expect("producer task").expect("push succeeds");
+    let actual: Vec<u8> = drained.iter().flat_map(|chunk| chunk.iter().copied()).collect();
+    assert_eq!(actual, payload);
+}
