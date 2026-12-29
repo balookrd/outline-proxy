@@ -2,6 +2,8 @@ mod h1_offload;
 mod icmp_ptb;
 mod ipsec_bypass;
 mod sniff_watcher;
+mod wintun_mtu;
+mod writer_wintun;
 pub(crate) mod xhttp_h1;
 
 use super::{

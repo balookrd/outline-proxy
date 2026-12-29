@@ -111,7 +111,9 @@ impl SharedTunWriter {
                 .context("failed to write packet to TUN"),
             #[cfg(windows)]
             SharedTunWriterInner::Wintun(session) => {
-                write_wintun_packet(session, packet).context("failed to write packet to Wintun")
+                retry_wintun_send(|| write_wintun_packet(session, packet))
+                    .await
+                    .context("failed to write packet to Wintun")
             },
             #[cfg(test)]
             SharedTunWriterInner::Blocking(mutex) => mutex
@@ -145,8 +147,11 @@ impl SharedTunWriter {
                 .await
                 .context("failed to write GSO segment to TUN"),
             #[cfg(windows)]
-            SharedTunWriterInner::Wintun(session) => write_wintun_packet(session, packet)
-                .context("failed to write GSO segment to Wintun"),
+            SharedTunWriterInner::Wintun(session) => {
+                retry_wintun_send(|| write_wintun_packet(session, packet))
+                    .await
+                    .context("failed to write GSO segment to Wintun")
+            },
             #[cfg(test)]
             SharedTunWriterInner::Blocking(mutex) => mutex
                 .lock()
@@ -194,7 +199,8 @@ impl SharedTunWriter {
                 .context("failed to write data packet to TUN"),
             #[cfg(windows)]
             SharedTunWriterInner::Wintun(session) => {
-                write_wintun_data_packet(session, header, payload)
+                retry_wintun_send(|| write_wintun_data_packet(session, header, payload))
+                    .await
                     .context("failed to write data packet to Wintun")
             },
             #[cfg(test)]
@@ -326,6 +332,36 @@ fn write_tun_data_packet(
         )));
     }
     Ok(())
+}
+
+#[cfg(any(windows, test))]
+const WINTUN_SEND_YIELD_ATTEMPTS: usize = 4;
+#[cfg(any(windows, test))]
+const WINTUN_SEND_SLEEP_ATTEMPTS: usize = 50;
+
+/// Retries a Wintun ring allocation/send briefly when the send ring is full,
+/// avoiding immediate flow teardown (`write_tun_error`) on transient bursts.
+#[cfg(any(windows, test))]
+pub(crate) async fn retry_wintun_send<F>(mut op: F) -> Result<()>
+where
+    F: FnMut() -> Result<()>,
+{
+    for attempt in 0..(WINTUN_SEND_YIELD_ATTEMPTS + WINTUN_SEND_SLEEP_ATTEMPTS) {
+        match op() {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                if attempt + 1 >= WINTUN_SEND_YIELD_ATTEMPTS + WINTUN_SEND_SLEEP_ATTEMPTS {
+                    return Err(err);
+                }
+                if attempt < WINTUN_SEND_YIELD_ATTEMPTS {
+                    tokio::task::yield_now().await;
+                } else {
+                    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                }
+            },
+        }
+    }
+    unreachable!("loop always returns on success or final attempt")
 }
 
 #[cfg(windows)]

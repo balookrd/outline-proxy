@@ -11,6 +11,19 @@ pub(crate) use windows::open_wintun_device;
 #[cfg(windows)]
 pub use windows::{TunDevice, WintunDevice};
 
+#[cfg(any(windows, test))]
+pub(crate) fn wintun_mtu_netsh_args(iface: &str, mtu: usize) -> Vec<String> {
+    vec![
+        "interface".to_string(),
+        "ipv4".to_string(),
+        "set".to_string(),
+        "subinterface".to_string(),
+        iface.to_string(),
+        format!("mtu={mtu}"),
+        "store=active".to_string(),
+    ]
+}
+
 #[cfg(all(unix, not(target_os = "macos")))]
 use std::fs::OpenOptions;
 #[cfg(unix)]

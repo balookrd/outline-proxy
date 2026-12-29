@@ -8,11 +8,42 @@ use tracing::info;
 use crate::config::TunConfig;
 use crate::device::TunGso;
 
+/// RAII guard requesting 1 ms Windows multimedia timer resolution while the
+/// Wintun device is active so Tokio pacing timers do not sleep for 15.6 ms.
+pub struct TimerResolutionGuard {
+    active: bool,
+}
+
+impl TimerResolutionGuard {
+    fn acquire_1ms() -> Self {
+        // SAFETY: `timeBeginPeriod(1)` takes a plain integer millisecond period
+        // and pairs with `timeEndPeriod(1)` in `Drop` when it returns `TIMERR_NOERROR` (0).
+        let rc = unsafe { windows_sys::Win32::Media::timeBeginPeriod(1) };
+        let active = rc == 0;
+        if !active {
+            tracing::warn!(rc, "timeBeginPeriod(1) failed; pacing timers keep default resolution");
+        }
+        Self { active }
+    }
+}
+
+impl Drop for TimerResolutionGuard {
+    fn drop(&mut self) {
+        if self.active {
+            // SAFETY: paired with a successful `timeBeginPeriod(1)` call.
+            unsafe {
+                windows_sys::Win32::Media::timeEndPeriod(1);
+            }
+        }
+    }
+}
+
 /// Wintun virtual network adapter and active session handle.
 pub struct WintunDevice {
     pub session: Arc<wintun::Session>,
     pub read_event: windows_sys::Win32::Foundation::HANDLE,
     pub if_index: u32,
+    pub timer_guard: Arc<TimerResolutionGuard>,
 }
 
 // SAFETY: HANDLE is a Win32 kernel object handle which is thread-safe,
@@ -124,10 +155,20 @@ pub(crate) fn open_wintun_device(config: &TunConfig) -> Result<(WintunDevice, Tu
         tracing::warn!(if_index, error = %err, "Failed to configure Wintun IP via netsh");
     }
 
+    if let Err(err) = configure_wintun_mtu(if_index, config.mtu) {
+        tracing::warn!(if_index, mtu = config.mtu, error = %err, "Failed to configure Wintun MTU via netsh");
+    }
+
+    let timer_guard = Arc::new(TimerResolutionGuard::acquire_1ms());
     info!(adapter = %adapter_name, if_index, mtu = config.mtu, "Wintun interface initialized");
 
     Ok((
-        WintunDevice { session, read_event, if_index },
+        WintunDevice {
+            session,
+            read_event,
+            if_index,
+            timer_guard,
+        },
         TunGso {
             vnet_hdr: false,
             tcp_gro: false,
@@ -190,5 +231,31 @@ pub fn configure_wintun_ip(
         std::thread::sleep(std::time::Duration::from_millis(150));
     }
 
+    Ok(())
+}
+
+/// Configures interface MTU on the Wintun adapter via `netsh` so Windows
+/// respects `[tun] mtu` instead of keeping Wintun's 65535 default.
+pub(crate) fn configure_wintun_mtu(if_index: u32, mtu: usize) -> Result<()> {
+    let if_arg = if_index.to_string();
+    let args = super::wintun_mtu_netsh_args(&if_arg, mtu);
+    let mut status = std::process::Command::new("netsh")
+        .args(&args)
+        .status()
+        .with_context(|| format!("failed to execute netsh to set MTU on Wintun {if_index}"))?;
+
+    if !status.success() {
+        let fallback_args = super::wintun_mtu_netsh_args("OutlineProxy", mtu);
+        status = std::process::Command::new("netsh")
+            .args(&fallback_args)
+            .status()
+            .with_context(|| "failed to execute netsh MTU fallback by adapter name")?;
+    }
+
+    if !status.success() {
+        tracing::warn!(if_index, mtu, %status, "netsh set subinterface mtu returned non-zero");
+    } else {
+        tracing::info!(if_index, mtu, "Configured MTU on Wintun adapter");
+    }
     Ok(())
 }

@@ -66,6 +66,17 @@ impl SocketMark {
 static UDP_RECV_BUF_BYTES: OnceLock<usize> = OnceLock::new();
 static UDP_SEND_BUF_BYTES: OnceLock<usize> = OnceLock::new();
 
+#[cfg(any(windows, test))]
+pub(crate) const WINDOWS_DEFAULT_UDP_BUF_BYTES: usize = 4 * 1024 * 1024;
+
+#[cfg(any(windows, test))]
+pub(crate) fn effective_udp_buffer_size(
+    override_bytes: Option<usize>,
+    is_windows: bool,
+) -> Option<usize> {
+    override_bytes.or_else(|| is_windows.then_some(WINDOWS_DEFAULT_UDP_BUF_BYTES))
+}
+
 /// Whether outbound IPv6 sockets should pin a stable public source address
 /// (RFC 5014 `IPV6_PREFER_SRC_PUBLIC`) instead of letting the OS pick a
 /// rotating privacy-extension *temporary* address (RFC 4941). Defaults to
@@ -395,11 +406,27 @@ pub fn bind_udp_socket(bind_addr: SocketAddr, mark: SocketMark) -> Result<std::n
     }
     apply_fwmark(&socket, mark.fwmark)?;
     apply_dscp(&socket, domain, mark.dscp, dual_stack_v6)?;
-    if let Some(&size) = UDP_RECV_BUF_BYTES.get() {
-        let _ = socket.set_recv_buffer_size(size);
+    #[cfg(windows)]
+    {
+        if let Some(size) =
+            effective_udp_buffer_size(UDP_RECV_BUF_BYTES.get().copied(), cfg!(windows))
+        {
+            let _ = socket.set_recv_buffer_size(size);
+        }
+        if let Some(size) =
+            effective_udp_buffer_size(UDP_SEND_BUF_BYTES.get().copied(), cfg!(windows))
+        {
+            let _ = socket.set_send_buffer_size(size);
+        }
     }
-    if let Some(&size) = UDP_SEND_BUF_BYTES.get() {
-        let _ = socket.set_send_buffer_size(size);
+    #[cfg(not(windows))]
+    {
+        if let Some(&size) = UDP_RECV_BUF_BYTES.get() {
+            let _ = socket.set_recv_buffer_size(size);
+        }
+        if let Some(&size) = UDP_SEND_BUF_BYTES.get() {
+            let _ = socket.set_send_buffer_size(size);
+        }
     }
     socket
         .set_nonblocking(true)
@@ -606,3 +633,7 @@ mod tests;
 #[cfg(test)]
 #[path = "tests/dscp.rs"]
 mod dscp_tests;
+
+#[cfg(test)]
+#[path = "tests/udp_buf.rs"]
+mod udp_buf_tests;

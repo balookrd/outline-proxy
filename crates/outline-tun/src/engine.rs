@@ -221,6 +221,7 @@ pub async fn spawn_tun_loop(
     #[cfg(windows)]
     {
         let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(2048);
+        let timer_guard = device.timer_guard;
         spawn_wintun_reader_thread(device.session, device.read_event, tx);
 
         // Collect uplink server IPs to install host routes through default gateway
@@ -282,6 +283,7 @@ pub async fn spawn_tun_loop(
 
         tokio::spawn(async move {
             let _route_guard_holder = route_guard;
+            let _timer_guard_holder = timer_guard;
             if let Err(error) = wintun_read_loop(
                 rx,
                 writer,
