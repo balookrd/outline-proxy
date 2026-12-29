@@ -33,6 +33,7 @@ impl TunTcpEngine {
                     let Some(flow) = engine.lookup_flow(&key).await else {
                         continue;
                     };
+                    let engine = engine.for_flow(key.clone(), Arc::clone(&flow)).await;
                     let mut state = flow.lock().await;
 
                     // An earlier wake-up still covers a deadline that moved later.
@@ -83,8 +84,7 @@ impl TunTcpEngine {
                             }) => {
                                 let ip_family = ip_family_from_version(key.version);
                                 drop(state);
-                                if let Err(error) = engine.inner.writer.write_packet(&packet).await
-                                {
+                                if let Err(error) = engine.write_scoped_packet(&packet).await {
                                     warn!(
                                         error = %format!("{error:#}"),
                                         "failed to write maintenance TUN TCP packet"
@@ -107,12 +107,7 @@ impl TunTcpEngine {
                             }) => {
                                 let ip_family = ip_family_from_version(key.version);
                                 drop(state);
-                                if let Err(error) = engine
-                                    .inner
-                                    .writer
-                                    .write_data_packet(&packet.header, &packet.payload, packet.vnet)
-                                    .await
-                                {
+                                if let Err(error) = engine.write_scoped_data(&packet).await {
                                     warn!(
                                         error = %format!("{error:#}"),
                                         "failed to write maintenance TUN TCP packet"

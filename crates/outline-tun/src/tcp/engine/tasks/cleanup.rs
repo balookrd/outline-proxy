@@ -3,7 +3,6 @@ use std::time::Instant;
 use tokio::time::sleep;
 use tracing::debug;
 
-use super::super::super::TcpFlowKey;
 use super::super::super::state_machine::{TcpFlowStatus, reclaim_flow_queue_capacity};
 use super::super::TunTcpEngine;
 
@@ -38,13 +37,13 @@ impl TunTcpEngine {
         // lock across a DashMap shard guard. A flow currently held by
         // another task is skipped — the GC is a safety net, so we'll
         // revisit it on the next tick.
-        let mut expired: Vec<TcpFlowKey> = Vec::new();
+        let mut expired = Vec::new();
         for entry in self.inner.flows.iter() {
             let Ok(mut state) = entry.value().try_lock() else {
                 continue;
             };
             if matches!(state.status, TcpFlowStatus::Closed) {
-                expired.push(entry.key().clone());
+                expired.push((entry.key().clone(), std::sync::Arc::clone(entry.value())));
                 continue;
             }
             // TimeWait uses its own timeout handled by per-flow
@@ -53,13 +52,13 @@ impl TunTcpEngine {
                 if now.saturating_duration_since(state.timestamps.status_since)
                     >= super::super::super::TCP_TIME_WAIT_TIMEOUT + idle_timeout
                 {
-                    expired.push(entry.key().clone());
+                    expired.push((entry.key().clone(), std::sync::Arc::clone(entry.value())));
                 }
                 continue;
             }
             let quiet_for = now.saturating_duration_since(state.timestamps.last_seen);
             if quiet_for >= idle_timeout {
-                expired.push(entry.key().clone());
+                expired.push((entry.key().clone(), std::sync::Arc::clone(entry.value())));
                 continue;
             }
             // The flow survives — hand back the queue capacity its last transfer
@@ -74,8 +73,9 @@ impl TunTcpEngine {
             return;
         }
         let count = expired.len();
-        for key in expired {
-            self.abort_flow_with_rst(&key, "idle_gc").await;
+        for (key, flow) in expired {
+            let engine = self.for_flow(key.clone(), flow).await;
+            engine.abort_flow_with_rst(&key, "idle_gc").await;
         }
         debug!(count, "TUN TCP GC: reaped idle flows");
     }

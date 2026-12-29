@@ -37,7 +37,18 @@ pub(crate) mod tests;
 #[derive(Clone)]
 pub struct TunTcpEngine {
     pub(super) inner: Arc<TunTcpEngineInner>,
+    // Tasks for one incarnation must never act on a later flow with the same tuple.
+    scope: Option<FlowScope>,
 }
+
+#[derive(Clone)]
+struct FlowScope {
+    key: TcpFlowKey,
+    flow: Arc<Mutex<TcpFlowState>>,
+    write_active: Arc<MutexWriteActive>,
+}
+
+type MutexWriteActive = tokio::sync::RwLock<bool>;
 
 pub(super) struct TunTcpEngineInner {
     pub(super) writer: SharedTunWriter,
@@ -51,6 +62,8 @@ pub(super) struct TunTcpEngineInner {
     pub(super) connect_failures: Mutex<ConnectFailureCache>,
     pub(super) next_flow_id: CounterU64,
     pub(super) max_flows: usize,
+    // Detached pumps are bounded separately from the active flow table.
+    retired_slots: Arc<tokio::sync::Semaphore>,
     /// Engine-wide running total of pending downlink bytes across all flows.
     /// Each flow holds an `Arc` clone and keeps it current through its
     /// `charge/discharge_pending_server` helpers (settled by `Drop`); the
@@ -102,6 +115,7 @@ impl TunTcpEngine {
         dns_cache: Arc<outline_transport::DnsCache>,
     ) -> Self {
         let engine = Self {
+            scope: None,
             inner: Arc::new(TunTcpEngineInner {
                 writer,
                 dispatch,
@@ -114,6 +128,9 @@ impl TunTcpEngine {
                 )),
                 next_flow_id: CounterU64::new(1),
                 max_flows,
+                retired_slots: Arc::new(tokio::sync::Semaphore::new(
+                    max_flows.min(tokio::sync::Semaphore::MAX_PERMITS),
+                )),
                 pending_server_bytes_global: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
                 dial_admission: std::sync::OnceLock::new(),
                 carrier_slots: std::sync::OnceLock::new(),
@@ -181,7 +198,13 @@ impl TunTcpEngine {
         let ip_family = ip_family_from_version(parsed.version);
         let flow = self.lookup_flow(&key).await;
         match flow {
-            Some(flow) => self.handle_existing_flow(flow, parsed, read_at).await,
+            Some(flow) => {
+                if self.reopen_time_wait(&key, &flow, &parsed).await {
+                    return self.handle_new_flow(key, parsed).await;
+                }
+                let scoped = self.for_flow(key, Arc::clone(&flow)).await;
+                scoped.handle_existing_flow(flow, parsed, read_at).await
+            },
             None if (parsed.flags & TCP_FLAG_RST) != 0 => {
                 metrics::record_tun_packet("down", ip_family, "tcp_rst_observed");
                 Ok(())
@@ -190,8 +213,122 @@ impl TunTcpEngine {
         }
     }
 
+    async fn for_flow(&self, key: TcpFlowKey, flow: Arc<Mutex<TcpFlowState>>) -> Self {
+        let write_active = Arc::clone(&flow.lock().await.write_active);
+        Self {
+            inner: Arc::clone(&self.inner),
+            scope: Some(FlowScope { key, flow, write_active }),
+        }
+    }
+
     pub(super) async fn lookup_flow(&self, key: &TcpFlowKey) -> Option<Arc<Mutex<TcpFlowState>>> {
-        self.inner.flows.get(key).map(|v| Arc::clone(v.value()))
+        let flow = self.inner.flows.get(key).map(|v| Arc::clone(v.value()))?;
+        if let Some(scope) = &self.scope
+            && (scope.key != *key || !Arc::ptr_eq(&scope.flow, &flow))
+        {
+            return None;
+        }
+        Some(flow)
+    }
+
+    // Hold the incarnation's read gate through the syscall. Retirement takes
+    // the write gate before publishing a replacement, so a delayed write cannot
+    // reach the device after the replacement's SYNACK.
+    async fn write_scoped_packet(&self, packet: &[u8]) -> Result<()> {
+        let _active = if let Some(scope) = &self.scope {
+            let active = scope.write_active.read().await;
+            if !*active {
+                return Ok(());
+            }
+            Some(active)
+        } else {
+            None
+        };
+        self.inner.writer.write_packet(packet).await
+    }
+
+    async fn write_scoped_data(&self, packet: &ServerDataPacket) -> Result<()> {
+        let _active = if let Some(scope) = &self.scope {
+            let active = scope.write_active.read().await;
+            if !*active {
+                return Ok(());
+            }
+            Some(active)
+        } else {
+            None
+        };
+        self.inner
+            .writer
+            .write_data_packet(&packet.header, &packet.payload, packet.vnet)
+            .await
+    }
+
+    // Only a SYN with a strictly newer negotiated timestamp can replace a
+    // TIME-WAIT incarnation. Other states and ambiguous timestamps retain the
+    // normal validation path.
+    async fn reopen_time_wait(
+        &self,
+        key: &TcpFlowKey,
+        flow: &Arc<Mutex<TcpFlowState>>,
+        packet: &super::wire::ParsedTcpPacket,
+    ) -> bool {
+        use super::state_machine::timestamp_lt;
+        use super::{TCP_FLAG_FIN, TCP_FLAG_SYN};
+        if packet.flags & (TCP_FLAG_SYN | TCP_FLAG_ACK | TCP_FLAG_RST | TCP_FLAG_FIN)
+            != TCP_FLAG_SYN
+        {
+            return false;
+        }
+        let write_active = {
+            let state = flow.lock().await;
+            if state.status != super::state_machine::TcpFlowStatus::TimeWait
+                || !state.timestamps_enabled
+                || !state
+                    .recent_client_timestamp
+                    .zip(packet.timestamp_value)
+                    .is_some_and(|(old, new)| timestamp_lt(old, new))
+            {
+                return false;
+            }
+            Arc::clone(&state.write_active)
+        };
+        let mut active = write_active.write().await;
+        let mut state = flow.lock().await;
+        let newer = state.timestamps_enabled
+            && state
+                .recent_client_timestamp
+                .zip(packet.timestamp_value)
+                .is_some_and(|(old, new)| timestamp_lt(old, new));
+        if !*active
+            || state.status != super::state_machine::TcpFlowStatus::TimeWait
+            || state.resume.migration_in_flight()
+            || !newer
+        {
+            return false;
+        }
+        let Ok(slot) = Arc::clone(&self.inner.retired_slots).try_acquire_owned() else {
+            return false;
+        };
+        if self
+            .inner
+            .flows
+            .remove_if(key, |_, current| Arc::ptr_eq(current, flow))
+            .is_none()
+        {
+            return false;
+        }
+        *active = false;
+        state.retired_slot = Some(slot);
+        // Keep TIME-WAIT on the detached incarnation so its existing pump
+        // drains queued client bytes and then half-closes the carrier.
+        super::state_machine::clear_flow_metrics(&mut state);
+        self.inner.eviction_index.remove(key, state.id);
+        self.inner.carrier_eviction_index.remove(key, state.id);
+        let pump = state.signals.upstream_pump.clone();
+        drop(state);
+        drop(active);
+        pump.notify_one();
+        true
     }
 
     pub(super) async fn write_tun_packet_or_close_flow(
@@ -199,7 +336,7 @@ impl TunTcpEngine {
         key: &TcpFlowKey,
         packet: &[u8],
     ) -> Result<()> {
-        if let Err(error) = self.inner.writer.write_packet(packet).await {
+        if let Err(error) = self.write_scoped_packet(packet).await {
             self.close_flow(key, "write_tun_error").await;
             return Err(error);
         }
@@ -210,10 +347,7 @@ impl TunTcpEngine {
     /// otherwise a single IP packet. The IP/TCP header and the payload are
     /// written vectored so the payload is not copied into a packet buffer.
     async fn write_server_data_packet(&self, packet: &ServerDataPacket) -> Result<()> {
-        self.inner
-            .writer
-            .write_data_packet(&packet.header, &packet.payload, packet.vnet)
-            .await
+        self.write_scoped_data(packet).await
     }
 
     /// [`write_server_data_packet`] variant that closes the flow on write error.
@@ -251,12 +385,12 @@ impl TunTcpEngine {
         }
         if let Some(packet) = flush.probe_packet {
             metrics::record_tun_tcp_event(group_name, uplink_name, "zero_window_probe");
-            self.inner.writer.write_packet(&packet).await?;
+            self.write_scoped_packet(&packet).await?;
             metrics::record_tun_packet("down", ip_family, "tcp_window_probe");
         }
         if let Some(packet) = flush.fin_packet {
             metrics::record_tun_tcp_event(group_name, uplink_name, "deferred_fin_sent");
-            self.inner.writer.write_packet(&packet).await?;
+            self.write_scoped_packet(&packet).await?;
             metrics::record_tun_packet("down", ip_family, "tcp_fin");
         }
         Ok(())

@@ -421,6 +421,10 @@ impl BbrState {
 
 pub(in crate::tcp) struct TcpFlowState {
     pub(in crate::tcp) id: u64,
+    /// Serializes retirement against in-flight TUN writes for this incarnation.
+    pub(in crate::tcp) write_active: Arc<tokio::sync::RwLock<bool>>,
+    // Held while a detached TIME-WAIT pump finishes its half-close.
+    pub(in crate::tcp) retired_slot: Option<tokio::sync::OwnedSemaphorePermit>,
     pub(in crate::tcp) key: TcpFlowKey,
     /// Whether the TUN fd negotiated TSO offload (`TunOffloadCaps::tso`). When
     /// true, `flush_server_data` may coalesce the downlink into one super-segment

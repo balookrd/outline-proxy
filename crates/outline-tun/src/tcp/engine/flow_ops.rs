@@ -28,6 +28,27 @@ use super::{
 };
 use crate::TunRoute;
 
+// Dropping this guard detaches the old incarnation and wakes its tasks if
+// teardown is cancelled. The write gate is disabled before creating it.
+struct FlowRetirement {
+    inner: Arc<super::TunTcpEngineInner>,
+    key: TcpFlowKey,
+    flow: Arc<Mutex<TcpFlowState>>,
+    id: u64,
+    close_signal: watch::Sender<bool>,
+}
+
+impl Drop for FlowRetirement {
+    fn drop(&mut self) {
+        self.inner
+            .flows
+            .remove_if(&self.key, |_, current| Arc::ptr_eq(current, &self.flow));
+        self.inner.eviction_index.remove(&self.key, self.id);
+        self.inner.carrier_eviction_index.remove(&self.key, self.id);
+        let _ = self.close_signal.send(true);
+    }
+}
+
 impl TunTcpEngine {
     pub(super) async fn handle_new_flow(
         &self,
@@ -76,6 +97,8 @@ impl TunTcpEngine {
         let idle_timeout = self.inner.idle_timeout;
         let state = Arc::new(Mutex::new(TcpFlowState {
             id: flow_id,
+            write_active: Arc::new(tokio::sync::RwLock::new(true)),
+            retired_slot: None,
             key: key.clone(),
             gso_enabled: self.inner.gso_enabled,
             routing: FlowRouting {
@@ -170,14 +193,15 @@ impl TunTcpEngine {
         }
         self.finish_pending_connect(&key).await;
 
+        let scoped = self.for_flow(key.clone(), Arc::clone(&state)).await;
         let syn_ack = {
             let mut state = state.lock().await;
             commit_flow_changes(&mut state, &self.inner.tcp);
             build_flow_syn_ack_packet(&state, server_isn, packet.sequence_number.wrapping_add(1))?
         };
-        self.write_tun_packet_or_close_flow(&key, &syn_ack).await?;
+        scoped.write_tun_packet_or_close_flow(&key, &syn_ack).await?;
         metrics::record_tun_packet("down", ip_family_from_version(packet.version), "tcp_synack");
-        self.spawn_upstream_connect(
+        scoped.spawn_upstream_connect(
             key,
             target,
             flow_id,
@@ -202,8 +226,9 @@ impl TunTcpEngine {
         let mut evicted = false;
 
         while let Some(candidate) = self.inner.eviction_index.pop_oldest() {
-            let status = if let Some(flow_ref) = self.inner.flows.get(&candidate.key) {
-                let guard = flow_ref.lock().await;
+            let flow = self.lookup_flow(&candidate.key).await;
+            let status = if let Some(flow) = flow {
+                let guard = flow.lock().await;
                 if guard.id == candidate.flow_id {
                     Some(guard.status)
                 } else {
@@ -233,9 +258,15 @@ impl TunTcpEngine {
 
         // Put skipped established flows back into eviction index
         for item in skipped {
-            if let Some(flow_ref) = self.inner.flows.get(&item.key) {
-                let last_seen = flow_ref.lock().await.timestamps.last_seen;
-                self.inner.eviction_index.upsert(item.key, item.flow_id, last_seen);
+            if let Some(flow) = self.lookup_flow(&item.key).await {
+                let state = flow.lock().await;
+                if state.id == item.flow_id {
+                    self.inner.eviction_index.upsert(
+                        item.key,
+                        item.flow_id,
+                        state.timestamps.last_seen,
+                    );
+                }
             }
         }
 
@@ -316,12 +347,42 @@ impl TunTcpEngine {
         Ok(())
     }
 
+    // Keep the old map entry until its final write completes. No DashMap
+    // guard is held across an await. The per-incarnation gate prevents any
+    // pending TUN write from overtaking teardown or a later SYNACK.
+    async fn begin_retire_flow(
+        &self,
+        key: &TcpFlowKey,
+    ) -> Option<(Arc<Mutex<TcpFlowState>>, FlowRetirement)> {
+        let flow = self.lookup_flow(key).await?;
+        let (write_active, id, close_signal) = {
+            let state = flow.lock().await;
+            (Arc::clone(&state.write_active), state.id, state.signals.close_signal.clone())
+        };
+        let mut active = write_active.write_owned().await;
+        let current = self.lookup_flow(key).await?;
+        if !Arc::ptr_eq(&flow, &current) || !*active {
+            return None;
+        }
+        *active = false;
+        // No subsequent scoped write can proceed. Release the gate before
+        // waiting for carrier shutdown or the final unscoped RST.
+        drop(active);
+        let retirement = FlowRetirement {
+            inner: Arc::clone(&self.inner),
+            key: key.clone(),
+            flow: Arc::clone(&flow),
+            id,
+            close_signal,
+        };
+        Some((flow, retirement))
+    }
+
     pub(super) async fn abort_flow_with_rst(&self, key: &TcpFlowKey, reason: &'static str) {
-        let Some((_, flow)) = self.inner.flows.remove(key) else {
+        let Some((flow, _active)) = self.begin_retire_flow(key).await else {
             return;
         };
-
-        self.abort_removed_flow_with_rst(key, flow, reason).await;
+        self.abort_removed_flow_with_rst(key, Arc::clone(&flow), reason).await;
     }
 
     pub(in crate::tcp::engine) async fn abort_flow_with_rst_if_id(
@@ -340,17 +401,10 @@ impl TunTcpEngine {
             self.inner.carrier_eviction_index.remove(key, expected_flow_id);
             return;
         }
-        let Some((_, flow)) = self
-            .inner
-            .flows
-            .remove_if(key, |_, current| Arc::ptr_eq(current, &flow))
-        else {
-            self.inner.eviction_index.remove(key, expected_flow_id);
-            self.inner.carrier_eviction_index.remove(key, expected_flow_id);
-            return;
-        };
-
-        self.abort_removed_flow_with_rst(key, flow, reason).await;
+        self.for_flow(key.clone(), flow)
+            .await
+            .abort_flow_with_rst(key, reason)
+            .await;
     }
 
     async fn abort_removed_flow_with_rst(
@@ -411,7 +465,7 @@ impl TunTcpEngine {
     }
 
     pub(super) async fn close_flow(&self, key: &TcpFlowKey, reason: &'static str) {
-        if let Some((_, flow)) = self.inner.flows.remove(key) {
+        if let Some((flow, _active)) = self.begin_retire_flow(key).await {
             let (flow_id, group_name, uplink_name, _duration, upstream_carrier, close_signal) = {
                 let mut state = flow.lock().await;
                 set_flow_status(&mut state, TcpFlowStatus::Closed);

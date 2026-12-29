@@ -263,6 +263,12 @@ impl TunTcpEngine {
                         }
                         drop(state);
                         close_upstream_writer(Some(upstream_carrier)).await;
+                        // TIME-WAIT has both FINs. Wake any remaining reader
+                        // only after the queued client bytes and FIN are sent.
+                        let state = flow.lock().await;
+                        if state.status == TcpFlowStatus::TimeWait {
+                            let _ = state.signals.close_signal.send(true);
+                        }
                         return;
                     }
                 }
@@ -288,7 +294,7 @@ impl TunTcpEngine {
                         }
                     };
                     if let Some(ack) = ack {
-                        let _ = engine.inner.writer.write_packet(&ack).await;
+                        let _ = engine.write_scoped_packet(&ack).await;
                     }
                 }
 

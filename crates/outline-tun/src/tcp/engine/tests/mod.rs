@@ -31,6 +31,7 @@ mod local_close;
 mod migrate;
 mod resume;
 mod scheduler;
+mod tuple_reuse;
 mod window_autotune;
 mod wire_fallback;
 
@@ -1934,6 +1935,8 @@ fn eviction_test_flow_state(
     let (close_signal, _close_rx) = tokio::sync::watch::channel(false);
     super::super::state_machine::TcpFlowState {
         id,
+        write_active: Arc::new(tokio::sync::RwLock::new(true)),
+        retired_slot: None,
         gso_enabled: false,
         key,
         routing: super::super::state_machine::FlowRouting {

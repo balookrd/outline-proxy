@@ -3098,6 +3098,8 @@ pub(in crate::tcp) async fn tcp_flow_state_for_tests() -> super::TcpFlowState {
     let (close_signal, _close_rx) = tokio::sync::watch::channel(false);
     super::TcpFlowState {
         id: 1,
+        write_active: std::sync::Arc::new(tokio::sync::RwLock::new(true)),
+        retired_slot: None,
         gso_enabled: false,
         key: super::TcpFlowKey {
             version: super::IpVersion::V4,

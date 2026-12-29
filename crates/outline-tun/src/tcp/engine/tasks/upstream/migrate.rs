@@ -370,7 +370,7 @@ impl TunTcpEngine {
     ) -> Option<MigrationPlan> {
         let now = Instant::now();
         let mut state = flow.lock().await;
-        if matches!(state.status, TcpFlowStatus::Closed) {
+        if matches!(state.status, TcpFlowStatus::Closed | TcpFlowStatus::TimeWait) {
             return None;
         }
         // Count *why* a flow was not eligible. Without this the whole class is

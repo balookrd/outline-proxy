@@ -990,6 +990,7 @@ Runtime failover:
 
 - userspace TCP-реле через Outline TCP-аплинки
 - обработка SYN / SYN-ACK / FIN / RST
+- Новый SYN может повторно открыть tuple в TIME-WAIT, если согласованный TCP timestamp строго новее последнего timestamp клиента. При отсутствующем, равном или более старом timestamp сохраняется текущий флоу.
 - буферизация out-of-order сегментов
 - соблюдение receive window
 - SACK-aware приём и отправка

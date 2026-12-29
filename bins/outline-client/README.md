@@ -988,6 +988,7 @@ The TCP maintenance scheduler keeps at most one deadline per flow. Earlier deadl
 
 - userspace TCP relay over Outline TCP uplinks
 - SYN / SYN-ACK / FIN / RST handling
+- A new SYN may reopen a TIME-WAIT tuple when its negotiated TCP timestamp is strictly newer than the last client timestamp. Missing, equal or older timestamps retain the existing flow.
 - out-of-order buffering
 - receive-window enforcement
 - SACK-aware receive/send
