@@ -421,6 +421,32 @@ async fn test_tls13_caddy_server_hello_order_and_tickets() -> Result<()> {
 }
 
 #[tokio::test]
+async fn test_tls13_caddy_server_handshake_message_boundaries() -> Result<()> {
+    let _serial = test_lock().lock().await;
+    let (addr, _metrics, server) = spawn_tls_caddy_server(None).await?;
+    for protocol in [b"http/1.1".as_slice(), b"h2".as_slice()] {
+        let mut config = permissive_client_config();
+        config.resumption = rustls::client::Resumption::disabled();
+        config.alpn_protocols = vec![protocol.to_vec()];
+        let bytes = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recording_stream = RecordingStream {
+            inner: TcpStream::connect(addr).await?,
+            read_bytes: Arc::clone(&bytes),
+        };
+        let tls = TlsConnector::from(Arc::new(config))
+            .connect(ServerName::try_from("localhost")?, recording_stream)
+            .await?;
+        assert_eq!(tls.get_ref().1.alpn_protocol(), Some(protocol));
+        let records = parse_tls_record_lengths(&bytes.lock().unwrap());
+        let encrypted: Vec<_> = records.iter().filter(|(kind, _)| *kind == 23).collect();
+        assert_eq!(encrypted.len(), 4, "unexpected TLS handshake layout: {records:?}");
+    }
+    server.abort();
+    let _ = server.await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn test_tls_dynamic_record_sizing() -> Result<()> {
     let _serial = test_lock().lock().await;
     let (addr, _metrics, server) = spawn_tls_caddy_server(None).await?;

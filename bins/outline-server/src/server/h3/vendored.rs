@@ -79,6 +79,7 @@ pub(super) fn apply_quic_go_transport_parameters(
         .map(|id| quinn::VarInt::from_u64(*id).expect("TP id fits a varint"))
         .collect();
     transport
+        .server_handshake_datagram_size(1200)
         .transport_parameter_order(quinn_proto::TransportParameterOrder::Fixed(order))
         .advertise_min_ack_delay(false)
         .max_ack_delay_ms(QUIC_GO_MAX_ACK_DELAY_MS)

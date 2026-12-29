@@ -264,10 +264,10 @@ index 0a299d0..808fcf8 100644
  /// Global configuration for the endpoint, affecting all connections
  ///
 diff --git a/src/config/transport.rs b/src/config/transport.rs
-index ba00695..d824838 100644
+index ba00695..f04579e 100644
 --- a/src/config/transport.rs
 +++ b/src/config/transport.rs
-@@ -8,8 +8,11 @@ use qlog::streamer::QlogStreamer;
+@@ -8,8 +8,11 @@
  #[cfg(feature = "qlog")]
  use crate::QlogStream;
  use crate::{
@@ -278,9 +278,9 @@ index ba00695..d824838 100644
      connection::qlog::QlogSink,
 +    transport_parameters::{ExtraTransportParameter, TransportParameterId},
  };
- 
+
  /// Parameters governing the core QUIC state machine
-@@ -29,6 +32,20 @@ pub struct TransportConfig {
+@@ -29,6 +32,21 @@
      pub(crate) max_concurrent_uni_streams: VarInt,
      pub(crate) max_idle_timeout: Option<VarInt>,
      pub(crate) stream_receive_window: VarInt,
@@ -296,12 +296,13 @@ index ba00695..d824838 100644
 +    pub(crate) transport_parameter_order: TransportParameterOrder,
 +    pub(crate) initial_crypto_layout: InitialCryptoLayout,
 +    pub(crate) initial_datagram_size: u16,
++    pub(crate) server_handshake_datagram_size: Option<u16>,
 +    pub(crate) advertised_active_connection_id_limit: Option<VarInt>,
 +    pub(crate) max_ack_delay: VarInt,
      pub(crate) receive_window: VarInt,
      pub(crate) send_window: u64,
      pub(crate) send_fairness: bool,
-@@ -46,6 +63,7 @@ pub struct TransportConfig {
+@@ -46,6 +64,7 @@
      pub(crate) keep_alive_interval: Option<Duration>,
      pub(crate) crypto_buffer_size: usize,
      pub(crate) allow_spin: bool,
@@ -309,10 +310,10 @@ index ba00695..d824838 100644
      pub(crate) datagram_receive_buffer_size: Option<usize>,
      pub(crate) datagram_send_buffer_size: usize,
      #[cfg(test)]
-@@ -116,6 +134,205 @@ impl TransportConfig {
+@@ -116,6 +135,212 @@
          self
      }
- 
+
 +    /// Per-stream receive window advertised in the transport parameters, when it should
 +    /// differ from the window granted once a stream is first polled (`stream_receive_window`).
 +    ///
@@ -464,6 +465,13 @@ index ba00695..d824838 100644
 +        self
 +    }
 +
++    /// Cap UDP payload size while the server is handshaking. This leaves the
++    /// path MTU and its discovery state untouched for established traffic.
++    pub fn server_handshake_datagram_size(&mut self, value: u16) -> &mut Self {
++        self.server_handshake_datagram_size = Some(value.max(INITIAL_MTU));
++        self
++    }
++
 +    pub(crate) fn remote_cid_queue_limit(&self) -> usize {
 +        self.advertised_active_connection_id_limit.map_or(CidQueue::LEN, |limit| {
 +            usize::try_from(limit.into_inner()).unwrap_or(usize::MAX).min(CidQueue::CAPACITY)
@@ -515,10 +523,10 @@ index ba00695..d824838 100644
      /// Maximum number of bytes the peer may transmit across all streams of a connection before
      /// becoming blocked.
      ///
-@@ -283,6 +500,18 @@ impl TransportConfig {
+@@ -283,6 +508,18 @@
          self
      }
- 
+
 +    /// Constant value for the spin bit of every short-header packet. `Some` overrides
 +    /// [`allow_spin`](Self::allow_spin): the bit neither spins nor is drawn at random.
 +    /// `None` (the default) keeps upstream behaviour.
@@ -534,10 +542,10 @@ index ba00695..d824838 100644
      /// Maximum number of incoming application datagram bytes to buffer, or None to disable
      /// incoming datagrams
      ///
-@@ -361,6 +590,76 @@ impl TransportConfig {
+@@ -361,6 +598,76 @@
      }
  }
- 
+
 +/// Order in which the client writes its transport parameters.
 +#[derive(Debug, Clone, PartialEq, Eq, Default)]
 +pub enum TransportParameterOrder {
@@ -611,7 +619,7 @@ index ba00695..d824838 100644
  impl Default for TransportConfig {
      fn default() -> Self {
          const EXPECTED_RTT: u32 = 100; // ms
-@@ -375,6 +674,20 @@ impl Default for TransportConfig {
+@@ -375,6 +682,21 @@
              // 30 second default recommended by RFC 9308 § 3.2
              max_idle_timeout: Some(VarInt(30_000)),
              stream_receive_window: STREAM_RWND.into(),
@@ -627,12 +635,13 @@ index ba00695..d824838 100644
 +            transport_parameter_order: TransportParameterOrder::Shuffled,
 +            initial_crypto_layout: InitialCryptoLayout::Contiguous,
 +            initial_datagram_size: INITIAL_MTU,
++            server_handshake_datagram_size: None,
 +            advertised_active_connection_id_limit: None,
 +            max_ack_delay: VarInt(25),
              receive_window: VarInt::MAX,
              send_window: (8 * STREAM_RWND).into(),
              send_fairness: true,
-@@ -392,6 +705,7 @@ impl Default for TransportConfig {
+@@ -392,6 +714,7 @@
              keep_alive_interval: None,
              crypto_buffer_size: 16 * 1024,
              allow_spin: true,
@@ -640,7 +649,7 @@ index ba00695..d824838 100644
              datagram_receive_buffer_size: Some(STREAM_RWND as usize),
              datagram_send_buffer_size: 1024 * 1024,
              #[cfg(test)]
-@@ -413,6 +727,20 @@ impl fmt::Debug for TransportConfig {
+@@ -413,6 +736,21 @@
              max_concurrent_uni_streams,
              max_idle_timeout,
              stream_receive_window,
@@ -656,12 +665,13 @@ index ba00695..d824838 100644
 +            transport_parameter_order,
 +            initial_crypto_layout,
 +            initial_datagram_size,
++            server_handshake_datagram_size,
 +            advertised_active_connection_id_limit,
 +            max_ack_delay,
              receive_window,
              send_window,
              send_fairness,
-@@ -428,6 +756,7 @@ impl fmt::Debug for TransportConfig {
+@@ -428,6 +766,7 @@
              keep_alive_interval,
              crypto_buffer_size,
              allow_spin,
@@ -669,7 +679,7 @@ index ba00695..d824838 100644
              datagram_receive_buffer_size,
              datagram_send_buffer_size,
              #[cfg(test)]
-@@ -442,6 +771,23 @@ impl fmt::Debug for TransportConfig {
+@@ -442,6 +781,24 @@
              .field("max_concurrent_uni_streams", max_concurrent_uni_streams)
              .field("max_idle_timeout", max_idle_timeout)
              .field("stream_receive_window", stream_receive_window)
@@ -685,6 +695,7 @@ index ba00695..d824838 100644
 +            .field("transport_parameter_order", transport_parameter_order)
 +            .field("initial_crypto_layout", initial_crypto_layout)
 +            .field("initial_datagram_size", initial_datagram_size)
++            .field("server_handshake_datagram_size", server_handshake_datagram_size)
 +            .field(
 +                "advertised_active_connection_id_limit",
 +                advertised_active_connection_id_limit,
@@ -693,7 +704,7 @@ index ba00695..d824838 100644
              .field("receive_window", receive_window)
              .field("send_window", send_window)
              .field("send_fairness", send_fairness)
-@@ -460,6 +806,7 @@ impl fmt::Debug for TransportConfig {
+@@ -460,6 +817,7 @@
              .field("keep_alive_interval", keep_alive_interval)
              .field("crypto_buffer_size", crypto_buffer_size)
              .field("allow_spin", allow_spin)
@@ -701,7 +712,7 @@ index ba00695..d824838 100644
              .field("datagram_receive_buffer_size", datagram_receive_buffer_size)
              .field("datagram_send_buffer_size", datagram_send_buffer_size)
              // congestion_controller_factory not debug
-@@ -699,6 +1046,8 @@ pub struct MtuDiscoveryConfig {
+@@ -699,6 +1057,8 @@
      pub(crate) interval: Duration,
      pub(crate) upper_bound: u16,
      pub(crate) minimum_change: u16,
@@ -709,8 +720,8 @@ index ba00695..d824838 100644
 +    pub(crate) first_probe_caps: bool,
      pub(crate) black_hole_cooldown: Duration,
  }
- 
-@@ -741,6 +1090,44 @@ impl MtuDiscoveryConfig {
+
+@@ -741,6 +1101,44 @@
          self.minimum_change = value;
          self
      }
@@ -753,9 +764,9 @@ index ba00695..d824838 100644
 +        self
 +    }
  }
- 
+
  impl Default for MtuDiscoveryConfig {
-@@ -750,6 +1137,8 @@ impl Default for MtuDiscoveryConfig {
+@@ -750,6 +1148,8 @@
              upper_bound: 1452,
              black_hole_cooldown: Duration::from_secs(60),
              minimum_change: 20,
@@ -1266,19 +1277,19 @@ index 0000000..54394c1
 +#[path = "tests/initial_crypto.rs"]
 +mod tests;
 diff --git a/src/connection/mod.rs b/src/connection/mod.rs
-index 5155740..4997778 100644
+index 5155740..e96d740 100644
 --- a/src/connection/mod.rs
 +++ b/src/connection/mod.rs
-@@ -48,6 +48,8 @@ use cid_state::CidState;
- 
+@@ -48,6 +48,8 @@
+
  mod datagrams;
  use datagrams::DatagramState;
 +
 +mod initial_crypto;
  pub use datagrams::{Datagrams, SendDatagramError};
- 
+
  mod mtud;
-@@ -134,6 +136,9 @@ pub struct Connection {
+@@ -134,6 +136,9 @@
      endpoint_config: Arc<EndpointConfig>,
      config: Arc<TransportConfig>,
      rng: StdRng,
@@ -1288,7 +1299,7 @@ index 5155740..4997778 100644
      crypto: Box<dyn crypto::Session>,
      /// The CID we initially chose, for use during the handshake
      handshake_cid: ConnectionId,
-@@ -278,6 +283,7 @@ impl Connection {
+@@ -278,6 +283,7 @@
              client_hello: None,
          });
          let mut rng = StdRng::from_seed(rng_seed);
@@ -1296,10 +1307,10 @@ index 5155740..4997778 100644
          let mut this = Self {
              endpoint_config,
              crypto,
-@@ -338,9 +344,13 @@ impl Connection {
+@@ -338,9 +344,13 @@
              path_responses: PathResponses::default(),
              close: false,
- 
+
 -            ack_frequency: AckFrequencyState::new(get_max_ack_delay(
 -                &TransportParameters::default(),
 -            )),
@@ -1311,9 +1322,9 @@ index 5155740..4997778 100644
 +                state
 +            },
              next_bundled_ack_time: None,
- 
+
              pto_count: 0,
-@@ -356,11 +366,13 @@ impl Connection {
+@@ -356,11 +366,13 @@
                  config.send_window,
                  config.receive_window,
                  config.stream_receive_window,
@@ -1328,7 +1339,26 @@ index 5155740..4997778 100644
              stats: ConnectionStats::default(),
              version,
          };
-@@ -523,7 +535,15 @@ impl Connection {
+@@ -473,9 +485,15 @@
+         // Position in `buf` of the first byte of the current UDP datagram. When coalescing QUIC
+         // packets, this can be earlier than the start of the current QUIC packet.
+         let mut datagram_start = 0;
+-        let mut segment_size = usize::from(self.path.current_mtu());
+-        // The peer's maximum UDP payload size can reduce the path MTU below our configured minimum.
+-        let min_mtu = Ord::min(self.config.min_mtu, self.path.current_mtu());
++        let path_mtu = self.path.current_mtu();
++        let transmit_mtu = if self.side.is_server() && self.is_handshaking() {
++            path_mtu.min(self.config.server_handshake_datagram_size.unwrap_or(path_mtu))
++        } else {
++            path_mtu
++        };
++        let mut segment_size = usize::from(transmit_mtu);
++        // Padding must fit both the path MTU and any handshake limit.
++        let min_mtu = self.config.min_mtu.min(transmit_mtu);
+
+         if let Some(challenge) = self.send_path_challenge(now, buf) {
+             return Some(challenge);
+@@ -523,7 +541,15 @@
          let mut coalesce = true;
          let mut builder_storage: Option<PacketBuilder> = None;
          let mut sent_frames = None;
@@ -1343,27 +1373,27 @@ index 5155740..4997778 100644
 +        let mut pad_datagram_size = min_mtu;
          let mut pad_datagram_to_mtu = false;
          let mut congestion_blocked = false;
- 
-@@ -643,7 +663,7 @@ impl Connection {
+
+@@ -643,7 +669,7 @@
                  // Finish current packet
                  if let Some(mut builder) = builder_storage.take() {
                      if pad_datagram {
 -                        builder.pad_to(min_mtu);
 +                        builder.pad_to(pad_datagram_size);
                      }
- 
+
                      if num_datagrams > 1 || pad_datagram_to_mtu {
-@@ -736,6 +756,7 @@ impl Connection {
+@@ -736,6 +762,7 @@
                  num_datagrams += 1;
                  coalesce = true;
                  pad_datagram = false;
 +                pad_datagram_size = min_mtu;
                  datagram_start = buf.len();
- 
+
                  debug_assert_eq!(
-@@ -788,8 +809,12 @@ impl Connection {
+@@ -788,8 +815,12 @@
              coalesce = coalesce && !builder.short_header;
- 
+
              // https://tools.ietf.org/html/draft-ietf-quic-transport-34#section-14.1
 -            pad_datagram |=
 -                space_id == SpaceId::Initial && (self.side.is_client() || ack_eliciting);
@@ -1373,13 +1403,13 @@ index 5155740..4997778 100644
 +                    pad_datagram_size = pad_datagram_size.max(client_initial_pad_size);
 +                }
 +            }
- 
+
              if close {
                  trace!("sending CONNECTION_CLOSE");
-@@ -883,8 +908,23 @@ impl Connection {
+@@ -883,8 +914,23 @@
                  }
              }
- 
+
 -            let sent =
 -                self.populate_packet(now, space_id, buf, builder.max_size, builder.exact_number);
 +            // Where a client Initial's frames must end once the datagram is padded to
@@ -1399,27 +1429,27 @@ index 5155740..4997778 100644
 +                builder.exact_number,
 +                initial_pad_target,
 +            );
- 
+
              // ACK-only packets should only be sent when explicitly allowed. If we write them due to
              // any other reason, there is a bug which leads to one component announcing write
-@@ -918,7 +958,7 @@ impl Connection {
+@@ -918,7 +964,7 @@
          // Finish the last packet
          if let Some(mut builder) = builder_storage {
              if pad_datagram {
 -                builder.pad_to(min_mtu);
 +                builder.pad_to(pad_datagram_size);
              }
- 
+
              // If this datagram is a loss probe and `segment_size` is larger than `min_mtu`,
-@@ -1292,6 +1332,7 @@ impl Connection {
+@@ -1292,6 +1338,7 @@
          stats.path.min_rtt = self.path.rtt.min();
          stats.path.cwnd = self.path.congestion.window();
          stats.path.current_mtu = self.path.mtud.current_mtu();
 +        stats.path.plpmtud_settled = self.path.mtud.settled();
- 
+
          stats
      }
-@@ -2215,6 +2256,9 @@ impl Connection {
+@@ -2215,6 +2262,9 @@
              if let ConnectionSide::Client { token, .. } = &mut self.side {
                  *token = Bytes::new();
              }
@@ -1429,7 +1459,7 @@ index 5155740..4997778 100644
          }
          let space = &mut self.spaces[space_id];
          space.crypto = None;
-@@ -3157,6 +3201,7 @@ impl Connection {
+@@ -3157,6 +3207,7 @@
          buf: &mut Vec<u8>,
          max_size: usize,
          pn: u64,
@@ -1437,10 +1467,10 @@ index 5155740..4997778 100644
      ) -> SentFrames {
          let mut sent = SentFrames::default();
          let space = &mut self.spaces[space_id];
-@@ -3260,8 +3305,12 @@ impl Connection {
+@@ -3260,8 +3311,12 @@
              }
          }
- 
+
 +        // CRYPTO laid out like a browser's hello (client Initial only), then the rest
 +        let hello_laid_out = space_id == SpaceId::Initial
 +            && self.populate_initial_hello(buf, max_size, initial_pad_target, &mut sent);

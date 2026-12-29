@@ -245,6 +245,11 @@ Baseline — crates.io `quinn-proto 0.11.19`. Логические измене�
     Это устраняет статическую сигнатуру Quinn (`0x0a1a_2a3a` на позиции 0). Тест:
     `server::h3::tests::version_negotiation_greases_reserved_version_and_randomizes_position`.
 
+11. `caddy-server-handshake-datagrams` (`src/config/transport.rs`, `src/connection/mod.rs`)
+    — публичный HTTP/3-слушатель ограничивает UDP-payload до 1200 байт на время
+    серверного рукопожатия. Настройку задаёт серверный модуль vendored API. Лимит
+    не меняет MTU пути, его поиск и конфигурацию кластерного endpoint.
+
 Проверка соответствия: применить патч к чистой копии crates.io 0.11.19 и сравнить
 `diff -r src/` — совпадение побайтово.
 
@@ -372,6 +377,8 @@ Baseline — crates.io `rustls 0.23.46`. Изменения в `rustls-0.23.46.p
    - Порядок расширений ServerHello и HelloRetryRequest в TLS 1.3:
      `supported_versions` (0x002b) -> `key_share` (0x0033) -> `pre_shared_key` (0x0029).
      Upstream rustls кодировал `key_share` перед `supported_versions`;
+   - Сервер TLS 1.3 поверх TCP формирует зашифрованные записи с учётом границ
+     сообщений рукопожатия. Раскладка CRYPTO для QUIC сохраняется;
    - NewSessionTicket в TLS 1.3: отправка ровно 1 тикета (`send_tls13_tickets = 1`
      по умолчанию вместо 2), пустой `ticket_nonce` (0 байт вместо 32 случайных байт,
      в точности как в Go single-ticket), время жизни тикета `stateful_lifetime = 604800`

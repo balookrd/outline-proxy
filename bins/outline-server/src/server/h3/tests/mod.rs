@@ -193,6 +193,41 @@ async fn start_listener(udp_datagrams: bool) -> Result<TestListener> {
     Ok(TestListener { addr, cert_der, task })
 }
 
+#[tokio::test]
+async fn first_server_initial_datagram_is_1200_bytes() -> Result<()> {
+    let listener = start_listener(false).await?;
+    let relay = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(listener.cert_der.clone())?;
+    let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+    provider.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768];
+    let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .with_root_certificates(Arc::new(roots))
+        .with_no_client_auth();
+    tls.alpn_protocols = vec![b"h3".to_vec()];
+    let crypto = QuicClientConfig::try_from(tls).map_err(|error| anyhow!(error))?;
+    let mut endpoint = quinn::Endpoint::client("127.0.0.1:0".parse()?)?;
+    endpoint.set_default_client_config(quinn::ClientConfig::new(Arc::new(crypto)));
+    let _connecting = endpoint.connect(relay.local_addr()?, "localhost")?;
+    let size = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let mut datagram = [0; 2048];
+        loop {
+            let (len, source) = relay.recv_from(&mut datagram).await?;
+            if source == listener.addr {
+                assert!(len >= 5, "truncated QUIC header");
+                assert_eq!(&datagram[1..5], &[0, 0, 0, 1], "expected QUIC v1");
+                assert_eq!(datagram[0] & 0xB0, 0x80, "expected Initial packet");
+                return Ok::<_, std::io::Error>(len);
+            }
+            relay.send_to(&datagram[..len], listener.addr).await?;
+        }
+    })
+    .await??;
+    assert_eq!(size, 1200);
+    Ok(())
+}
+
 /// What a client sees of the listener: its raw transport parameters in wire
 /// order, its HTTP/3 SETTINGS in wire order, and the connection.
 struct Observed {

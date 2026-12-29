@@ -403,7 +403,13 @@ mod client_hello {
             }
 
             let mut ocsp_response = server_key.get_ocsp();
-            let mut flight = HandshakeFlightTls13::new(&mut self.transcript);
+            let flight = HandshakeFlightTls13::new(&mut self.transcript);
+            // Go emits each encrypted handshake message in its own TLS records.
+            let mut flight = if cx.common.is_quic() {
+                flight
+            } else {
+                flight.split_records()
+            };
             let doing_early_data = emit_encrypted_extensions(
                 &mut flight,
                 self.suite,

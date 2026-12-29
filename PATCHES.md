@@ -246,6 +246,11 @@ Baseline — crates.io `quinn-proto 0.11.19`. Logical changes carried by
     static signature (`0x0a1a_2a3a` at index 0). Test:
     `server::h3::tests::version_negotiation_greases_reserved_version_and_randomizes_position`.
 
+11. `caddy-server-handshake-datagrams` (`src/config/transport.rs`, `src/connection/mod.rs`)
+    — the public HTTP/3 listener caps UDP payloads at 1200 bytes during the server-side
+    handshake. The setting is applied through the server vendored gate. It leaves the path
+    MTU, MTU discovery, and the cluster endpoint configuration unchanged.
+
 Conformance check: apply the patch to a clean copy of crates.io 0.11.19 and
 compare `diff -r src/` — byte-identical.
 
@@ -375,6 +380,8 @@ Baseline — crates.io `rustls 0.23.46`. Changes carried by
    - TLS 1.3 ServerHello and HelloRetryRequest extensions order:
      `supported_versions` (0x002b) -> `key_share` (0x0033) -> `pre_shared_key` (0x0029).
      Upstream rustls encoded `key_share` before `supported_versions`;
+   - TCP TLS 1.3 servers preserve encrypted handshake message boundaries when
+     emitting records. QUIC keeps its existing CRYPTO flight layout;
    - TLS 1.3 NewSessionTicket: emit exactly 1 ticket (`send_tls13_tickets = 1`
      by default instead of 2), empty `ticket_nonce` (0 bytes instead of 32 random bytes,
      matching Go single-ticket), and ticket lifetime `stateful_lifetime = 604800`

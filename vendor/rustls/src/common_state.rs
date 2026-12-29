@@ -1104,6 +1104,7 @@ impl KxState {
 pub(crate) struct HandshakeFlight<'a, const TLS13: bool> {
     pub(crate) transcript: &'a mut HandshakeHash,
     body: Vec<u8>,
+    record_ends: Option<Vec<usize>>,
 }
 
 impl<'a, const TLS13: bool> HandshakeFlight<'a, TLS13> {
@@ -1111,7 +1112,13 @@ impl<'a, const TLS13: bool> HandshakeFlight<'a, TLS13> {
         Self {
             transcript,
             body: Vec::new(),
+            record_ends: None,
         }
+    }
+
+    pub(crate) fn split_records(mut self) -> Self {
+        self.record_ends = Some(Vec::with_capacity(5));
+        self
     }
 
     pub(crate) fn add(&mut self, hs: HandshakeMessagePayload<'_>) {
@@ -1119,9 +1126,27 @@ impl<'a, const TLS13: bool> HandshakeFlight<'a, TLS13> {
         hs.encode(&mut self.body);
         self.transcript
             .add(&self.body[start_len..]);
+        if let Some(record_ends) = &mut self.record_ends {
+            record_ends.push(self.body.len());
+        }
     }
 
     pub(crate) fn finish(self, common: &mut CommonState) {
+        if let Some(record_ends) = self.record_ends {
+            let mut start = 0;
+            for end in record_ends {
+                let fragments = common.message_fragmenter.fragment_payload(
+                    ContentType::Handshake,
+                    ProtocolVersion::TLSv1_3,
+                    self.body[start..end].into(),
+                );
+                for fragment in fragments {
+                    common.send_single_fragment(fragment);
+                }
+                start = end;
+            }
+            return;
+        }
         common.send_msg(
             Message {
                 version: match TLS13 {

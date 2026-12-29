@@ -161,20 +161,10 @@ fn build_h3_transport_config(
         udp_datagrams,
         H3_DATAGRAM_BUFFER_BYTES,
     );
-    // The default initial_mtu of 1200 caps the server→client QUIC
-    // payload for the first few RTTs of every connection while
-    // DPLPMTUD probes upward — long enough to hurt real traffic on a
-    // 1500-Ethernet link. Bump the floor to 1400 (safe whenever the
-    // path supports standard 1500 MTU) and let MTU discovery target
-    // 1452 from there.
-    //
-    // On a host whose path is smaller that default backfires: the kernel
-    // rejects every oversized datagram with EMSGSIZE and quinn drops to the
-    // 1200-byte QUIC floor instead of the largest size that would fit, so the
-    // node runs ~12% short on every packet and pays retries during each
-    // handshake. `[server.h3].initial_mtu` pins the real number there, and a
-    // pinned host also stops probing above it: the operator pinned it
-    // precisely because larger does not get through.
+    // The public listener caps handshake datagrams through the vendored gate.
+    // Keep the 1400-byte path MTU for application traffic on standard Ethernet
+    // while discovery probes up to 1452. A pinned MTU also bounds discovery,
+    // allowing operators to avoid oversized packets on narrower paths.
     let (initial_mtu, discovery_upper_bound) = match pinned_initial_mtu {
         Some(pinned) => (pinned, pinned),
         None => (H3_DEFAULT_INITIAL_MTU, H3_MTU_DISCOVERY_UPPER_BOUND),

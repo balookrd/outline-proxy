@@ -44,6 +44,7 @@ pub struct TransportConfig {
     pub(crate) transport_parameter_order: TransportParameterOrder,
     pub(crate) initial_crypto_layout: InitialCryptoLayout,
     pub(crate) initial_datagram_size: u16,
+    pub(crate) server_handshake_datagram_size: Option<u16>,
     pub(crate) advertised_active_connection_id_limit: Option<VarInt>,
     pub(crate) max_ack_delay: VarInt,
     pub(crate) receive_window: VarInt,
@@ -282,6 +283,13 @@ impl TransportConfig {
     /// on black-hole detection). Defaults to 1200; ignored by servers.
     pub fn initial_datagram_size(&mut self, value: u16) -> &mut Self {
         self.initial_datagram_size = value.max(INITIAL_MTU);
+        self
+    }
+
+    /// Cap UDP payload size while the server is handshaking. This leaves the
+    /// path MTU and its discovery state untouched for established traffic.
+    pub fn server_handshake_datagram_size(&mut self, value: u16) -> &mut Self {
+        self.server_handshake_datagram_size = Some(value.max(INITIAL_MTU));
         self
     }
 
@@ -686,6 +694,7 @@ impl Default for TransportConfig {
             transport_parameter_order: TransportParameterOrder::Shuffled,
             initial_crypto_layout: InitialCryptoLayout::Contiguous,
             initial_datagram_size: INITIAL_MTU,
+            server_handshake_datagram_size: None,
             advertised_active_connection_id_limit: None,
             max_ack_delay: VarInt(25),
             receive_window: VarInt::MAX,
@@ -739,6 +748,7 @@ impl fmt::Debug for TransportConfig {
             transport_parameter_order,
             initial_crypto_layout,
             initial_datagram_size,
+            server_handshake_datagram_size,
             advertised_active_connection_id_limit,
             max_ack_delay,
             receive_window,
@@ -783,6 +793,7 @@ impl fmt::Debug for TransportConfig {
             .field("transport_parameter_order", transport_parameter_order)
             .field("initial_crypto_layout", initial_crypto_layout)
             .field("initial_datagram_size", initial_datagram_size)
+            .field("server_handshake_datagram_size", server_handshake_datagram_size)
             .field(
                 "advertised_active_connection_id_limit",
                 advertised_active_connection_id_limit,

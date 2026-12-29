@@ -970,19 +970,19 @@ index 8678c1d..35a9aa6 100644
           * with our handshake keys. */
          if let Some(client_auth) = st.client_auth {
 diff --git a/src/common_state.rs b/src/common_state.rs
-index 9a6e6b5..2653605 100644
+index 9a6e6b5..f36b0be 100644
 --- a/src/common_state.rs
 +++ b/src/common_state.rs
-@@ -61,6 +61,8 @@ pub struct CommonState {
+@@ -61,6 +61,8 @@
      pub(crate) refresh_traffic_keys_pending: bool,
      pub(crate) fips: bool,
      pub(crate) tls13_tickets_received: u32,
 +    pub(crate) dynamic_record_sizing: bool,
 +    pub(crate) appdata_bytes_sent: usize,
  }
- 
+
  impl CommonState {
-@@ -94,6 +96,8 @@ impl CommonState {
+@@ -94,6 +96,8 @@
              refresh_traffic_keys_pending: false,
              fips: false,
              tls13_tickets_received: 0,
@@ -990,8 +990,8 @@ index 9a6e6b5..2653605 100644
 +            appdata_bytes_sent: 0,
          }
      }
- 
-@@ -240,10 +244,10 @@ impl CommonState {
+
+@@ -240,10 +244,10 @@
      pub(crate) fn request_key_update_for(&mut self, payload: OutboundChunks<'_>) {
          let records = self
              .message_fragmenter
@@ -1004,9 +1004,9 @@ index 9a6e6b5..2653605 100644
 +                self.appdata_bytes_sent,
              )
              .len();
- 
-@@ -271,10 +275,10 @@ impl CommonState {
- 
+
+@@ -271,10 +275,10 @@
+
          let fragments = self
              .message_fragmenter
 -            .fragment_payload(
@@ -1017,10 +1017,10 @@ index 9a6e6b5..2653605 100644
 +                self.dynamic_record_sizing,
 +                self.appdata_bytes_sent,
              );
- 
+
          for f in 0..fragments.len() {
-@@ -308,13 +312,15 @@ impl CommonState {
- 
+@@ -308,13 +312,15 @@
+
          let fragments = self
              .message_fragmenter
 -            .fragment_payload(
@@ -1031,16 +1031,16 @@ index 9a6e6b5..2653605 100644
 +                self.dynamic_record_sizing,
 +                self.appdata_bytes_sent,
              );
- 
+
 -        Ok(self.write_fragments(outgoing_tls, fragments))
 +        let total_written = self.write_fragments(outgoing_tls, fragments);
 +        self.appdata_bytes_sent = self.appdata_bytes_sent.saturating_add(total_written);
 +        Ok(total_written)
      }
- 
+
      // Changing the keys must not span any fragmented handshake
-@@ -369,10 +375,10 @@ impl CommonState {
- 
+@@ -369,10 +375,10 @@
+
          let iter = self
              .message_fragmenter
 -            .fragment_payload(
@@ -1051,16 +1051,66 @@ index 9a6e6b5..2653605 100644
 +                self.dynamic_record_sizing,
 +                self.appdata_bytes_sent,
              );
- 
+
          // Check the record limit for the last fragment before encrypting any of them, so
-@@ -398,6 +404,7 @@ impl CommonState {
+@@ -398,6 +404,7 @@
              }
- 
+
              sent += m.payload.len();
 +            self.appdata_bytes_sent = self.appdata_bytes_sent.saturating_add(m.payload.len());
              self.send_single_fragment(m);
          }
- 
+
+@@ -1097,6 +1104,7 @@
+ pub(crate) struct HandshakeFlight<'a, const TLS13: bool> {
+     pub(crate) transcript: &'a mut HandshakeHash,
+     body: Vec<u8>,
++    record_ends: Option<Vec<usize>>,
+ }
+
+ impl<'a, const TLS13: bool> HandshakeFlight<'a, TLS13> {
+@@ -1104,17 +1112,41 @@
+         Self {
+             transcript,
+             body: Vec::new(),
++            record_ends: None,
+         }
+     }
+
++    pub(crate) fn split_records(mut self) -> Self {
++        self.record_ends = Some(Vec::with_capacity(5));
++        self
++    }
++
+     pub(crate) fn add(&mut self, hs: HandshakeMessagePayload<'_>) {
+         let start_len = self.body.len();
+         hs.encode(&mut self.body);
+         self.transcript
+             .add(&self.body[start_len..]);
++        if let Some(record_ends) = &mut self.record_ends {
++            record_ends.push(self.body.len());
++        }
+     }
+
+     pub(crate) fn finish(self, common: &mut CommonState) {
++        if let Some(record_ends) = self.record_ends {
++            let mut start = 0;
++            for end in record_ends {
++                let fragments = common.message_fragmenter.fragment_payload(
++                    ContentType::Handshake,
++                    ProtocolVersion::TLSv1_3,
++                    self.body[start..end].into(),
++                );
++                for fragment in fragments {
++                    common.send_single_fragment(fragment);
++                }
++                start = end;
++            }
++            return;
++        }
+         common.send_msg(
+             Message {
+                 version: match TLS13 {
 diff --git a/src/crypto/aws_lc_rs/mod.rs b/src/crypto/aws_lc_rs/mod.rs
 index 9262b9a..3d5ebf2 100644
 --- a/src/crypto/aws_lc_rs/mod.rs
@@ -1571,10 +1621,25 @@ index 2cfd8b8..8902ba3 100644
          Ok(Self::new(
              Box::new(hs::ExpectClientHello::new(config, extra_exts)),
 diff --git a/src/server/tls13.rs b/src/server/tls13.rs
-index 55e32f1..8a857ab 100644
+index 55e32f1..7381383 100644
 --- a/src/server/tls13.rs
 +++ b/src/server/tls13.rs
-@@ -1331,9 +1331,14 @@ impl ExpectFinished {
+@@ -403,7 +403,13 @@
+             }
+
+             let mut ocsp_response = server_key.get_ocsp();
+-            let mut flight = HandshakeFlightTls13::new(&mut self.transcript);
++            let flight = HandshakeFlightTls13::new(&mut self.transcript);
++            // Go emits each encrypted handshake message in its own TLS records.
++            let mut flight = if cx.common.is_quic() {
++                flight
++            } else {
++                flight.split_records()
++            };
+             let doing_early_data = emit_encrypted_extensions(
+                 &mut flight,
+                 self.suite,
+@@ -1331,9 +1337,14 @@
          cx: &ServerContext<'_>,
          resumption: &KeyScheduleResumption,
          config: &ServerConfig,
@@ -1588,9 +1653,9 @@ index 55e32f1..8a857ab 100644
 +            rand::random_vec(secure_random, 8)?
 +        };
          let age_add = rand::random_u32(secure_random)?;
- 
+
          let now = config.current_time()?;
-@@ -1356,7 +1361,7 @@ impl ExpectFinished {
+@@ -1356,7 +1367,7 @@
                  trace!("resumption not available; not issuing ticket");
                  return Ok(());
              }
@@ -1598,13 +1663,13 @@ index 55e32f1..8a857ab 100644
 +            let stateful_lifetime = 7 * 24 * 60 * 60; // 7 days (604800s), matches Go ticketLifetime
              (id, stateful_lifetime)
          };
- 
-@@ -1418,7 +1423,7 @@ impl State<ServerConnectionData> for ExpectFinished {
- 
+
+@@ -1418,7 +1429,7 @@
+
          let mut flight = HandshakeFlightTls13::new(&mut self.transcript);
          for _ in 0..self.send_tickets {
 -            Self::emit_ticket(&mut flight, self.suite, cx, &resumption, &self.config)?;
 +            Self::emit_ticket(&mut flight, self.suite, cx, &resumption, &self.config, self.send_tickets)?;
          }
          flight.finish(cx.common);
- 
+

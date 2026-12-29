@@ -485,9 +485,15 @@ impl Connection {
         // Position in `buf` of the first byte of the current UDP datagram. When coalescing QUIC
         // packets, this can be earlier than the start of the current QUIC packet.
         let mut datagram_start = 0;
-        let mut segment_size = usize::from(self.path.current_mtu());
-        // The peer's maximum UDP payload size can reduce the path MTU below our configured minimum.
-        let min_mtu = Ord::min(self.config.min_mtu, self.path.current_mtu());
+        let path_mtu = self.path.current_mtu();
+        let transmit_mtu = if self.side.is_server() && self.is_handshaking() {
+            path_mtu.min(self.config.server_handshake_datagram_size.unwrap_or(path_mtu))
+        } else {
+            path_mtu
+        };
+        let mut segment_size = usize::from(transmit_mtu);
+        // Padding must fit both the path MTU and any handshake limit.
+        let min_mtu = self.config.min_mtu.min(transmit_mtu);
 
         if let Some(challenge) = self.send_path_challenge(now, buf) {
             return Some(challenge);
