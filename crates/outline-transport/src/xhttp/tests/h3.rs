@@ -56,6 +56,9 @@ struct StubState {
     /// h3-quinn stream every one of these hits the misuse guard, because a
     /// failed write leaves its `writing` slot occupied.
     sends_after_failure: AtomicU64,
+    /// Total bytes written per `raw_id` (excluding GET stream `0`), used to
+    /// verify that oversized frames are split into bounded POSTs.
+    stream_bytes: parking_lot::Mutex<std::collections::BTreeMap<u64, usize>>,
 }
 
 impl StubState {
@@ -88,7 +91,10 @@ impl SendStream<Bytes> for StubSend {
         Poll::Ready(Ok(()))
     }
 
-    fn send_data<T: Into<WriteBuf<Bytes>>>(&mut self, _data: T) -> Result<(), StreamErrorIncoming> {
+    fn send_data<T: Into<WriteBuf<Bytes>>>(&mut self, data: T) -> Result<(), StreamErrorIncoming> {
+        use bytes::Buf;
+        let buf = data.into();
+        let len = buf.remaining();
         if self.state.failed_stream.load(Ordering::SeqCst) == self.raw_id + 1 {
             self.state.sends_after_failure.fetch_add(1, Ordering::SeqCst);
             return Ok(());
@@ -96,6 +102,9 @@ impl SendStream<Bytes> for StubSend {
         if self.state.fail_next_send.swap(false, Ordering::SeqCst) {
             self.state.failed_stream.store(self.raw_id + 1, Ordering::SeqCst);
             return Err(StreamErrorIncoming::StreamTerminated { error_code: 0x010c });
+        }
+        if self.raw_id > 0 {
+            *self.state.stream_bytes.lock().entry(self.raw_id).or_default() += len;
         }
         Ok(())
     }
@@ -486,4 +495,51 @@ async fn xhttp_h3_endpoints_do_not_share_a_udp_source_port() {
         owf.local_addr().expect("owf endpoint has a local addr"),
         "carriers must not share a UDP source port either"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn packet_up_h3_splits_oversized_uplink_frames() {
+    let (state, mut send_request, _connection_driver) = silent_server_h3().await;
+    let get_stream = open_stub_get(&mut send_request).await;
+    let (in_tx, _in_rx) = inbound_channel();
+    let (mut out_tx, out_rx) = outbound_channel();
+
+    let driver = tokio::spawn(driver_loop_h3(
+        send_request,
+        stub_target(),
+        in_tx,
+        out_rx,
+        get_stream,
+        false,
+        false,
+        None,
+    ));
+
+    let oversized = Bytes::from(vec![0xAB; 2 * 256 * 1024 + 17]);
+    out_tx.stage(Message::Binary(oversized.clone()), oversized.len());
+    let queued = std::future::poll_fn(|cx| out_tx.poll_flush_queue(cx)).await;
+    assert!(queued.is_ok(), "the driver must accept the oversized uplink frame");
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let total: usize = state.stream_bytes.lock().values().sum();
+        if total >= oversized.len() {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "timed out waiting for h3 POST writes");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let per_stream: Vec<usize> = state.stream_bytes.lock().values().copied().collect();
+    assert!(
+        per_stream.len() >= 2,
+        "oversized frame must be split across multiple POST streams, got {per_stream:?}"
+    );
+    assert!(
+        per_stream.iter().all(|&bytes| bytes <= 256 * 1024 + 512),
+        "each POST stream must stay within the 256 KiB payload cap (+H3 framing): {per_stream:?}"
+    );
+
+    driver.abort();
+    drop(out_tx);
 }

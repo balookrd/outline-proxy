@@ -694,3 +694,83 @@ async fn bare_xhttp_url_defaults_to_stream_one_on_h2_and_h3_and_packet_up_on_h1(
         super::XhttpSubmode::PacketUp
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn packet_up_h2_splits_oversized_uplink_frames() -> Result<()> {
+    let accepted: Arc<Mutex<Vec<(u64, Bytes)>>> = Arc::new(Mutex::new(Vec::new()));
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let listen_addr = listener.local_addr()?;
+    let accepted_srv = Arc::clone(&accepted);
+    let _server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.expect("accept");
+        let svc = service_fn(move |req: Request<Incoming>| {
+            let accepted = Arc::clone(&accepted_srv);
+            async move {
+                if req.method() == Method::POST {
+                    let seq: u64 = req
+                        .uri()
+                        .path()
+                        .rsplit_once('/')
+                        .and_then(|(_, tail)| tail.parse().ok())
+                        .unwrap_or(u64::MAX);
+                    let fin = req.headers().contains_key(super::FIN_HEADER);
+                    let body = req.into_body().collect().await.unwrap().to_bytes();
+                    if !fin {
+                        accepted.lock().push((seq, body));
+                    }
+                    return Ok::<_, Infallible>(
+                        Response::builder().status(StatusCode::OK).body(empty_body()).unwrap(),
+                    );
+                }
+                let body = BodyExt::boxed(StreamBody::new(futures_util::stream::pending::<
+                    Result<Frame<Bytes>, Infallible>,
+                >()));
+                Ok(Response::builder().status(StatusCode::OK).body(body).unwrap())
+            }
+        });
+        let _ = ServerBuilder::new(TokioExecutor::new())
+            .serve_connection(TokioIo::new(stream), svc)
+            .await;
+    });
+    let base_url: Url = format!("http://{listen_addr}/xh?mode=packet-up").parse()?;
+    let cache = DnsCache::new(Duration::from_secs(30));
+    let super::ConnectedXhttp { mut stream, .. } = super::connect_xhttp(
+        &cache,
+        &base_url,
+        TransportMode::XhttpH2,
+        DialNetworkOptions::default(),
+        super::SessionOpen::default(),
+        None,
+        false,
+    )
+    .await?;
+
+    let mut expected = Vec::new();
+    for (idx, len) in [256 * 1024 + 17, 131_071].into_iter().enumerate() {
+        let frame: Vec<u8> = (0..len).map(|i| ((i + idx) % 251) as u8).collect();
+        expected.extend_from_slice(&frame);
+        stream.send(Message::Binary(Bytes::from(frame))).await?;
+    }
+    stream.close().await?;
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let total: usize = accepted.lock().iter().map(|(_, b)| b.len()).sum();
+        if total >= expected.len() {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "timed out waiting for h2 posts");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let mut got = accepted.lock().clone();
+    got.sort_by_key(|(seq, _)| *seq);
+    assert_eq!(
+        got.iter().map(|(seq, _)| *seq).collect::<Vec<_>>(),
+        (0..got.len() as u64).collect::<Vec<_>>()
+    );
+    assert!(got.iter().all(|(_, body)| body.len() <= 256 * 1024));
+    let combined: Vec<u8> = got.iter().flat_map(|(_, b)| b.iter().copied()).collect();
+    assert_eq!(combined, expected);
+    Ok(())
+}

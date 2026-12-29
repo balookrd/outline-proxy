@@ -283,6 +283,15 @@ pub(super) fn full_request_body(payload: Bytes) -> RequestBody {
     Full::new(payload).boxed()
 }
 
+/// Upper bound on a single packet-up POST body, matching the server's
+/// `MAX_POST_BYTES` cap across HTTP/1.1, HTTP/2, and HTTP/3.
+pub(super) const MAX_POST_BYTES: usize = 256 * 1024;
+
+/// Splits the next bounded packet-up POST slice from `bytes` without copying.
+pub(super) fn take_post_chunk(bytes: &mut Bytes) -> Bytes {
+    bytes.split_to(bytes.len().min(MAX_POST_BYTES))
+}
+
 /// Bounds for the random session id used in `<base>/<id>`. The id is
 /// opaque to the server; we just need it to be wide enough to avoid
 /// per-session collision and narrow enough to fit inside one URL

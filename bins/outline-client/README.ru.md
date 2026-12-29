@@ -16,7 +16,7 @@
 - SOCKS5 `CONNECT`
 - SOCKS5 `UDP ASSOCIATE` и `hev-socks5` `UDP-in-TCP` (`CMD=0x05`)
 - несколько аплинков с failover и балансировкой
-- XHTTP (`xhttp_h1` / `xhttp_h2` / `xhttp_h3`) для Shadowsocks и VLESS. Клиент разбивает более крупные кадры H1 на последовательные POST-запросы с телом до 256 КиБ.
+- XHTTP (`xhttp_h1` / `xhttp_h2` / `xhttp_h3`) для Shadowsocks и VLESS. Клиент разбивает более крупные кадры `packet-up` на последовательные POST-запросы с телом до 256 КиБ.
 - OWF (`transport = "owf"`): TCP и multi-target UDP (`H3 DATAGRAM` + fallback в потоковый кадр `0x06 UDP`) на лестнице `owf_h3 ↔ owf_h2 ↔ owf_h1` (`stream-one` на H3/H2, `packet-up` с лимитом 6 одновременных потоков на сервер на H1) с cookie-аутентификацией, всегда активным паддингом, `EarlyShaper`, встроенным `OPEN` / `OPEN_OK` кросс-транспортным TCP и UDP `Resume` (`retire_for_migration`) и кластерным `shared_resume` / `home_affinity`
 - VLESS-аплинки (UUID-аутентификация, per-destination UDP session-mux)
 - конфигурацию аплинка одной строкой из share-link URI `owf://…`, `vless://…` или `ss://…` (TOML `link = "..."`, CLI `--link` / `--vless-link`, поле `link` в control-plane payload)

@@ -511,7 +511,7 @@ async fn driver_loop_h3<T, S>(
             None => break,
         };
         let (msg, permit) = queued.into_parts();
-        let bytes = match msg {
+        let mut bytes = match msg {
             Message::Binary(b) => b,
             Message::Ping(_) | Message::Pong(_) => continue,
             Message::Text(_) => {
@@ -522,30 +522,38 @@ async fn driver_loop_h3<T, S>(
             },
             Message::Close(_) => break,
         };
-        // Claim the seq only once the window admits it — see the h2 sibling.
-        let seq = next_seq.load(Ordering::Relaxed);
-        let slot = window.admit(seq).await;
-        next_seq.store(seq + 1, Ordering::Relaxed);
-        let send = send_request.clone();
-        let base_headers = Arc::clone(&base_headers);
-        let uri_prefix = Arc::clone(&uri_prefix);
-        let in_tx_for_err = in_tx.clone();
-        posts.spawn(async move {
-            // Permit rides the POST — the bytes are resident until h3 has sent
-            // them, so the queue budget must keep covering them.
-            let _permit = permit;
-            let _slot = slot;
-            if let Err(error) = post_one_bounded(send, &uri_prefix, &base_headers, seq, bytes).await
-            {
-                warn!(?error, seq, "xhttp/h3 POST failed");
-                let _ = in_tx_for_err
-                    .send_control(Err(io_ws_err("xhttp/h3 uplink POST failed")))
-                    .await;
-            }
-        });
-        // Reap completed POSTs so the set tracks only what is in flight
-        // instead of growing with the session's frame count.
-        while posts.try_join_next().is_some() {}
+        let permit = Arc::new(permit);
+        let mut first = true;
+        while first || !bytes.is_empty() {
+            first = false;
+            let chunk = super::take_post_chunk(&mut bytes);
+            // Claim the seq only once the window admits it — see the h2 sibling.
+            let seq = next_seq.load(Ordering::Relaxed);
+            let slot = window.admit(seq).await;
+            next_seq.store(seq + 1, Ordering::Relaxed);
+            let send = send_request.clone();
+            let base_headers = Arc::clone(&base_headers);
+            let uri_prefix = Arc::clone(&uri_prefix);
+            let in_tx_for_err = in_tx.clone();
+            let permit = Arc::clone(&permit);
+            posts.spawn(async move {
+                // Permit rides the POST — the bytes are resident until h3 has sent
+                // them, so the queue budget must keep covering them.
+                let _permit = permit;
+                let _slot = slot;
+                if let Err(error) =
+                    post_one_bounded(send, &uri_prefix, &base_headers, seq, chunk).await
+                {
+                    warn!(?error, seq, "xhttp/h3 POST failed");
+                    let _ = in_tx_for_err
+                        .send_control(Err(io_ws_err("xhttp/h3 uplink POST failed")))
+                        .await;
+                }
+            });
+            // Reap completed POSTs so the set tracks only what is in flight
+            // instead of growing with the session's frame count.
+            while posts.try_join_next().is_some() {}
+        }
     }
     // Orderly shutdown (uplink queue closed or a Close frame): let the POSTs
     // already on the wire finish so the tail of the uplink is not truncated.

@@ -531,13 +531,13 @@ async fn driver_loop_h2(
             Box::pin(send_fin(send_request, uri_prefix, base_headers, seq))
         })
     };
-    loop {
+    'uplink: loop {
         let queued = match out_rx.recv().await {
             Some(queued) => queued,
             None => break,
         };
         let (msg, permit) = queued.into_parts();
-        let bytes = match msg {
+        let mut bytes = match msg {
             Message::Binary(b) => b,
             Message::Ping(_) | Message::Pong(_) => continue,
             Message::Text(_) => {
@@ -546,45 +546,52 @@ async fn driver_loop_h2(
             },
             Message::Close(_) => break,
         };
-        // Claim the seq only once the window admits it: an abort while waiting
-        // must leave `next_seq` at the last POST actually sent, or the FIN would
-        // name a seq the server never sees.
-        let seq = next_seq.load(Ordering::Relaxed);
-        let slot = window.admit(seq).await;
-        next_seq.store(seq + 1, Ordering::Relaxed);
-        let pieces = shaped_post_pieces(&mut shaper, bytes, &mut rand::rng());
-        let mut send = send_request.clone();
-        let base_headers = Arc::clone(&base_headers);
-        let uri_prefix = Arc::clone(&uri_prefix);
-        let in_tx_for_err = in_tx.clone();
-        // Hyper requires `ready().await` before issuing a new
-        // stream; doing it inline serialises POSTs against
-        // _hyper's_ flow-control state but does not serialise
-        // against the actual wire — once the request is queued the
-        // POST runs to completion concurrently.
-        if let Err(error) = send.ready().await {
-            warn!(?error, "xhttp h2 connection lost while waiting for capacity");
-            let _ = in_tx.send_control(Err(io_ws_err("xhttp h2 stream not ready"))).await;
-            fin.disarm();
-            break;
-        }
-        posts.spawn(async move {
-            // The permit rides the POST: these bytes are still resident until
-            // hyper has written them, so the budget must keep covering them.
-            let _permit = permit;
-            let _slot = slot;
-            if let Err(error) =
-                post_one_bounded(send, &uri_prefix, &base_headers, seq, pieces).await
-            {
-                warn!(?error, seq, "xhttp POST failed");
-                let _ = in_tx_for_err
-                    .send_control(Err(io_ws_err("xhttp uplink POST failed")))
-                    .await;
+        let permit = Arc::new(permit);
+        let mut first = true;
+        while first || !bytes.is_empty() {
+            first = false;
+            let chunk = super::take_post_chunk(&mut bytes);
+            // Claim the seq only once the window admits it: an abort while waiting
+            // must leave `next_seq` at the last POST actually sent, or the FIN would
+            // name a seq the server never sees.
+            let seq = next_seq.load(Ordering::Relaxed);
+            let slot = window.admit(seq).await;
+            next_seq.store(seq + 1, Ordering::Relaxed);
+            let pieces = shaped_post_pieces(&mut shaper, chunk, &mut rand::rng());
+            let mut send = send_request.clone();
+            let base_headers = Arc::clone(&base_headers);
+            let uri_prefix = Arc::clone(&uri_prefix);
+            let in_tx_for_err = in_tx.clone();
+            let permit = Arc::clone(&permit);
+            // Hyper requires `ready().await` before issuing a new
+            // stream; doing it inline serialises POSTs against
+            // _hyper's_ flow-control state but does not serialise
+            // against the actual wire — once the request is queued the
+            // POST runs to completion concurrently.
+            if let Err(error) = send.ready().await {
+                warn!(?error, "xhttp h2 connection lost while waiting for capacity");
+                let _ = in_tx.send_control(Err(io_ws_err("xhttp h2 stream not ready"))).await;
+                fin.disarm();
+                break 'uplink;
             }
-        });
-        // Reap completed POSTs so the set tracks only what is in flight
-        // instead of growing with the session's frame count.
-        while posts.try_join_next().is_some() {}
+            posts.spawn(async move {
+                // The permit rides the POST: these bytes are still resident until
+                // hyper has written them, so the budget must keep covering them.
+                let _permit = permit;
+                let _slot = slot;
+                if let Err(error) =
+                    post_one_bounded(send, &uri_prefix, &base_headers, seq, pieces).await
+                {
+                    warn!(?error, seq, "xhttp POST failed");
+                    let _ = in_tx_for_err
+                        .send_control(Err(io_ws_err("xhttp uplink POST failed")))
+                        .await;
+                }
+            });
+            // Reap completed POSTs so the set tracks only what is in flight
+            // instead of growing with the session's frame count.
+            while posts.try_join_next().is_some() {}
+        }
     }
     // Orderly shutdown (uplink queue closed, a Close frame, or a lost
     // connection): let the POSTs already on the wire finish so the tail of the

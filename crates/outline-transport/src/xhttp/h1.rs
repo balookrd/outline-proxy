@@ -61,7 +61,7 @@ use std::time::Duration;
 /// uniform across carriers.
 use crate::dial_timeouts::fresh_connect_timeout;
 
-const MAX_POST_BYTES: usize = 256 * 1024;
+use super::MAX_POST_BYTES;
 const POST_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn h1_tls_config() -> Arc<rustls::ClientConfig> {
@@ -403,7 +403,7 @@ async fn driver_loop_h1(
         // A coalesced carrier frame may exceed the packet-up body cap.
         // Slice the existing buffer and keep the sequence continuous.
         loop {
-            let payload = bytes.split_to(bytes.len().min(MAX_POST_BYTES));
+            let payload = super::take_post_chunk(&mut bytes);
             let seq = next_seq.fetch_add(1, Ordering::Relaxed);
             let mut send = up_send.lock().await;
             if let Err(error) = send.ready().await {
