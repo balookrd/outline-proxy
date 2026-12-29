@@ -17,7 +17,7 @@ members = [
 ]
 
 [workspace.package]
-version = "26.12.2"
+version = "26.12.3"
 
 # Shared lint policy for our own packages (each opts in via
 # `[lints] workspace = true`).
