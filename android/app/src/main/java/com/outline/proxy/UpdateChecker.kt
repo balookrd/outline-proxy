@@ -304,17 +304,19 @@ object UpdateChecker {
         var pinnedETag: String? = null
         var consecutiveStalls = 0
         var totalAttempts = 0
-        var lastPercent = -1
+        var lastPercent = -2
         var lastError: Throwable? = null
         val buffer = ByteArray(CHUNK_SIZE_BYTES)
 
         fun reportProgress() {
-            if (expectedTotal > 0) {
-                val percent = ((downloaded * 100) / expectedTotal).toInt().coerceIn(0, 100)
-                if (percent != lastPercent) {
-                    lastPercent = percent
-                    onProgress(percent)
-                }
+            val percent = if (expectedTotal > 0) {
+                ((downloaded * 100) / expectedTotal).toInt().coerceIn(0, 100)
+            } else {
+                -1
+            }
+            if (percent != lastPercent) {
+                lastPercent = percent
+                onProgress(percent)
             }
         }
 
@@ -322,7 +324,7 @@ object UpdateChecker {
             downloaded = 0L
             expectedTotal = -1L
             pinnedETag = null
-            lastPercent = -1
+            lastPercent = -2
             if (targetFile.exists()) {
                 FileOutputStream(targetFile, false).use { it.channel.truncate(0) }
             }
@@ -374,6 +376,7 @@ object UpdateChecker {
                         } else {
                             if (pinnedETag == null) pinnedETag = strongETag
                             expectedTotal = cr.total
+                            reportProgress()
                             connection.inputStream.use { body ->
                                 FileOutputStream(targetFile, true).use { out ->
                                     while (true) {
@@ -402,6 +405,7 @@ object UpdateChecker {
                         pinnedETag = strongETag
                         val len = connection.contentLengthLong
                         expectedTotal = if (len > 0) len else -1L
+                        reportProgress()
                         connection.inputStream.use { body ->
                             FileOutputStream(targetFile, false).use { out ->
                                 while (true) {

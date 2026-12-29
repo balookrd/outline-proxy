@@ -107,6 +107,8 @@
     <string name="upd_checking">checking…</string>
     <string name="upd_up_to_date">up to date</string>
     <string name="upd_check_failed">check failed: %1$s</string>
+    <string name="upd_preparing">preparing download…</string>
+    <string name="upd_downloading">downloading…</string>
     <string name="upd_downloading_pct">downloading %1$d%%</string>
     <string name="upd_downloaded_tap">downloaded — tap to install</string>
     <string name="upd_download_failed">download failed: %1$s</string>

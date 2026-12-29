@@ -186,14 +186,20 @@ object UpdateCoordinator {
         _state.update {
             it.copy(
                 downloading = true,
-                status = appCtx.getString(R.string.upd_downloading_pct, 0),
+                status = appCtx.getString(R.string.upd_preparing),
             )
         }
         scope.launch {
             val outcome = UpdateChecker.download(appCtx, available) { percent ->
                 _state.update { current ->
                     if (current.downloading) {
-                        current.copy(status = appCtx.getString(R.string.upd_downloading_pct, percent))
+                        current.copy(
+                            status = if (percent > 0) {
+                                appCtx.getString(R.string.upd_downloading_pct, percent)
+                            } else {
+                                appCtx.getString(R.string.upd_downloading)
+                            },
+                        )
                     } else {
                         current
                     }

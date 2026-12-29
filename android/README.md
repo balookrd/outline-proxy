@@ -507,6 +507,8 @@ embedded in the APK name.
   reopens a cached available update without a redundant network request). APKs are
   downloaded in-process (bypassing the VPN via self-exclusion) directly to
   `Downloads` without requesting `REQUEST_INSTALL_PACKAGES`.
+  The footer shows preparation while fetching checksums, then a percentage if
+  the server provides the APK size, or a download status if it does not.
 
 ## Development history
 

@@ -14,6 +14,43 @@ import kotlin.concurrent.thread
 class UpdateCheckerTest {
 
     @Test
+    fun `download reports indeterminate progress when length is unknown`() {
+        val server = ServerSocket(0)
+        val payload = "apk payload".toByteArray()
+        val serverThread = thread {
+            server.accept().use { socket ->
+                val reader = socket.getInputStream().bufferedReader()
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    if (line.isEmpty()) break
+                }
+                socket.getOutputStream().apply {
+                    write("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".toByteArray())
+                    write(payload)
+                    flush()
+                }
+            }
+        }
+        val tmp = File.createTempFile("upd-unknown-length-", ".apk")
+        try {
+            val progresses = mutableListOf<Int>()
+            val total = UpdateChecker.downloadResumableToFile(
+                url = "http://127.0.0.1:${server.localPort}/app.apk",
+                targetFile = tmp,
+                onProgress = { progresses.add(it) },
+                sleepFn = {},
+            )
+            assertEquals(payload.size.toLong(), total)
+            assertArrayEquals(payload, tmp.readBytes())
+            assertEquals(listOf(-1), progresses)
+        } finally {
+            server.close()
+            serverThread.join(2000)
+            tmp.delete()
+        }
+    }
+
+    @Test
     fun `evaluateRelease detects newer CalVer release over legacy 1_9_x`() {
         val release = UpdateChecker.ReleaseMeta(
             tagName = "v26.11.0",
