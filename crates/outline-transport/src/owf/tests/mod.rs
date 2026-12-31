@@ -2022,12 +2022,14 @@ async fn h1_waiter_waits_and_acquires_after_slot_frees() {
     let cache = OwfCookieCache::new();
     let mark = DialNetworkOptions::default().socket_mark();
     assert_eq!(crate::owf::available_slots_for(&url, mark), 0);
+    assert!(!crate::owf::is_server_saturated(&url, mark));
 
     let mut flows = Vec::new();
     for _ in 0..6 {
         flows.push(dial_h1_test_flow(&url, &auth_key, &dns, &cache).await.expect("flow"));
     }
     assert_eq!(crate::owf::available_slots_for(&url, mark), 0);
+    assert!(crate::owf::is_server_saturated(&url, mark));
 
     let waiter = {
         let url = url.clone();
@@ -2051,6 +2053,7 @@ async fn h1_waiter_waits_and_acquires_after_slot_frees() {
 
     drop(flows.remove(0));
     assert_eq!(crate::owf::available_slots_for(&url, mark), 1);
+    assert!(!crate::owf::is_server_saturated(&url, mark));
     drop(acquired);
     drop(flows);
 }

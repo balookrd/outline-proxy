@@ -148,8 +148,15 @@ impl UplinkManager {
     }
 
     pub(super) fn owf_primary_held(&self, uplink_index: usize, transport: TransportKind) -> bool {
-        self.inner
-            .with_status(uplink_index, |status| status.of(transport).owf_failback_hold.is_some())
+        let probes_enabled = self.inner.probe.enabled();
+        let now = Instant::now();
+        self.inner.with_status(uplink_index, |status| {
+            status
+                .of(transport)
+                .owf_failback_hold
+                .as_ref()
+                .is_some_and(|hold| probes_enabled || now < hold.until)
+        })
     }
 
     /// Build the per-session dial order over the wire chain
@@ -392,6 +399,9 @@ impl UplinkManager {
             }
             st.active_wire = next;
             st.active_wire_streak = 0;
+            if next == previous {
+                return;
+            }
             // Pin the new active wire only when we moved away from primary;
             // wrapping back to primary clears the pin so the next session is
             // a clean retry from the operator's first-choice wire.

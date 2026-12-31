@@ -16,7 +16,8 @@ pub mod udp;
 
 pub use cookie_cache::{OwfCookieCache, global_cookie_cache};
 pub use h1::{
-    H1_WAITERS_LIMIT, OWF_H1_FLOW_ACQUIRE_TIMEOUT, OWF_H1_MAX_CONCURRENT_FLOWS, available_slots_for,
+    H1_WAITERS_LIMIT, OWF_H1_FLOW_ACQUIRE_TIMEOUT, OWF_H1_MAX_CONCURRENT_FLOWS,
+    available_slots_for, is_server_saturated,
 };
 #[cfg(any(test, feature = "test-helpers"))]
 #[doc(hidden)]

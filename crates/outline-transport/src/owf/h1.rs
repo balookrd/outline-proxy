@@ -146,6 +146,24 @@ pub fn available_slots_for(url: &Url, mark: crate::SocketMark) -> usize {
         .map_or(0, |permits| permits.available_permits())
 }
 
+/// Returns `true` only when the server has an active H1 flow semaphore entry
+/// with zero free permits. Unlike [`available_slots_for`], an unused or idle
+/// server (no live semaphore entry) is reported as **not** saturated.
+pub fn is_server_saturated(url: &Url, mark: crate::SocketMark) -> bool {
+    let Ok(parsed) = parse_owf_url(url) else {
+        return false;
+    };
+    let Some(map) = H1_FLOW_SEMAPHORES.get() else {
+        return false;
+    };
+    let key = server_key(&parsed.host, parsed.port, mark);
+    let guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    guard
+        .get(&key)
+        .and_then(|(permits, _)| permits.upgrade())
+        .is_some_and(|permits| permits.available_permits() == 0)
+}
+
 async fn acquire_h1_flow_permit(
     host: &str,
     port: u16,

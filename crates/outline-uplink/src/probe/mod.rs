@@ -436,6 +436,7 @@ async fn run_tcp_probe(
         carrier_probe_ran = true;
         carrier_ok = owf_probe_carrier_ok(app_ok, flag.load(Ordering::Acquire), app_err.as_ref());
         if forced_transport_ok.is_none()
+            && flag.load(Ordering::Acquire)
             && app_err
                 .as_ref()
                 .is_some_and(outline_transport::is_owf_h1_flow_cap_reached)
@@ -611,6 +612,7 @@ async fn run_udp_probe(
         carrier_probe_ran = true;
         carrier_ok = owf_probe_carrier_ok(app_ok, flag.load(Ordering::Acquire), app_err.as_ref());
         if forced_transport_ok.is_none()
+            && flag.load(Ordering::Acquire)
             && app_err
                 .as_ref()
                 .is_some_and(outline_transport::is_owf_h1_flow_cap_reached)

@@ -996,7 +996,7 @@ impl UplinkManager {
             let Some(url) = spec.owf_url else {
                 return (true, true, h1_backing_off);
             };
-            outline_transport::owf::available_slots_for(url, spec.dial_network().socket_mark()) == 0
+            outline_transport::owf::is_server_saturated(url, spec.dial_network().socket_mark())
         } else {
             false
         };
