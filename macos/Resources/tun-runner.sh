@@ -101,58 +101,26 @@ is_valid_dns_backup_file() {
 }
 
 acquire_lifecycle_lock() {
-    local lock="$RUN_DIR/lifecycle.lock"
-    local reap="$lock.reap"
-    local tries=0
-    while ! mkdir "$lock" 2>/dev/null; do
-        # Only one process may inspect/remove a stale lock at a time; otherwise
-        # two reapers can race and remove a fresh lock created by one of them.
-        if mkdir "$reap" 2>/dev/null; then
-            local stale=0
-            if [ -f "$lock/pid" ]; then
-                local owner
-                owner=$(cat "$lock/pid" 2>/dev/null || true)
-                if [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null; then
-                    stale=1
-                fi
-            else
-                local lock_mtime now_ts
-                lock_mtime=$(stat -f '%m' "$lock" 2>/dev/null || echo 0)
-                now_ts=$(date +%s)
-                if [ "$lock_mtime" -gt 0 ] && [ $((now_ts - lock_mtime)) -ge 5 ]; then
-                    stale=1
-                fi
-            fi
-            if [ "$stale" -eq 1 ]; then
-                rm -rf "$lock"
-            fi
-            rm -rf "$reap"
-            sleep 0.05
-        else
-            local reap_mtime now_ts
-            reap_mtime=$(stat -f '%m' "$reap" 2>/dev/null || echo 0)
-            now_ts=$(date +%s)
-            if [ "$reap_mtime" -gt 0 ] && [ $((now_ts - reap_mtime)) -ge 5 ]; then
-                rm -rf "$reap"
-            fi
-        fi
-        tries=$((tries + 1))
-        if [ "$tries" -ge 100 ]; then
-            echo "WARNING: timed out waiting for lifecycle lock $lock" >> "$RUN_DIR/tun.log"
-            return 1
-        fi
-        sleep 0.1
-    done
-    echo "$$" > "$lock/pid"
+    # Never unlink this file. Every caller must lock the same inode.
+    # macOS 13/14 ship Perl but may not have the lockf command.
+    local lock="$RUN_DIR/lifecycle.flock"
+    if ! exec 9>>"$lock"; then
+        return 1
+    fi
+    if /usr/bin/perl -MFcntl=:flock -e '
+        open my $lock, "<&=9" or die "open lifecycle descriptor: $!";
+        $SIG{ALRM} = sub { die "timed out waiting for lifecycle lock\n" };
+        alarm 10;
+        flock($lock, LOCK_EX) or die "acquire lifecycle lock: $!";
+    ' 2>>"$RUN_DIR/tun.log"; then
+        return 0
+    fi
+    release_lifecycle_lock
+    return 1
 }
 
 release_lifecycle_lock() {
-    local lock="$RUN_DIR/lifecycle.lock"
-    local owner
-    owner=$(cat "$lock/pid" 2>/dev/null || true)
-    if [ "$owner" = "$$" ]; then
-        rm -rf "$lock"
-    fi
+    exec 9>&-
 }
 
 stop_watchdog() {
@@ -473,7 +441,8 @@ case "$ACTION" in
         done
 
         # 4. Launch outline-client in background from fixed root-owned path with isolated STATE_PATH
-        STATE_PATH="$STATE_FILE" "$SYSTEM_BIN" --config "$CONFIG" >> "$LOG_FILE" 2>&1 &
+        # Long-lived children must close the lock descriptor before exec.
+        STATE_PATH="$STATE_FILE" "$SYSTEM_BIN" --config "$CONFIG" 9>&- >> "$LOG_FILE" 2>&1 &
         WS_PID=$!
         echo "$WS_PID" > "$PID_FILE"
         chmod 0644 "$PID_FILE" "$LOG_FILE" 2>/dev/null || true
@@ -511,7 +480,7 @@ case "$ACTION" in
         # 9. Watchdog: if outline-client exits unexpectedly, restore DNS automatically
         # only if this session is still the active one. Runs as a separate
         # process so it can write its own PID and only remove its own pidfile.
-        "$0" __watchdog "$WS_PID" >/dev/null 2>&1 &
+        "$0" __watchdog "$WS_PID" 9>&- >/dev/null 2>&1 &
         WD_PID=$!
         for _ in $(seq 1 20); do
             if [ -f "$RUN_DIR/tun.watchdog.pid" ] \

@@ -184,18 +184,72 @@ if ! ls "$RUN_DIR"/dns.backup.invalid.* >/dev/null 2>&1; then
     exit 1
 fi
 
-# 5c. Lifecycle lock serializes and releases.
-rm -rf "$RUN_DIR/lifecycle.lock"
+# 5c. Recovery must not delete another caller's replacement reap directory.
+legacy_lock="$RUN_DIR/lifecycle.lock"
+legacy_reap="$legacy_lock.reap"
+mkdir -p "$legacy_lock" "$legacy_reap"
+touch -t 202001010000 "$legacy_lock" "$legacy_reap"
+stat() {
+    command stat "$@"
+    if [ "$3" = "$legacy_reap" ]; then
+        mv "$legacy_reap" "$legacy_reap.previous"
+        mkdir "$legacy_reap"
+        touch "$legacy_reap/replacement"
+    fi
+}
+# The production lock ignores both legacy directories. The stat stub
+# models a second caller replacing the stale reap while it is inspected.
+touch "$legacy_reap/replacement"
 acquire_lifecycle_lock
-if [ ! -f "$RUN_DIR/lifecycle.lock/pid" ]; then
-    echo "FAIL: lifecycle lock pid file missing" >&2
-    exit 1
-fi
 release_lifecycle_lock
-if [ -d "$RUN_DIR/lifecycle.lock" ]; then
-    echo "FAIL: lifecycle lock was not released" >&2
+unset -f stat
+if [ ! -f "$legacy_reap/replacement" ]; then
+    echo "FAIL: lifecycle recovery deleted a replacement reap directory" >&2
     exit 1
 fi
+
+# 5d. A waiting caller can enter only after the owner dies.
+wait_for_file() {
+    local file="$1"
+    for _ in $(seq 1 50); do
+        [ ! -f "$file" ] || return 0
+        sleep 0.1
+    done
+    echo "FAIL: timed out waiting for $file" >&2
+    return 1
+}
+
+bash -c '
+    set -e
+    source "$1"
+    acquire_lifecycle_lock
+    : > "$RUN_DIR/lock-owner-ready"
+    while :; do sleep 0.1 9>&-; done
+' bash "$RUNNER" &
+LOCK_OWNER=$!
+wait_for_file "$RUN_DIR/lock-owner-ready"
+
+bash -c '
+    set -e
+    source "$1"
+    : > "$RUN_DIR/lock-waiter-ready"
+    acquire_lifecycle_lock
+    : > "$RUN_DIR/lock-waiter-entered"
+    release_lifecycle_lock
+' bash "$RUNNER" &
+LOCK_WAITER=$!
+trap 'kill -KILL "$LOCK_OWNER" "$LOCK_WAITER" 2>/dev/null || true; rm -rf "$TMP_DIR"' EXIT
+wait_for_file "$RUN_DIR/lock-waiter-ready"
+sleep 0.2
+if [ -f "$RUN_DIR/lock-waiter-entered" ]; then
+    echo "FAIL: second caller entered while the lifecycle lock was held" >&2
+    exit 1
+fi
+kill -KILL "$LOCK_OWNER"
+wait "$LOCK_OWNER" 2>/dev/null || true
+wait_for_file "$RUN_DIR/lock-waiter-entered"
+wait "$LOCK_WAITER"
+trap 'rm -rf "$TMP_DIR"' EXIT
 
 # 6. stop_watchdog terminates a real watchdog-shaped process.
 bash -c 'while true; do sleep 1; done' __watchdog >/dev/null 2>&1 &
@@ -258,16 +312,5 @@ if [ ! -f "$RUN_DIR/dns.backup" ]; then
     exit 1
 fi
 export MOCK_SCUTIL_SEMANTIC_FAIL=0
-
-# 8. acquire_lifecycle_lock recovers from a stale lock directory missing its pid file.
-rm -rf "$RUN_DIR/lifecycle.lock"
-mkdir -p "$RUN_DIR/lifecycle.lock"
-touch -t 202001010000 "$RUN_DIR/lifecycle.lock"
-acquire_lifecycle_lock
-if [ "$(cat "$RUN_DIR/lifecycle.lock/pid" 2>/dev/null || true)" != "$$" ]; then
-    echo "FAIL: acquire_lifecycle_lock did not recover stale pid-less lock" >&2
-    exit 1
-fi
-release_lifecycle_lock
 
 echo "PASS: macOS DNS lifecycle tests"

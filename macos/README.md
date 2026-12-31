@@ -50,6 +50,10 @@ with an English gloss.
   is used because a resolver pinned to the Wi-Fi service goes out `en0`, and
   third-party DNS filters such as AdGuard intercept port 53 traffic to
   non-loopback addresses.
+  The helper serializes TUN start, stop and DNS recovery with a kernel file
+  lock on `/var/run/outline-proxy/lifecycle.flock`, acquired through macOS's
+  `/usr/bin/perl`. A process waits up to 10 seconds for the lock. The kernel
+  releases it when the last descriptor referring to it closes.
 - Menu-bar item: connect/disconnect, status, mode and server selection.
 - "TCP only" mode (no HTTP/3), a switch in Settings and in the menu-bar menu.
   It rewrites `xhttp_h3` to `xhttp_h2` in `owf_mode`, `vless_mode`, `ss_mode`,
