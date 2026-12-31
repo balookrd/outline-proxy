@@ -122,6 +122,8 @@ struct PlaneProbe {
     /// UDP only: false when the uplink has no UDP dial URL (probe not
     /// applicable). Always true for the TCP plane.
     applicable: bool,
+    /// UDP only: actual DNS sub-probe result (`None` when it did not run).
+    dns_probe_ok: Option<bool>,
     latency: Option<Duration>,
     downgraded_from: Option<TransportMode>,
 }
@@ -211,6 +213,7 @@ pub(crate) async fn probe_uplink(
         udp_ok: udp.transport_ok,
         udp_carrier_ok: udp.carrier_ok,
         udp_applicable: udp.applicable,
+        dns_probe_ok: udp.dns_probe_ok,
         tcp_latency: tcp.latency,
         udp_latency: udp.latency,
         tcp_downgraded_from: tcp.downgraded_from,
@@ -275,6 +278,7 @@ async fn run_tcp_probe(
                     transport_ok: false,
                     carrier_ok: false,
                     applicable: true,
+                    dns_probe_ok: None,
                     latency: Some(started.elapsed()),
                     downgraded_from,
                 };
@@ -455,6 +459,7 @@ async fn run_tcp_probe(
         transport_ok,
         carrier_ok,
         applicable: true,
+        dns_probe_ok: None,
         latency,
         downgraded_from,
     }
@@ -474,6 +479,7 @@ async fn run_udp_probe(
             transport_ok: false,
             carrier_ok: false,
             applicable: false,
+            dns_probe_ok: None,
             latency: None,
             downgraded_from: None,
         };
@@ -511,6 +517,7 @@ async fn run_udp_probe(
                     transport_ok: false,
                     carrier_ok: false,
                     applicable: true,
+                    dns_probe_ok: None,
                     latency: Some(started.elapsed()),
                     downgraded_from,
                 };
@@ -567,6 +574,7 @@ async fn run_udp_probe(
             .then(|| Arc::new(AtomicBool::new(false)));
     let owf_downgraded = std::sync::Mutex::new(None);
     let mut app_err: Option<anyhow::Error> = None;
+    let mut dns_probe_ok: Option<bool> = None;
     let app_ok: Option<bool> = if !carrier_ok {
         Some(false)
     } else if let Some(dns_probe) = &probe.dns {
@@ -594,9 +602,16 @@ async fn run_udp_probe(
         match attempt.await {
             Ok((ok, marker)) => {
                 downgraded_from = downgraded_from.or(marker);
+                dns_probe_ok = Some(ok);
                 Some(ok)
             },
             Err(err) => {
+                if !outline_transport::is_owf_carrier_failure(&err)
+                    && !outline_transport::is_owf_h1_flow_cap_reached(&err)
+                    && !outline_transport::is_owf_config_rejected(&err)
+                {
+                    dns_probe_ok = Some(false);
+                }
                 app_err = Some(err);
                 Some(false)
             },
@@ -631,6 +646,7 @@ async fn run_udp_probe(
         transport_ok,
         carrier_ok,
         applicable: true,
+        dns_probe_ok,
         latency,
         downgraded_from,
     }

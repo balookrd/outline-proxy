@@ -242,6 +242,7 @@ fn outcome(tcp_ok: bool, udp_applicable: bool, udp_ok: bool) -> ProbeOutcome {
         udp_ok,
         udp_carrier_ok: udp_ok,
         udp_applicable,
+        dns_probe_ok: None,
         tcp_latency: None,
         udp_latency: None,
         tcp_downgraded_from: None,

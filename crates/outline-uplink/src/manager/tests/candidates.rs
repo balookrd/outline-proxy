@@ -188,6 +188,7 @@ fn probe_ok() -> ProbeOutcome {
         udp_ok: true,
         udp_carrier_ok: true,
         udp_applicable: true,
+        dns_probe_ok: None,
         tcp_latency: Some(Duration::from_millis(30)),
         udp_latency: Some(Duration::from_millis(30)),
         tcp_downgraded_from: None,

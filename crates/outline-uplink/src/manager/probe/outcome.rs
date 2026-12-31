@@ -30,6 +30,12 @@ pub(crate) struct ProbeOutcome {
     /// UDP counterpart of [`Self::tcp_carrier_ok`].
     pub(crate) udp_carrier_ok: bool,
     pub(crate) udp_applicable: bool,
+    /// Outcome of the configured DNS sub-probe, when it actually ran.
+    /// `None` means no DNS probe was configured or the probe failed before
+    /// the DNS round-trip could be attempted (for example an OWF carrier
+    /// failure or H1 flow-cap rejection), so it must not be reported as a
+    /// DNS failure.
+    pub(crate) dns_probe_ok: Option<bool>,
     pub(crate) tcp_latency: Option<Duration>,
     pub(crate) udp_latency: Option<Duration>,
     /// `Some(requested)` when any TCP probe sub-attempt produced a stream
@@ -457,7 +463,7 @@ pub(crate) fn split_health_report(
     dns_configured: bool,
     result: &ProbeOutcome,
 ) -> crate::probe::SplitHealthReport {
-    let dns_ok = !dns_configured || !result.udp_applicable || result.udp_ok;
+    let dns_ok = !dns_configured || result.dns_probe_ok != Some(false);
     crate::probe::SplitHealthReport::from_probe_outcome(dns_ok, result)
 }
 

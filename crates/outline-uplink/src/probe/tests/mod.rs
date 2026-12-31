@@ -362,29 +362,49 @@ fn non_carrier_owf_error_keeps_carrier_ok_without_ws_carrier_probe() {
 }
 
 #[test]
-fn split_health_report_uses_udp_probe_result_only_when_dns_probe_configured() {
+fn split_health_report_reports_dns_failure_only_from_an_actual_dns_probe() {
     use crate::manager::probe::outcome::{ProbeOutcome, split_health_report};
 
-    let outcome = ProbeOutcome {
+    let failed_dns = ProbeOutcome {
         tcp_ok: true,
         tcp_carrier_ok: true,
         udp_ok: false,
         udp_carrier_ok: true,
         udp_applicable: true,
+        dns_probe_ok: Some(false),
         tcp_latency: None,
         udp_latency: None,
         tcp_downgraded_from: None,
         udp_downgraded_from: None,
     };
-    let dns_report = split_health_report(true, &outcome);
+    let dns_report = split_health_report(true, &failed_dns);
     assert!(!dns_report.dns_ok);
     assert_eq!(dns_report.diagnosis_label(), "dns_failed");
 
-    let no_dns_report = split_health_report(false, &outcome);
+    let no_dns_report = split_health_report(false, &failed_dns);
     assert!(no_dns_report.dns_ok);
     assert_eq!(no_dns_report.diagnosis_label(), "healthy");
 
-    let tcp_only = ProbeOutcome { udp_applicable: false, ..outcome };
+    // The app stage failed before the DNS round-trip could run (dead carrier,
+    // OWF flow cap, or a TCP-only uplink): absence of a DNS verdict must not
+    // be reported as `dns_failed`.
+    let dns_not_attempted = ProbeOutcome {
+        udp_ok: false,
+        dns_probe_ok: None,
+        ..failed_dns
+    };
+    let not_attempted_report = split_health_report(true, &dns_not_attempted);
+    assert!(
+        not_attempted_report.dns_ok,
+        "a probe that never reached DNS must not be reported as dns_failed"
+    );
+    assert_eq!(not_attempted_report.diagnosis_label(), "healthy");
+
+    let tcp_only = ProbeOutcome {
+        udp_applicable: false,
+        dns_probe_ok: None,
+        ..failed_dns
+    };
     let tcp_only_report = split_health_report(true, &tcp_only);
     assert!(
         tcp_only_report.dns_ok,
@@ -404,6 +424,7 @@ fn split_health_report_distinguishes_dns_tcp_and_owf_carrier() {
         udp_ok: true,
         udp_carrier_ok: true,
         udp_applicable: true,
+        dns_probe_ok: None,
         tcp_latency: None,
         udp_latency: None,
         tcp_downgraded_from: None,

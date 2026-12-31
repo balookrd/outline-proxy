@@ -635,6 +635,7 @@ fn primary_owf_probe(manager: &UplinkManager, tcp: bool, udp: bool) {
             udp_ok: udp,
             udp_carrier_ok: udp,
             udp_applicable: true,
+            dns_probe_ok: None,
             tcp_latency: None,
             udp_latency: None,
             tcp_downgraded_from: None,
