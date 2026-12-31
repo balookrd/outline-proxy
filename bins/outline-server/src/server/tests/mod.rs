@@ -29,6 +29,7 @@ mod dns_cache;
 mod fallback;
 mod owf;
 mod relay;
+mod resumption;
 mod sni_fallback;
 mod tcp_caddy_emulation;
 mod tls_first_request;
