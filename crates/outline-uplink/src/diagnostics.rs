@@ -37,7 +37,8 @@ impl Drop for CancelOwfOnDrop {
         let _reader = self.reader.take();
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             handle.spawn(async move {
-                let _ = writer.cancel_local_close().await;
+                let _ =
+                    tokio::time::timeout(Duration::from_secs(2), writer.cancel_local_close()).await;
             });
         }
     }
@@ -127,24 +128,26 @@ pub async fn send_diagnostic_batch(uplink: &UplinkConfig, batch: DiagnosticBatch
                 return Err(last_error.context("diagnostic delivery timed out"));
             }
             let Some(spec) = WireSpec::of(uplink, wire as u8) else { break };
-            let result = if spec.transport == UplinkTransport::Owf {
+            if spec.transport == UplinkTransport::Owf {
                 let attempt_budget = remaining.min(Duration::from_secs(12));
-                tokio::time::timeout(
-                    attempt_budget,
-                    send_owf_diagnostic_batch(uplink, spec, batch.clone(), attempt_budget),
-                )
-                .await
-            } else if spec.dial_url(crate::Plane::Tcp).is_some() {
-                let attempt_budget = remaining.min(Duration::from_secs(8));
-                tokio::time::timeout(
-                    attempt_budget,
-                    send_legacy_diagnostic_batch(uplink, spec, batch.clone()),
-                )
-                .await
-            } else {
+                match send_owf_diagnostic_batch(uplink, spec, batch.clone(), attempt_budget).await {
+                    Ok(()) => return Ok(()),
+                    Err(error) => {
+                        last_error = error;
+                        continue;
+                    },
+                }
+            }
+            if spec.dial_url(crate::Plane::Tcp).is_none() {
                 continue;
-            };
-            match result {
+            }
+            let attempt_budget = remaining.min(Duration::from_secs(8));
+            match tokio::time::timeout(
+                attempt_budget,
+                send_legacy_diagnostic_batch(uplink, spec, batch.clone()),
+            )
+            .await
+            {
                 Ok(Ok(())) => return Ok(()),
                 Ok(Err(error)) => last_error = error,
                 Err(error) => last_error = error.into(),
