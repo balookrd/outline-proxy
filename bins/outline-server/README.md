@@ -937,8 +937,6 @@ Values marked `tuning.*` depend on the profile and are given as `small` / `mediu
 | UDP socket buffer (send and receive) | 4 / 8 / 32 MiB | `tuning.h3_udp_socket_buffer_bytes` | Kernel buffer for packet bursts; a smaller kernel cap causes drops under load |
 | QUIC stream receive window | 1 / 4 / 16 MiB | `tuning.h3_stream_window_bytes` | Per-stream throughput ceiling at high RTT |
 | QUIC connection receive window | 4 / 16 / 64 MiB | `tuning.h3_connection_window_bytes` | Per-connection throughput ceiling |
-| HTTP/3 write buffer | 128 / 256 / 512 KiB | `tuning.h3_write_buffer_bytes` | Batches outbound data into fewer writes |
-| HTTP/3 backpressure limit | 1 / 4 / 16 MiB | `tuning.h3_max_backpressure_bytes` | Buffered data above which a slow client's connection is dropped |
 | Max UDP payload size | 1452 bytes | `H3_MAX_UDP_PAYLOAD_SIZE` | Largest payload on a 1500-byte path (1500 − 48 for IPv6 UDP); leaves room for HTTP/3 datagrams of a nested QUIC. The starting MTU is 1400 (`H3_DEFAULT_INITIAL_MTU`) |
 | H3 datagram buffers (send and receive) | 1 MiB | `H3_DATAGRAM_BUFFER_BYTES` | UDP over HTTP/3 datagrams, per connection |
 | QUIC keep-alive interval | 10 s | `H3_QUIC_PING_INTERVAL_SECS` | Keeps NAT and firewall mappings alive |

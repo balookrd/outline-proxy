@@ -18,8 +18,6 @@ use crate::metrics::{AppProtocol, Metrics, Protocol, Transport};
 use crate::server::nat::UdpResponseSender;
 use crate::server::tests::sample_config;
 
-use crate::server::constants::CONTROL_FLUSH_INTERVAL_SECS;
-
 use super::super::carrier_padding::CoverParams;
 use super::super::frame_writer::run_frame_writer;
 use super::super::h3_datagram::DatagramActivity;
@@ -28,7 +26,6 @@ use outline_wire::padding::PaddingScheme;
 
 #[derive(Default)]
 struct Counters {
-    flush: AtomicUsize,
     send: AtomicUsize,
 }
 
@@ -66,11 +63,6 @@ impl SessionSocket for MockSession {
     }
 
     async fn finish(_writer: &mut Self::Writer) {}
-
-    async fn flush(writer: &mut Self::Writer) -> Result<()> {
-        writer.0.flush.fetch_add(1, Ordering::SeqCst);
-        Ok(())
-    }
 
     fn is_h3() -> bool {
         false
@@ -119,18 +111,14 @@ fn test_metrics() -> Arc<Metrics> {
     Metrics::new(&sample_config(SocketAddr::from((Ipv4Addr::LOCALHOST, 3000))))
 }
 
-/// On a quiet channel (no ctrl/data messages, mirroring a live-but-idle
-/// UDP datagram session) the writer must keep flushing on its timer so a
-/// queued reactive Pong reaches the client — and must never `send`, since
-/// a server-originated Ping is unsafe on the H3 carrier.
+/// On a quiet channel (no ctrl/data messages, mirroring a live-but-idle UDP
+/// datagram session) the writer must not emit any frame of its own; closing
+/// the channels makes it exit cleanly.
 #[tokio::test(start_paused = true)]
-async fn writer_flushes_periodically_without_sending_on_quiet_channel() {
+async fn writer_stays_quiet_on_idle_channel_and_exits_when_channels_close() {
     let counters = Arc::new(Counters::default());
     let writer = MockWriter(Arc::clone(&counters));
 
-    // Keep the senders alive so the channels stay open (a live session),
-    // but never enqueue anything: the only thing that should run is the
-    // flush timer.
     let (ctrl_tx, ctrl_rx) = mpsc::channel::<MockMsg>(8);
     let (data_tx, data_rx) = mpsc::channel::<MockMsg>(8);
 
@@ -147,25 +135,18 @@ async fn writer_flushes_periodically_without_sending_on_quiet_channel() {
         None,
     ));
 
-    // Advance virtual time past three flush intervals.
-    tokio::time::sleep(Duration::from_secs(CONTROL_FLUSH_INTERVAL_SECS * 3 + 5)).await;
-
-    assert!(
-        counters.flush.load(Ordering::SeqCst) >= 3,
-        "writer must flush control frames on its timer while the channel is quiet (got {})",
-        counters.flush.load(Ordering::SeqCst),
-    );
+    tokio::time::sleep(Duration::from_secs(95)).await;
     assert_eq!(
         counters.send.load(Ordering::SeqCst),
         0,
-        "writer must NOT send any frame (no server-originated Ping) on a quiet channel",
+        "writer must NOT send any frame on a quiet channel",
     );
 
-    // Closing both channels lets the writer task observe end-of-stream and
-    // return cleanly.
     drop(ctrl_tx);
     drop(data_tx);
-    let _ = task.await;
+    task.await
+        .expect("writer task must exit cleanly")
+        .expect("writer returns Ok");
 }
 
 /// With cover enabled, a quiet channel must emit pad-only cover frames on the

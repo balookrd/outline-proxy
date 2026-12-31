@@ -202,7 +202,7 @@ pub(in crate::server) async fn serve_tcp_listener(
     metrics: Arc<Metrics>,
     shutdown: ShutdownSignal,
 ) -> Result<()> {
-    serve_tcp_listener_inner(listener, app, config, sni_fallback, metrics, shutdown, false).await
+    serve_tcp_listener_inner(listener, app, config, sni_fallback, metrics, shutdown).await
 }
 
 async fn serve_tcp_listener_inner(
@@ -212,7 +212,6 @@ async fn serve_tcp_listener_inner(
     sni_fallback: Option<Arc<SniFallbackContext>>,
     metrics: Arc<Metrics>,
     shutdown: ShutdownSignal,
-    enable_h2_connect: bool,
 ) -> Result<()> {
     let app = if config.h3_enabled() {
         let h3_port = config.effective_h3_listen().map(|addr| addr.port()).unwrap_or(443);
@@ -245,7 +244,6 @@ async fn serve_tcp_listener_inner(
             config.max_connections_per_ip,
             metrics,
             shutdown,
-            enable_h2_connect,
         )
         .await
     } else {
@@ -260,7 +258,6 @@ async fn serve_tcp_listener_inner(
             config.tuning,
             "plain HTTP",
             shutdown,
-            enable_h2_connect,
             metrics.topology.is_some(),
         )
         .await
@@ -306,7 +303,7 @@ pub(in crate::server) async fn serve_plain_listener(
     label: &'static str,
     shutdown: ShutdownSignal,
 ) -> Result<()> {
-    serve_plain_listener_inner(listener, app, profile, label, shutdown, false, false).await
+    serve_plain_listener_inner(listener, app, profile, label, shutdown, false).await
 }
 
 async fn serve_plain_listener_inner(
@@ -315,7 +312,6 @@ async fn serve_plain_listener_inner(
     profile: TuningProfile,
     label: &'static str,
     mut shutdown: ShutdownSignal,
-    enable_h2_connect: bool,
     observe_topology: bool,
 ) -> Result<()> {
     let connection_limit = Arc::new(Semaphore::new(PLAIN_HTTP_MAX_CONCURRENT_CONNECTIONS));
@@ -406,11 +402,8 @@ async fn serve_plain_listener_inner(
                 crate::server::topology::tcp_layer(app_with_addr, stream, observe_topology, |s| s);
             let io = TokioIo::new(stream);
             let service = TowerToHyperService::new(app_with_addr);
-            let builder = build_http_server_builder(
-                &profile,
-                Some(http_header_read_timeout()),
-                enable_h2_connect,
-            );
+            let builder =
+                build_http_server_builder(&profile, Some(http_header_read_timeout()));
             let conn = builder.serve_connection_with_upgrades(io, service);
             tokio::pin!(conn);
 
@@ -736,7 +729,6 @@ async fn serve_tls_listener(
     max_connections_per_ip: Option<usize>,
     metrics: Arc<Metrics>,
     mut shutdown: ShutdownSignal,
-    enable_h2_connect: bool,
 ) -> Result<()> {
     let connection_limit = Arc::new(Semaphore::new(TLS_MAX_CONCURRENT_CONNECTIONS));
     let ip_tracker = IpConnectionTracker::new(max_connections_per_ip);
@@ -1026,11 +1018,7 @@ async fn serve_tls_listener(
                 first_request_timeout,
             ));
             let service = TowerToHyperService::new(app_with_addr);
-            let builder = build_http_server_builder(
-                &profile,
-                Some(first_request_timeout),
-                enable_h2_connect,
-            );
+            let builder = build_http_server_builder(&profile, Some(first_request_timeout));
             let builder = match alpn {
                 PostHandshakeProtocol::Http1 => builder.http1_only(),
                 PostHandshakeProtocol::Http2 => builder.http2_only(),
@@ -1075,7 +1063,6 @@ async fn serve_tls_listener(
 fn build_http_server_builder(
     profile: &TuningProfile,
     header_read_timeout: Option<Duration>,
-    enable_h2_connect: bool,
 ) -> HyperBuilder<TokioExecutor> {
     let mut builder = HyperBuilder::new(TokioExecutor::new());
     if let Some(read_timeout) = header_read_timeout {
@@ -1090,9 +1077,6 @@ fn build_http_server_builder(
     }
     let mut h2 = builder.http2();
     h2.timer(TokioTimer::new());
-    if enable_h2_connect {
-        h2.enable_connect_protocol();
-    }
     h2.max_concurrent_streams(H2_CADDY_MAX_CONCURRENT_STREAMS)
         .max_frame_size(H2_CADDY_MAX_FRAME_SIZE)
         .max_header_list_size(H2_CADDY_MAX_HEADER_LIST_SIZE)

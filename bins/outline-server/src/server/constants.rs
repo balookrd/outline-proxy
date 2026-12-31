@@ -146,13 +146,6 @@ pub(in crate::server) fn keepalive_interval() -> std::time::Duration {
 /// idle window. A multiplier of 3 means we tolerate two missed keepalive
 /// intervals before declaring the peer gone.
 pub(super) const KEEPALIVE_DEADLINE_MULTIPLIER: u32 = 3;
-/// Cadence at which the per-session writer task flushes any control-frame
-/// responses its split reader has buffered. The WebSocket carriers that queued
-/// a reactive `Pong` in reply to a client keepalive `Ping` are gone, so the
-/// only remaining carrier (XHTTP) has a no-op flush — but the timer is kept so
-/// the writer task still wakes to observe control/data-channel teardown on a
-/// quiet channel. 30 s is far inside the 300 s client watchdog.
-pub(super) const CONTROL_FLUSH_INTERVAL_SECS: u64 = 30;
 pub(super) const TCP_HAPPY_EYEBALLS_DELAY_MS: u64 = 250;
 
 pub(super) const UDP_MAX_CONCURRENT_RELAY_TASKS: usize = 256;

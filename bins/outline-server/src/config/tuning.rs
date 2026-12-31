@@ -31,9 +31,8 @@ impl TuningPreset {
 /// Resolved HTTP/2 and HTTP/3 resource limits used by the server transports.
 ///
 /// Upper-bound memory per connection is roughly `h3_connection_window_bytes`
-/// (flow-control) + `h3_max_backpressure_bytes` (write-side) + datagram
-/// buffers, so `profile × max_expected_connections` should fit in the host's
-/// available RAM with headroom.
+/// (flow-control) + datagram buffers, so `profile × max_expected_connections`
+/// should fit in the host's available RAM with headroom.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TuningProfile {
     pub h2_stream_window_bytes: u32,
@@ -44,8 +43,6 @@ pub struct TuningProfile {
     pub h3_connection_window_bytes: u64,
     pub h3_max_concurrent_bidi_streams: u32,
     pub h3_max_concurrent_uni_streams: u32,
-    pub h3_write_buffer_bytes: usize,
-    pub h3_max_backpressure_bytes: usize,
     pub h3_udp_socket_buffer_bytes: usize,
 
     /// TTL in seconds used to compute `client_active` / `client_up` metrics.
@@ -171,8 +168,6 @@ impl TuningProfile {
         h3_connection_window_bytes: 4 * 1024 * 1024,
         h3_max_concurrent_bidi_streams: 256,
         h3_max_concurrent_uni_streams: 128,
-        h3_write_buffer_bytes: 128 * 1024,
-        h3_max_backpressure_bytes: 1024 * 1024,
         h3_udp_socket_buffer_bytes: 4 * 1024 * 1024,
         client_active_ttl_secs: 180,
         udp_nat_idle_timeout_secs: 120,
@@ -201,8 +196,6 @@ impl TuningProfile {
         h3_connection_window_bytes: 16 * 1024 * 1024,
         h3_max_concurrent_bidi_streams: 1_024,
         h3_max_concurrent_uni_streams: 512,
-        h3_write_buffer_bytes: 256 * 1024,
-        h3_max_backpressure_bytes: 4 * 1024 * 1024,
         h3_udp_socket_buffer_bytes: 8 * 1024 * 1024,
         client_active_ttl_secs: 300,
         udp_nat_idle_timeout_secs: 240,
@@ -231,8 +224,6 @@ impl TuningProfile {
         h3_connection_window_bytes: 64 * 1024 * 1024,
         h3_max_concurrent_bidi_streams: 4_096,
         h3_max_concurrent_uni_streams: 1_024,
-        h3_write_buffer_bytes: 512 * 1024,
-        h3_max_backpressure_bytes: 16 * 1024 * 1024,
         h3_udp_socket_buffer_bytes: 32 * 1024 * 1024,
         client_active_ttl_secs: 300,
         udp_nat_idle_timeout_secs: 300,
@@ -276,12 +267,6 @@ impl TuningProfile {
         }
         if self.h3_max_concurrent_uni_streams == 0 {
             bail!("tuning.h3_max_concurrent_uni_streams must be > 0");
-        }
-        if self.h3_write_buffer_bytes == 0 {
-            bail!("tuning.h3_write_buffer_bytes must be > 0");
-        }
-        if self.h3_max_backpressure_bytes == 0 {
-            bail!("tuning.h3_max_backpressure_bytes must be > 0");
         }
         if self.h3_udp_socket_buffer_bytes == 0 {
             bail!("tuning.h3_udp_socket_buffer_bytes must be > 0");
@@ -371,12 +356,6 @@ impl TuningProfile {
         if let Some(v) = o.h3_max_concurrent_uni_streams {
             self.h3_max_concurrent_uni_streams = v;
         }
-        if let Some(v) = o.h3_write_buffer_bytes {
-            self.h3_write_buffer_bytes = v;
-        }
-        if let Some(v) = o.h3_max_backpressure_bytes {
-            self.h3_max_backpressure_bytes = v;
-        }
         if let Some(v) = o.h3_udp_socket_buffer_bytes {
             self.h3_udp_socket_buffer_bytes = v;
         }
@@ -448,10 +427,6 @@ pub struct TuningOverrides {
     pub h3_max_concurrent_bidi_streams: Option<u32>,
     #[serde(default)]
     pub h3_max_concurrent_uni_streams: Option<u32>,
-    #[serde(default)]
-    pub h3_write_buffer_bytes: Option<usize>,
-    #[serde(default)]
-    pub h3_max_backpressure_bytes: Option<usize>,
     #[serde(default)]
     pub h3_udp_socket_buffer_bytes: Option<usize>,
     #[serde(default)]

@@ -467,10 +467,6 @@ pub(super) struct TuningPatch {
     #[serde(default)]
     pub h3_max_concurrent_uni_streams: FieldPatch<u32>,
     #[serde(default)]
-    pub h3_write_buffer_bytes: FieldPatch<usize>,
-    #[serde(default)]
-    pub h3_max_backpressure_bytes: FieldPatch<usize>,
-    #[serde(default)]
     pub h3_udp_socket_buffer_bytes: FieldPatch<usize>,
     #[serde(default)]
     pub client_active_ttl_secs: FieldPatch<u64>,
@@ -796,8 +792,6 @@ fn patch_toml_config(original: &str, patch: &ServerConfigPatch) -> Result<String
         apply_int(table, "h3_connection_window_bytes", &t.h3_connection_window_bytes);
         apply_int(table, "h3_max_concurrent_bidi_streams", &t.h3_max_concurrent_bidi_streams);
         apply_int(table, "h3_max_concurrent_uni_streams", &t.h3_max_concurrent_uni_streams);
-        apply_int(table, "h3_write_buffer_bytes", &t.h3_write_buffer_bytes);
-        apply_int(table, "h3_max_backpressure_bytes", &t.h3_max_backpressure_bytes);
         apply_int(table, "h3_udp_socket_buffer_bytes", &t.h3_udp_socket_buffer_bytes);
         apply_int(table, "client_active_ttl_secs", &t.client_active_ttl_secs);
         apply_int(table, "udp_nat_idle_timeout_secs", &t.udp_nat_idle_timeout_secs);

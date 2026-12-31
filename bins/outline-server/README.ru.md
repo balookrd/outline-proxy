@@ -939,8 +939,6 @@ sysctl -w kern.ipc.maxsockbuf=33554432
 | UDP-буфер сокета (отправка и приём) | 4 / 8 / 32 МиБ | `tuning.h3_udp_socket_buffer_bytes` | Буфер ядра для всплесков пакетов; если ядро урезает его, под нагрузкой появляются дропы |
 | Окно приёма QUIC-стрима | 1 / 4 / 16 МиБ | `tuning.h3_stream_window_bytes` | Потолок пропускной способности стрима при высоком RTT |
 | Окно приёма QUIC-соединения | 4 / 16 / 64 МиБ | `tuning.h3_connection_window_bytes` | Потолок пропускной способности соединения |
-| Буфер записи H3 | 128 / 256 / 512 КиБ | `tuning.h3_write_buffer_bytes` | Собирает исходящие данные в меньшее число записей |
-| Порог backpressure H3 | 1 / 4 / 16 МиБ | `tuning.h3_max_backpressure_bytes` | Объём буферизованных данных, выше которого соединение медленного клиента разрывается |
 | Максимальный UDP-payload | 1452 байта | `H3_MAX_UDP_PAYLOAD_SIZE` | Наибольший payload на пути 1500 байт (1500 − 48 для IPv6 UDP); оставляет место под HTTP/3-датаграммы вложенного QUIC. Стартовый MTU — 1400 (`H3_DEFAULT_INITIAL_MTU`) |
 | Буферы H3-датаграмм (отправка и приём) | 1 MiB | `H3_DATAGRAM_BUFFER_BYTES` | UDP по HTTP/3 datagram, на соединение |
 | Интервал QUIC keep-alive | 10 с | `H3_QUIC_PING_INTERVAL_SECS` | Поддерживает записи NAT и файрволов |

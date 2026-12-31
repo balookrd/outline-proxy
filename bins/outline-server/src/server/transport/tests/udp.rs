@@ -184,10 +184,6 @@ impl<const SLOT: usize> SessionSocket for CountingCarrier<SLOT> {
 
     async fn finish(_writer: &mut Self::Writer) {}
 
-    async fn flush(_writer: &mut Self::Writer) -> Result<()> {
-        Ok(())
-    }
-
     fn is_h3() -> bool {
         false
     }
@@ -728,10 +724,6 @@ impl SessionSocket for FramedCarrier {
     }
 
     async fn finish(_writer: &mut Self::Writer) {}
-
-    async fn flush(_writer: &mut Self::Writer) -> Result<()> {
-        Ok(())
-    }
 
     fn is_h3() -> bool {
         true

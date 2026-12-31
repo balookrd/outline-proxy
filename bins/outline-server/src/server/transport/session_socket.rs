@@ -37,12 +37,6 @@ pub(super) trait SessionSocket: Send + Sized + 'static {
         msg: Self::Msg,
     ) -> impl Future<Output = Result<()>> + Send + '_;
     fn finish(writer: &mut Self::Writer) -> impl Future<Output = ()> + Send + '_;
-    /// Flush any control-frame responses the transport buffered but has not
-    /// yet written. The per-session writer task calls this on a timer
-    /// (`CONTROL_FLUSH_INTERVAL_SECS`) so a quiet channel still delivers
-    /// a buffered response. `XhttpDuplex` has no on-wire control frames, so
-    /// its flush is a no-op (keepalive is handled out-of-band via `touch()`).
-    fn flush(writer: &mut Self::Writer) -> impl Future<Output = Result<()>> + Send + '_;
     /// Whether this carrier multiplexes frames over an HTTP/3 (QUIC) stream.
     /// XHTTP rides h2/h3 underneath but emits no server-originated Ping, so it
     /// reports `false` and keeps the relay's normal keepalive-tick bookkeeping.

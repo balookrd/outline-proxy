@@ -182,13 +182,6 @@ impl SessionSocket for XhttpDuplex {
         writer.session.close();
     }
 
-    async fn flush(_writer: &mut Self::Writer) -> Result<()> {
-        // XHTTP has no on-wire control frames; its session is kept warm
-        // out-of-band via `touch()` on the keepalive tick (see
-        // `XhttpMsg::Noop`), so there is nothing buffered to flush.
-        Ok(())
-    }
-
     fn is_h3() -> bool {
         // XHTTP rides h2/h3 underneath, but its keepalive is handled
         // out-of-band via session `touch()` and it emits no WS Ping, so the

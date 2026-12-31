@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use std::time::Duration;
 
 use anyhow::Result;
 use bytes::Bytes;
@@ -10,7 +9,6 @@ use outline_wire::padding::{ControlSignal, encode_control_frame_into};
 
 use crate::metrics::{AppProtocol, Metrics, Protocol, Transport};
 
-use super::super::constants::CONTROL_FLUSH_INTERVAL_SECS;
 use super::carrier_padding::CoverParams;
 use super::h3_datagram::DatagramActivity;
 use super::session_socket::SessionSocket;
@@ -40,17 +38,6 @@ pub(super) async fn run_frame_writer<T: SessionSocket>(
     datagram_activity: Option<Arc<DatagramActivity>>,
 ) -> Result<()> {
     let result = async {
-        // Periodically drain any control-frame responses the transport
-        // buffered. On a quiet datagram channel neither `recv` ever fires, so
-        // without this tick a buffered response would sit unsent. The
-        // `biased` ordering keeps the flush a last resort: a closed
-        // ctrl/data channel (teardown) is observed first, so we exit
-        // rather than write into a stream that is already finishing.
-        let mut flush_tick =
-            tokio::time::interval(Duration::from_secs(CONTROL_FLUSH_INTERVAL_SECS));
-        flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        flush_tick.tick().await; // skip the immediate first tick
-
         // Idle cover timer. Disabled when `cover` is `None`; when `Some`, it is
         // armed to the next jittered gap and reset after every real data write,
         // so a cover frame fires only on a genuinely quiet channel — never
@@ -80,7 +67,6 @@ pub(super) async fn run_frame_writer<T: SessionSocket>(
                         },
                         None => break,
                     },
-                    _ = flush_tick.tick() => T::flush(&mut writer).await?,
                     _ = cover_timer.wait(), if cover_timer.is_active() => {
                         if datagrams_since(&datagram_activity, &mut datagrams_seen) {
                             cover_timer.on_activity();
@@ -109,7 +95,6 @@ pub(super) async fn run_frame_writer<T: SessionSocket>(
                         },
                         None => break,
                     },
-                    _ = flush_tick.tick() => T::flush(&mut writer).await?,
                     _ = cover_timer.wait(), if cover_timer.is_active() => {
                         if datagrams_since(&datagram_activity, &mut datagrams_seen) {
                             cover_timer.on_activity();
