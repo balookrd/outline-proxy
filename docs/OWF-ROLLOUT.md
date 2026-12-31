@@ -275,6 +275,13 @@ For an uplink with a primary OWF wire, entering a fallback starts an independent
 
 Deploy CancelResume support on both mesh nodes before shipping clients with the new cancellation request. Older peers keep the regular park TTL. See [session resumption](../bins/outline-server/docs/SESSION-RESUMPTION.md#cancelresume-for-owf-tcp).
 
+**Compatibility of OWF `OPEN` flags `0x40` and `0x80`.** Both flags are carried in the encrypted `OPEN` frame at `OWF_VERSION = 0x01` without bumping the version; older peers reject reserved bits and close that stream. Rollout order is therefore **servers (all mesh nodes) first, then clients**:
+
+- `0x40` (`CancelResume`): a client sending it to an older server has its cancellation stream closed; the parked session is not cancelled immediately and remains until the regular orphan TTL expiry, while the client session itself is unaffected.
+- `0x80` (`Diagnostics`): a client sending it to an older server sees the diagnostic carrier fail; the queued batch is retained and retried after connectivity returns, and user traffic is unaffected. A diagnostics-only failure must not trigger a carrier descent or mass reset.
+
+After a rollback of servers while newer clients remain, expect delayed cancellations and diagnostic retries rather than user-visible tunnel failure.
+
 When an OWF session closes with `protocol_error`, the server warning includes the carrier, account label, `stage`, and `reason`. For VLESS UDP send failures, the warning includes the transport, error chain, and numeric `errno` when the operating system supplies one. These warnings omit addresses, request paths, and frame payloads.
 
 To diagnose DPI throttling/resets, active probing, and masking overhead, OWF
