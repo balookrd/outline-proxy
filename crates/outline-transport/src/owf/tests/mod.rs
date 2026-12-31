@@ -7697,6 +7697,7 @@ async fn plaintext_owf_rejects_non_loopback_domain_names() {
         "http://dual.test:8080/owf",
         "ws://example.com:8080/owf",
         "http://192.0.2.1:8080/owf",
+        "ftp://example.com:8080/owf",
     ] {
         let url = Url::parse(raw).unwrap();
         let err = connect_owf_tcp(OwfDialOptions {

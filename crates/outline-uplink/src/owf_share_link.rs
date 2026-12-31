@@ -141,7 +141,7 @@ impl OwfShareLink {
         let scheme = match params.first("security").map(|s| s.to_ascii_lowercase()).as_deref() {
             None | Some("") | Some("tls") => "https",
             Some("none") => {
-                let is_loopback = bare_host.eq_ignore_ascii_case("localhost")
+                let is_loopback = bare_host.trim_end_matches('.').eq_ignore_ascii_case("localhost")
                     || bare_host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
                 if !is_loopback {
                     bail!(

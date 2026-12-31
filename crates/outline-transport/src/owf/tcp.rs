@@ -177,7 +177,7 @@ async fn connect_owf_with_kind(
                 options.cookie_name
             };
             let requested_mode = options.mode;
-            if matches!(options.url.scheme(), "http" | "ws")
+            if !matches!(options.url.scheme(), "https" | "wss")
                 && !is_plaintext_loopback_allowed(options.url)
             {
                 return Err(anyhow!(OwfConfigRejected)

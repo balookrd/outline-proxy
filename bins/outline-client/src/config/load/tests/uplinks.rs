@@ -1501,6 +1501,7 @@ fn validate_owf_dial_url_rejects_plaintext_http_for_non_loopback_hosts() {
         "http://127.0.0.1:8080/api/v1/sync",
         "http://[::1]:8080/api/v1/sync",
         "http://localhost:8080/api/v1/sync",
+        "http://localhost.:8080/api/v1/sync",
     ] {
         let mut section =
             xhttp_uplink_section("owf-loopback", "https://primary.example.com:443/ws", Vec::new());

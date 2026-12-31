@@ -99,6 +99,11 @@ fn alpn_security_path_fallback_and_ipv6_literal_are_supported() {
     assert!(!plain.to_uri().contains("alpn="));
     assert_eq!(OwfShareLink::parse(&plain.to_uri()).unwrap(), plain);
 
+    let trailing_dot =
+        OwfShareLink::parse(&format!("owf://{SECRET_A}@localhost.:8080/api/v1/sync?security=none"))
+            .unwrap();
+    assert_eq!(trailing_dot.owf_url.scheme(), "http");
+
     let upper_scheme = OwfShareLink::parse(&format!(
         "OWF://{SECRET_A}@example.com:443/api/v1/sync#Edge%20%25100%2541"
     ))
