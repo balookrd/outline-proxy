@@ -63,10 +63,11 @@ fn resolve_plane_carrier_ok(
     if carrier_probe_ran {
         return carrier_ok;
     }
-    if let Some(err) = app_err {
-        if !outline_transport::is_owf_carrier_failure(err) && is_non_carrier_owf_probe_error(err) {
-            return true;
-        }
+    if let Some(err) = app_err
+        && !outline_transport::is_owf_carrier_failure(err)
+        && is_non_carrier_owf_probe_error(err)
+    {
+        return true;
     }
     transport_ok
 }
@@ -446,12 +447,8 @@ async fn run_tcp_probe(
     let any_probe_ran = carrier_probe_ran || app_ok.is_some();
     let latency = any_probe_ran.then(|| started.elapsed());
     let transport_ok = forced_transport_ok.unwrap_or_else(|| app_ok.unwrap_or(carrier_ok));
-    let carrier_ok = resolve_plane_carrier_ok(
-        carrier_probe_ran,
-        carrier_ok,
-        transport_ok,
-        app_err.as_ref(),
-    );
+    let carrier_ok =
+        resolve_plane_carrier_ok(carrier_probe_ran, carrier_ok, transport_ok, app_err.as_ref());
 
     PlaneProbe {
         transport_ok,
@@ -625,12 +622,8 @@ async fn run_udp_probe(
     let any_probe_ran = carrier_probe_ran || app_ok.is_some();
     let latency = any_probe_ran.then(|| started.elapsed());
     let transport_ok = forced_transport_ok.unwrap_or_else(|| app_ok.unwrap_or(carrier_ok));
-    let carrier_ok = resolve_plane_carrier_ok(
-        carrier_probe_ran,
-        carrier_ok,
-        transport_ok,
-        app_err.as_ref(),
-    );
+    let carrier_ok =
+        resolve_plane_carrier_ok(carrier_probe_ran, carrier_ok, transport_ok, app_err.as_ref());
 
     PlaneProbe {
         transport_ok,
