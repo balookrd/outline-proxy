@@ -66,6 +66,10 @@ pub(crate) async fn clear() {
     POOL.clear().await;
 }
 
+pub(crate) async fn reset_stalled_carriers(server_name: &str, server_port: u16) -> usize {
+    POOL.reset_stalled_carriers(server_name, server_port).await
+}
+
 #[cfg(test)]
 #[path = "tests/h3_pool.rs"]
 mod tests;

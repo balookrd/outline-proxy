@@ -497,6 +497,26 @@ impl H3SessionPool {
         metrics::set_h3_pool_active_streams(self.policy.endpoint_kind, 0);
     }
 
+    pub(crate) async fn reset_stalled_carriers(
+        &self,
+        server_name: &str,
+        server_port: u16,
+    ) -> usize {
+        let Some(reg) = self.registry.get() else {
+            return 0;
+        };
+        let mut removed = 0usize;
+        for (key, _) in reg.entries().await {
+            if key.base.server_name.as_ref() == server_name
+                && key.base.server_port == server_port
+                && reg.remove_if(&key, |_| true).await
+            {
+                removed += 1;
+            }
+        }
+        removed
+    }
+
     pub(crate) async fn gc(&self) {
         self.registry().gc().await;
 

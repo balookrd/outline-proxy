@@ -108,6 +108,42 @@ struct PlaneProbe {
     downgraded_from: Option<TransportMode>,
 }
 
+/// Split diagnostic view separating DNS resolution, opening a new TCP stream,
+/// and outer OWF carrier confirmation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SplitHealthReport {
+    pub dns_ok: bool,
+    pub tcp_stream_ok: bool,
+    pub owf_carrier_ok: bool,
+}
+
+impl SplitHealthReport {
+    pub fn from_probe_outcome(dns_ok: bool, outcome: &ProbeOutcome) -> Self {
+        let udp_carrier_ok = !outcome.udp_applicable || outcome.udp_carrier_ok;
+        Self {
+            dns_ok,
+            tcp_stream_ok: outcome.tcp_ok,
+            owf_carrier_ok: outcome.tcp_carrier_ok && udp_carrier_ok,
+        }
+    }
+
+    pub fn needs_carrier_reset(&self) -> bool {
+        !self.owf_carrier_ok
+    }
+
+    pub fn diagnosis_label(&self) -> &'static str {
+        if !self.dns_ok {
+            "dns_failed"
+        } else if !self.owf_carrier_ok {
+            "owf_carrier_stalled"
+        } else if !self.tcp_stream_ok {
+            "tcp_stream_failed"
+        } else {
+            "healthy"
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn probe_uplink(
     cache: &Arc<DnsCache>,

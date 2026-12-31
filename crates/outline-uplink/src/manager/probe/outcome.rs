@@ -385,6 +385,40 @@ fn needs_carrier_recovery(
     }
 }
 
+fn maybe_reset_stalled_owf_carrier(uplink: &Uplink) {
+    static RESET_GATE: std::sync::OnceLock<
+        std::sync::Mutex<outline_transport::owf::CarrierResetGate>,
+    > = std::sync::OnceLock::new();
+    let gate = RESET_GATE.get_or_init(|| {
+        std::sync::Mutex::new(outline_transport::owf::CarrierResetGate::new(
+            std::time::Duration::from_secs(15),
+        ))
+    });
+    let Ok(mut guard) = gate.lock() else {
+        return;
+    };
+    if !guard.try_acquire() {
+        return;
+    }
+    drop(guard);
+
+    let Some(url) = uplink.tcp_dial_url() else {
+        return;
+    };
+    let Some(host) = url.host_str().map(str::to_owned) else {
+        return;
+    };
+    let port = url.port_or_known_default().unwrap_or(443);
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn(async move {
+            let removed = outline_transport::reset_owf_carriers(&host, port).await;
+            if removed > 0 {
+                tracing::warn!(host = %host, port, removed, "reset stalled OWF carriers without dropping TUN");
+            }
+        });
+    }
+}
+
 impl UplinkManager {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn process_probe_ok(
@@ -398,6 +432,19 @@ impl UplinkManager {
         h3_udp_recovery: &mut Vec<(usize, Uplink)>,
     ) -> (bool, bool) {
         let now = Instant::now();
+        if uplink.transport == UplinkTransport::Owf
+            && (!result.tcp_carrier_ok || (result.udp_applicable && !result.udp_carrier_ok))
+        {
+            let report = crate::probe::SplitHealthReport::from_probe_outcome(true, &result);
+            if report.needs_carrier_reset() {
+                tracing::debug!(
+                    uplink = %uplink.name,
+                    diagnosis = report.diagnosis_label(),
+                    "split health check detected stalled OWF carrier"
+                );
+            }
+            maybe_reset_stalled_owf_carrier(uplink);
+        }
         let min_failures = self.inner.probe.min_failures as u32;
         let rtt_ewma_alpha = self.inner.load_balancing.rtt_ewma_alpha;
         let load_balancing = self.inner.load_balancing.clone();

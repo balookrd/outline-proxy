@@ -16,6 +16,7 @@ mod device;
 // non-Linux hosts.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod device_stats;
+pub mod dns_proxy;
 mod engine;
 pub(crate) mod error_classify;
 mod frag;
@@ -35,6 +36,7 @@ mod writer;
 pub(crate) mod tests;
 
 pub use config::{TunConfig, TunTcpConfig, empty_sniff_override};
+pub use dns_proxy::DnsProxyConfig;
 pub use engine::{PreopenedTunFd, spawn_tun_loop};
 pub use routing::{TunRoute, TunRouting};
 pub use sniff::{

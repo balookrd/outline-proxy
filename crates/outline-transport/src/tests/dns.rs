@@ -55,3 +55,31 @@ async fn test_resolve_preferences_cache_separation() {
     assert_eq!(r_v4_first.len(), 2);
     assert_eq!(r_v4_first[0], v4);
 }
+
+#[tokio::test]
+async fn test_resolve_via_upstream_bypass_returns_a_record() {
+    let server = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let server_addr = server.local_addr().unwrap();
+
+    tokio::spawn(async move {
+        let mut buf = [0u8; 512];
+        let (len, peer) = server.recv_from(&mut buf).await.unwrap();
+        assert!(len >= 12);
+        // Echo query header with QR=1, ANCOUNT=1, then question, then A-record 203.0.113.10.
+        let mut resp = buf[..len].to_vec();
+        resp[2] = 0x81;
+        resp[3] = 0x80;
+        resp[6] = 0x00;
+        resp[7] = 0x01;
+        // Name pointer to offset 12 (0xC00C), TYPE A (1), CLASS IN (1), TTL 60, RDLEN 4, 203.0.113.10
+        resp.extend_from_slice(&[
+            0xc0, 0x0c, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x3c, 0x00, 0x04, 203, 0, 113, 10,
+        ]);
+        server.send_to(&resp, peer).await.unwrap();
+    });
+
+    let addrs = resolve_via_upstream_bypass("edge1.example.com", 443, server_addr, None)
+        .await
+        .expect("bypass DNS lookup should succeed");
+    assert_eq!(addrs, vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 10)), 443)]);
+}

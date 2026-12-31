@@ -424,6 +424,8 @@ pub mod vless;
 // Note: protocol-agnostic socket helpers now live in the `outline-net` crate.
 mod carrier_writer;
 mod carrier_writer_diag;
+#[cfg(target_os = "macos")]
+pub mod macos_if_bind;
 mod mode_health;
 pub mod owf;
 mod request_headers;
@@ -520,7 +522,7 @@ pub use tls::{
 };
 
 // DNS cache: shared by every resolve path in the main binary.
-pub use dns::resolve_host_with_preference;
+pub use dns::{resolve_host_with_preference, resolve_via_upstream_bypass};
 pub use dns_cache::{AddrPreference, DEFAULT_DNS_CACHE_CAPACITY, DEFAULT_DNS_CACHE_TTL, DnsCache};
 
 // Entry points — connection constructors for TCP/UDP/HTTP-family transports.
@@ -651,6 +653,18 @@ pub async fn gc_shared_connections() {
     crate::owf::h3_pool::gc().await;
     xhttp_mode_cache::gc().await;
     xhttp_submode_cache::gc().await;
+}
+
+/// Evicts pooled OWF H2/H3 carriers for `(server_name, server_port)` so a
+/// stalled carrier recovers in-place without tearing down the TUN interface.
+pub async fn reset_owf_carriers(server_name: &str, server_port: u16) -> usize {
+    #[allow(unused_mut)]
+    let mut removed = owf::h2_pool::reset_stalled_carriers(server_name, server_port).await;
+    #[cfg(feature = "h3")]
+    {
+        removed += owf::h3_pool::reset_stalled_carriers(server_name, server_port).await;
+    }
+    removed
 }
 
 /// Evict all pooled H2/H3 connections and reset per-host mode caches.

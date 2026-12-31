@@ -151,6 +151,8 @@ pub struct TunConfig {
     /// the value of `gso`; independent of `gro`. Ignored on non-Linux targets or kernels
     /// without USO (< 6.2) — the client logs and keeps TCP offload.
     pub uso: bool,
+    /// Optional built-in UDP DNS proxy configuration (used on macOS `utun`).
+    pub dns_proxy: Option<crate::dns_proxy::DnsProxyConfig>,
 }
 
 #[derive(Debug, Clone)]

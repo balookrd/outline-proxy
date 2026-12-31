@@ -325,3 +325,45 @@ fn owf_probe_carrier_failure_after_dial_demotes_carrier() {
     assert!(crate::probe::owf_probe_carrier_ok(Some(true), false, None));
     assert!(!crate::probe::owf_probe_carrier_ok(Some(false), false, None));
 }
+
+#[test]
+fn split_health_report_distinguishes_dns_tcp_and_owf_carrier() {
+    use crate::manager::probe::outcome::ProbeOutcome;
+    use crate::probe::SplitHealthReport;
+
+    let tcp_only_fail = ProbeOutcome {
+        tcp_ok: false,
+        tcp_carrier_ok: true,
+        udp_ok: true,
+        udp_carrier_ok: true,
+        udp_applicable: true,
+        tcp_latency: None,
+        udp_latency: None,
+        tcp_downgraded_from: None,
+        udp_downgraded_from: None,
+    };
+    let report = SplitHealthReport::from_probe_outcome(true, &tcp_only_fail);
+    assert!(report.dns_ok);
+    assert!(!report.tcp_stream_ok);
+    assert!(report.owf_carrier_ok);
+    assert!(!report.needs_carrier_reset());
+    assert_eq!(report.diagnosis_label(), "tcp_stream_failed");
+
+    let carrier_stalled = ProbeOutcome { tcp_carrier_ok: false, ..tcp_only_fail };
+    let stalled_report = SplitHealthReport::from_probe_outcome(true, &carrier_stalled);
+    assert!(!stalled_report.owf_carrier_ok);
+    assert!(stalled_report.needs_carrier_reset());
+    assert_eq!(stalled_report.diagnosis_label(), "owf_carrier_stalled");
+
+    let dns_failed = SplitHealthReport::from_probe_outcome(
+        false,
+        &ProbeOutcome {
+            tcp_ok: true,
+            tcp_carrier_ok: true,
+            ..carrier_stalled
+        },
+    );
+    assert!(!dns_failed.dns_ok);
+    assert!(!dns_failed.needs_carrier_reset());
+    assert_eq!(dns_failed.diagnosis_label(), "dns_failed");
+}

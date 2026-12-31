@@ -371,5 +371,6 @@ pub(super) fn load_tun_config(
         gso,
         gro,
         uso,
+        dns_proxy: None,
     }))
 }

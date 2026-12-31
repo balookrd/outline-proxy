@@ -55,6 +55,33 @@ pub(crate) fn dual_stack_outer_budget(
     dual_stack_dial_budget(per_addr, addr_count).saturating_add(OWF_DIAL_OPEN_HEADROOM)
 }
 
+/// Rate-limiting gate preventing carrier reset storms on transient target timeouts.
+#[derive(Debug)]
+pub struct CarrierResetGate {
+    backoff: std::time::Duration,
+    last_reset: Option<tokio::time::Instant>,
+}
+
+impl CarrierResetGate {
+    pub fn new(backoff: std::time::Duration) -> Self {
+        Self { backoff, last_reset: None }
+    }
+
+    pub fn try_acquire(&mut self) -> bool {
+        self.try_acquire_at(tokio::time::Instant::now())
+    }
+
+    pub fn try_acquire_at(&mut self, now: tokio::time::Instant) -> bool {
+        if let Some(prev) = self.last_reset
+            && now.saturating_duration_since(prev) < self.backoff
+        {
+            return false;
+        }
+        self.last_reset = Some(now);
+        true
+    }
+}
+
 #[cfg(test)]
 #[path = "tests/mod.rs"]
 mod tests;

@@ -193,6 +193,14 @@ pub async fn spawn_tun_loop(
     if let Some(name) = tun_name.as_deref() {
         crate::device_stats::spawn_collector(name);
     }
+    if let Some(dns_cfg) = config.dns_proxy.clone() {
+        match crate::dns_proxy::spawn_dns_proxy(dns_cfg).await {
+            Ok(handle) => std::mem::forget(handle),
+            Err(error) => {
+                warn!(error = %format!("{error:#}"), "failed to start built-in TUN DNS proxy");
+            },
+        }
+    }
     #[cfg(unix)]
     {
         let af_hdr_enabled = gso.af_hdr;

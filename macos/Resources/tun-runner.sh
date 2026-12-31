@@ -86,6 +86,63 @@ init_run_dir() {
     chown root:wheel "$RUN_DIR" 2>/dev/null || true
 }
 
+is_valid_service_id() {
+    local candidate="${1:-}"
+    [ -n "$candidate" ] && printf '%s\n' "$candidate" | grep -Eq '^[A-Za-z0-9._-]+$'
+}
+
+backup_and_set_dns() {
+    local dns_backup_file="$RUN_DIR/dns.backup"
+    local primary_service
+    primary_service=$(printf 'show State:/Network/Global/IPv4\n' | /usr/sbin/scutil 2>/dev/null | awk '/PrimaryService/ {print $3}' | head -n 1 || true)
+    if ! is_valid_service_id "$primary_service"; then
+        echo "WARNING: unable to determine PrimaryService for DNS management" >> "$RUN_DIR/tun.log"
+        return 0
+    fi
+
+    local existing_servers
+    existing_servers=$(printf 'show State:/Network/Service/%s/DNS\n' "$primary_service" | /usr/sbin/scutil 2>/dev/null \
+        | awk '/ServerAddresses : <array>/ {in_arr=1; next} in_arr && /}/ {exit} in_arr && /:/ {print $3}' \
+        | tr '\n' ' ' | sed -E 's/[[:space:]]+$//' || true)
+
+    {
+        echo "SERVICE_ID=$primary_service"
+        if [ -n "$existing_servers" ]; then
+            echo "SERVERS=$existing_servers"
+        else
+            echo "SERVERS=EMPTY"
+        fi
+    } > "$dns_backup_file"
+    chmod 0644 "$dns_backup_file" 2>/dev/null || true
+
+    printf 'd.init\nd.add ServerAddresses * 10.0.85.1\nset State:/Network/Service/%s/DNS\n' "$primary_service" \
+        | /usr/sbin/scutil >/dev/null 2>&1 || true
+}
+
+restore_dns() {
+    local dns_backup_file="$RUN_DIR/dns.backup"
+    [ -f "$dns_backup_file" ] || return 0
+
+    local service_id=""
+    local servers=""
+    while IFS='=' read -r k v; do
+        case "$k" in
+            SERVICE_ID) service_id="$v" ;;
+            SERVERS) servers="$v" ;;
+        esac
+    done < "$dns_backup_file"
+
+    if is_valid_service_id "$service_id"; then
+        if [ "$servers" = "EMPTY" ] || [ -z "$servers" ]; then
+            printf 'remove State:/Network/Service/%s/DNS\n' "$service_id" | /usr/sbin/scutil >/dev/null 2>&1 || true
+        else
+            printf 'd.init\nd.add ServerAddresses * %s\nset State:/Network/Service/%s/DNS\n' "$servers" "$service_id" \
+                | /usr/sbin/scutil >/dev/null 2>&1 || true
+        fi
+    fi
+    rm -f "$dns_backup_file"
+}
+
 case "$ACTION" in
     start)
         check_binary
@@ -225,6 +282,17 @@ case "$ACTION" in
         /sbin/route -q add -inet6 ::/1 ::1 -reject >/dev/null 2>&1 || true
         /sbin/route -q add -inet6 8000::/1 ::1 -reject >/dev/null 2>&1 || true
 
+        # 8. Save original DNS and switch active service DNS to local tunnel proxy
+        backup_and_set_dns
+
+        # 9. Watchdog: if outline-client exits unexpectedly, restore DNS automatically
+        (
+            while kill -0 "$WS_PID" 2>/dev/null; do
+                sleep 1
+            done
+            restore_dns
+        ) >/dev/null 2>&1 &
+
         echo "SUCCESS: TUN VPN active (PID: $WS_PID)"
         ;;
 
@@ -272,7 +340,16 @@ case "$ACTION" in
             rm -f "$SERVER_IP_FILE" "$GW_FILE"
         fi
 
+        # 5. Restore original DNS configuration
+        restore_dns
+
         echo "SUCCESS: TUN VPN stopped and routes cleared."
+        ;;
+
+    restore-dns)
+        init_run_dir
+        restore_dns
+        echo "SUCCESS: DNS restored."
         ;;
 
     status)

@@ -21,6 +21,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
         StatusMenuController.shared.setup()
 
+        // Recover orphaned system DNS backup if a previous TUN session terminated uncleanly
+        DnsBackupManager.shared.restoreOrphanedDnsIfNeeded()
+
         // Show Android-styled main window upon application launch
         MainWindowController.shared.show()
 
