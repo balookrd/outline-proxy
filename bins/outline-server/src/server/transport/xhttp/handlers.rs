@@ -787,7 +787,7 @@ async fn drain_stream_up_body(session: Arc<XhttpSession>, body: Body, idle_poll:
     session.close_uplink();
 }
 
-fn build_downlink_body(session: Arc<XhttpSession>) -> Body {
+pub(in crate::server::transport) fn build_downlink_body(session: Arc<XhttpSession>) -> Body {
     // Stream straight from the session ring with no intermediate
     // mpsc: a chunk produced by `push_downlink` is drained here on
     // the next `poll_next`, which gives the h2 layer a direct line

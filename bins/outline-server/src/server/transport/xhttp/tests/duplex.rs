@@ -21,6 +21,7 @@ fn xhttp_has_no_wire_pong_liveness() {
 #[tokio::test]
 async fn noop_keepalive_spares_quiet_session() {
     let session = Arc::new(XhttpSession::new(Arc::from("test-session"), None, None, None));
+    assert_eq!(session.try_attach_get(), super::super::AttachOutcome::Ok);
 
     // Let real wall-clock advance so a cutoff can sit strictly between
     // session creation and the keepalive touch. `touch_keepalive`/`is_evictable`

@@ -466,6 +466,10 @@ pub(in crate::server) struct XhttpSession {
     /// quiet channel, but — unlike `progress` — does not by itself spare a
     /// downlink-stalled session from eviction (see [`Self::is_evictable`]).
     last_keepalive_nanos: AtomicI64,
+    /// Last time the GET downlink stream detached ([`Self::detach_get`]), as
+    /// nanos since `created_at`. Zero (`created_at`) until the first detach, so
+    /// a session whose GET never attached gets one idle window before eviction.
+    last_get_detached_nanos: AtomicI64,
     created_at: Instant,
     /// Charges this session against the per-source-IP cap for its whole
     /// lifetime; the slot is released when the last `Arc<XhttpSession>` drops.
@@ -591,6 +595,7 @@ impl XhttpSession {
             closed: AtomicBool::new(false),
             last_progress_nanos: AtomicI64::new(0),
             last_keepalive_nanos: AtomicI64::new(0),
+            last_get_detached_nanos: AtomicI64::new(0),
             created_at: Instant::now(),
             _source_ip_guard: source_ip_guard,
             issued_resume_id,
@@ -662,6 +667,7 @@ impl XhttpSession {
         self.created_at + Duration::from_nanos(elapsed)
     }
 
+    #[cfg(test)]
     fn downlink_pending_bytes(&self) -> usize {
         self.downlink.lock().pending_bytes
     }
@@ -669,17 +675,22 @@ impl XhttpSession {
     /// Whether the registry janitor should evict this session at `cutoff`
     /// (= `now - session_idle_eviction()`).
     ///
-    /// Three independent reasons, any one sufficient:
+    /// Four independent reasons, any one sufficient:
     /// * **Downlink-stalled.** Bytes are queued for a GET consumer that has not
     ///   drained any within the window (`progress` older than `cutoff`). This
     ///   fires even while the relay's keepalive keeps ticking — the whole point,
     ///   since a stuck downlink (a client that attaches a GET but never reads)
     ///   otherwise looks alive forever through keepalives and pins its ring
     ///   until the process dies.
+    /// * **Detached GET.** No GET downlink stream is currently attached and
+    ///   neither the last detach nor real progress happened within the window.
+    ///   Once h2/h3 keepalive drops a dead packet-up client, the session keeps
+    ///   one reconnect window and then ages out even while the relay keeps
+    ///   ticking `touch_keepalive()`.
     /// * **Fully idle.** Neither real progress nor a keepalive landed within the
     ///   window. This preserves the historical behaviour for an abandoned,
-    ///   empty session; a healthy quiet session stays alive because its
-    ///   keepalive keeps `keepalive` fresh and it has nothing pending.
+    ///   empty session; a healthy quiet session with an attached GET stays alive
+    ///   because its keepalive keeps `keepalive` fresh and it has nothing pending.
     /// * **Datagram-silent.** The session has carried uplink as HTTP/3
     ///   datagrams, and neither an uplink datagram nor ring progress (an
     ///   ingested POST or a drained downlink) landed within the window. Datagrams bypass the ring, so a client that vanished without a
@@ -694,7 +705,11 @@ impl XhttpSession {
             .datagram
             .last_uplink()
             .map_or(progress, |uplink| progress.max(uplink));
-        if self.downlink_pending_bytes() > 0 && progress < cutoff {
+        let (pending_bytes, get_attached) = {
+            let state = self.downlink.lock();
+            (state.pending_bytes, state.get_attached)
+        };
+        if pending_bytes > 0 && progress < cutoff {
             return true;
         }
         // A session whose UDP rides datagrams queues nothing in the ring, and
@@ -704,6 +719,9 @@ impl XhttpSession {
         // no uplink at all for the whole window is enough — a live UDP client
         // always sends something within it.
         if self.datagram.last_uplink().is_some() && progress < cutoff {
+            return true;
+        }
+        if !get_attached && self.instant_of(&self.last_get_detached_nanos).max(progress) < cutoff {
             return true;
         }
         let keepalive = self.instant_of(&self.last_keepalive_nanos);
@@ -936,7 +954,13 @@ impl XhttpSession {
         if let Some(anchor) = &self.topology_anchor {
             anchor.detach();
         }
+        self.stamp(&self.last_get_detached_nanos);
         state.get_attached = false;
+    }
+
+    #[cfg(test)]
+    pub(in crate::server::transport) fn is_get_attached(&self) -> bool {
+        self.downlink.lock().get_attached
     }
 
     /// Drains all pending downlink chunks into `dst`. Returns

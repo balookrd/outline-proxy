@@ -527,11 +527,12 @@ async fn datagram_session_with_recent_uplink_is_kept() {
     assert!(!session.is_evictable(cutoff));
 }
 
-/// A genuinely quiet-but-live session — nothing pending in either direction —
-/// is kept alive by its keepalive and must NOT be evicted.
+/// A genuinely quiet-but-live session — GET attached, nothing pending in either
+/// direction — is kept alive by its keepalive and must NOT be evicted.
 #[tokio::test]
 async fn quiet_session_kept_alive_by_keepalive() {
     let session = XhttpSession::new(Arc::from("quiet"), None, None, None);
+    assert_eq!(session.try_attach_get(), super::AttachOutcome::Ok);
     tokio::time::sleep(Duration::from_millis(40)).await;
     session.touch_keepalive();
 
@@ -540,7 +541,48 @@ async fn quiet_session_kept_alive_by_keepalive() {
     let cutoff = Instant::now() - Duration::from_millis(20);
     assert!(
         !session.is_evictable(cutoff),
-        "a quiet keepalive-fresh session with nothing pending must survive"
+        "a quiet keepalive-fresh session with GET attached must survive"
+    );
+}
+
+/// After the GET stream detaches (for example when h2/h3 keepalive drops a dead
+/// client), a quiet session keeps one grace window for reconnect and then ages
+/// out even while the relay's keepalive keeps ticking.
+#[tokio::test]
+async fn detached_get_session_evicted_despite_fresh_keepalive() {
+    let session = XhttpSession::new(Arc::from("detached"), None, None, None);
+    assert_eq!(session.try_attach_get(), super::AttachOutcome::Ok);
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    session.touch_keepalive();
+    session.detach_get();
+
+    // Immediately after detach the reconnect window is still open.
+    let grace_cutoff = Instant::now() - Duration::from_millis(20);
+    assert!(
+        !session.is_evictable(grace_cutoff),
+        "a freshly detached GET must keep a reconnect window"
+    );
+
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    session.touch_keepalive();
+    let cutoff = Instant::now() - Duration::from_millis(20);
+    assert!(
+        session.is_evictable(cutoff),
+        "a detached GET session must be evicted once its window passes, even with fresh keepalive"
+    );
+}
+
+/// A session created by POST whose GET never attached must not be pinned open
+/// forever by relay keepalives.
+#[tokio::test]
+async fn never_attached_get_session_evicted_despite_fresh_keepalive() {
+    let session = XhttpSession::new(Arc::from("no-get"), None, None, None);
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    session.touch_keepalive();
+    let cutoff = Instant::now() - Duration::from_millis(20);
+    assert!(
+        session.is_evictable(cutoff),
+        "a session without an attached GET must age out despite fresh keepalive"
     );
 }
 
