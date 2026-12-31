@@ -2,6 +2,7 @@
 use std::collections::HashSet;
 #[cfg(target_os = "linux")]
 use std::fs;
+#[cfg(target_os = "linux")]
 use tracing::debug;
 #[cfg(target_os = "linux")]
 use tracing::info;
@@ -28,17 +29,27 @@ pub fn sample_process_memory() -> ProcessMemorySnapshot {
         thread_count: sample_process_thread_count(),
         fd_snapshot,
     };
-    if snapshot.rss_bytes.is_none()
-        && snapshot.virtual_bytes.is_none()
-        && snapshot.heap_bytes.is_none()
-        && snapshot.open_fds.is_none()
-        && snapshot.thread_count.is_none()
-    {
+    if should_log_empty_sample(&snapshot) {
+        #[cfg(target_os = "linux")]
         debug!(
             "process resource sampler did not produce rss, virtual, heap, open_fds, or thread_count values"
         );
     }
     snapshot
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn should_log_empty_sample(snapshot: &ProcessMemorySnapshot) -> bool {
+    snapshot.rss_bytes.is_none()
+        && snapshot.virtual_bytes.is_none()
+        && snapshot.heap_bytes.is_none()
+        && snapshot.open_fds.is_none()
+        && snapshot.thread_count.is_none()
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(super) fn should_log_empty_sample(_snapshot: &ProcessMemorySnapshot) -> bool {
+    false
 }
 
 pub fn log_process_fd_snapshot() {

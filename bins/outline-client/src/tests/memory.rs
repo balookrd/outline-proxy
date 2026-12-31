@@ -45,3 +45,9 @@ fn jemalloc_page_matches_the_kernel_page() {
     let (jemalloc, kernel) = super::allocator_page_sizes().expect("both page sizes are readable");
     assert_eq!(jemalloc, kernel, "jemalloc page {jemalloc} vs kernel page {kernel}");
 }
+
+#[test]
+fn empty_resource_sampler_warning_is_suppressed_off_linux() {
+    let empty = super::ProcessMemorySnapshot::default();
+    assert_eq!(super::should_log_empty_sample(&empty), cfg!(target_os = "linux"));
+}
