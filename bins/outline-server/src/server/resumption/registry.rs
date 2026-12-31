@@ -582,6 +582,8 @@ impl OrphanRegistry {
             // our lookup and our await is not lost (`Notify::notified` only
             // observes wakes registered from this point on).
             let notified = notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             if self.reservations.contains_key(&id) {
                 let _ = tokio::time::timeout(RESERVATION_WAIT, notified).await;
             }
@@ -601,6 +603,8 @@ impl OrphanRegistry {
     pub(crate) async fn cancel_owf_tcp(&self, id: SessionId, owner: &str) -> bool {
         if let Some(notify) = self.reservations.get(&id).map(|entry| Arc::clone(entry.value())) {
             let notified = notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             if self.reservations.contains_key(&id) {
                 let _ = tokio::time::timeout(RESERVATION_WAIT, notified).await;
             }

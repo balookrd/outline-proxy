@@ -296,6 +296,7 @@ pub(super) async fn splice_owf_udp_home(
     let mut mesh_buf = BytesMut::new();
     let mut pending_packet: Option<(SocketAddr, Bytes)> = None;
     let mut resolve_queue = UdpResolveQueue::new();
+    let udp_ctx = services.udp_server_ctx();
 
     let exit = loop {
         let idle_deadline = last_activity + idle_timeout;
@@ -337,7 +338,7 @@ pub(super) async fn splice_owf_udp_home(
                                     if let Some(len) = resolve_queue
                                         .dispatch(
                                             &mut sockets,
-                                            &services.udp_server_ctx(),
+                                            &udp_ctx,
                                             default_resolved,
                                             target,
                                             payload,

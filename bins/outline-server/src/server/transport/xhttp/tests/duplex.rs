@@ -171,3 +171,31 @@ async fn unnegotiated_session_keeps_the_plain_wire() {
     session.drain_downlink(&mut drained);
     assert_eq!(drained, vec![Bytes::from_static(b"alpha")]);
 }
+
+/// A download-only XHTTP session (no uplink frames after setup) must stay alive
+/// as long as the GET consumer drains downlink chunks, because `drain_downlink`
+/// refreshes the progress clock used by `is_evictable`.
+#[tokio::test]
+async fn download_only_session_stays_alive_without_uplink_frames() {
+    let session = Arc::new(XhttpSession::new(Arc::from("download-only"), None, None, None));
+    tokio::time::sleep(Duration::from_millis(40)).await;
+
+    let duplex = XhttpDuplex {
+        session: Arc::clone(&session),
+        udp_records: false,
+    };
+    let (_reader, mut writer) = duplex.split_io();
+    XhttpDuplex::send(&mut writer, XhttpMsg::Binary(Bytes::from_static(b"chunk-1")))
+        .await
+        .expect("downlink push must succeed");
+
+    let mut drained: Vec<Bytes> = Vec::new();
+    session.drain_downlink(&mut drained);
+    assert_eq!(drained, vec![Bytes::from_static(b"chunk-1")]);
+
+    let cutoff = Instant::now() - Duration::from_millis(20);
+    assert!(
+        !session.is_evictable(cutoff),
+        "actively draining download-only session must not be evicted without uplink frames"
+    );
+}

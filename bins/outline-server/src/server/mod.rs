@@ -41,7 +41,6 @@ mod resumption;
 mod salt_replay;
 mod scratch;
 mod services;
-mod setup;
 mod shutdown;
 mod state;
 #[cfg_attr(not(feature = "control"), allow(dead_code))]

@@ -978,12 +978,18 @@ impl Metrics {
         user: &Arc<str>,
         batch: &outline_wire::owf::diagnostics::DiagnosticBatch,
     ) -> bool {
+        const TTL: Duration = Duration::from_secs(86_400);
         let now = Instant::now();
+        if self.diagnostic_batches.len() > 256 && !self.diagnostic_batches.contains_key(user) {
+            self.diagnostic_batches.retain(|_, q| {
+                while q.front().is_some_and(|(_, at)| now.duration_since(*at) >= TTL) {
+                    q.pop_front();
+                }
+                !q.is_empty()
+            });
+        }
         let mut batches = self.diagnostic_batches.entry(Arc::clone(user)).or_default();
-        while batches
-            .front()
-            .is_some_and(|(_, at)| now.duration_since(*at) >= Duration::from_secs(86_400))
-        {
+        while batches.front().is_some_and(|(_, at)| now.duration_since(*at) >= TTL) {
             batches.pop_front();
         }
         if batches.iter().any(|(id, _)| *id == batch.id) {
