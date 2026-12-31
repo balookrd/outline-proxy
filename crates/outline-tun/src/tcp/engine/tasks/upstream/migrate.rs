@@ -663,7 +663,7 @@ impl TunTcpEngine {
         // byte stream in order.
         let mut carrier = plan.carrier.lock().await;
 
-        let (replay, epoch) = {
+        let (replay, epoch, committed_uplink) = {
             let mut state = flow.lock().await;
             if matches!(state.status, TcpFlowStatus::Closed) {
                 bail!("carrier migration: flow closed while the redial was in flight");
@@ -698,7 +698,8 @@ impl TunTcpEngine {
                 state.routing.uplink_name = uplink_name_at(&plan.manager, target);
                 commit_flow_changes(&mut state, &self.inner.tcp);
             }
-            (replay, state.resume.carrier_epoch())
+            let committed_uplink = state.routing.uplink_name.clone();
+            (replay, state.resume.carrier_epoch(), committed_uplink)
         };
 
         let writer = writer_slot
@@ -719,7 +720,7 @@ impl TunTcpEngine {
             // that a future attempt could have used.
             metrics::record_tun_tcp_event(
                 &plan.group_name,
-                &plan.uplink_name,
+                &committed_uplink,
                 "carrier_migration_replay_failed",
             );
             return Err(error.context("carrier migration: replaying the uplink tail failed"));
@@ -732,11 +733,12 @@ impl TunTcpEngine {
         let mut replayed_down = 0usize;
         if let Some(payload) = downlink_replay {
             replayed_down = payload.len();
-            self.deliver_downlink_replay(key, flow, plan, payload).await?;
+            self.deliver_downlink_replay(key, flow, plan, &committed_uplink, payload)
+                .await?;
         }
 
         debug!(
-            uplink = %plan.uplink_name,
+            uplink = %committed_uplink,
             up_acked,
             uplink_replay_bytes = replayed,
             downlink_replay_bytes = replayed_down,
@@ -753,6 +755,7 @@ impl TunTcpEngine {
         key: &TcpFlowKey,
         flow: &Arc<Mutex<TcpFlowState>>,
         plan: &MigrationPlan,
+        uplink_name: &str,
         payload: Vec<u8>,
     ) -> Result<()> {
         let len = payload.len();
@@ -774,12 +777,12 @@ impl TunTcpEngine {
         let flush = flush.map_err(|error| {
             error.context("carrier migration: building the downstream replay packets failed")
         })?;
-        self.write_server_flush(key, flush, &plan.group_name, &plan.uplink_name)
+        self.write_server_flush(key, flush, &plan.group_name, uplink_name)
             .await
             .map_err(|error| {
                 error.context("carrier migration: writing the downstream replay to the TUN failed")
             })?;
-        metrics::flow_bytes_counter("tcp", "down", &plan.group_name, &plan.uplink_name).add(len);
+        metrics::flow_bytes_counter("tcp", "down", &plan.group_name, uplink_name).add(len);
         Ok(())
     }
 }

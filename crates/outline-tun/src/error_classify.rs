@@ -13,7 +13,7 @@ const EXTERNAL_WS_CLOSE_STRINGS: &[&str] = &[
     "h3_no_error",
 ];
 
-pub(crate) fn is_ws_closed(error: &Error) -> bool {
+pub(crate) fn is_carrier_closed(error: &Error) -> bool {
     if find_typed::<OwfCarrierBroken>(error).is_some() {
         return false;
     }

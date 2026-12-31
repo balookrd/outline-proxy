@@ -1104,6 +1104,12 @@ impl TunUdpEngine {
                 },
             }
         }
+        // Both the target and the fallback dial failed. The old OWF UDP
+        // session was already retired for migration without a Reset, so it
+        // remains parked on the server until the server's `orphan_ttl_udp_secs`
+        // sweep; UDP has no tcpack-prefix-style cancel token to retire it
+        // eagerly here, and close_udp_flow() cannot cancel a session that is
+        // no longer the transport's active one.
         metrics::record_tun_udp_event(&group_label, &source_name, "h1_offload_failed");
         UdpH1OffloadOutcome::Failed
     }
@@ -1485,7 +1491,7 @@ pub(super) enum ReaderStop {
 
 impl ReaderStop {
     pub(super) fn classify(error: &anyhow::Error) -> Self {
-        if is_clean_ws_close(error) {
+        if is_clean_carrier_close(error) {
             return Self::CleanClose;
         }
         if outline_transport::is_owf_upstream_reset(error)
@@ -1529,7 +1535,7 @@ impl ReaderStop {
 /// the typed [`CarrierClosed`] marker anywhere in the error chain (the documented
 /// detection path, robust to added context layers). A *dirty* read error
 /// returns `false` and escalates as before.
-fn is_clean_ws_close(error: &anyhow::Error) -> bool {
+fn is_clean_carrier_close(error: &anyhow::Error) -> bool {
     if error
         .chain()
         .any(|cause| cause.downcast_ref::<outline_transport::OwfCarrierBroken>().is_some())

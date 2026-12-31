@@ -13,7 +13,7 @@ use shadowsocks_crypto::CryptoError;
 use socks5_proto::TargetAddr;
 use tokio::sync::{Mutex, mpsc};
 
-use super::{ReaderStop, UdpFlowState, close_udp_flow, is_clean_ws_close};
+use super::{ReaderStop, UdpFlowState, close_udp_flow, is_clean_carrier_close};
 use crate::udp::UdpFlowKey;
 use crate::wire::IpVersion;
 
@@ -71,7 +71,7 @@ async fn close_udp_flow_cancels_bound_owf_transport() {
 fn bare_ws_closed_is_clean() {
     let err = anyhow::Error::from(CarrierClosed);
     assert!(
-        is_clean_ws_close(&err),
+        is_clean_carrier_close(&err),
         "a bare CarrierClosed marker must classify as a clean close, not a runtime failure",
     );
 }
@@ -84,7 +84,7 @@ fn ws_closed_under_context_is_clean() {
     // as a data-plane failure the moment any context is added.
     let err = anyhow::Error::from(CarrierClosed).context("reading UDP downlink packet");
     assert!(
-        is_clean_ws_close(&err),
+        is_clean_carrier_close(&err),
         "CarrierClosed beneath a context layer must still classify as a clean close",
     );
 }
@@ -95,7 +95,7 @@ fn dirty_read_error_is_not_clean() {
     // carries no CarrierClosed marker and MUST still escalate as a runtime failure.
     let err = anyhow!("websocket read failed: IO error: Invalid close code: 1013");
     assert!(
-        !is_clean_ws_close(&err),
+        !is_clean_carrier_close(&err),
         "a genuine read error must NOT be suppressed as a clean close",
     );
 }
