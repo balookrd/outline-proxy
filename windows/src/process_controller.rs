@@ -12,6 +12,10 @@ use crate::config_generator::ConfigGenerator;
 use crate::profile_store::{AppSettings, ProfileStore, ServerProfile};
 use crate::proxy_manager::SystemProxyManager;
 
+#[cfg(all(test, windows))]
+#[path = "tests/process_controller_tun.rs"]
+mod tun_tests;
+
 /// Maximum number of log lines retained in memory.
 pub const MAX_LOG_LINES: usize = 1000;
 
@@ -231,6 +235,12 @@ impl ProcessController {
             ProcessState::Running { .. } | ProcessState::Starting | ProcessState::Stopping
         ) {
             bail!("Process is already starting, running, or stopping");
+        }
+        #[cfg(windows)]
+        if matches!(current_state, ProcessState::Error(_))
+            && self.service_mode.load(Ordering::SeqCst)
+        {
+            self.stop_locked(app_handle).await?;
         }
 
         {
@@ -461,10 +471,8 @@ impl ProcessController {
                 .and_then(|r| r);
 
         if self.cancel_start.load(Ordering::SeqCst) {
-            let _ = tokio::task::spawn_blocking(crate::tun_service::stop_tunnel).await;
-            self.service_mode.store(false, Ordering::SeqCst);
-            self.mark_start_cancelled(app_handle);
-            return Ok(());
+            let stop_result = Self::request_tun_stop().await;
+            return self.finish_cancelled_tun_start(stop_result, app_handle);
         }
 
         let resp = match connect_result {
@@ -679,6 +687,11 @@ impl ProcessController {
             self.cancel_start.store(true, Ordering::SeqCst);
         }
         let _lifecycle = self.lifecycle.lock().await;
+        self.stop_locked(app_handle).await
+    }
+
+    /// Stops the process with the lifecycle lock held by the caller.
+    async fn stop_locked(&self, app_handle: Option<&tauri::AppHandle>) -> Result<()> {
         let current_state = self.state();
         if current_state == ProcessState::Stopped {
             return Ok(());
@@ -703,17 +716,7 @@ impl ProcessController {
                 if let Some(handle) = self.service_monitor.lock().await.take() {
                     handle.abort();
                 }
-                let stop_result =
-                    tokio::task::spawn_blocking(crate::tun_service::stop_tunnel).await;
-                let failure = match stop_result {
-                    Ok(Ok(resp)) if resp.ok => None,
-                    Ok(Ok(resp)) => {
-                        Some(resp.error.unwrap_or_else(|| "TUN service rejected stop".into()))
-                    },
-                    Ok(Err(err)) => Some(err),
-                    Err(err) => Some(format!("TUN service stop task join failed: {err}")),
-                };
-                if let Some(err) = failure {
+                if let Err(err) = Self::request_tun_stop().await {
                     let msg = format!("Failed to stop TUN service: {err}");
                     self.set_error(&msg, app_handle);
                     bail!(msg);
@@ -758,6 +761,37 @@ impl ProcessController {
 
         self.push_log("outline-client stopped".to_string(), app_handle);
         self.emit_status_change(app_handle);
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    async fn request_tun_stop() -> std::result::Result<(), String> {
+        let response = tokio::task::spawn_blocking(crate::tun_service::stop_tunnel)
+            .await
+            .map_err(|err| format!("TUN service stop task join failed: {err}"))??;
+        if response.ok {
+            Ok(())
+        } else {
+            Err(response.error.unwrap_or_else(|| "TUN service rejected stop".into()))
+        }
+    }
+
+    #[cfg(windows)]
+    fn finish_cancelled_tun_start(
+        &self,
+        stop_result: std::result::Result<(), String>,
+        app_handle: Option<&tauri::AppHandle>,
+    ) -> Result<()> {
+        if let Err(err) = stop_result {
+            // Connect can reach the service even if its response is lost.
+            // Keep routing subsequent Stop calls to the service until it acknowledges one.
+            self.service_mode.store(true, Ordering::SeqCst);
+            let msg = format!("Failed to stop TUN service after cancelled start: {err}");
+            self.set_error(&msg, app_handle);
+            bail!(msg);
+        }
+        self.service_mode.store(false, Ordering::SeqCst);
+        self.mark_start_cancelled(app_handle);
         Ok(())
     }
 

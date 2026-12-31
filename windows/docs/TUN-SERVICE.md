@@ -126,6 +126,11 @@ Request error:
   `error` state the message is also copied into `error`.
 - `stop` terminates the child (`TerminateProcess` + wait up to 3 s), deletes the
   config and returns state `stopped`.
+- If a GUI Stop cancels a start after Connect was sent, the controller sends
+  Stop to the service. If the service rejects that request or its response
+  is unavailable, the controller reports `error` and routes subsequent Stop
+  requests to the service until it acknowledges a stop. A new Connect also
+  retries the Stop before starting a tunnel or a SOCKS5 client.
 
 ### Liveness
 
