@@ -161,3 +161,60 @@ async fn diagnostics_fall_back_from_unavailable_owf_and_dead_wires_to_ss_xhttp()
     server.kill()?;
     Ok(())
 }
+
+/// All wires hang: the shared 32 s budget must cap the whole walk, not reset
+/// for every wire, and the failure must be reported as a timeout.
+#[tokio::test]
+async fn diagnostics_share_the_global_deadline_across_five_hanging_wires()
+-> Result<(), Box<dyn std::error::Error>> {
+    if !e2e_enabled() {
+        return Ok(());
+    }
+    let dir = TestDir::new()?;
+    let mut addrs = Vec::new();
+    for _ in 0..5 {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+        addrs.push(listener.local_addr()?);
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                held.push(socket);
+            }
+        });
+    }
+    let wire = |index: usize| Wire::SsXhttp {
+        tcp_url: format!("http://{}{PATH_SS_XHTTP}", addrs[index]),
+        udp_url: None,
+        mode: "xhttp_h1".into(),
+    };
+    let mut upload = UplinkSpec::new("up", wire(0), Creds::ss());
+    for index in 1..5 {
+        upload = upload.with_fallback(wire(index), Creds::ss());
+    }
+    let client_cfg =
+        ClientConfig::new(reserve_addr()?, &dir.path().join("state.toml"), ProbeSpec::disabled())
+            .group(GroupSpec::new("active_active", "per_flow").uplink(upload))
+            .render();
+    let path = write_file(dir.path(), "client.toml", &client_cfg)?;
+    let args = outline_client::config::Args::try_parse_from([
+        "outline-client",
+        "--config",
+        path.to_str().unwrap(),
+    ])?;
+    let config = outline_client::config::load_config(&path, &args).await?;
+    let batch = DiagnosticBatch::from_labels([5u8; 16], &[("ss_xhttp_h1", "runtime")]).unwrap();
+    let started = std::time::Instant::now();
+    let error = outline_uplink::send_diagnostic_batch(&config.groups[0].uplinks[0], batch)
+        .await
+        .expect_err("five hanging wires must exhaust the diagnostic deadline");
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= Duration::from_secs(30) && elapsed < Duration::from_secs(37),
+        "diagnostic deadline must be shared globally across wires, took {elapsed:?}"
+    );
+    assert!(
+        format!("{error:#}").contains("timed out"),
+        "deadline exhaustion must surface as a timeout: {error:#}"
+    );
+    Ok(())
+}
