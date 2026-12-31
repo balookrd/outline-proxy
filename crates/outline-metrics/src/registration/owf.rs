@@ -34,7 +34,7 @@ pub(super) fn build(registry: &Registry) -> OwfFields {
         IntCounterVec,
         "outline_ws_owf_fallback_total",
         "OWF carrier ladder fallbacks (h3 -> h2, h2 -> h1) by classified reason \
-         (timeout / l4 / l4 / tls / goaway / accept_tag / other), owning uplink and \
+         (timeout / l4 / tls / goaway / accept_tag / other), owning uplink and \
          dial source (traffic / probe).",
         ["from", "to", "reason", "uplink", "source"]
     );

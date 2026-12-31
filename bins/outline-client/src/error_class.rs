@@ -32,8 +32,8 @@ fn is_client_write_failure(error: &Error) -> bool {
     find_typed::<ClientIo>(error).is_some_and(|c| c.is_write())
 }
 
-/// External-library WebSocket close strings that cannot be replaced with a
-/// typed marker (they originate from tungstenite / rustls).
+/// External-library TLS/H3 close strings that cannot be replaced with a
+/// typed marker (they originate from rustls / quinn / h3).
 const EXTERNAL_WS_CLOSE_STRINGS: &[&str] = &[
     "connection reset without closing handshake",
     "peer closed connection without sending tls close_notify",

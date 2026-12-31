@@ -11,7 +11,7 @@ For every UDP flow read from the TUN device and routed to a tunnel uplink, the e
 | Transport | Limit | Error |
 |---|---|---|
 | VLESS-UDP | 65 536 bytes of payload (`MAX_VLESS_UDP_PAYLOAD`) | `OversizedUdpDatagram { transport: "vless-udp", payload_len, limit }` |
-| Shadowsocks UDP over a plain UDP socket (`UdpWsTransport::from_socket`) | 65 507 bytes (`MAX_UDP_SOCKET_PACKET_SIZE`) | `Ss2022Error::OversizedUdpUplink` (carries no limit) |
+| Shadowsocks UDP over a plain UDP socket (`UdpCarrierTransport::from_socket`) | 65 507 bytes (`MAX_UDP_SOCKET_PACKET_SIZE`) | `Ss2022Error::OversizedUdpUplink` (carries no limit) |
 
 The engine detects both errors with `is_dropped_oversized_udp_error` and sends the failure to the PMTUD path instead of treating it as an uplink failure.
 

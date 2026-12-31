@@ -354,7 +354,10 @@ where
         match op() {
             Ok(()) => return Ok(()),
             Err(err) => {
-                if attempt + 1 >= WINTUN_SEND_YIELD_ATTEMPTS + WINTUN_SEND_SLEEP_ATTEMPTS {
+                // Do not spin-retry deterministic oversized-packet errors.
+                if err.to_string().contains("packet too large for Wintun")
+                    || attempt + 1 >= WINTUN_SEND_YIELD_ATTEMPTS + WINTUN_SEND_SLEEP_ATTEMPTS
+                {
                     return Err(err);
                 }
                 if attempt < WINTUN_SEND_YIELD_ATTEMPTS {

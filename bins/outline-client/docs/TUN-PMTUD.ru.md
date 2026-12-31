@@ -11,7 +11,7 @@
 | Транспорт | Предел | Ошибка |
 |---|---|---|
 | VLESS-UDP | 65 536 байт payload (`MAX_VLESS_UDP_PAYLOAD`) | `OversizedUdpDatagram { transport: "vless-udp", payload_len, limit }` |
-| Shadowsocks UDP через обычный UDP-сокет (`UdpWsTransport::from_socket`) | 65 507 байт (`MAX_UDP_SOCKET_PACKET_SIZE`) | `Ss2022Error::OversizedUdpUplink` (предел не передаётся) |
+| Shadowsocks UDP через обычный UDP-сокет (`UdpCarrierTransport::from_socket`) | 65 507 байт (`MAX_UDP_SOCKET_PACKET_SIZE`) | `Ss2022Error::OversizedUdpUplink` (предел не передаётся) |
 
 Движок распознаёт обе ошибки через `is_dropped_oversized_udp_error` и отправляет отказ в PMTUD-путь, а не считает его сбоем аплинка.
 

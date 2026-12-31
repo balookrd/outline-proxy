@@ -8,7 +8,7 @@ use super::{CipherKind, TuningPreset, UserEntry};
 #[command(
     name = "outline-server",
     version,
-    about = "Shadowsocks relay with WebSocket transport, UDP support and multi-user keys"
+    about = "Shadowsocks / VLESS / OWF relay with XHTTP/HTTP3 transport, UDP support and multi-user keys"
 )]
 pub(super) struct ConfigArgs {
     #[arg(long, env = "OUTLINE_SS_CONFIG")]

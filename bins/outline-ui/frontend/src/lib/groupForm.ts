@@ -49,9 +49,9 @@ export const ADVANCED_FIELDS: readonly AdvancedField[] = [
   { key: 'failure_penalty_max_ms', label: 'Failure penalty max (ms)', kind: 'int', section: 'Scoring' },
   { key: 'failure_penalty_halflife_secs', label: 'Failure penalty half-life (s)', kind: 'int', section: 'Scoring' },
   // Keepalive
-  { key: 'udp_ws_keepalive_secs', label: 'UDP WS keepalive (s)', kind: 'int', section: 'Keepalive' },
-  { key: 'tcp_ws_keepalive_secs', label: 'TCP WS keepalive (s)', kind: 'int', section: 'Keepalive' },
-  { key: 'tcp_ws_standby_keepalive_secs', label: 'TCP WS standby keepalive (s)', kind: 'int', section: 'Keepalive' },
+  { key: 'udp_ws_keepalive_secs', label: 'UDP carrier keepalive (s)', kind: 'int', section: 'Keepalive' },
+  { key: 'tcp_ws_keepalive_secs', label: 'TCP carrier keepalive (s)', kind: 'int', section: 'Keepalive' },
+  { key: 'tcp_ws_standby_keepalive_secs', label: 'TCP carrier standby keepalive (s)', kind: 'int', section: 'Keepalive' },
   { key: 'tcp_active_keepalive_secs', label: 'TCP active keepalive (s)', kind: 'int', section: 'Keepalive' },
   { key: 'warm_probe_keepalive_secs', label: 'Warm probe keepalive (s)', kind: 'int', section: 'Keepalive' },
   // VLESS UDP mux

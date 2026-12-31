@@ -140,7 +140,7 @@ export const TUNING_FIELD_SPECS: ReadonlyArray<{
   { key: 'xhttp_max_sessions_per_ip', label: 'XHTTP max sessions/IP', zeroOptOut: true },
   { key: 'xhttp_max_concurrent_relay_tasks', label: 'XHTTP max concurrent relay tasks', zeroOptOut: true },
   { key: 'dns_cache_max_entries', label: 'DNS cache max entries', zeroOptOut: true },
-  { key: 'ws_data_channel_capacity', label: 'WS data channel capacity (chunks)' },
+  { key: 'ws_data_channel_capacity', label: 'Data channel capacity (chunks)' },
 ];
 
 export interface EditableEndpoint {
