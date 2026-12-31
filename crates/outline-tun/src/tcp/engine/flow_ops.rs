@@ -386,13 +386,28 @@ impl TunTcpEngine {
         key: &TcpFlowKey,
     ) -> Option<(Arc<Mutex<TcpFlowState>>, FlowRetirement)> {
         let flow = self.lookup_flow(key).await?;
+        self.begin_retire_flow_exact(key, &flow, None).await
+    }
+
+    async fn begin_retire_flow_exact(
+        &self,
+        key: &TcpFlowKey,
+        flow: &Arc<Mutex<TcpFlowState>>,
+        expected_flow_id: Option<u64>,
+    ) -> Option<(Arc<Mutex<TcpFlowState>>, FlowRetirement)> {
         let (write_active, id, close_signal) = {
             let state = flow.lock().await;
+            if expected_flow_id.is_some_and(|expected| state.id != expected) {
+                return None;
+            }
             (Arc::clone(&state.write_active), state.id, state.signals.close_signal.clone())
         };
         let mut active = write_active.write_owned().await;
         let current = self.lookup_flow(key).await?;
-        if !Arc::ptr_eq(&flow, &current) || !*active {
+        if !Arc::ptr_eq(flow, &current) || !*active {
+            return None;
+        }
+        if expected_flow_id.is_some_and(|expected| expected != id) {
             return None;
         }
         *active = false;
@@ -411,7 +426,7 @@ impl TunTcpEngine {
             .inner
             .flows
             .get(key)
-            .is_some_and(|entry| Arc::ptr_eq(entry.value(), &flow));
+            .is_some_and(|entry| Arc::ptr_eq(entry.value(), flow));
         if !still_in_map && counted.swap(false, std::sync::atomic::Ordering::AcqRel) {
             self.inner
                 .retired_flows
@@ -420,12 +435,12 @@ impl TunTcpEngine {
         let retirement = FlowRetirement {
             inner: Arc::clone(&self.inner),
             key: key.clone(),
-            flow: Arc::clone(&flow),
+            flow: Arc::clone(flow),
             id,
             close_signal,
             counted_retired: Some(counted),
         };
-        Some((flow, retirement))
+        Some((Arc::clone(flow), retirement))
     }
 
     pub(super) async fn abort_flow_with_rst(&self, key: &TcpFlowKey, reason: &'static str) {
@@ -451,7 +466,11 @@ impl TunTcpEngine {
             self.inner.carrier_eviction_index.remove(key, expected_flow_id);
             return false;
         }
-        let Some((flow, _retirement)) = self.begin_retire_flow(key).await else {
+        // Retire the exact incarnation whose id matched above. Re-looking up a
+        // fresh flow with the same 4-tuple here would reset the replacement.
+        let Some((flow, _retirement)) =
+            self.begin_retire_flow_exact(key, &flow, Some(expected_flow_id)).await
+        else {
             return false;
         };
         self.abort_removed_flow_with_rst(key, Arc::clone(&flow), reason).await;

@@ -238,15 +238,20 @@ impl TunTcpEngine {
                                         admitted_flow_id = flow_id,
                                         "TUN TCP carrier budget full on SNI re-route: evicting LRU tunnelled flow"
                                     );
-                                    engine
+                                    if engine
                                         .abort_flow_with_rst_if_id(
                                             &candidate.key,
                                             candidate.flow_id,
                                             "carrier_cap",
                                         )
-                                        .await;
-                                    evicted_slot = Some(slots.acquire_evicted());
-                                    break;
+                                        .await
+                                    {
+                                        evicted_slot = Some(slots.acquire_evicted());
+                                        break;
+                                    }
+                                    // Stale LRU entry (flow already gone or
+                                    // retiring): keep walking instead of
+                                    // overrunning the carrier budget.
                                 }
                                 if let Some(slot) = evicted_slot {
                                     Some(slot)

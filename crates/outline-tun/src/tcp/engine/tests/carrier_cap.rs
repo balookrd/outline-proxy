@@ -244,6 +244,25 @@ async fn reusing_key_while_old_flow_retires_keeps_active_flow_count_accurate() {
         .await
         .unwrap();
 
+    // A stale eviction (old id) must not retire the replacement incarnation.
+    assert!(
+        !engine.abort_flow_with_rst_if_id(&key_a, 1, "evicted").await,
+        "stale LRU id must not evict the new incarnation on the same tuple"
+    );
+    assert!(engine.inner.flows.contains_key(&key_a));
+    assert!(
+        *engine
+            .lookup_flow(&key_a)
+            .await
+            .unwrap()
+            .lock()
+            .await
+            .write_active
+            .try_read()
+            .unwrap(),
+        "the replacement flow must remain writable"
+    );
+
     let key_b = test_flow_key(40511);
     engine
         .insert_flow(
