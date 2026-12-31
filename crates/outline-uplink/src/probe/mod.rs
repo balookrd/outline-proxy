@@ -30,7 +30,7 @@ use outline_transport::DnsCache;
 use crate::config::{ProbeConfig, SsPathKind, TransportMode, UplinkConfig, UplinkTransport};
 
 use self::carrier::run_carrier_probe;
-use self::dns::run_dns_probe;
+use self::dns::{Phase, PhaseMark, run_dns_probe};
 use self::http::run_http_probe;
 use self::metrics::run_stage;
 use self::tcp_tunnel::run_tcp_tunnel_probe;
@@ -578,6 +578,7 @@ async fn run_udp_probe(
     let app_ok: Option<bool> = if !carrier_ok {
         Some(false)
     } else if let Some(dns_probe) = &probe.dns {
+        let phase = PhaseMark::new();
         let attempt = run_stage(
             group,
             &uplink.name,
@@ -595,6 +596,7 @@ async fn run_udp_probe(
                 // Split between a warm transport that may be dead and the
                 // fresh redial (see `run_dns_probe`).
                 probe.timeout,
+                &phase,
                 owf_carrier_flag.clone(),
                 Some(&owf_downgraded),
             ),
@@ -606,7 +608,8 @@ async fn run_udp_probe(
                 Some(ok)
             },
             Err(err) => {
-                if !outline_transport::is_owf_carrier_failure(&err)
+                if phase.get() == Phase::Read
+                    && !outline_transport::is_owf_carrier_failure(&err)
                     && !outline_transport::is_owf_h1_flow_cap_reached(&err)
                     && !outline_transport::is_owf_config_rejected(&err)
                 {

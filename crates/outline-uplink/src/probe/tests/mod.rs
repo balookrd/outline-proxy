@@ -413,6 +413,47 @@ fn split_health_report_reports_dns_failure_only_from_an_actual_dns_probe() {
     assert_eq!(tcp_only_report.diagnosis_label(), "healthy");
 }
 
+#[tokio::test]
+async fn dns_probe_timeout_before_sending_does_not_report_dns_failure() {
+    use std::time::Duration;
+
+    use crate::config::{DnsProbeConfig, TransportMode};
+    use crate::tests::{make_uplink, probe_disabled};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/ss", listener.local_addr().unwrap());
+    let mut uplink = make_uplink("dns-stall", &url);
+    uplink.udp_xhttp_url = Some(url.parse().unwrap());
+    let probe = crate::config::ProbeConfig {
+        timeout: Duration::from_millis(200),
+        dns: Some(DnsProbeConfig {
+            server: "192.0.2.1".to_owned(),
+            port: 53,
+            name: "example.com".to_owned(),
+        }),
+        ..probe_disabled()
+    };
+    let cache = Arc::new(outline_transport::DnsCache::default());
+    for dial_permits in [0, 1] {
+        let outcome = super::run_udp_probe(
+            &cache,
+            "main",
+            &uplink,
+            &probe,
+            Arc::new(tokio::sync::Semaphore::new(dial_permits)),
+            TransportMode::XhttpH1,
+            None,
+        )
+        .await;
+        assert!(outcome.applicable);
+        assert!(!outcome.transport_ok);
+        assert_eq!(
+            outcome.dns_probe_ok, None,
+            "no DNS packet was sent with {dial_permits} permits"
+        );
+    }
+}
+
 #[test]
 fn split_health_report_distinguishes_dns_tcp_and_owf_carrier() {
     use crate::manager::probe::outcome::ProbeOutcome;

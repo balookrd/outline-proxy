@@ -430,3 +430,21 @@ fn owf_failback_hold_active_respects_probe_flag_and_expiry() {
     assert!(st.clear_expired_owf_failback_hold_if_probes_disabled(false, now));
     assert!(st.owf_failback_hold.is_none());
 }
+
+#[test]
+fn owf_fallback_rotation_keeps_primary_probe_confirmation() {
+    let now = Instant::now();
+    let mut status = PerTransportStatus {
+        active_wire: 1,
+        owf_failback_hold: Some(crate::manager::status::OwfFailbackHold {
+            until: now - Duration::from_secs(1),
+            successful_probes: 0,
+        }),
+        ..Default::default()
+    };
+    status.observe_owf_primary_probe(true, now);
+    status.active_wire = 2;
+    status.hold_owf_failback(now);
+    status.observe_owf_primary_probe(true, now);
+    assert_eq!(status.active_wire, 0, "a fallback rotation must preserve the recovered primary");
+}

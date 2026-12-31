@@ -94,7 +94,9 @@ pub(crate) fn stalled(budget: Duration, phase: Phase) -> anyhow::Error {
 ///
 /// The redial stops [`FRESH_DIAL_SLACK`] short of `budget`, so a stall comes
 /// back as an error naming the step it stalled at, with the warm attempt's
-/// failure attached, rather than as the caller's bare timeout.
+/// failure attached, rather than as the caller's bare timeout. The caller
+/// keeps the phase marker so even its own deadline can distinguish a DNS
+/// reply timeout from a stall before the query was sent.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn run_dns_probe(
     cache: &Arc<DnsCache>,
@@ -105,6 +107,7 @@ pub(super) async fn run_dns_probe(
     effective_udp_mode: TransportMode,
     warm_slot: Option<&WarmUdpProbeSlot>,
     budget: Duration,
+    phase: &PhaseMark,
     owf_carrier_confirmed: Option<Arc<AtomicBool>>,
     owf_downgraded: Option<&std::sync::Mutex<Option<TransportMode>>>,
 ) -> Result<(bool, Option<TransportMode>)> {
@@ -119,7 +122,6 @@ pub(super) async fn run_dns_probe(
             budget / 2
         };
         let mut used_warm = false;
-        let phase = PhaseMark::new();
         let attempt = run_dns_probe_once(
             cache,
             group,
@@ -130,7 +132,7 @@ pub(super) async fn run_dns_probe(
             warm_slot,
             true,
             &mut used_warm,
-            &phase,
+            phase,
             owf_carrier_confirmed.as_deref(),
             owf_downgraded,
         );
@@ -152,7 +154,7 @@ pub(super) async fn run_dns_probe(
         warm_error = Some(error);
     }
     let mut used_warm = false;
-    let phase = PhaseMark::new();
+    phase.set(Phase::Queue);
     let fresh_started = Instant::now();
     let attempt = run_dns_probe_once(
         cache,
@@ -164,7 +166,7 @@ pub(super) async fn run_dns_probe(
         warm_slot,
         false,
         &mut used_warm,
-        &phase,
+        phase,
         owf_carrier_confirmed.as_deref(),
         owf_downgraded,
     );

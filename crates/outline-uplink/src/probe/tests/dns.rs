@@ -258,6 +258,7 @@ async fn owf_dns_probe_on_h1_succeeds_without_retaining_warm_slot() {
         TransportMode::XhttpH1,
         Some(&warm_slot),
         Duration::from_secs(5),
+        &PhaseMark::new(),
         None,
         None,
     )
@@ -989,6 +990,7 @@ async fn owf_dns_probe_attributes_dial_and_cancel_to_uplink_without_dropped() {
         TransportMode::XhttpH1,
         None,
         Duration::from_millis(300),
+        &PhaseMark::new(),
         None,
         None,
     )
