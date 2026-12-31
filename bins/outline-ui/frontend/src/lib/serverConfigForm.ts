@@ -596,22 +596,14 @@ export function buildSharedPatch(
     dirtySections.push('tuning_profile');
   }
 
-  const tuningChanged = TUNING_FIELD_SPECS.some(
-    (s) => curr.tuningOverrides[s.key] !== init.tuningOverrides[s.key],
-  );
-  if (tuningChanged) {
-    const anySet = TUNING_FIELD_SPECS.some((s) => curr.tuningOverrides[s.key] !== null);
-    if (!anySet) {
-      patch.tuning = null;
-    } else {
-      const tPatch: Partial<TuningOverridesConfig> = {};
-      for (const spec of TUNING_FIELD_SPECS) {
-        if (curr.tuningOverrides[spec.key] !== init.tuningOverrides[spec.key]) {
-          tPatch[spec.key] = curr.tuningOverrides[spec.key];
-        }
-      }
-      patch.tuning = tPatch;
+  const tuningPatch: Partial<TuningOverridesConfig> = {};
+  for (const { key } of TUNING_FIELD_SPECS) {
+    if (curr.tuningOverrides[key] !== init.tuningOverrides[key]) {
+      tuningPatch[key] = curr.tuningOverrides[key];
     }
+  }
+  if (Object.keys(tuningPatch).length > 0) {
+    patch.tuning = tuningPatch;
     dirtySections.push('tuning');
   }
 

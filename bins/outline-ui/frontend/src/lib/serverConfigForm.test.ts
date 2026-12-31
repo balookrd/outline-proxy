@@ -106,7 +106,7 @@ describe('serverConfigForm', () => {
     expect(dirtySections).toEqual(['endpoints', 'http_fallback', 'access_keys', 'tuning']);
     expect(patch.access_keys).toEqual({ nodes: null });
     expect(patch.http_fallback).toBeNull();
-    expect(patch.tuning).toBeNull();
+    expect(patch.tuning).toEqual({ ws_data_channel_capacity: null });
     expect(patch.endpoints).toEqual([
       { path: '/xhttp', kind: 'xhttp_ss', padded: false },
       { path: '/vless', kind: 'xhttp_vless', padded: true },
