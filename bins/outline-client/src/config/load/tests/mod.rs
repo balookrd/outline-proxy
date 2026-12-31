@@ -352,8 +352,14 @@ fn build_macos_dns_proxy_config_populates_listen_and_uplink_hosts() {
     );
     assert_eq!(
         cfg.bootstrap_dns,
-        vec!["1.1.1.1:53".parse().unwrap(), "8.8.8.8:53".parse().unwrap()]
+        vec!["1.0.0.1:53".parse().unwrap(), "8.8.4.4:53".parse().unwrap()]
     );
+    for addr in &cfg.tunnel_dns {
+        assert!(
+            !cfg.bootstrap_dns.contains(addr),
+            "tunnel_dns and bootstrap_dns must stay disjoint: {addr}"
+        );
+    }
 }
 
 #[test]

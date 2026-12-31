@@ -393,11 +393,21 @@ pub(super) fn build_macos_dns_proxy_config_with_bootstrap(
         std::net::SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::new(1, 1, 1, 1)), 53);
     let google_dns =
         std::net::SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::new(8, 8, 8, 8)), 53);
+    // Keep bootstrap fallback IPs disjoint from tunnel_dns so tun-runner.sh
+    // can install /32 bypass routes for uplink resolution without leaking
+    // ordinary DNS queries outside utun.
+    let cf_secondary =
+        std::net::SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::new(1, 0, 0, 1)), 53);
+    let google_secondary =
+        std::net::SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::new(8, 8, 4, 4)), 53);
+    let tunnel_dns = vec![cf_dns, google_dns];
     let mut bootstrap_list = Vec::with_capacity(3);
-    if let Some(sys_dns) = bootstrap_dns {
+    if let Some(sys_dns) = bootstrap_dns
+        && !tunnel_dns.contains(&sys_dns)
+    {
         bootstrap_list.push(sys_dns);
     }
-    for fallback in [cf_dns, google_dns] {
+    for fallback in [cf_secondary, google_secondary] {
         if !bootstrap_list.contains(&fallback) {
             bootstrap_list.push(fallback);
         }
@@ -411,7 +421,7 @@ pub(super) fn build_macos_dns_proxy_config_with_bootstrap(
         uplink_hosts,
         bootstrap_dns: bootstrap_list,
         bypass_if_index,
-        tunnel_dns: vec![cf_dns, google_dns],
+        tunnel_dns,
     }
 }
 

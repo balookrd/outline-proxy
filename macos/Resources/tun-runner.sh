@@ -146,8 +146,18 @@ restore_dns() {
         if [ "$servers" = "EMPTY" ] || [ -z "$servers" ]; then
             printf 'remove State:/Network/Service/%s/DNS\n' "$service_id" | /usr/sbin/scutil >/dev/null 2>&1 || true
         else
-            printf 'd.init\nd.add ServerAddresses * %s\nset State:/Network/Service/%s/DNS\n' "$servers" "$service_id" \
-                | /usr/sbin/scutil >/dev/null 2>&1 || true
+            local safe_servers=""
+            for addr in $servers; do
+                if printf '%s\n' "$addr" | grep -Eq '^[0-9A-Fa-f:.]+$'; then
+                    safe_servers="${safe_servers:+$safe_servers }$addr"
+                fi
+            done
+            if [ -n "$safe_servers" ]; then
+                printf 'd.init\nd.add ServerAddresses * %s\nset State:/Network/Service/%s/DNS\n' "$safe_servers" "$service_id" \
+                    | /usr/sbin/scutil >/dev/null 2>&1 || true
+            else
+                printf 'remove State:/Network/Service/%s/DNS\n' "$service_id" | /usr/sbin/scutil >/dev/null 2>&1 || true
+            fi
         fi
     fi
     rm -f "$dns_backup_file"
@@ -259,15 +269,18 @@ case "$ACTION" in
             done
         done <<< "$ALL_HOSTS"
 
-        # 3b. Add host bypass routes for the bootstrap DNS servers used by the
-        # built-in DNS proxy (original system DNS from scutil plus 1.1.1.1 and
-        # 8.8.8.8). Without them the 0.0.0.0/1 and 128.0.0.0/1 utun routes
-        # capture bootstrap queries and reconnect resolution of uplink
-        # hostnames hangs after the DNS cache expires.
+        # 3b. Add host bypass routes ONLY for bootstrap DNS servers used to
+        # resolve VPN uplink hostnames (original system DNS from scutil
+        # excluding tunnel_dns 1.1.1.1/8.8.8.8, plus disjoint Cloudflare/Google
+        # secondary IPs 1.0.0.1 and 8.8.4.4). Never add 1.1.1.1/8.8.8.8 here:
+        # outline-tun uses those IPs as tunnel_dns, so /32 bypass routes would
+        # leak ALL ordinary DNS queries outside utun.
+        # On macOS XNU, IP_BOUND_IF without an ifscoped default or /32 route
+        # returns ENETUNREACH against 0.0.0.0/1 + 128.0.0.0/1 utun routes.
         DNS_SERVERS=$( {
             /usr/sbin/scutil --dns 2>/dev/null | extract_ipv4_dns_servers
-            printf '%s\n' 1.1.1.1 8.8.8.8
-        } | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | sort -u || true )
+            printf '%s\n' 1.0.0.1 8.8.4.4
+        } | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | grep -Ev '^(1\.1\.1\.1|8\.8\.8\.8)$' | sort -u || true )
         for IP in $DNS_SERVERS; do
             if is_valid_ipv4 "$IP"; then
                 if ! grep -Fxq "$IP" "$SERVER_IP_FILE" 2>/dev/null; then

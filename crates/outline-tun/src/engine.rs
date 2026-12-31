@@ -194,12 +194,10 @@ pub async fn spawn_tun_loop(
         crate::device_stats::spawn_collector(name);
     }
     if let Some(dns_cfg) = config.dns_proxy.clone() {
-        match crate::dns_proxy::spawn_dns_proxy(dns_cfg).await {
-            Ok(handle) => std::mem::forget(handle),
-            Err(error) => {
-                warn!(error = %format!("{error:#}"), "failed to start built-in TUN DNS proxy");
-            },
-        }
+        let listen = dns_cfg.listen;
+        crate::dns_proxy::spawn_dns_proxy(dns_cfg)
+            .await
+            .with_context(|| format!("failed to start built-in TUN DNS proxy on {listen}"))?;
     }
     #[cfg(unix)]
     {

@@ -10,6 +10,7 @@ use tracing::{debug, warn};
 
 const UPSTREAM_TIMEOUT: Duration = Duration::from_millis(1500);
 const TCP_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_CONCURRENT_QUERIES: usize = 128;
 
 /// Configuration for the built-in TUN DNS proxy.
 #[derive(Debug, Clone)]
@@ -87,26 +88,44 @@ pub async fn spawn_dns_proxy(cfg: DnsProxyConfig) -> Result<tokio::task::JoinHan
         .await
         .with_context(|| format!("bind DNS proxy TCP socket on {}", cfg.listen))?;
     let handle = tokio::spawn(async move {
+        let limiter = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_QUERIES));
         let udp_cfg = cfg.clone();
-        tokio::join!(run_udp_proxy(udp_sock, udp_cfg), run_tcp_proxy(tcp_listener, cfg));
+        tokio::join!(
+            run_udp_proxy(udp_sock, udp_cfg, Arc::clone(&limiter)),
+            run_tcp_proxy(tcp_listener, cfg, limiter),
+        );
     });
     Ok(handle)
 }
 
-async fn run_udp_proxy(sock: Arc<UdpSocket>, cfg: DnsProxyConfig) {
+async fn run_udp_proxy(
+    sock: Arc<UdpSocket>,
+    cfg: DnsProxyConfig,
+    limiter: Arc<tokio::sync::Semaphore>,
+) {
     let mut buf = vec![0u8; 4096];
     loop {
         let (len, peer) = match sock.recv_from(&mut buf).await {
             Ok(v) => v,
             Err(err) => {
                 warn!(error = %err, "DNS proxy recv_from failed");
-                break;
+                #[cfg(unix)]
+                if matches!(err.raw_os_error(), Some(libc::EBADF | libc::ENOTSOCK)) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                continue;
             },
+        };
+        let Ok(permit) = Arc::clone(&limiter).try_acquire_owned() else {
+            debug!(peer = %peer, "dropping DNS UDP query: concurrency limit reached");
+            continue;
         };
         let req = buf[..len].to_vec();
         let reply_sock = Arc::clone(&sock);
         let cfg_clone = cfg.clone();
         tokio::spawn(async move {
+            let _permit = permit;
             match resolve_query(&req, &cfg_clone, UpstreamTransport::Udp).await {
                 Ok(resp) => {
                     if let Err(err) = reply_sock.send_to(&resp, peer).await {
@@ -121,17 +140,31 @@ async fn run_udp_proxy(sock: Arc<UdpSocket>, cfg: DnsProxyConfig) {
     }
 }
 
-async fn run_tcp_proxy(listener: TcpListener, cfg: DnsProxyConfig) {
+async fn run_tcp_proxy(
+    listener: TcpListener,
+    cfg: DnsProxyConfig,
+    limiter: Arc<tokio::sync::Semaphore>,
+) {
     loop {
         let (stream, peer) = match listener.accept().await {
             Ok(v) => v,
             Err(err) => {
                 warn!(error = %err, "DNS proxy TCP accept failed");
-                break;
+                #[cfg(unix)]
+                if matches!(err.raw_os_error(), Some(libc::EBADF | libc::ENOTSOCK)) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                continue;
             },
+        };
+        let Ok(permit) = Arc::clone(&limiter).try_acquire_owned() else {
+            debug!(peer = %peer, "dropping DNS TCP connection: concurrency limit reached");
+            continue;
         };
         let cfg_clone = cfg.clone();
         tokio::spawn(async move {
+            let _permit = permit;
             handle_tcp_connection(stream, peer, cfg_clone).await;
         });
     }

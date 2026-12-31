@@ -41,8 +41,10 @@ with an English gloss.
 - DNS management in TUN mode: before raising `utun`, `tun-runner.sh` saves the
   active service DNS in `/var/run/outline-proxy/dns.backup` and switches it to
   `127.0.0.1`, where the built-in `outline-tun` DNS proxy (UDP and TCP) handles
-  queries. Uplink hostnames are resolved through the physical interface
-  (`IP_BOUND_IF`), all other queries go through the tunnel (`1.1.1.1`, `8.8.8.8`).
+  queries. Uplink hostnames are resolved through the physical interface using
+  original system DNS (excluding `1.1.1.1`/`8.8.8.8`) and disjoint secondary
+  Cloudflare/Google fallbacks (`1.0.0.1`, `8.8.4.4`) with `/32` bypass routes; all other
+  queries go through the tunnel (`1.1.1.1`, `8.8.8.8`) without bypass routes.
   The original DNS is restored on normal stop, by a watchdog if `outline-client`
   exits unexpectedly, and by `DnsBackupManager` on the next app start. Loopback
   is used because a resolver pinned to the Wi-Fi service goes out `en0`, and
