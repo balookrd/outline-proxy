@@ -18,6 +18,7 @@ public final class AppState: ObservableObject {
     @Published public private(set) var mode: ProxyMode = .socks5
     @Published public private(set) var tcpOnly: Bool = false
     @Published public private(set) var currentLogs: [String] = []
+    @Published public private(set) var splitHealth: SplitHealthStatus?
     private var subscriptionRefreshTask: Task<Void, Never>?
 
     private init() {
@@ -36,6 +37,7 @@ public final class AppState: ObservableObject {
                 guard let self = self else { return }
                 switch state {
                 case .stopped:
+                    self.splitHealth = nil
                     if case .disconnecting = self.status {
                         self.status = .disconnected
                     } else if case .connected = self.status {
@@ -46,6 +48,7 @@ public final class AppState: ObservableObject {
                         self.status = .disconnected
                     }
                 case .starting:
+                    self.splitHealth = nil
                     self.status = .connecting
                 case .running:
                     let name = ProfileStore.shared.activeProfile?.displayName ?? "Сервер"
@@ -53,6 +56,7 @@ public final class AppState: ObservableObject {
                 case .stopping:
                     self.status = .disconnecting
                 case .error(let msg):
+                    self.splitHealth = nil
                     Task.detached(priority: .utility) {
                         SystemProxyManager.shared.disableProxy()
                     }
@@ -65,6 +69,15 @@ public final class AppState: ObservableObject {
         // Clean up any stale system proxy on launch in background
         Task.detached(priority: .utility) {
             SystemProxyManager.shared.cleanupStaleSettings()
+        }
+
+        ProcessController.shared.onLogLine = { [weak self] line in
+            guard let parsed = SplitHealthStatus.parse(fromLogLine: line) else { return }
+            Task { @MainActor [weak self] in
+                guard let self = self, self.splitHealth != parsed else { return }
+                self.splitHealth = parsed
+                NotificationCenter.default.post(name: NSNotification.Name("AppStateUpdated"), object: nil)
+            }
         }
     }
 

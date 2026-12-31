@@ -385,6 +385,46 @@ fn needs_carrier_recovery(
     }
 }
 
+#[derive(Default)]
+pub(crate) struct SplitHealthEmitCache {
+    last_by_uplink: std::collections::HashMap<String, crate::probe::SplitHealthReport>,
+}
+
+impl SplitHealthEmitCache {
+    pub(crate) fn should_emit(
+        &mut self,
+        uplink_name: &str,
+        report: crate::probe::SplitHealthReport,
+    ) -> bool {
+        if self.last_by_uplink.get(uplink_name).copied() == Some(report) {
+            return false;
+        }
+        self.last_by_uplink.insert(uplink_name.to_owned(), report);
+        true
+    }
+}
+
+fn emit_split_health_log(uplink_name: &str, report: crate::probe::SplitHealthReport) {
+    static EMIT_CACHE: std::sync::OnceLock<std::sync::Mutex<SplitHealthEmitCache>> =
+        std::sync::OnceLock::new();
+    let cache = EMIT_CACHE.get_or_init(|| std::sync::Mutex::new(SplitHealthEmitCache::default()));
+    let should_emit = cache
+        .lock()
+        .map(|mut guard| guard.should_emit(uplink_name, report))
+        .unwrap_or(true);
+    if should_emit {
+        tracing::info!(
+            target: "outline_uplink::health",
+            uplink = %uplink_name,
+            dns_ok = report.dns_ok,
+            tcp_stream_ok = report.tcp_stream_ok,
+            owf_carrier_ok = report.owf_carrier_ok,
+            diagnosis = report.diagnosis_label(),
+            "split_health"
+        );
+    }
+}
+
 fn maybe_reset_stalled_owf_carrier(uplink: &Uplink) {
     static RESET_GATE: std::sync::OnceLock<
         std::sync::Mutex<outline_transport::owf::CarrierResetGate>,
@@ -432,14 +472,15 @@ impl UplinkManager {
         h3_udp_recovery: &mut Vec<(usize, Uplink)>,
     ) -> (bool, bool) {
         let now = Instant::now();
+        let split_report = crate::probe::SplitHealthReport::from_probe_outcome(true, &result);
+        emit_split_health_log(&uplink.name, split_report);
         if uplink.transport == UplinkTransport::Owf
             && (!result.tcp_carrier_ok || (result.udp_applicable && !result.udp_carrier_ok))
         {
-            let report = crate::probe::SplitHealthReport::from_probe_outcome(true, &result);
-            if report.needs_carrier_reset() {
+            if split_report.needs_carrier_reset() {
                 tracing::debug!(
                     uplink = %uplink.name,
-                    diagnosis = report.diagnosis_label(),
+                    diagnosis = split_report.diagnosis_label(),
                     "split health check detected stalled OWF carrier"
                 );
             }

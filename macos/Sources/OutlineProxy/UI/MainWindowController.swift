@@ -263,6 +263,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
     private let udpTagLabel = NSTextField(labelWithString: "UDP")
     private let udpCarrierLabel = NSTextField(labelWithString: "—")
 
+    // Split health pills (DNS / TCP / OWF)
+    private let healthRow = NSStackView()
+    private lazy var dnsPill = makeHealthPill(title: "DNS")
+    private lazy var tcpPill = makeHealthPill(title: "TCP")
+    private lazy var owfPill = makeHealthPill(title: "OWF")
+
     // 3. Mode selector
     private let modeCard = AndroidCardView(cornerRadius: 18)
     private let modeTitleIcon = NSImageView()
@@ -557,6 +563,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         // Refresh interval text
         refreshSubtitleLabel.font = NSFont.systemFont(ofSize: 11)
         infoColumn.addArrangedSubview(refreshSubtitleLabel)
+
+        healthRow.orientation = .horizontal
+        healthRow.alignment = .centerY
+        healthRow.spacing = 6
+        healthRow.addArrangedSubview(dnsPill.container)
+        healthRow.addArrangedSubview(tcpPill.container)
+        healthRow.addArrangedSubview(owfPill.container)
+        healthRow.isHidden = true
+        infoColumn.addArrangedSubview(healthRow)
 
         topRow.addArrangedSubview(infoColumn)
 
@@ -1107,6 +1122,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
         let palette = ThemeManager.shared.palette(for: window)
         refreshServerInfo()
         updateModeUI()
+        updateHealthUI(palette: palette)
 
         switch AppState.shared.status {
         case .connected(let name):
@@ -1183,6 +1199,63 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate {
             NetworkTrafficMonitor.shared.stop()
             connectedSince = nil
         }
+    }
+
+    private struct HealthPill {
+        let container: NSView
+        let dot: NSView
+        let label: NSTextField
+    }
+
+    private func makeHealthPill(title: String) -> HealthPill {
+        let container = NSView()
+        container.wantsLayer = true
+        container.layer?.cornerRadius = 6
+        container.translatesAutoresizingMaskIntoConstraints = false
+
+        let dot = NSView()
+        dot.wantsLayer = true
+        dot.layer?.cornerRadius = 3.5
+        dot.translatesAutoresizingMaskIntoConstraints = false
+
+        let label = NSTextField(labelWithString: title)
+        label.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+        label.translatesAutoresizingMaskIntoConstraints = false
+
+        container.addSubview(dot)
+        container.addSubview(label)
+        NSLayoutConstraint.activate([
+            dot.widthAnchor.constraint(equalToConstant: 7),
+            dot.heightAnchor.constraint(equalToConstant: 7),
+            dot.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 6),
+            dot.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+            label.leadingAnchor.constraint(equalTo: dot.trailingAnchor, constant: 4),
+            label.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -6),
+            label.topAnchor.constraint(equalTo: container.topAnchor, constant: 2),
+            label.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -2),
+        ])
+        return HealthPill(container: container, dot: dot, label: label)
+    }
+
+    private func applyHealthPill(_ pill: HealthPill, ok: Bool, tooltip: String, palette: ThemePalette) {
+        let dotColor = ok ? palette.statusGreen : palette.disconnectBg
+        pill.dot.layer?.backgroundColor = dotColor.cgColor
+        pill.container.layer?.backgroundColor = palette.contentCardBg.cgColor
+        pill.label.textColor = palette.primaryText
+        pill.container.toolTip = tooltip
+        pill.container.setAccessibilityLabel(tooltip)
+    }
+
+    private func updateHealthUI(palette: ThemePalette) {
+        guard case .connected = AppState.shared.status,
+              let health = AppState.shared.splitHealth else {
+            healthRow.isHidden = true
+            return
+        }
+        healthRow.isHidden = false
+        applyHealthPill(dnsPill, ok: health.dnsOk, tooltip: health.dnsOk ? "DNS: ОК" : "DNS: Ошибка", palette: palette)
+        applyHealthPill(tcpPill, ok: health.tcpStreamOk, tooltip: health.tcpStreamOk ? "TCP-поток: ОК" : "TCP-поток: Ошибка", palette: palette)
+        applyHealthPill(owfPill, ok: health.owfCarrierOk, tooltip: health.owfCarrierOk ? "OWF carrier: ОК" : "OWF carrier: Завис", palette: palette)
     }
 
     private func updateCarrierLines() {

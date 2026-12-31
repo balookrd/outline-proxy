@@ -367,3 +367,27 @@ fn split_health_report_distinguishes_dns_tcp_and_owf_carrier() {
     assert!(!dns_failed.needs_carrier_reset());
     assert_eq!(dns_failed.diagnosis_label(), "dns_failed");
 }
+
+#[test]
+fn split_health_emit_gate_deduplicates_unchanged_reports() {
+    use crate::manager::probe::outcome::SplitHealthEmitCache;
+    use crate::probe::SplitHealthReport;
+
+    let mut cache = SplitHealthEmitCache::default();
+    let healthy = SplitHealthReport {
+        dns_ok: true,
+        tcp_stream_ok: true,
+        owf_carrier_ok: true,
+    };
+    let stalled = SplitHealthReport {
+        dns_ok: true,
+        tcp_stream_ok: false,
+        owf_carrier_ok: false,
+    };
+
+    assert!(cache.should_emit("cloud1", healthy));
+    assert!(!cache.should_emit("cloud1", healthy));
+    assert!(cache.should_emit("cloud1", stalled));
+    assert!(!cache.should_emit("cloud1", stalled));
+    assert!(cache.should_emit("cloud2", healthy));
+}
