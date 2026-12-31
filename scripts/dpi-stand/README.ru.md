@@ -41,6 +41,8 @@ docker compose -f scripts/dpi-stand/docker-compose.yml --project-name dpi-stand 
 
 Сценарии `idle` и `udp-cutoff` подключают `docker-compose.tun.yml`: он добавляет `--device /dev/net/tun` и `CAP_NET_ADMIN` контейнеру `cli` (в Linux-VM Docker Desktop `/dev/net/tun` есть; на обычном Linux проверьте наличие устройства и capability).
 
+`docker-compose.yml` по умолчанию берёт `SRV_BIN`/`CLI_BIN` из путей сборки `aarch64-unknown-linux-musl`. На x86_64-хосте экспортируйте пути `x86_64-unknown-linux-musl` перед ручным запуском `docker compose` (или используйте `stand.sh`, который выбирает архитектуру хоста).
+
 ## Пороги инжектора
 
 `injector.py` настраивается переменными окружения (`docker-compose.yml` прокидывает `${CUT_*}`):

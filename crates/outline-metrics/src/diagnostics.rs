@@ -36,7 +36,7 @@ impl DiagnosticQueue {
         self.record_at(carrier, reason, time);
     }
 
-    fn record_at(&self, carrier: &'static str, reason: &'static str, time: u64) {
+    pub(crate) fn record_at(&self, carrier: &'static str, reason: &'static str, time: u64) {
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if !state.enabled {
             return;
@@ -74,7 +74,3 @@ impl DiagnosticQueue {
 
 pub static DIAGNOSTICS: std::sync::LazyLock<DiagnosticQueue> =
     std::sync::LazyLock::new(DiagnosticQueue::default);
-
-#[cfg(test)]
-#[path = "diagnostics_tests.rs"]
-mod tests;

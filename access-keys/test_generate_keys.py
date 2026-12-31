@@ -195,7 +195,7 @@ class GoldenCorpusTest(unittest.TestCase):
     """The whole produced set matches the golden corpus byte-for-byte.
 
     Every file the generator writes for the synthetic golden config is pinned
-    in golden/expected — .conf, .json, .toml and .txt for each user. This is the
+    in golden/expected — .json, .toml and .txt for each user. This is the
     regression anchor for the Python generator: a drift in any artifact fails
     here instead of reaching a client. Re-snapshot recipe: golden/README.md.
     """

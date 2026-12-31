@@ -41,6 +41,8 @@ docker compose -f scripts/dpi-stand/docker-compose.yml --project-name dpi-stand 
 
 `idle` and `udp-cutoff` use `docker-compose.tun.yml`, which adds `--device /dev/net/tun` and `CAP_NET_ADMIN` to `cli` (Docker Desktop's Linux VM exposes `/dev/net/tun`; on plain Linux ensure the device and capability are available).
 
+`docker-compose.yml` defaults `SRV_BIN`/`CLI_BIN` to the `aarch64-unknown-linux-musl` build paths. On an x86_64 host, export the `x86_64-unknown-linux-musl` paths before running `docker compose` directly (or use `stand.sh`, which selects the host architecture).
+
 ## Injector thresholds
 
 `injector.py` is configured via environment (`docker-compose.yml` passes `${CUT_*}`):

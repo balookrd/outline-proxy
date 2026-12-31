@@ -1,4 +1,4 @@
-use super::DiagnosticQueue;
+use crate::diagnostics::DiagnosticQueue;
 
 #[test]
 fn disabled_collection_discards_and_rejects_late_events() {

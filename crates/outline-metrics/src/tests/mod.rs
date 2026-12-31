@@ -5,6 +5,8 @@ use parking_lot::{Mutex, MutexGuard};
 use std::sync::LazyLock;
 
 mod counter_cache;
+#[cfg(feature = "diagnostics")]
+mod diagnostics;
 mod transport;
 #[cfg(feature = "tun")]
 mod tun_flow_gauge;

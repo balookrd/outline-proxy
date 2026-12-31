@@ -23,7 +23,7 @@ pub fn add_transport_connects_active(source: &'static str, mode: &'static str, d
         .add(delta);
 }
 
-/// Record a WebSocket carrier writer task stopping because a sink write failed.
+/// Record a carrier writer task stopping because a sink write failed.
 ///
 /// `writer` names the writer (`"ss"` for the SS-over-WS writer, `"frame"` for
 /// the VLESS / datagram frame writer) and `reason` is `"peer_closed"` when the

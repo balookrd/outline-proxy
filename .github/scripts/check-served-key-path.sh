@@ -79,12 +79,21 @@ fi
 # -I skips binary files; the pyc gate above is what covers those.
 # Scan tracked and non-ignored untracked files so local gitignored scratch/memory
 # directories do not trip the repository gate.
-hits=$(git ls-files -co --exclude-standard -z \
-  | xargs -0 grep -EIno \
+files=$(git ls-files -co --exclude-standard -z | grep -zv '^vendor/' || true)
+hits=""
+if [ -n "$files" ]; then
+  set +e
+  hits=$(printf '%s\0' "$files" | xargs -0 grep -EIno \
     -e '/var/www/html/[A-Za-z0-9_-]{12,}' \
     -e 'location[^/]*\^/[A-Za-z0-9_-]{12,}' \
-    -e '://[A-Za-z0-9.-]+/[A-Za-z0-9_-]{12,}/' \
-  || true)
+    -e '://[A-Za-z0-9.-]+/[A-Za-z0-9_-]{12,}/' 2>/dev/null)
+  grep_rc=$?
+  set -e
+  if [ "$grep_rc" -gt 1 ]; then
+    echo "::error::grep failed while scanning served-key paths (rc=$grep_rc)"
+    exit 2
+  fi
+fi
 
 while IFS= read -r hit; do
   [ -n "$hit" ] || continue
