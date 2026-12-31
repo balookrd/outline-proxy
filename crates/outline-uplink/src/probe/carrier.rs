@@ -34,6 +34,8 @@ pub(super) async fn run_carrier_probe(
     // Verify carrier connectivity only — TCP connect + TLS + HTTP upgrade.
     // The data-path is checked by the http / dns sub-probes that follow.
     let mut carrier_stream = connect_transport(
+        // Historical source/probe labels ("probe_ws", probe="ws") are kept
+        // unchanged so existing metrics dashboards and alerts keep matching.
         TransportDialOptions::new(cache, url, mode, "probe_ws")
             .with_network(network)
             .with_combined_ss_kind(combined_ss_kind),

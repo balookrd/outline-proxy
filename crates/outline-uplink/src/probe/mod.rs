@@ -4,6 +4,7 @@
 //! submodules (`ws`, `http`, `tcp_tunnel`, `dns`) and the shared Shadowsocks
 //! TCP setup lives in `transport`.
 
+mod carrier;
 pub(crate) mod dns;
 pub(crate) mod endpoint;
 pub(crate) mod http;
@@ -11,7 +12,6 @@ mod metrics;
 mod tcp_tunnel;
 pub(crate) mod tls;
 pub(crate) mod transport;
-mod ws;
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -29,12 +29,12 @@ use outline_transport::DnsCache;
 
 use crate::config::{ProbeConfig, SsPathKind, TransportMode, UplinkConfig, UplinkTransport};
 
+use self::carrier::run_carrier_probe;
 use self::dns::run_dns_probe;
 use self::http::run_http_probe;
 use self::metrics::run_stage;
 use self::tcp_tunnel::run_tcp_tunnel_probe;
 use self::tls::run_tls_probe;
-use self::ws::run_carrier_probe;
 use super::manager::probe::outcome::ProbeOutcome;
 use super::manager::probe::warm_tcp::WarmTcpProbeSlot;
 use super::manager::probe::warm_udp::WarmUdpProbeSlot;
