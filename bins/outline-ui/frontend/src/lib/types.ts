@@ -240,8 +240,6 @@ export interface TuningOverridesConfig {
   h3_connection_window_bytes?: number | null;
   h3_max_concurrent_bidi_streams?: number | null;
   h3_max_concurrent_uni_streams?: number | null;
-  h3_write_buffer_bytes?: number | null;
-  h3_max_backpressure_bytes?: number | null;
   h3_udp_socket_buffer_bytes?: number | null;
   client_active_ttl_secs?: number | null;
   udp_nat_idle_timeout_secs?: number | null;

@@ -2,6 +2,8 @@ import { describe, it, expect } from 'vitest';
 import type { ServerConfigResponse } from './types';
 import {
   ENDPOINT_KIND_OPTIONS,
+  TUNING_FIELD_SPECS,
+  TUNING_PRESETS,
   sharedFromConfig,
   perNodeFromConfig,
   buildSharedPatch,
@@ -73,6 +75,23 @@ describe('serverConfigForm', () => {
     const curr = structuredClone(init);
     (curr.accessKeys as unknown as Record<string, unknown>).file_extension = '.legacy';
     expect(buildSharedPatch(curr, init).patch).not.toHaveProperty('access_keys');
+  });
+
+  it('omits removed H3 tuning keys from specs, presets, and patches', () => {
+    const removed = ['h3_write_buffer_bytes', 'h3_max_backpressure_bytes'] as const;
+    const specKeys = TUNING_FIELD_SPECS.map((s) => s.key as string);
+    for (const key of removed) {
+      expect(specKeys).not.toContain(key);
+      expect(TUNING_PRESETS.small as Record<string, unknown>).not.toHaveProperty(key);
+      expect(TUNING_PRESETS.medium as Record<string, unknown>).not.toHaveProperty(key);
+      expect(TUNING_PRESETS.large as Record<string, unknown>).not.toHaveProperty(key);
+    }
+
+    const init = sharedFromConfig(sampleConfig);
+    const curr = structuredClone(init);
+    (curr.tuningOverrides as Record<string, unknown>).h3_write_buffer_bytes = 256 * 1024;
+    (curr.tuningOverrides as Record<string, unknown>).h3_max_backpressure_bytes = 4 * 1024 * 1024;
+    expect(buildSharedPatch(curr, init).patch).not.toHaveProperty('tuning');
   });
 
   it('produces minimal patch and emits explicit null when optional fields are cleared', () => {

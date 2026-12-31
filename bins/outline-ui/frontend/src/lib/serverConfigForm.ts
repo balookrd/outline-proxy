@@ -44,8 +44,6 @@ export const TUNING_PRESETS: Record<TuningPresetName, Record<TuningFieldKey, num
     h3_connection_window_bytes: 4 * 1024 * 1024,
     h3_max_concurrent_bidi_streams: 256,
     h3_max_concurrent_uni_streams: 128,
-    h3_write_buffer_bytes: 128 * 1024,
-    h3_max_backpressure_bytes: 1024 * 1024,
     h3_udp_socket_buffer_bytes: 4 * 1024 * 1024,
     client_active_ttl_secs: 180,
     udp_nat_idle_timeout_secs: 120,
@@ -69,8 +67,6 @@ export const TUNING_PRESETS: Record<TuningPresetName, Record<TuningFieldKey, num
     h3_connection_window_bytes: 16 * 1024 * 1024,
     h3_max_concurrent_bidi_streams: 1024,
     h3_max_concurrent_uni_streams: 512,
-    h3_write_buffer_bytes: 256 * 1024,
-    h3_max_backpressure_bytes: 4 * 1024 * 1024,
     h3_udp_socket_buffer_bytes: 8 * 1024 * 1024,
     client_active_ttl_secs: 300,
     udp_nat_idle_timeout_secs: 240,
@@ -94,8 +90,6 @@ export const TUNING_PRESETS: Record<TuningPresetName, Record<TuningFieldKey, num
     h3_connection_window_bytes: 64 * 1024 * 1024,
     h3_max_concurrent_bidi_streams: 4096,
     h3_max_concurrent_uni_streams: 1024,
-    h3_write_buffer_bytes: 512 * 1024,
-    h3_max_backpressure_bytes: 16 * 1024 * 1024,
     h3_udp_socket_buffer_bytes: 32 * 1024 * 1024,
     client_active_ttl_secs: 300,
     udp_nat_idle_timeout_secs: 300,
@@ -125,8 +119,6 @@ export const TUNING_FIELD_SPECS: ReadonlyArray<{
   { key: 'h3_connection_window_bytes', label: 'H3 connection window (bytes)' },
   { key: 'h3_max_concurrent_bidi_streams', label: 'H3 max concurrent bidi streams' },
   { key: 'h3_max_concurrent_uni_streams', label: 'H3 max concurrent uni streams' },
-  { key: 'h3_write_buffer_bytes', label: 'H3 write buffer (bytes)' },
-  { key: 'h3_max_backpressure_bytes', label: 'H3 max backpressure (bytes)' },
   { key: 'h3_udp_socket_buffer_bytes', label: 'H3 UDP socket buffer (bytes)' },
   { key: 'client_active_ttl_secs', label: 'Client active TTL (s)' },
   { key: 'udp_nat_idle_timeout_secs', label: 'UDP NAT idle timeout (s)' },
@@ -604,7 +596,10 @@ export function buildSharedPatch(
     dirtySections.push('tuning_profile');
   }
 
-  if (!jsonEq(curr.tuningOverrides, init.tuningOverrides)) {
+  const tuningChanged = TUNING_FIELD_SPECS.some(
+    (s) => curr.tuningOverrides[s.key] !== init.tuningOverrides[s.key],
+  );
+  if (tuningChanged) {
     const anySet = TUNING_FIELD_SPECS.some((s) => curr.tuningOverrides[s.key] !== null);
     if (!anySet) {
       patch.tuning = null;
