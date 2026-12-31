@@ -115,7 +115,10 @@ backup_and_set_dns() {
     } > "$dns_backup_file"
     chmod 0644 "$dns_backup_file" 2>/dev/null || true
 
-    printf 'd.init\nd.add ServerAddresses * 10.0.85.2\nset State:/Network/Service/%s/DNS\n' "$primary_service" \
+    # Loopback avoids resolver interface pinning to en0 and interception by
+    # third-party DNS filters (e.g. AdGuard network extension); the built-in
+    # DNS proxy in outline-client listens on 127.0.0.1:53.
+    printf 'd.init\nd.add ServerAddresses * 127.0.0.1\nset State:/Network/Service/%s/DNS\n' "$primary_service" \
         | /usr/sbin/scutil >/dev/null 2>&1 || true
 }
 

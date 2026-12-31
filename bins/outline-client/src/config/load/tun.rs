@@ -403,10 +403,11 @@ pub(super) fn build_macos_dns_proxy_config_with_bootstrap(
         }
     }
     outline_tun::DnsProxyConfig {
-        listen: std::net::SocketAddr::new(
-            std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 85, 2)),
-            53,
-        ),
+        // Loopback is reachable regardless of the resolver's interface scope
+        // (the DNS key belongs to the en0/Wi-Fi service) and is not hijacked by
+        // third-party DNS filters such as AdGuard's network extension, which
+        // intercepts port 53 traffic to non-loopback addresses.
+        listen: std::net::SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 53),
         uplink_hosts,
         bootstrap_dns: bootstrap_list,
         bypass_if_index,

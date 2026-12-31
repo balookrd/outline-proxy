@@ -1,6 +1,7 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
-use tokio::net::UdpSocket;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
 
 use super::{DnsProxyConfig, is_uplink_host, parse_dns_qname, spawn_dns_proxy};
 
@@ -121,5 +122,52 @@ async fn falls_back_to_secondary_dns_when_primary_times_out() {
     assert_eq!(r[n - 1], 0xCC);
 
     drop(silent);
+    handle.abort();
+}
+
+#[tokio::test]
+async fn serves_tcp_dns_queries_via_tcp_upstream() {
+    let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_addr = upstream.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut conn, _) = upstream.accept().await.unwrap();
+        let mut len_buf = [0u8; 2];
+        conn.read_exact(&mut len_buf).await.unwrap();
+        let len = u16::from_be_bytes(len_buf) as usize;
+        let mut req = vec![0u8; len];
+        conn.read_exact(&mut req).await.unwrap();
+        let mut resp = req;
+        resp.push(0xDD);
+        conn.write_all(&(resp.len() as u16).to_be_bytes()).await.unwrap();
+        conn.write_all(&resp).await.unwrap();
+    });
+
+    let udp_probe = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let proxy_addr = udp_probe.local_addr().unwrap();
+    drop(udp_probe);
+
+    let handle = spawn_dns_proxy(DnsProxyConfig {
+        listen: proxy_addr,
+        uplink_hosts: vec![],
+        bootstrap_dns: vec![upstream_addr],
+        bypass_if_index: None,
+        tunnel_dns: vec![upstream_addr],
+    })
+    .await
+    .unwrap();
+
+    let mut client = TcpStream::connect(proxy_addr).await.unwrap();
+    let mut q = vec![0x77, 0x88, 0x01, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0];
+    q.extend_from_slice(b"\x03api\x06openai\x03com\x00\x00\x01\x00\x01");
+    client.write_all(&(q.len() as u16).to_be_bytes()).await.unwrap();
+    client.write_all(&q).await.unwrap();
+
+    let mut len_buf = [0u8; 2];
+    client.read_exact(&mut len_buf).await.unwrap();
+    let len = u16::from_be_bytes(len_buf) as usize;
+    let mut resp = vec![0u8; len];
+    client.read_exact(&mut resp).await.unwrap();
+    assert_eq!(resp.last().copied(), Some(0xDD));
+
     handle.abort();
 }

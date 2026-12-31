@@ -38,6 +38,16 @@ with an English gloss.
   IPv6 `reject` routes via loopback (`::/1` and `8000::/1`), preventing IPv6
   traffic from bypassing the tunnel on dual-stack networks while letting sockets
   fall back to IPv4 immediately without blackhole timeouts.
+- DNS management in TUN mode: before raising `utun`, `tun-runner.sh` saves the
+  active service DNS in `/var/run/outline-proxy/dns.backup` and switches it to
+  `127.0.0.1`, where the built-in `outline-tun` DNS proxy (UDP and TCP) handles
+  queries. Uplink hostnames are resolved through the physical interface
+  (`IP_BOUND_IF`), all other queries go through the tunnel (`1.1.1.1`, `8.8.8.8`).
+  The original DNS is restored on normal stop, by a watchdog if `outline-client`
+  exits unexpectedly, and by `DnsBackupManager` on the next app start. Loopback
+  is used because a resolver pinned to the Wi-Fi service goes out `en0`, and
+  third-party DNS filters such as AdGuard intercept port 53 traffic to
+  non-loopback addresses.
 - Menu-bar item: connect/disconnect, status, mode and server selection.
 - "TCP only" mode (no HTTP/3), a switch in Settings and in the menu-bar menu.
   It rewrites `xhttp_h3` to `xhttp_h2` in `owf_mode`, `vless_mode`, `ss_mode`,

@@ -343,7 +343,7 @@ fn build_macos_dns_proxy_config_populates_listen_and_uplink_hosts() {
 
     let hosts = vec!["edge1.example.com".to_string(), "edge2.example.com".to_string()];
     let cfg = build_macos_dns_proxy_config_from_hosts(hosts.clone(), Some(4));
-    assert_eq!(cfg.listen, "10.0.85.2:53".parse().unwrap());
+    assert_eq!(cfg.listen, "127.0.0.1:53".parse().unwrap());
     assert_eq!(cfg.uplink_hosts, hosts);
     assert_eq!(cfg.bypass_if_index, Some(4));
     assert_eq!(

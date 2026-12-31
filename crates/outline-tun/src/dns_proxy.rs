@@ -3,13 +3,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use tokio::net::UdpSocket;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpSocket, TcpStream, UdpSocket};
+use tokio::time::timeout;
 use tracing::{debug, warn};
+
+const UPSTREAM_TIMEOUT: Duration = Duration::from_millis(1500);
+const TCP_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Configuration for the built-in TUN DNS proxy.
 #[derive(Debug, Clone)]
 pub struct DnsProxyConfig {
-    /// Local UDP socket address to bind (for example `10.0.85.1:53` or `127.0.0.1:0`).
+    /// Local UDP/TCP socket address to bind (for example `127.0.0.1:53` or `127.0.0.1:0`).
     pub listen: SocketAddr,
     /// Hostnames of VPN entry uplinks resolved via physical interface bypass.
     pub uplink_hosts: Vec<String>,
@@ -65,42 +70,113 @@ pub fn is_uplink_host(qname: &str, uplinks: &[String]) -> bool {
         .any(|u| u.trim_end_matches('.').eq_ignore_ascii_case(norm_q))
 }
 
-/// Spawns the UDP DNS proxy loop.
+#[derive(Clone, Copy)]
+enum UpstreamTransport {
+    Udp,
+    Tcp,
+}
+
+/// Spawns the UDP and TCP DNS proxy loops on `cfg.listen`.
 pub async fn spawn_dns_proxy(cfg: DnsProxyConfig) -> Result<tokio::task::JoinHandle<()>> {
-    let sock = Arc::new(
+    let udp_sock = Arc::new(
         UdpSocket::bind(cfg.listen)
             .await
-            .with_context(|| format!("bind DNS proxy socket on {}", cfg.listen))?,
+            .with_context(|| format!("bind DNS proxy UDP socket on {}", cfg.listen))?,
     );
+    let tcp_listener = TcpListener::bind(cfg.listen)
+        .await
+        .with_context(|| format!("bind DNS proxy TCP socket on {}", cfg.listen))?;
     let handle = tokio::spawn(async move {
-        let mut buf = vec![0u8; 4096];
-        loop {
-            let (len, peer) = match sock.recv_from(&mut buf).await {
-                Ok(v) => v,
-                Err(err) => {
-                    warn!(error = %err, "DNS proxy recv_from failed");
-                    break;
-                },
-            };
-            let req = buf[..len].to_vec();
-            let reply_sock = Arc::clone(&sock);
-            let cfg_clone = cfg.clone();
-            tokio::spawn(async move {
-                if let Err(err) = handle_dns_packet(&reply_sock, peer, &req, &cfg_clone).await {
-                    debug!(peer = %peer, error = %format!("{err:#}"), "DNS proxy query failed");
-                }
-            });
-        }
+        let udp_cfg = cfg.clone();
+        tokio::join!(run_udp_proxy(udp_sock, udp_cfg), run_tcp_proxy(tcp_listener, cfg));
     });
     Ok(handle)
 }
 
-async fn handle_dns_packet(
-    reply_sock: &UdpSocket,
-    peer: SocketAddr,
+async fn run_udp_proxy(sock: Arc<UdpSocket>, cfg: DnsProxyConfig) {
+    let mut buf = vec![0u8; 4096];
+    loop {
+        let (len, peer) = match sock.recv_from(&mut buf).await {
+            Ok(v) => v,
+            Err(err) => {
+                warn!(error = %err, "DNS proxy recv_from failed");
+                break;
+            },
+        };
+        let req = buf[..len].to_vec();
+        let reply_sock = Arc::clone(&sock);
+        let cfg_clone = cfg.clone();
+        tokio::spawn(async move {
+            match resolve_query(&req, &cfg_clone, UpstreamTransport::Udp).await {
+                Ok(resp) => {
+                    if let Err(err) = reply_sock.send_to(&resp, peer).await {
+                        debug!(peer = %peer, error = %err, "send DNS reply to client failed");
+                    }
+                },
+                Err(err) => {
+                    debug!(peer = %peer, error = %format!("{err:#}"), "DNS proxy query failed");
+                },
+            }
+        });
+    }
+}
+
+async fn run_tcp_proxy(listener: TcpListener, cfg: DnsProxyConfig) {
+    loop {
+        let (stream, peer) = match listener.accept().await {
+            Ok(v) => v,
+            Err(err) => {
+                warn!(error = %err, "DNS proxy TCP accept failed");
+                break;
+            },
+        };
+        let cfg_clone = cfg.clone();
+        tokio::spawn(async move {
+            handle_tcp_connection(stream, peer, cfg_clone).await;
+        });
+    }
+}
+
+async fn handle_tcp_connection(mut stream: TcpStream, peer: SocketAddr, cfg: DnsProxyConfig) {
+    loop {
+        let mut len_buf = [0u8; 2];
+        match timeout(TCP_IDLE_TIMEOUT, stream.read_exact(&mut len_buf)).await {
+            Ok(Ok(_)) => {},
+            _ => return,
+        }
+        let msg_len = u16::from_be_bytes(len_buf) as usize;
+        if msg_len == 0 {
+            return;
+        }
+        let mut req = vec![0u8; msg_len];
+        match timeout(TCP_IDLE_TIMEOUT, stream.read_exact(&mut req)).await {
+            Ok(Ok(_)) => {},
+            _ => return,
+        }
+        match resolve_query(&req, &cfg, UpstreamTransport::Tcp).await {
+            Ok(resp) => {
+                let Ok(resp_len) = u16::try_from(resp.len()) else {
+                    return;
+                };
+                if stream.write_all(&resp_len.to_be_bytes()).await.is_err()
+                    || stream.write_all(&resp).await.is_err()
+                {
+                    return;
+                }
+            },
+            Err(err) => {
+                debug!(peer = %peer, error = %format!("{err:#}"), "DNS proxy TCP query failed");
+                return;
+            },
+        }
+    }
+}
+
+async fn resolve_query(
     req: &[u8],
     cfg: &DnsProxyConfig,
-) -> Result<()> {
+    transport: UpstreamTransport,
+) -> Result<Vec<u8>> {
     let qname = parse_dns_qname(req);
     let is_bypass = qname
         .as_deref()
@@ -109,14 +185,16 @@ async fn handle_dns_packet(
     let upstreams = if is_bypass { &cfg.bootstrap_dns } else { &cfg.tunnel_dns };
     let mut last_err = anyhow::anyhow!("no upstream DNS servers configured");
     for &upstream in upstreams {
-        match query_single_upstream(req, upstream, is_bypass, cfg.bypass_if_index).await {
-            Ok(resp) => {
-                reply_sock
-                    .send_to(&resp, peer)
-                    .await
-                    .context("send DNS reply to client")?;
-                return Ok(());
+        let result = match transport {
+            UpstreamTransport::Udp => {
+                query_single_upstream_udp(req, upstream, is_bypass, cfg.bypass_if_index).await
             },
+            UpstreamTransport::Tcp => {
+                query_single_upstream_tcp(req, upstream, is_bypass, cfg.bypass_if_index).await
+            },
+        };
+        match result {
+            Ok(resp) => return Ok(resp),
             Err(err) => {
                 last_err = err;
             },
@@ -125,7 +203,7 @@ async fn handle_dns_packet(
     Err(last_err)
 }
 
-async fn query_single_upstream(
+async fn query_single_upstream_udp(
     req: &[u8],
     upstream: SocketAddr,
     is_bypass: bool,
@@ -151,12 +229,67 @@ async fn query_single_upstream(
     up_sock.send(req).await.context("send upstream DNS query")?;
 
     let mut resp = [0u8; 4096];
-    let n = tokio::time::timeout(Duration::from_millis(1500), up_sock.recv(&mut resp))
+    let n = timeout(UPSTREAM_TIMEOUT, up_sock.recv(&mut resp))
         .await
         .context("upstream DNS timeout")?
         .context("recv upstream DNS response")?;
 
     Ok(resp[..n].to_vec())
+}
+
+async fn query_single_upstream_tcp(
+    req: &[u8],
+    upstream: SocketAddr,
+    is_bypass: bool,
+    bypass_if_index: Option<u32>,
+) -> Result<Vec<u8>> {
+    let socket = if upstream.is_ipv4() {
+        TcpSocket::new_v4().context("create upstream TCP DNS socket")?
+    } else {
+        TcpSocket::new_v6().context("create upstream TCP DNS socket")?
+    };
+    let _ = socket.set_nodelay(true);
+    let bind_addr = if upstream.is_ipv4() {
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)
+    } else {
+        SocketAddr::new(IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED), 0)
+    };
+    socket.bind(bind_addr).context("bind upstream TCP DNS socket")?;
+
+    #[cfg(target_os = "macos")]
+    if is_bypass && let Some(idx) = bypass_if_index {
+        use std::os::unix::io::AsRawFd;
+        outline_transport::macos_if_bind::bind_socket_to_interface(socket.as_raw_fd(), idx)
+            .with_context(|| format!("bind DNS proxy upstream TCP socket to if_index={idx}"))?;
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (is_bypass, bypass_if_index);
+
+    let req_len = u16::try_from(req.len()).context("DNS query too large for TCP")?;
+
+    timeout(UPSTREAM_TIMEOUT, async {
+        let mut stream = socket.connect(upstream).await.context("connect upstream TCP DNS")?;
+        stream
+            .write_all(&req_len.to_be_bytes())
+            .await
+            .context("send upstream TCP DNS query length")?;
+        stream.write_all(req).await.context("send upstream TCP DNS query")?;
+
+        let mut len_buf = [0u8; 2];
+        stream
+            .read_exact(&mut len_buf)
+            .await
+            .context("recv upstream TCP DNS response length")?;
+        let resp_len = u16::from_be_bytes(len_buf) as usize;
+        let mut resp = vec![0u8; resp_len];
+        stream
+            .read_exact(&mut resp)
+            .await
+            .context("recv upstream TCP DNS response")?;
+        Ok::<_, anyhow::Error>(resp)
+    })
+    .await
+    .context("upstream TCP DNS timeout")?
 }
 
 #[cfg(test)]
