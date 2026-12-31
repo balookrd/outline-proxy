@@ -193,16 +193,20 @@ pub async fn spawn_tun_loop(
     if let Some(name) = tun_name.as_deref() {
         crate::device_stats::spawn_collector(name);
     }
-    if let Some(dns_cfg) = config.dns_proxy.clone() {
+    let dns_proxy_guard = if let Some(dns_cfg) = config.dns_proxy.clone() {
         let listen = dns_cfg.listen;
-        crate::dns_proxy::spawn_dns_proxy(dns_cfg)
+        let handle = crate::dns_proxy::spawn_dns_proxy(dns_cfg)
             .await
             .with_context(|| format!("failed to start built-in TUN DNS proxy on {listen}"))?;
-    }
+        Some(outline_net::task::AbortOnDrop::new(handle))
+    } else {
+        None
+    };
     #[cfg(unix)]
     {
         let af_hdr_enabled = gso.af_hdr;
         tokio::spawn(async move {
+            let _dns_proxy_guard = dns_proxy_guard;
             if let Err(error) = tun_read_loop(
                 async_fd,
                 writer,
@@ -290,6 +294,7 @@ pub async fn spawn_tun_loop(
         tokio::spawn(async move {
             let _route_guard_holder = route_guard;
             let _timer_guard_holder = timer_guard;
+            let _dns_proxy_guard = dns_proxy_guard;
             if let Err(error) = wintun_read_loop(
                 rx,
                 writer,

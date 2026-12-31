@@ -250,8 +250,7 @@ impl TunTcpEngine {
                     break;
                 },
                 None => {
-                    evicted = true;
-                    break;
+                    continue;
                 },
             }
         }

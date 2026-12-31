@@ -232,15 +232,12 @@ impl TunTcpEngine {
         };
         match result {
             Ok(reader) => {
-                metrics::record_tun_tcp_event(
-                    &plan.group_name,
-                    &plan.uplink_name,
-                    "carrier_migrated",
-                );
+                let metric_uplink = flow.lock().await.routing.uplink_name.clone();
+                metrics::record_tun_tcp_event(&plan.group_name, &metric_uplink, "carrier_migrated");
                 if is_h1_offload {
                     metrics::record_tun_tcp_event(
                         &plan.group_name,
-                        &plan.uplink_name,
+                        &metric_uplink,
                         "h1_offload_migrated",
                     );
                 }
