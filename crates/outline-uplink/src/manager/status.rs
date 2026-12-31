@@ -592,15 +592,7 @@ impl PerTransportStatus {
 
     pub(super) fn observe_owf_primary_probe(&mut self, success: bool, now: Instant) {
         let Some(hold) = &mut self.owf_failback_hold else { return };
-        if !success {
-            hold.successful_probes = 0;
-            if now >= hold.until {
-                // Back off the next recovery probe instead of staying permanently due.
-                hold.until = now + Duration::from_secs(rand::random_range(180..=300));
-            }
-            return;
-        }
-        if now < hold.until {
+        if !success || now < hold.until {
             hold.successful_probes = 0;
             return;
         }

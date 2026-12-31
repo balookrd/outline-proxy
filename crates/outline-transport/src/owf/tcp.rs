@@ -168,9 +168,9 @@ async fn connect_owf_with_kind(
             if matches!(options.url.scheme(), "http" | "ws") {
                 let host = options.url.host_str().unwrap_or("");
                 let bare = host.trim_start_matches('[').trim_end_matches(']');
-                let is_loopback = bare.eq_ignore_ascii_case("localhost")
-                    || bare.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
-                if !is_loopback {
+                if let Ok(ip) = bare.parse::<std::net::IpAddr>()
+                    && !ip.is_loopback()
+                {
                     return Err(anyhow!(OwfConfigRejected)
                         .context("plaintext OWF is only permitted for loopback hosts"));
                 }
