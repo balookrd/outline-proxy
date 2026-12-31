@@ -373,7 +373,7 @@ class MainActivity : ComponentActivity() {
                                         if (idx >= 0 && profile.isSubscription && config.isNotBlank()) {
                                             // Mirror the refreshed profile (including updateIntervalHours
                                             // and updatedAt) from ProfileStore even when the body is unchanged.
-                                            val persisted = ProfileStore.load(context)
+                                            val persisted = store.load()
                                                 .firstOrNull { it.id == profile.id }
                                             if (persisted != null) {
                                                 profiles[idx] = persisted

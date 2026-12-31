@@ -59,7 +59,7 @@ class TelemetryQueue(
 
     private fun validEvent(carrier: String, reason: String): Boolean {
         if (carrier.startsWith("ss_") || carrier.startsWith("vless_")) {
-            val transports = setOf("direct", "xhttp_h1", "xhttp_h2", "xhttp_h3", "ws_h1", "ws_h2", "ws_h3")
+            val transports = setOf("direct", "xhttp_h1", "xhttp_h2", "xhttp_h3")
             return listOf("ss", "vless").any { protocol ->
                 transports.any { transport ->
                     carrier == "${protocol}_${transport}" ||
@@ -69,7 +69,7 @@ class TelemetryQueue(
                 reason in setOf("timeout", "connect", "runtime", "other")
         }
         if (carrier == "ss" || carrier == "vless") {
-            return reason in setOf("direct", "xhttp_h1", "xhttp_h2", "xhttp_h3", "ws_h1", "ws_h2", "ws_h3")
+            return reason in setOf("direct", "xhttp_h1", "xhttp_h2", "xhttp_h3")
         }
         if (carrier == "network") return reason in setOf("wifi", "mobile", "ethernet", "other", "none")
         return carrier in setOf("h1", "h2", "h3") &&
