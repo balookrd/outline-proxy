@@ -2,7 +2,7 @@
 //! no Mux, no flow/xtls).
 //!
 //! Wire format — request (client → server), emitted once on the first
-//! WebSocket binary frame:
+//! carrier binary frame:
 //!
 //! ```text
 //!   version(1) = 0x00

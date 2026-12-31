@@ -1,7 +1,7 @@
 //! Byte-aware bounds for the per-session carrier queues.
 //!
 //! Every carrier hands its data frames to a background task through a bounded
-//! mpsc: the SS and VLESS WebSocket writers, the XHTTP uplink driver, and the
+//! mpsc: the SS and VLESS carrier writers, the XHTTP uplink driver, and the
 //! XHTTP downlink drain. Bounding those queues by *message count* alone is not
 //! a memory bound. The SS (`TcpShadowsocksWriter::send_chunks`) and VLESS
 //! (`VlessTcpWriter::send_chunks`) writers coalesce a whole pump batch into a

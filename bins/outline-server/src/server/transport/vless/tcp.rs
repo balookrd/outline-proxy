@@ -1043,7 +1043,7 @@ where
                 for frame in frames {
                     tx.send(make_binary(frame))
                         .await
-                        .map_err(|error| anyhow!("failed to queue vless websocket frame: {error}"))?;
+                        .map_err(|error| anyhow!("failed to queue vless carrier frame: {error}"))?;
                 }
             }
         }

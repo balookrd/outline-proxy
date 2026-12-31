@@ -767,7 +767,7 @@ where
                         },
                         None => {
                             return Err(anyhow!(
-                                "failed to queue vless udp websocket frame: channel closed"
+                                "failed to queue vless udp carrier frame: channel closed"
                             ));
                         },
                     },

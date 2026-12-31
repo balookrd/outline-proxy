@@ -15,7 +15,7 @@ use bytes::Bytes;
 // Enum wrappers for mixed-transport storage
 // ---------------------------------------------------------------------------
 
-/// Owns either a WebSocket, plain-socket Shadowsocks, VLESS, or OWF writer.
+/// Owns either a carrier, plain-socket Shadowsocks, VLESS, or OWF writer.
 /// Use the concrete aliases (`CarrierTcpWriter` / `SocketTcpWriter`) when the
 /// transport kind is statically known at the call site.
 pub enum TcpWriter {
@@ -112,7 +112,7 @@ impl TcpWriter {
     }
 }
 
-/// Owns either a WebSocket, plain-socket Shadowsocks, VLESS, or OWF reader.
+/// Owns either a carrier, plain-socket Shadowsocks, VLESS, or OWF reader.
 pub enum TcpReader {
     // Boxed: `CarrierTcpReader` is by far the largest variant (WS stream + decode
     // buffer + padding decoder + diag), so inlining it would bloat every
@@ -153,7 +153,7 @@ impl TcpReader {
         }
     }
 
-    /// Attach diagnostic context to a WebSocket reader; no-op for socket readers.
+    /// Attach diagnostic context to a carrier reader; no-op for socket readers.
     /// VLESS reader takes its diag at construction (in `vless_tcp_pair_from_ws`),
     /// so this is a no-op for `Vless` here.
     pub fn with_diag(self, diag: CarrierReadDiag) -> Self {

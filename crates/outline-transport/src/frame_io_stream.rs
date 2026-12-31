@@ -1,11 +1,11 @@
 //! Frame-stream implementations of [`FrameSink`] / [`FrameSource`] /
-//! [`DatagramChannel`].
+//! [`DatagramChannel`] over the XHTTP carrier.
 //!
 //! Construction is paired so the source can route inbound `Ping` payloads
 //! back through the sink's writer task as `Pong` replies. Entry points:
 //!
-//!   * [`from_ws_frames`] — byte-chunk pipe (VLESS TCP).
-//!   * [`from_ws_datagrams`] — packet pipe (VLESS UDP, SS UDP).
+//!   * [`from_carrier_frames`] — byte-chunk pipe (VLESS TCP).
+//!   * [`from_carrier_datagrams`] — packet pipe (VLESS UDP, SS UDP).
 //!
 //! The writer task drains a `(ctrl, data)` mpsc pair into the carrier sink
 //! with `biased` select on ctrl for Pong-priority scheduling. Once the data
@@ -39,7 +39,7 @@ use crate::carrier_writer_diag::WRITER_FRAME;
 /// carrier whose peer is still reading this resolves immediately; the bound is
 /// there for a peer that has stopped reading and whose socket buffer is full,
 /// where waiting longer would only stall the caller's own teardown.
-const WS_CLOSE_FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
+const CARRIER_CLOSE_FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
 
 use crate::frame_io::{DatagramChannel, FrameSink, FrameSource};
 use crate::{AbortOnDrop, CarrierClosed, TransportOperation, TransportStream, TryAgain};
@@ -64,7 +64,7 @@ pub(crate) fn carrier_liveness(
 
 // ── Writer exit & keepalive ────────────────────────────────────────────────
 
-/// Waits for the writer task to stop, bounded by [`WS_CLOSE_FLUSH_TIMEOUT`].
+/// Waits for the writer task to stop, bounded by [`CARRIER_CLOSE_FLUSH_TIMEOUT`].
 ///
 /// A `close()` that only queues the Close frame returns before the writer has
 /// taken it off the queue, and the caller is typically dropping the carrier on
@@ -79,7 +79,7 @@ async fn await_writer_exit(exit: &watch::Receiver<bool>) {
     // A timeout here leaves the carrier exactly where it was before this wait
     // existed: the drop that follows aborts the writer. Bounded on purpose —
     // a peer that has stopped reading must not pin the closing task.
-    let _ = timeout(WS_CLOSE_FLUSH_TIMEOUT, exit.changed()).await;
+    let _ = timeout(CARRIER_CLOSE_FLUSH_TIMEOUT, exit.changed()).await;
 }
 
 fn spawn_keepalive(ctrl_tx: mpsc::Sender<CarrierFrame>, interval: Duration) -> AbortOnDrop {
@@ -96,9 +96,9 @@ fn spawn_keepalive(ctrl_tx: mpsc::Sender<CarrierFrame>, interval: Duration) -> A
 
 // ── Frame (byte-chunk) pipe ────────────────────────────────────────────────
 
-/// WebSocket [`FrameSink`]. Wraps each `send_frame` payload in a single
+/// Carrier [`FrameSink`]. Wraps each `send_frame` payload in a single
 /// `CarrierFrame::Binary` so VLESS request-header / chunk boundaries survive.
-pub struct WsFrameSink {
+pub struct CarrierFrameSink {
     data_tx: Option<BudgetedSender<CarrierFrame>>,
     _writer_task: AbortOnDrop,
     /// Fires once the writer task has stopped. `close()` waits on it so the
@@ -112,12 +112,12 @@ pub struct WsFrameSink {
 }
 
 #[async_trait]
-impl FrameSink for WsFrameSink {
+impl FrameSink for CarrierFrameSink {
     async fn send_frame(&mut self, data: Bytes) -> Result<()> {
         let tx = self
             .data_tx
             .as_ref()
-            .ok_or_else(|| anyhow!("ws frame sink already closed"))?;
+            .ok_or_else(|| anyhow!("carrier frame sink already closed"))?;
         let frames = self.framer.frame(data, &mut rand::rng());
         for payload in frames {
             let bytes = payload.len();
@@ -139,10 +139,10 @@ impl FrameSink for WsFrameSink {
     }
 }
 
-/// WebSocket [`FrameSource`]. Strips Pings (auto-replied via the paired
+/// Carrier [`FrameSource`]. Strips control frames (Pings auto-replied via the paired
 /// sink's ctrl channel), surfaces Close as a clean EOF (`Ok(None)`), and
 /// fails reads idle longer than `idle_timeout`.
-pub struct WsFrameSource {
+pub struct CarrierFrameSource {
     stream: SplitStream<TransportStream>,
     ctrl_tx: mpsc::Sender<CarrierFrame>,
     idle_timeout: Option<Duration>,
@@ -164,7 +164,7 @@ pub struct WsFrameSource {
     throttle_fired: bool,
 }
 
-impl WsFrameSource {
+impl CarrierFrameSource {
     pub fn with_diag(mut self, uplink: impl Into<String>, target: impl Into<String>) -> Self {
         self.diag_uplink = uplink.into();
         self.diag_target = target.into();
@@ -184,7 +184,7 @@ impl WsFrameSource {
 }
 
 #[async_trait]
-impl FrameSource for WsFrameSource {
+impl FrameSource for CarrierFrameSource {
     async fn recv_frame(&mut self) -> Result<Option<Bytes>> {
         loop {
             let next = match self.idle_timeout {
@@ -244,7 +244,7 @@ impl FrameSource for WsFrameSource {
                         target: "outline_client::session_death",
                         try_again,
                         frame = ?frame,
-                        "ws frame source: received Close from upstream",
+                        "carrier frame source: received Close from upstream",
                     );
                     if try_again {
                         // Tag a per-target 1013 so the uplink-health classifier
@@ -257,7 +257,7 @@ impl FrameSource for WsFrameSource {
                     let _ = self.ctrl_tx.try_send(CarrierFrame::Pong(payload));
                 },
                 CarrierFrame::Pong(_) => {},
-                CarrierFrame::Text(_) => bail!("unexpected text websocket frame"),
+                CarrierFrame::Text(_) => bail!("unexpected text carrier frame"),
             }
         }
     }
@@ -271,28 +271,28 @@ impl FrameSource for WsFrameSource {
     }
 }
 
-/// Build a paired [`WsFrameSink`] / [`WsFrameSource`] from a WS stream.
+/// Build a paired [`CarrierFrameSink`] / [`CarrierFrameSource`] from a carrier stream.
 /// `idle_timeout` of `None` disables the read-side idle watchdog;
 /// `keepalive` of `None` disables outbound Pings.
-pub fn from_ws_frames(
-    ws_stream: TransportStream,
+pub fn from_carrier_frames(
+    carrier_stream: TransportStream,
     idle_timeout: Option<Duration>,
     keepalive: Option<Duration>,
-) -> (WsFrameSink, WsFrameSource) {
+) -> (CarrierFrameSink, CarrierFrameSource) {
     // Process-wide carrier padding. Disabled by default (no padding frames on
     // the wire); when on, the sink frames every VLESS write,
     // the source decodes inbound frames, and the writer emits idle cover
     // frames. VLESS-TCP-over-WS / -XHTTP ride this byte-chunk pipe; the
-    // datagram pipe (`from_ws_datagrams`, used by SS-UDP / VLESS-UDP) does not.
+    // datagram pipe (`from_carrier_datagrams`, used by SS-UDP / VLESS-UDP) does not.
     let padding = carrier_padding::effective_carrier_padding();
     let cover = padding.cover_params();
     // Early-session shaping: h1/h2 carriers only (not h3, not XHTTP packet-up).
     // h2 carriers: each uplink message fits one h2 DATA frame of one TLS record.
-    let h2_cap = ws_stream
+    let h2_cap = carrier_stream
         .caps_h2_uplink()
         .then(|| carrier_padding::h2_uplink_cap(padding.scheme))
         .flatten();
-    let shaper = ws_stream.shapes_client_start().then(|| {
+    let shaper = carrier_stream.shapes_client_start().then(|| {
         EarlyShaper::new(
             ShapeDirection::ClientToServer,
             padding.scheme.is_enabled(),
@@ -300,7 +300,7 @@ pub fn from_ws_frames(
         )
     });
     let framer = OutboundFramer::new(padding.scheme, shaper, h2_cap);
-    let (sink, stream) = ws_stream.split();
+    let (sink, stream) = carrier_stream.split();
     let handles = spawn_carrier_writer(
         sink,
         CarrierWriterOptions {
@@ -311,14 +311,14 @@ pub fn from_ws_frames(
         },
     );
     let keepalive_task = keepalive.map(|i| spawn_keepalive(handles.ctrl_tx.clone(), i));
-    let sink = WsFrameSink {
+    let sink = CarrierFrameSink {
         data_tx: Some(handles.data_tx),
         _writer_task: handles.task,
         writer_exit: handles.exit_rx,
         _keepalive_task: keepalive_task,
         framer,
     };
-    let source = WsFrameSource {
+    let source = CarrierFrameSource {
         stream,
         ctrl_tx: handles.ctrl_tx,
         idle_timeout,
@@ -334,10 +334,10 @@ pub fn from_ws_frames(
 
 // ── Datagram pipe ──────────────────────────────────────────────────────────
 
-/// WebSocket [`DatagramChannel`]. Each datagram is one `CarrierFrame::Binary`.
+/// Carrier [`DatagramChannel`]. Each datagram is one `CarrierFrame::Binary`.
 /// Reads run in a background task draining into a bounded mpsc so the
 /// receive side is `&self`-safe and can be polled from any task.
-pub struct WsDatagramChannel {
+pub struct CarrierDatagramChannel {
     data_tx: BudgetedSender<CarrierFrame>,
     downlink_rx: Mutex<mpsc::Receiver<Result<Bytes>>>,
     _writer_task: AbortOnDrop,
@@ -350,7 +350,7 @@ pub struct WsDatagramChannel {
 }
 
 #[async_trait]
-impl DatagramChannel for WsDatagramChannel {
+impl DatagramChannel for CarrierDatagramChannel {
     async fn send_datagram(&self, data: Bytes) -> Result<()> {
         let bytes = data.len();
         self.data_tx
@@ -394,7 +394,7 @@ impl DatagramChannel for WsDatagramChannel {
     }
 }
 
-/// Build a [`WsDatagramChannel`] from a WS stream. Spawns the writer task
+/// Build a [`CarrierDatagramChannel`] from a carrier stream. Spawns the writer task
 /// (ctrl-priority biased select on Pings) and a reader task that forwards
 /// each `CarrierFrame::Binary` payload as a single datagram.
 ///
@@ -405,18 +405,18 @@ impl DatagramChannel for WsDatagramChannel {
 /// TCP/QUIC socket and 64 KiB stream buffers. `None` disables the
 /// watchdog (used in tests). `keepalive` of `None` disables outbound
 /// Pings.
-pub fn from_ws_datagrams(
-    ws_stream: TransportStream,
+pub fn from_carrier_datagrams(
+    carrier_stream: TransportStream,
     idle_timeout: Option<Duration>,
     keepalive: Option<Duration>,
-) -> WsDatagramChannel {
+) -> CarrierDatagramChannel {
     // No cover on the datagram pipe: SS-UDP stays plain, and VLESS-UDP is
     // padded per-datagram inside `VlessUdpTransport`, not here. Should cover
     // ever be enabled here, its idle timer must also count the packets
     // `H3DatagramChannel` sends as HTTP/3 datagrams past this writer, or it
     // would fire during live traffic (the server writer does this through
     // its datagram activity counter).
-    let (sink, mut stream) = ws_stream.split();
+    let (sink, mut stream) = carrier_stream.split();
     let handles = spawn_carrier_writer(
         sink,
         CarrierWriterOptions {
@@ -470,15 +470,13 @@ pub fn from_ws_datagrams(
                 },
                 CarrierFrame::Pong(_) => {},
                 CarrierFrame::Text(_) => {
-                    let _ = downlink_tx
-                        .send(Err(anyhow!("unexpected text websocket frame")))
-                        .await;
+                    let _ = downlink_tx.send(Err(anyhow!("unexpected text carrier frame"))).await;
                     return;
                 },
             }
         }
     });
-    WsDatagramChannel {
+    CarrierDatagramChannel {
         data_tx: handles.data_tx,
         downlink_rx: Mutex::new(downlink_rx),
         _writer_task: handles.task,

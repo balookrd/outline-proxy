@@ -18,7 +18,7 @@ use super::{
 /// ALPN protocols recognised on the HTTP/3 QUIC endpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum H3Alpn {
-    /// HTTP/3 (with Extended CONNECT WebSocket per RFC 9220).
+    /// HTTP/3 (extended CONNECT is no longer used).
     H3,
 }
 
@@ -71,7 +71,7 @@ pub struct Config {
     /// at all.
     pub h3_certs: Vec<TlsCertEntry>,
     /// ALPN protocols advertised on the HTTP/3 QUIC endpoint. Only
-    /// `"h3"` (HTTP/3 + WebSocket-over-HTTP/3) is supported. Resolved
+    /// `"h3"` (HTTP/3) is supported. Resolved
     /// from `[server.h3].alpn`; defaults to `["h3"]`.
     pub h3_alpn: Vec<H3Alpn>,
     /// Operator-pinned initial QUIC datagram size from

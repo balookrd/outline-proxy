@@ -45,7 +45,7 @@ use crate::dns_cache::DnsCache;
 use crate::guards::AbortOnDrop;
 
 use super::post_status::{BusyRetry, check_post_status};
-use super::stream::{BoxedIo, drain_hyper_body, io_ws_err};
+use super::stream::{BoxedIo, drain_hyper_body, io_carrier_err};
 use crate::request_headers::{HttpVersion, RequestKind};
 
 use super::{
@@ -306,7 +306,7 @@ async fn driver_loop_h1(
         if let Err(error) = drain_hyper_body(body, &drain_in_tx).await {
             debug!(?error, "xhttp/h1 GET reader exited");
             let _ = drain_in_tx
-                .send_control(Err(io_ws_err("xhttp/h1 downlink ended")))
+                .send_control(Err(io_carrier_err("xhttp/h1 downlink ended")))
                 .await;
         } else {
             let _ = drain_in_tx.send_control(Ok(Message::Close(None))).await;
@@ -323,7 +323,7 @@ async fn driver_loop_h1(
         Err(error) => {
             warn!(?error, "xhttp/h1 POST header template build failed");
             let _ = in_tx
-                .send_control(Err(io_ws_err("xhttp/h1 POST header build failed")))
+                .send_control(Err(io_carrier_err("xhttp/h1 POST header build failed")))
                 .await;
             return;
         },
@@ -368,7 +368,7 @@ async fn driver_loop_h1(
             Message::Ping(_) | Message::Pong(_) => continue,
             Message::Text(_) => {
                 let _ = in_tx
-                    .send_control(Err(io_ws_err("xhttp/h1 does not carry text")))
+                    .send_control(Err(io_carrier_err("xhttp/h1 does not carry text")))
                     .await;
                 continue;
             },
@@ -421,7 +421,9 @@ async fn driver_loop_h1(
             let mut send = up_send.lock().await;
             if let Err(error) = send.ready().await {
                 warn!(?error, "xhttp h1 uplink connection lost while waiting for capacity");
-                let _ = in_tx.send_control(Err(io_ws_err("xhttp/h1 uplink not ready"))).await;
+                let _ = in_tx
+                    .send_control(Err(io_carrier_err("xhttp/h1 uplink not ready")))
+                    .await;
                 fin.disarm();
                 break 'uplink;
             }
@@ -457,7 +459,7 @@ async fn driver_loop_h1(
             if let Err(error) = result {
                 warn!(?error, seq, "xhttp/h1 POST failed");
                 let _ = in_tx
-                    .send_control(Err(io_ws_err("xhttp/h1 uplink POST failed")))
+                    .send_control(Err(io_carrier_err("xhttp/h1 uplink POST failed")))
                     .await;
                 // A single POST failure tears the keep-alive socket down
                 // (hyper's connection task will exit on the next read), so

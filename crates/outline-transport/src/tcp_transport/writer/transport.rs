@@ -1,5 +1,5 @@
 use crate::TransportOperation;
-use crate::carrier_frame::{CarrierError as WsError, CarrierFrame as Message};
+use crate::carrier_frame::{CarrierError, CarrierFrame as Message};
 use crate::carrier_padding;
 use crate::carrier_queue::BudgetedSender;
 use crate::carrier_writer::{CarrierWriterOptions, spawn_carrier_writer};
@@ -56,7 +56,7 @@ impl CarrierWriteTransport {
     /// the priority channel.
     pub(super) fn spawn<S>(sink: S, shape: bool, hold_header: bool) -> (Self, mpsc::Sender<Message>)
     where
-        S: futures_util::Sink<Message, Error = WsError> + Unpin + Send + 'static,
+        S: futures_util::Sink<Message, Error = CarrierError> + Unpin + Send + 'static,
     {
         let padding = carrier_padding::effective_carrier_padding();
         let shaper = shape.then(|| {

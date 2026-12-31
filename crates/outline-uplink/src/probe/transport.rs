@@ -1,8 +1,8 @@
 //! Shared TCP transport setup for probes that need a real Shadowsocks stream
 //! (HTTP probe, TCP-tunnel probe).
 //!
-//! Both probe kinds dial the uplink the same way — tunnelling through
-//! WebSocket — wrap the resulting byte stream in Shadowsocks AEAD
+//! Both probe kinds dial the uplink the same way — through the configured
+//! carrier — wrap the resulting byte stream in Shadowsocks AEAD
 //! reader/writer halves, and return them to the caller for the probe-specific
 //! request/response exchange.  Keeping this in one place lets the two
 //! probe modules focus on their protocol instead of repeating ~60 lines of
@@ -24,7 +24,7 @@ use outline_wire::owf::OwfAuthKey;
 
 use crate::config::{SsPathKind, TargetAddr, TransportMode, UplinkConfig, UplinkTransport};
 
-/// Connects a probe's Shadowsocks TCP stream (tunnelled through WebSocket) and
+/// Connects a probe's Shadowsocks TCP stream through the carrier and
 /// returns the framed writer/reader halves plus a downgrade marker.  `source`
 /// is the connect-source tag that propagates into transport metrics and trace
 /// spans; `probe_label` is used only to build human-readable error contexts.
@@ -81,7 +81,7 @@ async fn connect_probe_tcp_inner(
     match uplink.transport {
         UplinkTransport::Ss => {
             let master_key = uplink.cipher.derive_master_key(&uplink.password)?;
-            let ws_stream = crate::dial::dial_in_uplink_scope(
+            let carrier_stream = crate::dial::dial_in_uplink_scope(
                 uplink,
                 connect_transport(
                     TransportDialOptions::new(
@@ -100,19 +100,19 @@ async fn connect_probe_tcp_inner(
             .with_context(|| TransportOperation::Connect {
                 target: format!("{probe_label} carrier for uplink {}", uplink.name),
             })?;
-            let downgraded_from = ws_stream.downgraded_from();
+            let downgraded_from = carrier_stream.downgraded_from();
             // Capture the authoritative H3 flag before `split()` consumes the
             // stream; the read-idle watchdog gates on `diag.is_h3`.
-            let is_h3 = ws_stream.is_h3();
-            let is_h2 = ws_stream.is_h2();
-            let shape = ws_stream.shapes_client_start();
-            let h2_uplink = ws_stream.caps_h2_uplink();
-            let (ws_sink, ws_stream) = ws_stream.split();
+            let is_h3 = carrier_stream.is_h3();
+            let is_h2 = carrier_stream.is_h2();
+            let shape = carrier_stream.shapes_client_start();
+            let h2_uplink = carrier_stream.caps_h2_uplink();
+            let (carrier_sink, carrier_stream) = carrier_stream.split();
             // No SS2022 header hold here: the probe sends only the target and
             // times the reply, so a 50 ms hold would skew SS uplinks' measured
             // latency against VLESS ones.
             let (writer, ctrl_tx) = TcpShadowsocksWriter::connect(
-                ws_sink,
+                carrier_sink,
                 uplink.cipher,
                 &master_key,
                 Arc::clone(&lifetime),
@@ -139,10 +139,15 @@ async fn connect_probe_tcp_inner(
                 uplink: uplink.name.clone(),
                 target: target.to_string(),
             };
-            let reader =
-                TcpShadowsocksReader::new(ws_stream, uplink.cipher, &master_key, lifetime, ctrl_tx)
-                    .with_request_salt(request_salt)
-                    .with_diag(diag);
+            let reader = TcpShadowsocksReader::new(
+                carrier_stream,
+                uplink.cipher,
+                &master_key,
+                lifetime,
+                ctrl_tx,
+            )
+            .with_request_salt(request_salt)
+            .with_diag(diag);
             Ok((
                 TcpWriter::Carrier(writer),
                 TcpReader::Carrier(Box::new(reader)),
@@ -150,7 +155,7 @@ async fn connect_probe_tcp_inner(
             ))
         },
         UplinkTransport::Vless => {
-            let ws_stream = crate::dial::dial_in_uplink_scope(
+            let carrier_stream = crate::dial::dial_in_uplink_scope(
                 uplink,
                 connect_transport(
                     TransportDialOptions::new(
@@ -168,9 +173,9 @@ async fn connect_probe_tcp_inner(
             .with_context(|| TransportOperation::Connect {
                 target: format!("{probe_label} vless transport for uplink {}", uplink.name),
             })?;
-            let downgraded_from = ws_stream.downgraded_from();
-            let is_h3 = ws_stream.is_h3();
-            let is_h2 = ws_stream.is_h2();
+            let downgraded_from = carrier_stream.downgraded_from();
+            let is_h3 = carrier_stream.is_h3();
+            let is_h2 = carrier_stream.is_h2();
             let uuid = uplink
                 .vless_id
                 .as_ref()
@@ -191,7 +196,12 @@ async fn connect_probe_tcp_inner(
                 target: target.to_string(),
             };
             let (writer, reader) = outline_transport::vless::vless_tcp_pair_from_ws(
-                ws_stream, uuid, target, lifetime, diag, None,
+                carrier_stream,
+                uuid,
+                target,
+                lifetime,
+                diag,
+                None,
             )?;
             Ok((TcpWriter::Vless(writer), TcpReader::Vless(reader), downgraded_from))
         },

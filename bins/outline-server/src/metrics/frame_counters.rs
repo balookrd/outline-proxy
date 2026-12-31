@@ -1,7 +1,7 @@
-//! Pre-resolved WebSocket binary-frame counter handles for the relay hot path.
+//! Pre-resolved carrier binary-frame counter handles for the relay hot path.
 //!
 //! [`super::Metrics::record_websocket_binary_frame`] runs on every binary
-//! WebSocket frame in both directions across every transport (Shadowsocks /
+//! carrier frame in both directions across every transport (Shadowsocks /
 //! VLESS over WS / XHTTP / H3, TCP and UDP). Resolving the two payload counters
 //! via `counter!(...)` there pays a registry lookup — label hashing over four
 //! `&'static str` labels plus a sharded `HashMap` probe — on every frame. At

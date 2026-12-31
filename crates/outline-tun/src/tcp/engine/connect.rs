@@ -411,7 +411,7 @@ fn tun_tcp_binding(uplinks: &UplinkManager, uplink_name: &str) -> UplinkConnecti
 }
 
 async fn do_tcp_ss_setup(
-    ws_stream: outline_transport::TransportStream,
+    carrier_stream: outline_transport::TransportStream,
     wire: &outline_uplink::WireSpec<'_>,
     target: &TargetAddr,
     keepalive_interval: Option<std::time::Duration>,
@@ -427,14 +427,14 @@ async fn do_tcp_ss_setup(
     let lifetime = UpstreamTransportGuard::new_with_uplink("tun_tcp", "tcp", binding);
     let diag = outline_transport::CarrierReadDiag {
         conn_id: None,
-        mode: if ws_stream.is_h3() {
+        mode: if carrier_stream.is_h3() {
             "h3"
-        } else if ws_stream.is_h2() {
+        } else if carrier_stream.is_h2() {
             "h2"
         } else {
             "h1"
         },
-        is_h3: ws_stream.is_h3(),
+        is_h3: carrier_stream.is_h3(),
         uplink: wire.name.to_string(),
         target: target.to_string(),
     };
@@ -455,10 +455,11 @@ async fn do_tcp_ss_setup(
     // dial cannot honour would make the server emit frames nobody consumes. The
     // migration redial (`redial_tcp_uplink_for_migration`) is the one that opts
     // in, and these two flags are how its reader knows to expect the frames.
-    let issued_session_id = ws_stream.issued_session_id();
-    let expect_ack_prefix = resume_was_requested && ws_stream.ack_prefix_advertised_by_server();
+    let issued_session_id = carrier_stream.issued_session_id();
+    let expect_ack_prefix =
+        resume_was_requested && carrier_stream.ack_prefix_advertised_by_server();
     let expect_downlink_replay =
-        resume_was_requested && ws_stream.symmetric_replay_advertised_by_server();
+        resume_was_requested && carrier_stream.symmetric_replay_advertised_by_server();
 
     if wire.transport == UplinkTransport::Vless {
         let uuid = wire
@@ -466,7 +467,7 @@ async fn do_tcp_ss_setup(
             .as_ref()
             .ok_or_else(|| anyhow!("uplink {} missing vless_id", wire.name))?;
         let (writer, reader) = outline_transport::vless::vless_tcp_pair_from_ws(
-            ws_stream,
+            carrier_stream,
             uuid,
             target,
             lifetime,
@@ -484,13 +485,13 @@ async fn do_tcp_ss_setup(
 
     // Early-session shaping: h1/h2 only (not h3, not XHTTP packet-up); the
     // SS2022 header hold: everything but h3.
-    let shape = ws_stream.shapes_client_start();
-    let hold_header = ws_stream.holds_client_header();
-    let h2_uplink = ws_stream.caps_h2_uplink();
-    let (ws_sink, ws_stream) = ws_stream.split();
+    let shape = carrier_stream.shapes_client_start();
+    let hold_header = carrier_stream.holds_client_header();
+    let h2_uplink = carrier_stream.caps_h2_uplink();
+    let (carrier_sink, carrier_stream) = carrier_stream.split();
     let master_key = wire.cipher.derive_master_key(wire.password)?;
     let (writer, ctrl_tx) = TcpShadowsocksWriter::connect(
-        ws_sink,
+        carrier_sink,
         wire.cipher,
         &master_key,
         Arc::clone(&lifetime),
@@ -500,11 +501,12 @@ async fn do_tcp_ss_setup(
     .await?;
     let mut writer = writer.with_h2_uplink_cap(h2_uplink);
     let request_salt = writer.request_salt();
-    let reader = TcpShadowsocksReader::new(ws_stream, wire.cipher, &master_key, lifetime, ctrl_tx)
-        .with_request_salt(request_salt)
-        .with_diag(diag)
-        .with_expect_ack_prefix(expect_ack_prefix)
-        .with_expect_downlink_replay(expect_downlink_replay);
+    let reader =
+        TcpShadowsocksReader::new(carrier_stream, wire.cipher, &master_key, lifetime, ctrl_tx)
+            .with_request_salt(request_salt)
+            .with_diag(diag)
+            .with_expect_ack_prefix(expect_ack_prefix)
+            .with_expect_downlink_replay(expect_downlink_replay);
     // The target header goes out on a migration redial too. The server parses it
     // off every stream, then — on a resume hit — throws it away and keeps the
     // parked target (`transport/tcp.rs`: "the target sent in this handshake is

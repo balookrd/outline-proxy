@@ -12,7 +12,7 @@ use tokio::net::tcp::OwnedReadHalf;
 use tokio::sync::mpsc;
 use tracing::debug;
 
-pub(super) type WsStream = SplitStream<TransportStream>;
+pub(super) type CarrierStream = SplitStream<TransportStream>;
 
 // XHTTP carriers have no on-wire Ping/Pong framing: the client keepalive
 // Ping is dropped by every XHTTP driver and the server keeps the session warm
@@ -31,7 +31,7 @@ pub trait ReadTransport: Send + 'static {
     fn set_throttle_handle(&mut self, _handle: crate::ThrottleSignalHandle) {}
 }
 
-/// Diagnostic context attached to a WebSocket reader so that stream-level EOF
+/// Diagnostic context attached to a carrier reader so that stream-level EOF
 /// logs include the uplink name, target, and — for H2/H3 streams — the shared
 /// connection id.  Correlating bursts of EOFs with a single `conn_id` vs many
 /// distinguishes "underlying transport died" from "server reset individual
@@ -54,8 +54,8 @@ pub struct CarrierReadDiag {
 }
 
 #[doc(hidden)]
-pub struct WsReadTransport {
-    pub(super) stream: WsStream,
+pub struct CarrierReadTransport {
+    pub(super) stream: CarrierStream,
     pub(super) ctrl_tx: mpsc::Sender<CarrierFrame>,
     pub(super) buffer: BytesMut,
     pub(super) diag: CarrierReadDiag,
@@ -73,7 +73,7 @@ pub struct WsReadTransport {
     pub(super) throttle_fired: bool,
 }
 
-impl WsReadTransport {
+impl CarrierReadTransport {
     /// Invokes the throttle handler for `signal`, once per carrier.
     fn fire_throttle(&mut self, signal: outline_wire::padding::ControlSignal) {
         if self.throttle_fired {
@@ -86,7 +86,7 @@ impl WsReadTransport {
     }
 }
 
-impl ReadTransport for WsReadTransport {
+impl ReadTransport for CarrierReadTransport {
     fn set_throttle_handle(&mut self, handle: crate::ThrottleSignalHandle) {
         self.throttle = Some(handle);
     }
@@ -105,7 +105,7 @@ impl ReadTransport for WsReadTransport {
                         target_addr = %self.diag.target,
                         mode = self.diag.mode,
                         conn_id = ?self.diag.conn_id,
-                        "reader: websocket stream returned None (EOF without Close frame)"
+                        "reader: carrier stream returned None (EOF without Close frame)"
                     );
                     return Err(anyhow::Error::from(CarrierClosed));
                 },
@@ -120,7 +120,7 @@ impl ReadTransport for WsReadTransport {
                         mode = self.diag.mode,
                         conn_id = ?self.diag.conn_id,
                         error = %format!("{e}"),
-                        "reader: websocket stream yielded error"
+                        "reader: carrier stream yielded error"
                     );
                     // Use Result-form .context() so the typed marker is
                     // preserved in the anyhow chain for downcast_ref (anyhow
@@ -170,7 +170,7 @@ impl ReadTransport for WsReadTransport {
                         target: "outline_client::session_death",
                         try_again,
                         frame = ?frame,
-                        "reader: websocket received Close frame from upstream"
+                        "reader: carrier received Close frame from upstream"
                     );
                     if try_again {
                         // Tag a per-target 1013 so the uplink-health classifier
@@ -183,7 +183,7 @@ impl ReadTransport for WsReadTransport {
                     let _ = self.ctrl_tx.try_send(CarrierFrame::Pong(payload));
                 },
                 CarrierFrame::Pong(_) => {},
-                CarrierFrame::Text(_) => bail!("unexpected text websocket frame"),
+                CarrierFrame::Text(_) => bail!("unexpected text carrier frame"),
             }
         }
 

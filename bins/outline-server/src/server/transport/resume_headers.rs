@@ -140,7 +140,7 @@ impl ResumeContext {
 
     /// Full response-side echo: the minted Session ID plus the v1/v2
     /// capability confirmations the parsing layer already gated. Only the
-    /// WebSocket upgrade handlers consumed this directly; it remains for the
+    /// carrier upgrade handlers consumed this directly; it remains for the
     /// mesh-relay unit tests via [`super::mesh_relay::edge_echo`].
     #[cfg(test)]
     pub(in crate::server) fn response_echo(&self) -> ResumeResponseEcho {

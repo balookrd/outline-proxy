@@ -33,7 +33,7 @@ pub(super) async fn run_carrier_probe(
     let _permit = dial_limit.acquire_owned().await.expect("probe dial semaphore closed");
     // Verify carrier connectivity only — TCP connect + TLS + HTTP upgrade.
     // The data-path is checked by the http / dns sub-probes that follow.
-    let mut ws_stream = connect_transport(
+    let mut carrier_stream = connect_transport(
         TransportDialOptions::new(cache, url, mode, "probe_ws")
             .with_network(network)
             .with_combined_ss_kind(combined_ss_kind),
@@ -42,7 +42,7 @@ pub(super) async fn run_carrier_probe(
     .with_context(|| TransportOperation::Connect {
         target: format!("carrier probe to {url}"),
     })?;
-    let downgraded_from = ws_stream.downgraded_from();
+    let downgraded_from = carrier_stream.downgraded_from();
 
     debug!(
         uplink = %uplink_name,
@@ -51,7 +51,7 @@ pub(super) async fn run_carrier_probe(
         url = %url,
         "carrier probe connected, closing"
     );
-    if let Err(error) = ws_stream.close().await {
+    if let Err(error) = carrier_stream.close().await {
         debug!(
             uplink = %uplink_name,
             transport,

@@ -734,7 +734,7 @@ fn expects_resume_control_frames(presented_resume_id: bool, advertised_by_server
 }
 
 async fn do_tcp_ss_setup(
-    ws_stream: outline_transport::TransportStream,
+    carrier_stream: outline_transport::TransportStream,
     setup: &WireSpec<'_>,
     target: &TargetAddr,
     source: &'static str,
@@ -748,14 +748,14 @@ async fn do_tcp_ss_setup(
     let lifetime = UpstreamTransportGuard::new_with_uplink(source, "tcp", binding);
     let diag = outline_transport::CarrierReadDiag {
         conn_id: None,
-        mode: if ws_stream.is_h3() {
+        mode: if carrier_stream.is_h3() {
             "h3"
-        } else if ws_stream.is_h2() {
+        } else if carrier_stream.is_h2() {
             "h2"
         } else {
             "h1"
         },
-        is_h3: ws_stream.is_h3(),
+        is_h3: carrier_stream.is_h3(),
         uplink: setup.name.to_string(),
         target: target.to_string(),
     };
@@ -771,11 +771,11 @@ async fn do_tcp_ss_setup(
     // a dial that presented an id can be.
     let expect_ack_prefix = expects_resume_control_frames(
         presented_resume_id,
-        ws_stream.ack_prefix_advertised_by_server(),
+        carrier_stream.ack_prefix_advertised_by_server(),
     );
     let expect_downlink_replay = expects_resume_control_frames(
         presented_resume_id,
-        ws_stream.symmetric_replay_advertised_by_server(),
+        carrier_stream.symmetric_replay_advertised_by_server(),
     );
 
     if setup.transport == UplinkTransport::Vless {
@@ -784,7 +784,7 @@ async fn do_tcp_ss_setup(
             .as_ref()
             .ok_or_else(|| anyhow!("uplink {} missing vless_id", setup.name))?;
         let (writer, reader) = outline_transport::vless::vless_tcp_pair_from_ws(
-            ws_stream,
+            carrier_stream,
             uuid,
             target,
             lifetime,
@@ -806,13 +806,13 @@ async fn do_tcp_ss_setup(
 
     // Early-session shaping: h1/h2 only (not h3, not XHTTP packet-up); the
     // SS2022 header hold: everything but h3.
-    let shape = ws_stream.shapes_client_start();
-    let hold_header = ws_stream.holds_client_header();
-    let h2_uplink = ws_stream.caps_h2_uplink();
-    let (ws_sink, ws_stream) = ws_stream.split();
+    let shape = carrier_stream.shapes_client_start();
+    let hold_header = carrier_stream.holds_client_header();
+    let h2_uplink = carrier_stream.caps_h2_uplink();
+    let (carrier_sink, carrier_stream) = carrier_stream.split();
     let master_key = setup.cipher.derive_master_key(setup.password)?;
     let (writer, ctrl_tx) = TcpShadowsocksWriter::connect(
-        ws_sink,
+        carrier_sink,
         setup.cipher,
         &master_key,
         Arc::clone(&lifetime),
@@ -821,7 +821,8 @@ async fn do_tcp_ss_setup(
     )
     .await?;
     let writer = writer.with_h2_uplink_cap(h2_uplink);
-    let reader = TcpShadowsocksReader::new(ws_stream, setup.cipher, &master_key, lifetime, ctrl_tx);
+    let reader =
+        TcpShadowsocksReader::new(carrier_stream, setup.cipher, &master_key, lifetime, ctrl_tx);
     let mut writer = TcpWriter::Carrier(writer);
     let reader = TcpReader::Carrier(Box::new(reader))
         .with_request_salt(writer.request_salt())

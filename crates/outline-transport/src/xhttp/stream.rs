@@ -6,7 +6,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
-use crate::carrier_frame::{CarrierError as WsError, CarrierFrame as Message};
+use crate::carrier_frame::{CarrierError, CarrierFrame as Message};
 use bytes::Bytes;
 use futures_util::{Sink, Stream};
 use outline_wire::udp_records::{UdpRecordStream, encode_record};
@@ -20,9 +20,8 @@ use crate::guards::AbortOnDrop;
 use super::{InboundReceiver, InboundSender, XhttpSubmode, message_bytes};
 
 /// Outbound stream returned by [`super::connect_xhttp`]. Implements the
-/// same `Stream<Item = Result<Message, WsError>>` + `Sink<Message>`
-/// surface as the WebSocket adapters so it slots into existing
-/// dispatch without bespoke handling.
+/// `Stream<Item = Result<Message, CarrierError>>` + `Sink<Message>` surface
+/// used by the carrier dispatch.
 pub(crate) struct XhttpStream {
     pub(super) incoming: InboundReceiver,
     /// Byte-budgeted uplink queue. `Sink::poll_ready` pends until the queue
@@ -40,14 +39,13 @@ pub(crate) struct XhttpStream {
     /// Whether the carrier underneath is HTTP/3 (a QUIC stream).
     /// `true` only for `xhttp_h3`; `false` for `xhttp_h1`/`xhttp_h2`,
     /// which ride TCP. Surfaced via [`XhttpStream::carrier_is_h3`] so
-    /// the liveness layer can skip the WS-level read-idle watchdog on
-    /// QUIC carriers (which run their own keep-alive / `max_idle_timeout`),
-    /// exactly as it does for the native `ws_h3` carrier.
+    /// the liveness layer knows this rides QUIC (`max_idle_timeout` and QUIC
+    /// keepalive own liveness).
     pub(super) carrier_is_h3: bool,
     /// Whether the carrier underneath is HTTP/2: `true` only for `xhttp_h2`
     /// (set by [`XhttpStream::with_h2_carrier`]). On stream-one each outbound
     /// `Binary` message is one h2 DATA frame of the POST body, so the uplink
-    /// writers cap it like a `ws_h2` message (see
+    /// writers cap it like an h2 message (see
     /// `TransportStream::caps_h2_uplink`).
     pub(super) carrier_is_h2: bool,
     /// Datagram record framing, negotiated at dial time (see
@@ -111,7 +109,7 @@ impl XhttpStream {
 
     /// Whether the carrier underneath is HTTP/3 (a QUIC stream).
     /// Lets `TransportStream::is_h3` treat `xhttp_h3` like the native
-    /// `ws_h3` carrier so the read-idle watchdog / keepalive Ping are
+    /// XHTTP carrier so the read-idle watchdog / keepalive Ping are
     /// skipped on QUIC, where they are redundant and unsafe (see
     /// `TransportStream::is_h3`).
     pub fn carrier_is_h3(&self) -> bool {
@@ -252,7 +250,7 @@ impl XhttpStream {
 }
 
 impl Stream for XhttpStream {
-    type Item = Result<Message, WsError>;
+    type Item = Result<Message, CarrierError>;
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let this = self.get_mut();
@@ -288,11 +286,11 @@ impl Stream for XhttpStream {
 }
 
 impl Sink<Message> for XhttpStream {
-    type Error = WsError;
+    type Error = CarrierError;
 
     fn poll_ready(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
         if self.closed {
-            return Poll::Ready(Err(io_ws_err("xhttp outgoing closed")));
+            return Poll::Ready(Err(io_carrier_err("xhttp outgoing closed")));
         }
         // Drives any previously-staged frame into the queue, so the caller only
         // sees `Ready` once we can actually take another one. Pending until the
@@ -304,7 +302,7 @@ impl Sink<Message> for XhttpStream {
 
     fn start_send(mut self: Pin<&mut Self>, item: Message) -> Result<(), Self::Error> {
         if self.closed {
-            return Err(io_ws_err("xhttp stream already closed"));
+            return Err(io_carrier_err("xhttp stream already closed"));
         }
         // Framing negotiated: wrap the datagram in its length-prefixed record
         // so the peer can recover the boundary from the byte stream. Control
@@ -329,13 +327,13 @@ impl Sink<Message> for XhttpStream {
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
         if self.closed {
-            return Poll::Ready(Err(io_ws_err("xhttp outgoing closed")));
+            return Poll::Ready(Err(io_carrier_err("xhttp outgoing closed")));
         }
         match self.outgoing.poll_flush_queue(cx) {
             Poll::Ready(Ok(())) => Poll::Ready(Ok(())),
             Poll::Ready(Err(_)) => {
                 self.closed = true;
-                Poll::Ready(Err(io_ws_err("xhttp outgoing closed")))
+                Poll::Ready(Err(io_carrier_err("xhttp outgoing closed")))
             },
             Poll::Pending => Poll::Pending,
         }
@@ -368,8 +366,8 @@ fn frame_datagram(payload: &[u8]) -> Option<Bytes> {
     }
 }
 
-pub(super) fn io_ws_err(msg: &'static str) -> WsError {
-    WsError::Io(std::io::Error::other(msg))
+pub(super) fn io_carrier_err(msg: &'static str) -> CarrierError {
+    CarrierError::Io(std::io::Error::other(msg))
 }
 
 /// Drain a hyper response body into the inbound channel as

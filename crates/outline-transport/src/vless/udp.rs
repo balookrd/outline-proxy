@@ -92,7 +92,7 @@ struct VlessUdpRecvState {
 
 impl VlessUdpTransport {
     pub fn from_stream(
-        #[cfg_attr(not(feature = "h3"), allow(unused_mut))] mut ws_stream: TransportStream,
+        #[cfg_attr(not(feature = "h3"), allow(unused_mut))] mut carrier_stream: TransportStream,
         uuid: &[u8; 16],
         target: &TargetAddr,
         source: &'static str,
@@ -100,16 +100,18 @@ impl VlessUdpTransport {
     ) -> Result<Self> {
         // On H3 the QUIC layer owns liveness; disable the WS watchdog and the
         // keepalive Ping (the latter is unsafe on H3). See `carrier_liveness`.
-        let (idle_timeout, keepalive) = carrier_liveness(ws_stream.is_h3(), keepalive_interval);
+        let (idle_timeout, keepalive) =
+            carrier_liveness(carrier_stream.is_h3(), keepalive_interval);
         // Taken before the stream is consumed, as on SS-UDP: a stream on which
         // the server agreed UDP over HTTP/3 datagrams carries its datagram slot,
         // and the stream channel stays underneath as the per-packet fallback.
         #[cfg(feature = "h3")]
-        let datagram = ws_stream.take_h3_datagram();
+        let datagram = carrier_stream.take_h3_datagram();
         #[cfg(feature = "h3")]
         let datagram_transport = "xhttp_h3";
-        let chan: Arc<dyn crate::frame_io::DatagramChannel> =
-            Arc::new(crate::frame_io_stream::from_ws_datagrams(ws_stream, idle_timeout, keepalive));
+        let chan: Arc<dyn crate::frame_io::DatagramChannel> = Arc::new(
+            crate::frame_io_stream::from_carrier_datagrams(carrier_stream, idle_timeout, keepalive),
+        );
         // Gated: datagrams go out only once `read_packet` has parsed the
         // response header (see `DatagramGate`).
         #[cfg(feature = "h3")]
@@ -202,7 +204,7 @@ impl VlessUdpTransport {
         source: &'static str,
         keepalive_interval: Option<Duration>,
     ) -> Result<Self> {
-        let ws_stream = connect_transport(
+        let carrier_stream = connect_transport(
             TransportDialOptions::new(cache, url, mode, source)
                 .with_network(network)
                 .with_resume(DialResumeOptions {
@@ -212,12 +214,12 @@ impl VlessUdpTransport {
         )
         .await
         .with_context(|| TransportOperation::Connect { target: format!("to {}", url) })?;
-        Self::from_stream(ws_stream, uuid, target, source, keepalive_interval)
+        Self::from_stream(carrier_stream, uuid, target, source, keepalive_interval)
     }
 
     /// Same as [`Self::connect`] but participates in cross-transport
     /// session resumption: presents `resume_request` (if any) as the
-    /// `X-Outline-Resume` header on the WebSocket Upgrade and surfaces
+    /// `X-Outline-Resume` header on the carrier handshake and surfaces
     /// the Session ID the server assigned via `X-Outline-Session` so
     /// the caller can stash it for the next reconnect.
     ///
@@ -275,7 +277,7 @@ impl VlessUdpTransport {
         home_affinity: Option<SessionId>,
     ) -> Result<(Self, Option<SessionId>, Option<TransportMode>, Option<crate::CarrierLossProbe>)>
     {
-        let ws_stream = connect_transport(
+        let carrier_stream = connect_transport(
             TransportDialOptions::new(cache, url, mode, source)
                 .with_network(network)
                 .with_resume(DialResumeOptions {
@@ -299,16 +301,17 @@ impl VlessUdpTransport {
         // Snapshot the assigned Session ID and downgrade marker before
         // the VLESS framing layer takes ownership of the stream — both
         // sit on the WS Upgrade response, not on the inner VLESS handshake.
-        let issued = ws_stream.issued_session_id();
-        let downgraded_from = ws_stream.downgraded_from();
+        let issued = carrier_stream.issued_session_id();
+        let downgraded_from = carrier_stream.downgraded_from();
         // Taken here for the same reason as `issued`: the VLESS framing layer
         // takes ownership of the stream on the next line, and this is the last
         // point the carrier underneath is reachable. VLESS-UDP has no
         // warm-standby pool and dials lazily per target, so a probe missed
         // here is a carrier that is never measured — which on a VLESS-only
         // fleet means the entire UDP plane goes unmeasured.
-        let loss_probe = ws_stream.loss_probe();
-        let transport = Self::from_stream(ws_stream, uuid, target, source, keepalive_interval)?;
+        let loss_probe = carrier_stream.loss_probe();
+        let transport =
+            Self::from_stream(carrier_stream, uuid, target, source, keepalive_interval)?;
         Ok((transport, issued, downgraded_from, loss_probe))
     }
 

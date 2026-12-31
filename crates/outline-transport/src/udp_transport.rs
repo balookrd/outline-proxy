@@ -17,7 +17,7 @@ use zeroize::Zeroizing;
 use crate::carrier_padding::{self, CarrierPadding};
 use crate::config::TransportMode;
 use crate::frame_io::DatagramChannel;
-use crate::frame_io_stream::{carrier_liveness, from_ws_datagrams};
+use crate::frame_io_stream::{carrier_liveness, from_carrier_datagrams};
 use shadowsocks_crypto::CipherKind;
 use shadowsocks_crypto::{
     SHADOWSOCKS_MAX_PAYLOAD, decrypt_udp_packet, decrypt_udp_packet_2022, encrypt_udp_packet,
@@ -95,7 +95,7 @@ struct Ss2022UdpState {
 }
 
 enum UdpTransport {
-    /// Datagram-oriented transport (WebSocket today; QUIC datagrams in
+    /// Datagram-oriented transport (XHTTP today; QUIC datagrams in
     /// future). All control (Ping/Pong, Close) is hidden inside the impl.
     Channel(Arc<dyn DatagramChannel>),
     Socket {
@@ -191,32 +191,33 @@ pub fn udp_datagram_requested(mode: TransportMode) -> bool {
 
 impl UdpCarrierTransport {
     pub fn from_stream(
-        #[cfg_attr(not(feature = "h3"), allow(unused_mut))] mut ws_stream: TransportStream,
+        #[cfg_attr(not(feature = "h3"), allow(unused_mut))] mut carrier_stream: TransportStream,
         cipher: CipherKind,
         password: &str,
         source: &'static str,
         keepalive_interval: Option<Duration>,
     ) -> Result<Self> {
-        // Captured before `ws_stream` is moved into `from_ws_datagrams` below —
+        // Captured before `carrier_stream` is moved into `from_carrier_datagrams` below —
         // this is the only point in this transport's lifetime where the raw
         // `TransportStream` is still addressable.
-        let loss_probe = ws_stream.loss_probe();
+        let loss_probe = carrier_stream.loss_probe();
         // On H3 the QUIC layer owns liveness, so the WS read-idle watchdog
         // and client keepalive Ping are both disabled (the latter is unsafe
         // on H3) — see `carrier_liveness`.
-        let (idle_timeout, keepalive) = carrier_liveness(ws_stream.is_h3(), keepalive_interval);
-        // Taken before the stream is consumed: a `ws_h3` stream or an
+        let (idle_timeout, keepalive) =
+            carrier_liveness(carrier_stream.is_h3(), keepalive_interval);
+        // Taken before the stream is consumed: an `xhttp_h3` stream or an
         // `xhttp_h3` session on which the server accepted UDP over HTTP/3
         // datagrams carries its datagram slot. The datagram then carries the
         // same (padded) frame a Binary would — on xhttp without the UDP record
         // framing the stream channel adds below it — and the stream channel
         // stays underneath as the per-packet fallback.
         #[cfg(feature = "h3")]
-        let datagram = ws_stream.take_h3_datagram();
+        let datagram = carrier_stream.take_h3_datagram();
         #[cfg(feature = "h3")]
         let datagram_transport = "xhttp_h3";
         let channel: Arc<dyn DatagramChannel> =
-            Arc::new(from_ws_datagrams(ws_stream, idle_timeout, keepalive));
+            Arc::new(from_carrier_datagrams(carrier_stream, idle_timeout, keepalive));
         #[cfg(feature = "h3")]
         let channel: Arc<dyn DatagramChannel> = match datagram {
             Some(binding) => Arc::new(crate::h3::H3DatagramChannel::new(
@@ -359,7 +360,7 @@ impl UdpCarrierTransport {
         keepalive_interval: Option<Duration>,
         combined_ss_kind: Option<SsPathKind>,
     ) -> Result<Self> {
-        let ws_stream = connect_transport(
+        let carrier_stream = connect_transport(
             TransportDialOptions::new(cache, url, mode, source)
                 .with_network(network)
                 .with_combined_ss_kind(combined_ss_kind)
@@ -374,7 +375,7 @@ impl UdpCarrierTransport {
         )
         .await
         .with_context(|| TransportOperation::Connect { target: format!("to {}", url) })?;
-        Self::from_stream(ws_stream, cipher, password, source, keepalive_interval)
+        Self::from_stream(carrier_stream, cipher, password, source, keepalive_interval)
     }
 
     /// Same as [`Self::connect`] but participates in cross-transport
@@ -438,7 +439,7 @@ impl UdpCarrierTransport {
         home_affinity: Option<SessionId>,
         combined_ss_kind: Option<SsPathKind>,
     ) -> Result<(Self, Option<SessionId>, Option<TransportMode>)> {
-        let ws_stream = connect_transport(
+        let carrier_stream = connect_transport(
             TransportDialOptions::new(cache, url, mode, source)
                 .with_network(network)
                 .with_combined_ss_kind(combined_ss_kind)
@@ -465,9 +466,10 @@ impl UdpCarrierTransport {
         // Snapshot the Session ID and downgrade marker before consuming
         // the stream — the SS-encryption layer doesn't need either, but
         // the caller does.
-        let issued = ws_stream.issued_session_id();
-        let downgraded_from = ws_stream.downgraded_from();
-        let transport = Self::from_stream(ws_stream, cipher, password, source, keepalive_interval)?;
+        let issued = carrier_stream.issued_session_id();
+        let downgraded_from = carrier_stream.downgraded_from();
+        let transport =
+            Self::from_stream(carrier_stream, cipher, password, source, keepalive_interval)?;
         Ok((transport, issued, downgraded_from))
     }
 

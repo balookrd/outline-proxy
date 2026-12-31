@@ -9,7 +9,7 @@
 //!   * [`DatagramChannel`] — packet-oriented pipe with preserved boundaries,
 //!     used by VLESS UDP and Shadowsocks UDP.
 //!
-//! Concrete implementations live alongside (`ws.rs` for WebSocket;
+//! Concrete implementations live alongside (`frame_io_stream.rs` for the carrier;
 //! `quic.rs` once the QUIC transport lands). Transport-internal control
 //! traffic (WS Ping/Pong, idle timers, Close-frame detection) is fully
 //! hidden inside the impls — the protocol layer never sees a `Message`.

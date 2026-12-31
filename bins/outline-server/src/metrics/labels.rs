@@ -22,7 +22,7 @@ impl Transport {
     }
 }
 
-/// Application-layer protocol carried over the websocket/QUIC transport.
+/// Application-layer protocol carried over the carrier/QUIC transport.
 /// Distinguishes the Shadowsocks and VLESS data paths so per-protocol
 /// throughput, frame-size and session metrics can be compared on the
 /// same dashboard.
@@ -71,11 +71,11 @@ pub enum Protocol {
     /// is its own short request/response, so h1 is fine for this
     /// mode (stream-one returns 505 on h1 and never lands here).
     /// Distinct from `Http1` so the metric splits XHTTP packet-up
-    /// from WebSocket-Upgrade traffic on the same h1 listener.
+    /// from other carrier traffic on the same h1 listener.
     XhttpH1,
     /// VLESS over XHTTP packet-up / stream-one carried on HTTP/2
     /// (RFC 7540). Distinct from `Http2` so dashboards can split
-    /// XHTTP traffic from WebSocket-Upgrade traffic on the same
+    /// XHTTP traffic from other carrier traffic on the same
     /// h2 listener — they share Tcp+TLS+h2 wire shape but have
     /// very different framing and resumption behaviour.
     XhttpH2,

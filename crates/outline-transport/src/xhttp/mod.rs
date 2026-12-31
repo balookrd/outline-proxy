@@ -27,7 +27,7 @@
 //!   recorded error. We do not attempt cross-session retry — that
 //!   belongs at the uplink-manager layer.
 
-use crate::carrier_frame::{CarrierError as WsError, CarrierFrame as Message};
+use crate::carrier_frame::{CarrierError, CarrierFrame as Message};
 use anyhow::Result;
 use bytes::Bytes;
 use futures_util::future::BoxFuture;
@@ -302,8 +302,8 @@ const SESSION_ID_BYTES: usize = 16;
 /// `Stream::poll_next` pops from it. Bounded by bytes rather than by frame
 /// count — see [`crate::carrier_queue`]. The permit is released the moment the
 /// reader takes the frame, so the budget tracks what is actually queued.
-pub(super) type InboundSender = BudgetedSender<Result<Message, WsError>>;
-pub(super) type InboundReceiver = mpsc::Receiver<Queued<Result<Message, WsError>>>;
+pub(super) type InboundSender = BudgetedSender<Result<Message, CarrierError>>;
+pub(super) type InboundReceiver = mpsc::Receiver<Queued<Result<Message, CarrierError>>>;
 
 /// Per-session uplink queue, drained by the driver into POSTs (packet-up) or
 /// the request body (stream-one). The producer is `TransportStream`'s
@@ -481,7 +481,7 @@ pub(super) fn parse_session_response(headers: &http::HeaderMap) -> Option<Sessio
 }
 
 /// Reads the server-side echo of `X-Outline-Resume-Ack-Prefix: 1`.
-/// Mirrors the WS-upgrade detection logic in `connect_websocket_with
+/// Mirrors the carrier-upgrade detection logic in `connect_websocket_with
 /// _resume`'s H1/H2/H3 paths: returns `true` when (and only when)
 /// the response carries the literal `"1"`. Caller is expected to
 /// AND this with their own `ack_prefix_requested` so an unsolicited

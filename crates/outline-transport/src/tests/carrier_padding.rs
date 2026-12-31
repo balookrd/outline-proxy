@@ -276,7 +276,7 @@ fn shaped_messages_disabled_scheme_returns_plain_pieces() {
     }
 }
 
-/// `WsFrameSink::send_frame` hands the first write straight to
+/// `CarrierFrameSink::send_frame` hands the first write straight to
 /// `shaped_messages` (a `TransportStream` cannot be built in a unit test), so
 /// this exercises the VLESS path. With no held header in front, every lead-in
 /// cover is a standalone pad-only message that precedes the first data piece,

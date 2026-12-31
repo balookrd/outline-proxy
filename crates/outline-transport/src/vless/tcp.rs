@@ -523,14 +523,14 @@ fn downlink_replay_parse_error_vless(
     }
 }
 
-/// Build a VLESS TCP writer/reader pair over a WebSocket stream.
-/// Convenience wrapper around `frame_io_stream::from_ws_frames` +
+/// Build a VLESS TCP writer/reader pair over a carrier stream.
+/// Convenience wrapper around `frame_io_stream::from_carrier_frames` +
 /// [`VlessTcpWriter::with_sink`] / [`VlessTcpReader::with_source`].
 ///
 /// `keepalive_interval` enables WS Ping frames on the active session to
 /// defeat NAT/middlebox idle-timeout drops; pass `None` to disable.
 pub fn vless_tcp_pair_from_ws(
-    ws_stream: TransportStream,
+    carrier_stream: TransportStream,
     uuid: &[u8; 16],
     target: &TargetAddr,
     lifetime: Arc<UpstreamTransportGuard>,
@@ -539,8 +539,9 @@ pub fn vless_tcp_pair_from_ws(
 ) -> Result<(VlessTcpWriter, VlessTcpReader)> {
     // On H3 the QUIC layer owns liveness; disable the WS watchdog and the
     // keepalive Ping (the latter is unsafe on H3). See `carrier_liveness`.
-    let (idle_timeout, keepalive) = carrier_liveness(ws_stream.is_h3(), keepalive_interval);
-    let (sink, source) = crate::frame_io_stream::from_ws_frames(ws_stream, idle_timeout, keepalive);
+    let (idle_timeout, keepalive) = carrier_liveness(carrier_stream.is_h3(), keepalive_interval);
+    let (sink, source) =
+        crate::frame_io_stream::from_carrier_frames(carrier_stream, idle_timeout, keepalive);
     let source = source.with_diag(diag.uplink, diag.target);
     let writer = VlessTcpWriter::with_sink(Box::new(sink), uuid, target, Arc::clone(&lifetime))?;
     let reader = VlessTcpReader::with_source(Box::new(source), lifetime);

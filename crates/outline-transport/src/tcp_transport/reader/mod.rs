@@ -25,7 +25,7 @@ use tokio::sync::mpsc;
 use zeroize::Zeroizing;
 
 use ss2022::{Ss2022TcpReaderState, parse_ss2022_response_header};
-use transport::{ReadTransport, SocketReadTransport, WsReadTransport, WsStream};
+use transport::{CarrierReadTransport, CarrierStream, ReadTransport, SocketReadTransport};
 
 pub struct TcpShadowsocksReader<T: ReadTransport> {
     transport: T,
@@ -39,7 +39,7 @@ pub struct TcpShadowsocksReader<T: ReadTransport> {
     nonce: StreamNonce,
     ss2022: Option<Ss2022TcpReaderState>,
     _lifetime: Arc<UpstreamTransportGuard>,
-    /// `true` when the last read ended with a clean WebSocket close (Close
+    /// `true` when the last read ended with a clean carrier close (Close
     /// frame or EOF).  `false` means the stream was interrupted by a transport
     /// error (e.g. QUIC APPLICATION_CLOSE / H3_INTERNAL_ERROR).  Callers can
     /// use this to decide whether to report a runtime uplink failure.
@@ -87,12 +87,12 @@ pub struct TcpShadowsocksReader<T: ReadTransport> {
     expect_downlink_replay: bool,
 }
 
-pub type CarrierTcpReader = TcpShadowsocksReader<WsReadTransport>;
+pub type CarrierTcpReader = TcpShadowsocksReader<CarrierReadTransport>;
 pub type SocketTcpReader = TcpShadowsocksReader<SocketReadTransport>;
 
-impl TcpShadowsocksReader<WsReadTransport> {
+impl TcpShadowsocksReader<CarrierReadTransport> {
     pub fn new(
-        stream: WsStream,
+        stream: CarrierStream,
         cipher: CipherKind,
         master_key: &[u8],
         lifetime: Arc<UpstreamTransportGuard>,
@@ -101,7 +101,7 @@ impl TcpShadowsocksReader<WsReadTransport> {
         let mut mk = Zeroizing::new([0u8; 32]);
         mk[..master_key.len()].copy_from_slice(master_key);
         Self {
-            transport: WsReadTransport {
+            transport: CarrierReadTransport {
                 stream,
                 ctrl_tx,
                 buffer: BytesMut::new(),
@@ -153,7 +153,7 @@ impl TcpShadowsocksReader<SocketReadTransport> {
             ss2022: None,
             _lifetime: lifetime,
             closed_cleanly: false,
-            // Plain-socket Shadowsocks (no WebSocket upgrade) does not
+            // Plain-socket Shadowsocks (no carrier upgrade) does not
             // carry the Ack-Prefix capability — the protocol is gated on
             // a successful WS upgrade response. Always off here.
             expect_ack_prefix: false,

@@ -118,24 +118,24 @@ pub(super) fn register_descriptions() {
         "outline_ss_metrics_scrapes_total",
         "Number of successful Prometheus scrapes."
     );
-    describe_counter!("outline_ss_websocket_upgrades_total", "Total accepted websocket upgrades.");
+    describe_counter!("outline_ss_websocket_upgrades_total", "Total accepted carrier upgrades.");
     describe_counter!(
         "outline_ss_websocket_disconnects_total",
         "Websocket session completions grouped by outcome."
     );
-    describe_gauge!("outline_ss_active_websocket_sessions", "Currently active websocket sessions.");
+    describe_gauge!("outline_ss_active_websocket_sessions", "Currently active carrier sessions.");
     describe_histogram!(
         "outline_ss_websocket_session_duration_seconds",
-        "Wall-clock websocket session duration."
+        "Wall-clock carrier session duration."
     );
-    describe_counter!("outline_ss_websocket_frames_total", "Binary websocket frames transferred.");
+    describe_counter!("outline_ss_websocket_frames_total", "Binary carrier frames transferred.");
     describe_counter!(
         "outline_ss_websocket_bytes_total",
-        "Encrypted websocket payload bytes transferred."
+        "Encrypted carrier payload bytes transferred."
     );
     describe_histogram!(
         "outline_ss_websocket_frame_size_bytes",
-        "Distribution of binary websocket frame payload sizes by app_protocol/direction."
+        "Distribution of binary carrier frame payload sizes by app_protocol/direction."
     );
     describe_histogram!(
         "outline_ss_websocket_data_channel_fill",
@@ -293,7 +293,7 @@ pub(super) fn register_descriptions() {
     );
     describe_counter!(
         "outline_ss_udp_nat_responses_dropped_total",
-        "UDP upstream responses dropped because no WebSocket session was registered."
+        "UDP upstream responses dropped because no carrier session was registered."
     );
     describe_counter!(
         "outline_ss_udp_nat_capacity_dropped_total",

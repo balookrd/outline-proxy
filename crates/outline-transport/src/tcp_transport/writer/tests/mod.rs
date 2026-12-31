@@ -118,7 +118,7 @@ async fn send_chunks_matches_a_single_send_chunk_over_the_concatenation() {
 
 // ── SS2022 header hold (`write_frame_held`) ─────────────────────────────────
 
-use crate::carrier_frame::{CarrierError as WsError, CarrierFrame as Message};
+use crate::carrier_frame::{CarrierError, CarrierFrame as Message};
 use crate::tcp_transport::writer::transport::SS2022_HEADER_HOLD;
 use std::pin::Pin;
 use std::task::{Context as TaskContext, Poll};
@@ -129,18 +129,18 @@ use std::time::Duration;
 struct RecordingSink(mpsc::UnboundedSender<Message>);
 
 impl futures_util::Sink<Message> for RecordingSink {
-    type Error = WsError;
-    fn poll_ready(self: Pin<&mut Self>, _: &mut TaskContext<'_>) -> Poll<Result<(), WsError>> {
+    type Error = CarrierError;
+    fn poll_ready(self: Pin<&mut Self>, _: &mut TaskContext<'_>) -> Poll<Result<(), CarrierError>> {
         Poll::Ready(Ok(()))
     }
-    fn start_send(self: Pin<&mut Self>, item: Message) -> Result<(), WsError> {
+    fn start_send(self: Pin<&mut Self>, item: Message) -> Result<(), CarrierError> {
         let _ = self.0.send(item);
         Ok(())
     }
-    fn poll_flush(self: Pin<&mut Self>, _: &mut TaskContext<'_>) -> Poll<Result<(), WsError>> {
+    fn poll_flush(self: Pin<&mut Self>, _: &mut TaskContext<'_>) -> Poll<Result<(), CarrierError>> {
         Poll::Ready(Ok(()))
     }
-    fn poll_close(self: Pin<&mut Self>, _: &mut TaskContext<'_>) -> Poll<Result<(), WsError>> {
+    fn poll_close(self: Pin<&mut Self>, _: &mut TaskContext<'_>) -> Poll<Result<(), CarrierError>> {
         let _ = self.0.send(Message::Close(None));
         Poll::Ready(Ok(()))
     }

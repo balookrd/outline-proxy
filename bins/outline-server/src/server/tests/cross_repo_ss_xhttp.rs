@@ -199,7 +199,7 @@ async fn cross_repo_ss_xhttp_stream_one_h2_round_trip() -> Result<()> {
 
 /// SS-UDP-over-XHTTP packet-up round trip. The client uses the same
 /// `UdpCarrierTransport` the real proxy dials with — its datagram channel
-/// rides the XHTTP carrier (`from_ws_datagrams` over the XHTTP
+/// rides the XHTTP carrier (`from_carrier_datagrams` over the XHTTP
 /// `TransportStream`). The server routes the base on `xhttp_ss_udp`,
 /// so `spawn_relay` runs `run_udp_relay` over `XhttpDuplex`.
 #[tokio::test]

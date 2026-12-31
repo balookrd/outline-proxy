@@ -5,7 +5,7 @@
 //! (the target address is carried as a SOCKS-style atyp prefix in every
 //! datagram). VLESS UDP has no such prefix: the target is locked into the
 //! request header at session open, so each destination needs its own
-//! WebSocket session. `VlessUdpSessionMux` provides an SS-shaped API
+//! carrier session. `VlessUdpSessionMux` provides an SS-shaped API
 //! (`send_packet(socks5_framed_payload)` / `read_packet() -> socks5_framed`)
 //! on top of a lazy map of per-target VLESS sessions.
 //!

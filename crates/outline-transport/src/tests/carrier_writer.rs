@@ -3,7 +3,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
-use crate::carrier_frame::{CarrierError as WsError, CarrierFrame as Message};
+use crate::carrier_frame::{CarrierError, CarrierFrame as Message};
 use futures_util::Sink;
 use tokio::time::Duration;
 
@@ -17,7 +17,7 @@ struct MockSink {
 }
 
 impl Sink<Message> for MockSink {
-    type Error = WsError;
+    type Error = CarrierError;
 
     fn poll_ready(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
         Poll::Ready(Ok(()))

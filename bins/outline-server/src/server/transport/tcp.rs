@@ -345,7 +345,7 @@ impl<Msg: Send + 'static> super::super::relay::UpstreamSink for ChannelSink<Msg>
             self.tx
                 .send((self.make_binary)(frame))
                 .await
-                .map_err(|error| anyhow!("failed to queue encrypted websocket frame: {error}"))?;
+                .map_err(|error| anyhow!("failed to queue encrypted carrier frame: {error}"))?;
         }
         Ok(())
     }
@@ -525,7 +525,7 @@ pub(in crate::server::transport) async fn run_tcp_relay<T: SessionSocket>(
                         }
                     },
                     SessionFrame::Close => {
-                        debug!("client closed tcp websocket");
+                        debug!("client closed tcp carrier");
                         client_closed = true;
                         break;
                     },
@@ -621,7 +621,7 @@ pub(in crate::server::transport) async fn run_tcp_relay<T: SessionSocket>(
     } else {
         writer_task
             .await
-            .context("websocket writer task join failed")
+            .context("carrier writer task join failed")
             .and_then(|r| r)
     };
     // The carrier is fully torn down by now, and the client's side of the
@@ -1400,7 +1400,7 @@ where
                 path = %route.path,
                 target = %target_display,
                 error = %error,
-                "websocket tcp upstream connect failed; sending try-again close to client"
+                "carrier tcp upstream connect failed; sending try-again close to client"
             );
             let connect_err = anyhow::Error::msg(format!("{error:#}"))
                 .context(format!("failed to connect to {target_display}"))

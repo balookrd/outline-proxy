@@ -187,7 +187,7 @@ pub(in crate::server::transport) struct VlessRelayState {
     /// on the first authenticated VLESS-TCP / VLESS-UDP / VLESS-MUX frame.
     pub(in crate::server::transport) pending_resume_request: Option<SessionId>,
     /// Whether the client advertised `X-Outline-Resume-Ack-Prefix: 1` on
-    /// the WebSocket upgrade. When true, a successful resume hit
+    /// the carrier upgrade. When true, a successful resume hit
     /// triggers emission of the 14-byte v1 control frame as the first
     /// WS Binary message AFTER the standard VLESS response header.
     pub(in crate::server::transport) ack_prefix_requested: bool,

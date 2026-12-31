@@ -35,7 +35,7 @@ use crate::guards::AbortOnDrop;
 use crate::{TransportOperation, connect_tcp_socket};
 
 use super::post_status::{BusyRetry, check_post_status};
-use super::stream::{BoxedIo, drain_hyper_body, io_ws_err};
+use super::stream::{BoxedIo, drain_hyper_body, io_carrier_err};
 use super::window::UplinkWindow;
 use crate::request_headers::{HttpVersion, RequestKind};
 
@@ -348,7 +348,7 @@ async fn driver_loop_h2_stream_one(
         if let Err(error) = drain_hyper_body(body, &drain_in_tx).await {
             debug!(?error, "xhttp stream-one downlink reader exited");
             let _ = drain_in_tx
-                .send_control(Err(io_ws_err("xhttp stream-one downlink ended")))
+                .send_control(Err(io_carrier_err("xhttp stream-one downlink ended")))
                 .await;
         } else {
             let _ = drain_in_tx.send_control(Ok(Message::Close(None))).await;
@@ -369,7 +369,7 @@ async fn driver_loop_h2_stream_one(
             });
             if frame_tx.send(framed).await.is_err() {
                 let _ = in_tx
-                    .send_control(Err(io_ws_err("xhttp stream-one uplink broken")))
+                    .send_control(Err(io_carrier_err("xhttp stream-one uplink broken")))
                     .await;
                 break;
             }
@@ -379,7 +379,9 @@ async fn driver_loop_h2_stream_one(
         match msg {
             Message::Ping(_) | Message::Pong(_) => continue,
             Message::Text(_) => {
-                let _ = in_tx.send_control(Err(io_ws_err("xhttp does not carry text"))).await;
+                let _ = in_tx
+                    .send_control(Err(io_carrier_err("xhttp does not carry text")))
+                    .await;
                 continue;
             },
             Message::Close(_) => break,
@@ -477,7 +479,9 @@ async fn driver_loop_h2(
     let _drain_task = AbortOnDrop::new(tokio::spawn(async move {
         if let Err(error) = drain_hyper_body(body, &drain_in_tx).await {
             debug!(?error, "xhttp GET reader exited");
-            let _ = drain_in_tx.send_control(Err(io_ws_err("xhttp downlink ended"))).await;
+            let _ = drain_in_tx
+                .send_control(Err(io_carrier_err("xhttp downlink ended")))
+                .await;
         } else {
             // Clean EOF on the response body — surface a Close so
             // upstream sees a recognisable shutdown rather than a
@@ -541,7 +545,9 @@ async fn driver_loop_h2(
             Message::Binary(b) => b,
             Message::Ping(_) | Message::Pong(_) => continue,
             Message::Text(_) => {
-                let _ = in_tx.send_control(Err(io_ws_err("xhttp does not carry text"))).await;
+                let _ = in_tx
+                    .send_control(Err(io_carrier_err("xhttp does not carry text")))
+                    .await;
                 continue;
             },
             Message::Close(_) => break,
@@ -570,7 +576,9 @@ async fn driver_loop_h2(
             // POST runs to completion concurrently.
             if let Err(error) = send.ready().await {
                 warn!(?error, "xhttp h2 connection lost while waiting for capacity");
-                let _ = in_tx.send_control(Err(io_ws_err("xhttp h2 stream not ready"))).await;
+                let _ = in_tx
+                    .send_control(Err(io_carrier_err("xhttp h2 stream not ready")))
+                    .await;
                 fin.disarm();
                 break 'uplink;
             }
@@ -584,7 +592,7 @@ async fn driver_loop_h2(
                 {
                     warn!(?error, seq, "xhttp POST failed");
                     let _ = in_tx_for_err
-                        .send_control(Err(io_ws_err("xhttp uplink POST failed")))
+                        .send_control(Err(io_carrier_err("xhttp uplink POST failed")))
                         .await;
                 }
             });

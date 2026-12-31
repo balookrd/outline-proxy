@@ -3,7 +3,7 @@
 //! TCP-shaped carriers (`SsTcp` / `VlessTcp` / their `*Xhttp` variants) relay
 //! as a transparent byte stream — chunk boundaries are irrelevant because the
 //! home's padding decoder and AEAD are stream-oriented (see [`super::frame`]).
-//! SS-UDP is different: one WebSocket `Binary` frame carries **exactly one**
+//! SS-UDP is different: one carrier `Binary` frame carries **exactly one**
 //! AEAD-sealed SS-UDP packet with no length prefix, so a datagram boundary is
 //! semantically load-bearing. Splicing SS-UDP as a raw byte stream would let
 //! QUIC coalesce or split packets, and the home's per-packet AEAD open would

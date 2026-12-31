@@ -1,6 +1,6 @@
 //! HTTP/1.1 + HTTP/2 inbound adapter for the fallback reverse-proxy,
 //! wired through the axum router on the TCP listener. When
-//! `[http_fallback]` is set, requests that miss every websocket /
+//! `[http_fallback]` is set, requests that miss every carrier /
 //! xhttp / metrics / control route are forwarded to an upstream
 //! backend (haproxy / nginx / caddy) instead of returning 404. Lets
 //! the listener masquerade as a regular web service sitting behind
@@ -78,7 +78,7 @@ pub(in crate::server) async fn http_fallback_handler(
 }
 
 /// Answers a request that reached a tunnel route without being a tunnel
-/// request: a plain `GET` on a WebSocket path, a non-`GET` on the root-auth
+/// request: a plain `GET` on a carrier path, a non-`GET` on the root-auth
 /// `/`, a structurally wrong XHTTP request. It gets exactly what a request
 /// for an unknown path gets — the cover site when the h1/h2 fallback is
 /// active, the bare 404 otherwise — so the response does not tell a prober

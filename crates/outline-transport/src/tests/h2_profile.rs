@@ -281,17 +281,17 @@ async fn operator_windows_override_the_profile() {
         Some(TlsFingerprint::Safari),
     ] {
         let shape = h2_shape(fp);
-        let (ws_stream, ws_connection) = carrier_windows();
+        let (carrier_stream, ws_connection) = carrier_windows();
         let ex = exchange(&shape, (Some(1_000_000), Some(3_000_000)), simple_get()).await;
         let (settings, wu) = preface_shape(&ex.client_bytes);
         assert!(settings.contains(&(4, 1_000_000)), "{fp:?}: {settings:?}");
-        assert!(!settings.contains(&(4, ws_stream)), "{fp:?}");
+        assert!(!settings.contains(&(4, carrier_stream)), "{fp:?}");
         assert_eq!(wu, Some(3_000_000 - SPEC_CONNECTION_WINDOW), "{fp:?}");
 
         // Each window overrides independently.
         let ex = exchange(&shape, (None, Some(3_000_000)), simple_get()).await;
         let (settings, wu) = preface_shape(&ex.client_bytes);
-        assert!(settings.contains(&(4, ws_stream)), "{fp:?}");
+        assert!(settings.contains(&(4, carrier_stream)), "{fp:?}");
         assert_eq!(wu, Some(3_000_000 - SPEC_CONNECTION_WINDOW), "{fp:?}");
 
         let ex = exchange(&shape, (Some(1_000_000), None), simple_get()).await;

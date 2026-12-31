@@ -301,7 +301,7 @@ pub(in crate::server::transport) async fn run_vless_relay<T: SessionSocket>(
                         }
                     },
                     SessionFrame::Close => {
-                        debug!("client closed vless websocket");
+                        debug!("client closed vless carrier");
                         client_closed = true;
                         break;
                     },
@@ -526,7 +526,7 @@ where
             tcp.writer
                 .write_all(&data)
                 .await
-                .context("failed to write vless websocket data upstream")
+                .context("failed to write vless carrier data upstream")
                 .map_err(|error| {
                     if is_mesh {
                         VlessFrameError::UpstreamConnectFailed(error)

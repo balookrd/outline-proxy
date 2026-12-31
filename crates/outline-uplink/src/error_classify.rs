@@ -13,7 +13,7 @@ use shadowsocks_crypto::CryptoError;
 
 /// Typed marker placed in the error chain by the warm-standby maintenance
 /// code for errors that are routine (connection went stale, server closed
-/// the WebSocket, underlying shared connection was recycled).  Classifiers
+/// the carrier, underlying shared connection was recycled).  Classifiers
 /// match this via downcast instead of pattern-matching formatted strings.
 #[derive(Debug)]
 pub(crate) struct StandbyProbeExpected;
@@ -34,7 +34,7 @@ pub(crate) fn is_expected_standby_probe_failure(error: &Error) -> bool {
     if find_typed::<StandbyProbeExpected>(error).is_some() {
         return true;
     }
-    // Typed WebSocket close from outline-transport.
+    // Typed carrier close from outline-transport.
     if find_typed::<CarrierClosed>(error).is_some() {
         return true;
     }
@@ -99,7 +99,7 @@ pub(crate) fn classify_runtime_failure_cause(error: &Error) -> &'static str {
     if find_typed::<OwfServerReset>(error).is_some() {
         return "server_reset";
     }
-    // Typed: WebSocket close frame.
+    // Typed: carrier close frame.
     if find_typed::<CarrierClosed>(error).is_some() {
         return "closed";
     }
@@ -196,7 +196,7 @@ pub(crate) fn classify_runtime_failure_signature(error: &Error) -> &'static str 
     if find_typed::<OwfServerReset>(error).is_some() {
         return "owf_server_reset";
     }
-    // Typed: WebSocket closed cleanly.
+    // Typed: carrier closed cleanly.
     if find_typed::<CarrierClosed>(error).is_some() {
         return "ws_closed";
     }

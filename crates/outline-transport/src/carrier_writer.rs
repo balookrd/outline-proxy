@@ -1,12 +1,12 @@
-//! Shared WebSocket writer task for `outline-transport`.
+//! Shared carrier writer task for `outline-transport`.
 //!
 //! Used by both `frame_io_stream` (VLESS byte-chunk and datagram pipes) and
-//! `tcp_transport::writer::transport` (SS-over-WS / SS-over-XHTTP).
+//! `tcp_transport::writer::transport` (SS over XHTTP).
 
 use std::pin::Pin;
 use std::time::Duration;
 
-use crate::carrier_frame::{CarrierError as WsError, CarrierFrame as Message};
+use crate::carrier_frame::{CarrierError, CarrierFrame as Message};
 use futures_util::{Sink, SinkExt};
 use outline_net::time::CoverTimer;
 use outline_wire::padding_frames::CoverParams;
@@ -31,7 +31,7 @@ pub(crate) struct CarrierWriterOptions {
     /// Diagnostic writer label (`WRITER_SS` or `WRITER_FRAME`).
     pub diag_writer: &'static str,
     /// When `true`, receiving `Message::Close(_)` on `data_rx` closes the sink
-    /// and stops the writer task (used by `WsDatagramChannel::close`).
+    /// and stops the writer task (used by `CarrierDatagramChannel::close`).
     pub stop_on_data_close_frame: bool,
 }
 
@@ -68,15 +68,17 @@ fn take_pending_held(held_rx: &mut Option<mpsc::Receiver<Vec<u8>>>, held: &mut O
 
 /// Sends the held SS2022 header (if any) as its own message.
 async fn flush_held<S>(
-    ws_sink: &mut S,
+    carrier_sink: &mut S,
     held: &mut Option<Vec<u8>>,
     diag_writer: &'static str,
 ) -> bool
 where
-    S: Sink<Message, Error = WsError> + Unpin,
+    S: Sink<Message, Error = CarrierError> + Unpin,
 {
     match held.take() {
-        Some(h) => send_or_report(ws_sink, Message::Binary(h.into()), diag_writer, KIND_DATA).await,
+        Some(h) => {
+            send_or_report(carrier_sink, Message::Binary(h.into()), diag_writer, KIND_DATA).await
+        },
         None => true,
     }
 }
@@ -91,13 +93,13 @@ async fn wait_hold(hold_sleep: &mut Option<Pin<Box<Sleep>>>) {
     }
 }
 
-/// Spawns the WebSocket writer loop over `sink`.
+/// Spawns the carrier writer loop over `sink`.
 pub(crate) fn spawn_carrier_writer<S>(
     sink: S,
     options: CarrierWriterOptions,
 ) -> CarrierWriterHandles
 where
-    S: Sink<Message, Error = WsError> + Unpin + Send + 'static,
+    S: Sink<Message, Error = CarrierError> + Unpin + Send + 'static,
 {
     let (data_tx, mut data_rx) = carrier_queue::channel::<Message>();
     let (ctrl_tx, mut ctrl_rx) = mpsc::channel::<Message>(CARRIER_CTRL_CHANNEL_CAPACITY);
@@ -111,7 +113,7 @@ where
     let (exit_tx, exit_rx) = watch::channel(false);
     let task = tokio::spawn(async move {
         let _exit = WriterExit(exit_tx);
-        let mut ws_sink = sink;
+        let mut carrier_sink = sink;
         let mut ctrl_open = true;
         let mut held: Option<Vec<u8>> = None;
         let mut hold_sleep: Option<Pin<Box<Sleep>>> = None;
@@ -138,10 +140,10 @@ where
                     Some(m) => {
                         take_pending_held(&mut held_rx, &mut held);
                         hold_sleep = None;
-                        if !flush_held(&mut ws_sink, &mut held, options.diag_writer).await {
+                        if !flush_held(&mut carrier_sink, &mut held, options.diag_writer).await {
                             return;
                         }
-                        if !send_or_report(&mut ws_sink, m, options.diag_writer, KIND_CTRL).await {
+                        if !send_or_report(&mut carrier_sink, m, options.diag_writer, KIND_CTRL).await {
                             return;
                         }
                         cover.on_activity();
@@ -155,8 +157,8 @@ where
                         let (m, permit) = queued.into_parts();
                         if options.stop_on_data_close_frame && matches!(m, Message::Close(_)) {
                             take_pending_held(&mut held_rx, &mut held);
-                            let _ = flush_held(&mut ws_sink, &mut held, options.diag_writer).await;
-                            let _ = ws_sink.close().await;
+                            let _ = flush_held(&mut carrier_sink, &mut held, options.diag_writer).await;
+                            let _ = carrier_sink.close().await;
                             return;
                         }
                         // Ordering invariant: the producer finishes the
@@ -172,7 +174,7 @@ where
                             },
                             (Some(h), m) => {
                                 if !send_or_report(
-                                    &mut ws_sink,
+                                    &mut carrier_sink,
                                     Message::Binary(h.into()),
                                     options.diag_writer,
                                     KIND_DATA,
@@ -185,7 +187,7 @@ where
                             },
                             (None, m) => m,
                         };
-                        if !send_or_report(&mut ws_sink, m, options.diag_writer, KIND_DATA).await {
+                        if !send_or_report(&mut carrier_sink, m, options.diag_writer, KIND_DATA).await {
                             return;
                         }
                         drop(permit);
@@ -193,14 +195,14 @@ where
                     },
                     None => {
                         take_pending_held(&mut held_rx, &mut held);
-                        let _ = flush_held(&mut ws_sink, &mut held, options.diag_writer).await;
-                        let _ = ws_sink.close().await;
+                        let _ = flush_held(&mut carrier_sink, &mut held, options.diag_writer).await;
+                        let _ = carrier_sink.close().await;
                         return;
                     },
                 },
                 _ = wait_hold(&mut hold_sleep), if hold_sleep.is_some() => {
                     hold_sleep = None;
-                    if !flush_held(&mut ws_sink, &mut held, options.diag_writer).await {
+                    if !flush_held(&mut carrier_sink, &mut held, options.diag_writer).await {
                         return;
                     }
                     cover.on_activity();
@@ -209,7 +211,7 @@ where
                 _ = cover.wait(), if cover.is_active() && held.is_none() => {
                     if let Some(frame) = cover.frame()
                         && !send_or_report(
-                            &mut ws_sink,
+                            &mut carrier_sink,
                             Message::Binary(frame),
                             options.diag_writer,
                             KIND_COVER,

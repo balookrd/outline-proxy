@@ -17,7 +17,7 @@
 
 use std::io;
 
-use crate::carrier_frame::{CarrierError as WsError, CarrierFrame as Message};
+use crate::carrier_frame::{CarrierError, CarrierFrame as Message};
 use tracing::{debug, warn};
 
 use crate::error_classify::contains_any;
@@ -39,13 +39,13 @@ pub(crate) const KIND_COVER: &str = "cover";
 
 /// Substrings that identify an already-closed carrier in an error whose type no
 /// longer carries that information — most importantly the H3 bridge, which maps
-/// carrier close errors into `WsError::Io(io::Error::other(text))`, so a
+/// carrier close errors into `CarrierError::Io(io::Error::other(text))`, so a
 /// normal close reaches us as the opaque string `IO error: Connection closed`.
 /// Matched against a lowercased haystack.
 ///
 /// Deliberately narrow: a stream reset, a protocol violation, or a TLS fault is
 /// a genuine failure and must keep its `warn!`.
-const EXPECTED_WS_CLOSE_STRINGS: &[&str] = &[
+const EXPECTED_CARRIER_CLOSE_STRINGS: &[&str] = &[
     "connection closed",
     "broken pipe",
     // Tokio / std EOF wording for a peer that hung up mid-write.
@@ -75,8 +75,8 @@ impl WriterStop {
 
 /// Decide how to report a failed WS write. Pure, so the split between "noise"
 /// and "real failure" is unit-testable without a subscriber.
-pub(crate) fn classify_send_failure(error: &WsError) -> WriterStop {
-    if is_expected_ws_close(error) {
+pub(crate) fn classify_send_failure(error: &CarrierError) -> WriterStop {
+    if is_expected_carrier_close(error) {
         WriterStop::PeerClosed
     } else {
         WriterStop::Failed
@@ -85,14 +85,14 @@ pub(crate) fn classify_send_failure(error: &WsError) -> WriterStop {
 
 /// `true` when a failed WS write means "the connection was already finished"
 /// rather than "the write itself went wrong".
-fn is_expected_ws_close(error: &WsError) -> bool {
+fn is_expected_carrier_close(error: &CarrierError) -> bool {
     match error {
         // Both are closes by definition: the first is the normal end of the
         // close handshake, the second is a write racing it.
-        WsError::Closed | WsError::SendAfterClosing => true,
-        WsError::Io(e) => is_expected_io_close(e),
-        WsError::Other(other) => {
-            contains_any(&other.to_string().to_ascii_lowercase(), EXPECTED_WS_CLOSE_STRINGS)
+        CarrierError::Closed | CarrierError::SendAfterClosing => true,
+        CarrierError::Io(e) => is_expected_io_close(e),
+        CarrierError::Other(other) => {
+            contains_any(&other.to_string().to_ascii_lowercase(), EXPECTED_CARRIER_CLOSE_STRINGS)
         },
     }
 }
@@ -103,7 +103,7 @@ fn is_expected_io_close(error: &io::Error) -> bool {
     matches!(
         error.kind(),
         io::ErrorKind::BrokenPipe | io::ErrorKind::NotConnected | io::ErrorKind::UnexpectedEof
-    ) || contains_any(&error.to_string().to_ascii_lowercase(), EXPECTED_WS_CLOSE_STRINGS)
+    ) || contains_any(&error.to_string().to_ascii_lowercase(), EXPECTED_CARRIER_CLOSE_STRINGS)
 }
 
 /// Report a WS writer task shutting down because a sink write failed.
@@ -113,7 +113,7 @@ fn is_expected_io_close(error: &io::Error) -> bool {
 /// termination is counted either way, so demoting the routine ones to `debug`
 /// costs no observability — the rate stays on
 /// `outline_ws_carrier_writer_terminations_total`.
-pub(crate) fn report_send_failure(writer: &'static str, kind: &'static str, error: &WsError) {
+pub(crate) fn report_send_failure(writer: &'static str, kind: &'static str, error: &CarrierError) {
     let stop = classify_send_failure(error);
     outline_metrics::record_carrier_writer_termination(writer, stop.reason());
     match stop {
@@ -135,7 +135,7 @@ pub(crate) async fn send_or_report<S>(
     kind: &'static str,
 ) -> bool
 where
-    S: futures_util::Sink<Message, Error = WsError> + Unpin,
+    S: futures_util::Sink<Message, Error = CarrierError> + Unpin,
 {
     use futures_util::SinkExt;
     match sink.send(message).await {

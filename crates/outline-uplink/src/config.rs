@@ -813,7 +813,7 @@ pub struct LoadBalancingConfig {
     /// Strict-mode (active/passive) carrier-quality failover: when the active
     /// uplink has been **continuously** carrier-degraded (running below its
     /// configured carrier under an unbroken descent window — e.g. every dial
-    /// silently falling back `ws_h3 → ws_h2`) for at least this long, and the
+    /// silently falling back `xhttp_h3 → xhttp_h2`) for at least this long, and the
     /// group has a probe-healthy candidate of equal-or-higher weight whose
     /// carrier is NOT degraded and whose probe-success streak has reached
     /// `probe.min_failures`, selection switches the active uplink to that

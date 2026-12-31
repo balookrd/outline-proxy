@@ -5,7 +5,7 @@
 //! no shared-connection pool here because XHTTP sessions are 1:1 with
 //! their VLESS upstream and have no cache key — but the UDP socket
 //! under it is the shared per-address-family endpoint the native
-//! `ws_h3` carrier uses, unless the dial needs an fwmark.
+//! `xhttp_h3` carrier uses, unless the dial needs an fwmark.
 //!
 //! This module is gated behind the `h3` feature: it pulls in `quinn`
 //! and the `h3` / `h3-quinn` crates that the rest of the H3 path
@@ -36,7 +36,7 @@ use crate::h3::H3DatagramBinding;
 use crate::h3::vendored::{H3RequestStreamHandle, request_quarter_stream_id};
 
 use super::post_status::{BusyRetry, check_post_status};
-use super::stream::io_ws_err;
+use super::stream::io_carrier_err;
 use super::window::UplinkWindow;
 use crate::request_headers::{HttpVersion, RequestKind};
 
@@ -470,7 +470,7 @@ async fn driver_loop_h3<T, S>(
         if let Err(error) = drain_h3_body(body_stream, &drain_in_tx).await {
             debug!(?error, "xhttp/h3 GET reader exited");
             let _ = drain_in_tx
-                .send_control(Err(io_ws_err("xhttp/h3 downlink ended")))
+                .send_control(Err(io_carrier_err("xhttp/h3 downlink ended")))
                 .await;
         } else {
             let _ = drain_in_tx.send_control(Ok(Message::Close(None))).await;
@@ -516,7 +516,7 @@ async fn driver_loop_h3<T, S>(
             Message::Ping(_) | Message::Pong(_) => continue,
             Message::Text(_) => {
                 let _ = in_tx
-                    .send_control(Err(io_ws_err("xhttp/h3 does not carry text")))
+                    .send_control(Err(io_carrier_err("xhttp/h3 does not carry text")))
                     .await;
                 continue;
             },
@@ -546,7 +546,7 @@ async fn driver_loop_h3<T, S>(
                 {
                     warn!(?error, seq, "xhttp/h3 POST failed");
                     let _ = in_tx_for_err
-                        .send_control(Err(io_ws_err("xhttp/h3 uplink POST failed")))
+                        .send_control(Err(io_carrier_err("xhttp/h3 uplink POST failed")))
                         .await;
                 }
             });
@@ -674,7 +674,7 @@ async fn driver_loop_h3_stream_one<T, S>(
         if let Err(error) = drain_h3_body(recv_half, &drain_in_tx).await {
             debug!(?error, "xhttp/h3 stream-one downlink reader exited");
             let _ = drain_in_tx
-                .send_control(Err(io_ws_err("xhttp/h3 stream-one downlink ended")))
+                .send_control(Err(io_carrier_err("xhttp/h3 stream-one downlink ended")))
                 .await;
         } else {
             let _ = drain_in_tx.send_control(Ok(Message::Close(None))).await;
@@ -697,7 +697,9 @@ async fn driver_loop_h3_stream_one<T, S>(
             },
             Message::Ping(_) | Message::Pong(_) => continue,
             Message::Text(_) => {
-                let _ = in_tx.send_control(Err(io_ws_err("xhttp does not carry text"))).await;
+                let _ = in_tx
+                    .send_control(Err(io_carrier_err("xhttp does not carry text")))
+                    .await;
                 continue;
             },
             Message::Close(_) => break,
@@ -705,7 +707,7 @@ async fn driver_loop_h3_stream_one<T, S>(
     }
     if send_failed {
         let _ = in_tx
-            .send_control(Err(io_ws_err("xhttp/h3 stream-one uplink broken")))
+            .send_control(Err(io_carrier_err("xhttp/h3 stream-one uplink broken")))
             .await;
         // A failed write leaves h3-quinn's `writing` slot occupied, so the
         // GREASE frame `finish()` would emit is a second `send_data` into that

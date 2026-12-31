@@ -381,7 +381,7 @@ async fn cross_repo_xhttp_h2_ack_prefix_reports_up_acked_offset() -> Result<()> 
     // Wrap the resumed stream in the higher-level VLESS pair so we
     // can drive `consume_ack_prefix_with_timeout` like the VLESS-WS
     // test does. `vless_tcp_pair_from_ws` works for `TransportStream
-    // ::Xhttp` too — `from_ws_frames` is generic over the variant.
+    // ::Xhttp` too — `from_carrier_frames` is generic over the variant.
     let lifetime_b = UpstreamTransportGuard::new("cross-repo-xhttp-ack-prefix-b", "vless-xhttp-h2");
     let target_b = TargetAddr::IpV4(Ipv4Addr::LOCALHOST, upstream_addr.port());
     let diag_b = outline_transport::CarrierReadDiag::default();

@@ -5,7 +5,7 @@
 //! of an XHTTP packet-up handshake. The reader pops in-order
 //! uplink chunks from the session ring; the writer enqueues
 //! downlink bytes. XHTTP has no on-wire ping framing, so a
-//! WebSocket Ping (the relay's keepalive tick) maps to a session
+//! carrier Ping (the relay's keepalive tick) maps to a session
 //! `touch()` that holds off idle eviction; Pong is a no-op and
 //! Close tears the session down.
 
