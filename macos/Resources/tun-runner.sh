@@ -218,8 +218,10 @@ backup_and_set_dns() {
     # Loopback avoids resolver interface pinning to en0 and interception by
     # third-party DNS filters (e.g. AdGuard network extension); the built-in
     # DNS proxy in outline-client listens on 127.0.0.1:53.
-    printf 'd.init\nd.add ServerAddresses * 127.0.0.1\nset State:/Network/Service/%s/DNS\n' "$primary_service" \
-        | "$SCUTIL_BIN" >/dev/null 2>&1 || true
+    if ! printf 'd.init\nd.add ServerAddresses * 127.0.0.1\nset State:/Network/Service/%s/DNS\n' "$primary_service" \
+        | "$SCUTIL_BIN" >/dev/null 2>&1; then
+        echo "WARNING: failed to set tunnel DNS 127.0.0.1 for service $primary_service" >> "$RUN_DIR/tun.log"
+    fi
 }
 
 restore_dns() {
@@ -500,7 +502,10 @@ case "$ACTION" in
         "$0" __watchdog "$WS_PID" >/dev/null 2>&1 &
         WD_PID=$!
         for _ in $(seq 1 20); do
-            [ -f "$RUN_DIR/tun.watchdog.pid" ] && break
+            if [ -f "$RUN_DIR/tun.watchdog.pid" ] \
+                && [ "$(cat "$RUN_DIR/tun.watchdog.pid" 2>/dev/null || true)" = "$WD_PID" ]; then
+                break
+            fi
             sleep 0.05
         done
 
