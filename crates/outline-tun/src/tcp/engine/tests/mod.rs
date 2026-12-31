@@ -1937,6 +1937,7 @@ fn eviction_test_flow_state(
         id,
         write_active: Arc::new(tokio::sync::RwLock::new(true)),
         retired_slot: None,
+        retiring_counted: None,
         gso_enabled: false,
         key,
         routing: super::super::state_machine::FlowRouting {

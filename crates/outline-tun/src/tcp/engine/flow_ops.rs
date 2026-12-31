@@ -36,7 +36,7 @@ pub(super) struct FlowRetirement {
     flow: Arc<Mutex<TcpFlowState>>,
     id: u64,
     close_signal: watch::Sender<bool>,
-    counted_retired: bool,
+    counted_retired: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl Drop for FlowRetirement {
@@ -46,7 +46,9 @@ impl Drop for FlowRetirement {
             .remove_if(&self.key, |_, current| Arc::ptr_eq(current, &self.flow));
         self.inner.eviction_index.remove(&self.key, self.id);
         self.inner.carrier_eviction_index.remove(&self.key, self.id);
-        if self.counted_retired {
+        if let Some(flag) = self.counted_retired.take()
+            && flag.swap(false, std::sync::atomic::Ordering::AcqRel)
+        {
             self.inner
                 .retired_flows
                 .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
@@ -105,6 +107,7 @@ impl TunTcpEngine {
             id: flow_id,
             write_active: Arc::new(tokio::sync::RwLock::new(true)),
             retired_slot: None,
+            retiring_counted: None,
             key: key.clone(),
             gso_enabled: self.inner.gso_enabled,
             routing: FlowRouting {
@@ -284,7 +287,7 @@ impl TunTcpEngine {
         Ok(())
     }
 
-    fn active_flow_count(&self) -> usize {
+    pub(super) fn active_flow_count(&self) -> usize {
         self.inner
             .flows
             .len()
@@ -338,12 +341,14 @@ impl TunTcpEngine {
                         carrier_limit = slots.cap(),
                         "TUN TCP carrier budget full: evicting the least recently used tunnelled flow"
                     );
-                    self.abort_flow_with_rst_if_id(
-                        &candidate.key,
-                        candidate.flow_id,
-                        "carrier_cap",
-                    )
-                    .await;
+                    if !self
+                        .abort_flow_with_rst_if_id(&candidate.key, candidate.flow_id, "carrier_cap")
+                        .await
+                    {
+                        bail!(
+                            "TUN TCP carrier limit reached and candidate flow was already retired"
+                        );
+                    }
                     // The victim returns its slot only once its state is
                     // dropped, so claim the place we just made directly.
                     slots.acquire_evicted()
@@ -355,7 +360,18 @@ impl TunTcpEngine {
                 .upsert(key.clone(), flow_id, last_seen);
         }
 
-        self.inner.flows.insert(key.clone(), flow);
+        if let Some(prev) = self.inner.flows.insert(key.clone(), flow) {
+            // If a retiring incarnation still resided under `key`, replacing it
+            // removes it from `flows` without waiting for `FlowRetirement::drop`.
+            let flag = prev.lock().await.retiring_counted.take();
+            if let Some(flag) = flag
+                && flag.swap(false, std::sync::atomic::Ordering::AcqRel)
+            {
+                self.inner
+                    .retired_flows
+                    .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+            }
+        }
         self.inner.eviction_index.upsert(key, flow_id, last_seen);
         metrics::record_tun_tcp_event(&group_name, &uplink_name, "flow_created");
 
@@ -380,19 +396,34 @@ impl TunTcpEngine {
             return None;
         }
         *active = false;
+        let counted = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        {
+            let mut state = flow.lock().await;
+            state.retiring_counted = Some(Arc::clone(&counted));
+        }
         // No subsequent scoped write can proceed. Release the gate before
         // waiting for carrier shutdown or the final unscoped RST.
         drop(active);
         self.inner
             .retired_flows
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        let still_in_map = self
+            .inner
+            .flows
+            .get(key)
+            .is_some_and(|entry| Arc::ptr_eq(entry.value(), &flow));
+        if !still_in_map && counted.swap(false, std::sync::atomic::Ordering::AcqRel) {
+            self.inner
+                .retired_flows
+                .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+        }
         let retirement = FlowRetirement {
             inner: Arc::clone(&self.inner),
             key: key.clone(),
             flow: Arc::clone(&flow),
             id,
             close_signal,
-            counted_retired: true,
+            counted_retired: Some(counted),
         };
         Some((flow, retirement))
     }

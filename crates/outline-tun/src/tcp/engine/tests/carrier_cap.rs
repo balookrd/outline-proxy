@@ -193,3 +193,99 @@ async fn retiring_flow_does_not_block_admission_at_max_flows() {
     drop(retirement);
     assert!(!engine.inner.flows.contains_key(&first));
 }
+
+#[tokio::test]
+async fn reusing_key_while_old_flow_retires_keeps_active_flow_count_accurate() {
+    let manager = build_test_manager("http://127.0.0.1:1/".parse().unwrap()).await;
+    let (writer, _capture) = TunCapture::new().await;
+    let engine = super::super::TunTcpEngine::new(
+        writer,
+        crate::TunRouting::from_single_manager(manager.clone()),
+        2,
+        Duration::from_secs(60),
+        false,
+        test_tun_tcp_config(),
+        Arc::new(outline_transport::DnsCache::default()),
+    );
+    let now = Instant::now();
+
+    let key_a = test_flow_key(40510);
+    engine
+        .insert_flow(
+            key_a.clone(),
+            Arc::new(Mutex::new(eviction_test_flow_state(
+                &engine,
+                &manager,
+                key_a.clone(),
+                1,
+                now,
+            ))),
+        )
+        .await
+        .unwrap();
+
+    // Retire key_a and keep its guard alive while a new incarnation reuses key_a.
+    let (_old_flow, retirement) = engine
+        .begin_retire_flow(&key_a)
+        .await
+        .expect("retiring first incarnation must succeed");
+
+    engine
+        .insert_flow(
+            key_a.clone(),
+            Arc::new(Mutex::new(eviction_test_flow_state(
+                &engine,
+                &manager,
+                key_a.clone(),
+                2,
+                now + Duration::from_millis(1),
+            ))),
+        )
+        .await
+        .unwrap();
+
+    let key_b = test_flow_key(40511);
+    engine
+        .insert_flow(
+            key_b.clone(),
+            Arc::new(Mutex::new(eviction_test_flow_state(
+                &engine,
+                &manager,
+                key_b.clone(),
+                3,
+                now + Duration::from_millis(2),
+            ))),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        engine.active_flow_count(),
+        2,
+        "overwritten retiring flow must not undercount live flows"
+    );
+
+    let key_c = test_flow_key(40512);
+    engine
+        .insert_flow(
+            key_c.clone(),
+            Arc::new(Mutex::new(eviction_test_flow_state(
+                &engine,
+                &manager,
+                key_c.clone(),
+                4,
+                now + Duration::from_millis(3),
+            ))),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        engine.inner.flows.len(),
+        2,
+        "max_flows=2 must evict when a 3rd live flow arrives"
+    );
+    assert!(engine.inner.flows.contains_key(&key_c));
+    drop(retirement);
+    assert_eq!(engine.active_flow_count(), 2);
+}

@@ -425,6 +425,9 @@ pub(in crate::tcp) struct TcpFlowState {
     pub(in crate::tcp) write_active: Arc<tokio::sync::RwLock<bool>>,
     // Held while a detached TIME-WAIT pump finishes its half-close.
     pub(in crate::tcp) retired_slot: Option<tokio::sync::OwnedSemaphorePermit>,
+    // Tracks whether this incarnation is currently counted in `retired_flows`
+    // while its entry still resides in the `flows` map.
+    pub(in crate::tcp) retiring_counted: Option<Arc<std::sync::atomic::AtomicBool>>,
     pub(in crate::tcp) key: TcpFlowKey,
     /// Whether the TUN fd negotiated TSO offload (`TunOffloadCaps::tso`). When
     /// true, `flush_server_data` may coalesce the downlink into one super-segment
