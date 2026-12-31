@@ -305,3 +305,25 @@ async fn resume_misses_when_reserved_park_is_abandoned() {
     assert!(resume.await.unwrap(), "resume must miss once the park is abandoned");
     assert_eq!(registry.len(), 0);
 }
+
+#[tokio::test(start_paused = true)]
+async fn park_wake_survives_reservation_replacement_before_poll() {
+    let metrics = Metrics::new(&test_config());
+    let registry = OrphanRegistry::new(enabled_config(), metrics);
+    let id = registry.mint_session_id().unwrap();
+    let first = registry.reserve_park(id);
+    let first_wake = registry.park_reservation_wake(id).unwrap();
+
+    drop(first);
+    let _next = registry.reserve_park(id);
+    let next_wake = registry.park_reservation_wake(id).unwrap();
+
+    assert!(
+        tokio::time::timeout(Duration::ZERO, first_wake).await.is_ok(),
+        "the first waiter must observe the old reservation's completion",
+    );
+    assert!(
+        tokio::time::timeout(Duration::ZERO, next_wake).await.is_err(),
+        "the replacement has not finished",
+    );
+}

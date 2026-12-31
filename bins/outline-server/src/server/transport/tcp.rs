@@ -441,7 +441,7 @@ pub(in crate::server::transport) async fn run_tcp_relay<T: SessionSocket>(
     let ping_interval = keepalive_interval();
     let pong_deadline = ping_interval * KEEPALIVE_DEADLINE_MULTIPLIER;
     let mut keepalive = JitteredTicker::new(ping_interval);
-    let mut last_inbound = std::time::Instant::now();
+    let mut last_inbound = tokio::time::Instant::now();
 
     loop {
         tokio::select! {
@@ -455,7 +455,7 @@ pub(in crate::server::transport) async fn run_tcp_relay<T: SessionSocket>(
                         break;
                     },
                 };
-                last_inbound = std::time::Instant::now();
+                last_inbound = tokio::time::Instant::now();
                 let frame = T::classify(msg);
                 if matches!(frame, SessionFrame::Pong)
                     && let Some(user) = state.authenticated_user.as_ref()

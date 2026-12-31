@@ -11,7 +11,7 @@ use std::{
 use dashmap::DashMap;
 use outline_wire::cluster::{ObfuscationKey, ShardId};
 use parking_lot::Mutex;
-use tokio::sync::{Notify, watch};
+use tokio::sync::{Notify, futures::OwnedNotified, watch};
 use tracing::{debug, warn};
 
 use crate::metrics::Metrics;
@@ -526,6 +526,14 @@ impl OrphanRegistry {
             .await
     }
 
+    fn park_reservation_wake(&self, id: SessionId) -> Option<OwnedNotified> {
+        // Subscribe while the map guard still prevents removal. The future
+        // observes notify_waiters even if this reservation is replaced before its first poll.
+        self.reservations
+            .get(&id)
+            .map(|entry| Arc::clone(entry.value()).notified_owned())
+    }
+
     /// Attempts to resume the named session for an authenticated user, matching
     /// only parked entries whose [`ParkShape`] is admitted by `query`.
     /// Non-matching shapes are refused as `ResumeMiss::Unknown` without
@@ -576,20 +584,11 @@ impl OrphanRegistry {
         }
         // No committed entry yet. If a park is in flight for this id, wait for
         // it before declaring a miss — this is the race fix.
-        if let Some(notify) = self.reservations.get(&id).map(|e| Arc::clone(e.value())) {
-            // Arm the wait *before* re-checking the reservation, so a
-            // `notify_waiters()` fired by the committing/abandoning park between
-            // our lookup and our await is not lost (`Notify::notified` only
-            // observes wakes registered from this point on).
-            let notified = notify.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            if self.reservations.contains_key(&id) {
-                let _ = tokio::time::timeout(RESERVATION_WAIT, notified).await;
-            }
+        if let Some(wake) = self.park_reservation_wake(id) {
+            let _ = tokio::time::timeout(RESERVATION_WAIT, wake).await;
         }
-        // Final check: the park may have committed during the wait. A committed
-        // entry stays in `by_id` until taken, so this never misses a landed park.
+        // The reservation may have committed while we waited; recheck `by_id`
+        // even if the notification or timeout arrived before the park landed.
         if let Some(outcome) = self.try_take_committed(id, authenticated_user, query) {
             return outcome;
         }
@@ -601,13 +600,8 @@ impl OrphanRegistry {
     /// Cancels an owned OWF TCP park without taking or preempting a live session.
     /// Waits only for an existing park reservation, never initiates one.
     pub(crate) async fn cancel_owf_tcp(&self, id: SessionId, owner: &str) -> bool {
-        if let Some(notify) = self.reservations.get(&id).map(|entry| Arc::clone(entry.value())) {
-            let notified = notify.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            if self.reservations.contains_key(&id) {
-                let _ = tokio::time::timeout(RESERVATION_WAIT, notified).await;
-            }
+        if let Some(wake) = self.park_reservation_wake(id) {
+            let _ = tokio::time::timeout(RESERVATION_WAIT, wake).await;
         }
         self.remove_park_if_owned(
             id,

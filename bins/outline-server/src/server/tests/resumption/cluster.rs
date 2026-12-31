@@ -643,14 +643,7 @@ async fn mux_over_xhttp(
     Ok((issued, payload))
 }
 
-fn mux_request_frame(session_id: u16, target: SocketAddr, payload: &[u8]) -> Result<Vec<u8>> {
-    let target = TargetAddr::IpV4(
-        match target.ip() {
-            std::net::IpAddr::V4(v4) => v4,
-            std::net::IpAddr::V6(_) => unreachable!("test upstream is ipv4"),
-        },
-        target.port(),
-    );
+fn mux_request_frame(session_id: u16, target: TargetAddr, payload: &[u8]) -> Result<Vec<u8>> {
     let mut out = bytes::BytesMut::new();
     encode_mux_frame(
         &mut out,
@@ -1393,7 +1386,7 @@ async fn cluster_vless_mux_survives_edge_switch() -> Result<()> {
     let (issued, echoed) = mux_over_xhttp(
         &home_url,
         None,
-        mux_request_frame(1, echo_addr, b"mux-home")?,
+        mux_request_frame(1, TargetAddr::from(echo_addr), b"mux-home")?,
         1,
         b"mux-home".len(),
         "cluster-mux-home",
@@ -1420,5 +1413,51 @@ async fn cluster_vless_mux_survives_edge_switch() -> Result<()> {
         1,
         "resume across the edge switch must reuse the parked mux sub-connection",
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn vless_mux_accepts_diagnostic_batch() -> Result<()> {
+    use outline_wire::owf::diagnostics::DiagnosticBatch;
+    use outline_wire::owf::{OwfFrame, OwfOpenMode, try_encode_frame_into};
+
+    let parts = build_cluster_parts(
+        b"cluster-e2e-vless-mux-diagnostics-psk",
+        1,
+        HashMap::new(),
+        Duration::from_secs(4),
+        None,
+        None,
+        0,
+        false,
+        Some("/vless"),
+    )?;
+    let metrics = Arc::clone(&parts.services.metrics);
+    let (node, _) = boot_node(parts).await?;
+    let url = Url::parse(&format!("http://{}/vless", node.listen_addr))?;
+    let batch = DiagnosticBatch::from_labels([1; 16], &[("vless_xhttp_h2", "runtime")])
+        .context("diagnostic event code")?;
+    let mut frame = bytes::BytesMut::new();
+    try_encode_frame_into(&OwfFrame::Open(OwfOpenMode::Diagnostics(batch)), &mut frame)?;
+    let mut request = u16::try_from(frame.len())?.to_be_bytes().to_vec();
+    request.extend_from_slice(&frame);
+
+    let (_, reply) = mux_over_xhttp(
+        &url,
+        None,
+        mux_request_frame(1, TargetAddr::Domain("diagnostics.invalid".into(), 443), &request)?,
+        1,
+        1,
+        "vless-mux-diagnostics",
+    )
+    .await?;
+    assert_eq!(reply, [1], "diagnostic acknowledgment must reach the mux substream");
+    assert!(metrics.render_prometheus().lines().any(|line| {
+        line.starts_with("outline_ss_client_diagnostic_events_total{")
+            && line.contains("family=\"vless_xhttp_h2\"")
+            && line.contains("stage=\"runtime\"")
+            && line.contains("user=\"bob\"")
+            && line.ends_with(" 1")
+    }));
     Ok(())
 }

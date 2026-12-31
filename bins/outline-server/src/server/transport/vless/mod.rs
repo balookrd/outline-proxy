@@ -152,7 +152,7 @@ pub(in crate::server::transport) async fn run_vless_relay<T: SessionSocket>(
     // rebind, ISP black-hole) — without it the only timeout is the
     // underlying TCP/QUIC keepalive which may take minutes or never fire,
     // leaving UDP-upstream sockets and 64 KiB reader buffers pinned.
-    let mut last_inbound = std::time::Instant::now();
+    let mut last_inbound = tokio::time::Instant::now();
     let track_client_session =
         matches!(route.protocol, Protocol::XhttpH1 | Protocol::XhttpH2 | Protocol::XhttpH3);
     let mut client_session = None;
@@ -170,7 +170,7 @@ pub(in crate::server::transport) async fn run_vless_relay<T: SessionSocket>(
                         break;
                     },
                 };
-                last_inbound = std::time::Instant::now();
+                last_inbound = tokio::time::Instant::now();
                 let frame = T::classify(msg);
                 if matches!(frame, SessionFrame::Pong)
                     && let Some(user) = state.authenticated_user.as_ref()
@@ -312,7 +312,7 @@ pub(in crate::server::transport) async fn run_vless_relay<T: SessionSocket>(
             // yields any). The client is authenticated by now, so a failed
             // upstream send gets the "try again" close, as on the stream.
             datagram = next_link_datagram(&mut datagram_link), if datagram_link.is_some() => {
-                last_inbound = std::time::Instant::now();
+                last_inbound = tokio::time::Instant::now();
                 // The datagram came through the link, so it is in place.
                 let Some(carrier) = datagram_link.as_ref().map(DatagramLink::carrier) else {
                     continue;

@@ -112,7 +112,7 @@ pub(super) const TLS_FIRST_REQUEST_TIMEOUT_SECS: u64 = 60;
 // sessions. On the XHTTP carrier the tick is a server-side session `touch()`
 // (no wire frame): it holds off idle eviction while the remote target is slow
 // to respond (e.g. during a long model-inference step on an SSE/streaming
-// API). 60 s is well below the client's 300 s read-idle watchdog.
+// API).
 pub(super) const TCP_KEEPALIVE_INTERVAL_SECS: u64 = 60;
 
 /// The relay keepalive interval in effect: [`TCP_KEEPALIVE_INTERVAL_SECS`],
@@ -136,7 +136,7 @@ pub(in crate::server) fn keepalive_interval() -> std::time::Duration {
     }
     std::time::Duration::from_secs(TCP_KEEPALIVE_INTERVAL_SECS)
 }
-/// If no inbound frame is observed for
+/// On a carrier that exchanges Ping/Pong frames, if no inbound frame is observed for
 /// `TCP_KEEPALIVE_INTERVAL_SECS * KEEPALIVE_DEADLINE_MULTIPLIER`
 /// seconds, the relay tears down the session. This catches silently-dead
 /// clients (mobile in tunnel, NAT-rebind, ISP black-hole) much faster
