@@ -79,18 +79,40 @@ fi
 # -I skips binary files; the pyc gate above is what covers those.
 # Scan tracked and non-ignored untracked files so local gitignored scratch/memory
 # directories do not trip the repository gate.
-files=$(git ls-files -co --exclude-standard -z | grep -zv '^vendor/' || true)
-hits=""
-if [ -n "$files" ]; then
+scan_dir=$(mktemp -d)
+cleanup_scan_dir() { rm -rf "$scan_dir"; }
+trap cleanup_scan_dir EXIT
+
+files_list="$scan_dir/files"
+hits_file="$scan_dir/hits"
+errors_file="$scan_dir/errors"
+: > "$files_list"
+: > "$hits_file"
+: > "$errors_file"
+
+git ls-files -co --exclude-standard -z | grep -zv '^vendor/' > "$files_list" || true
+
+if [ -s "$files_list" ]; then
+  # Keep the NUL-separated file list out of command substitution (which would
+  # strip NUL bytes), and normalize grep's "no match" exit 1 inside each xargs
+  # batch instead of masking real grep errors (>=2) behind xargs' rc 123.
+  export ERR_FILE="$errors_file"
   set +e
-  hits=$(printf '%s\0' "$files" | xargs -0 grep -EIno \
-    -e '/var/www/html/[A-Za-z0-9_-]{12,}' \
-    -e 'location[^/]*\^/[A-Za-z0-9_-]{12,}' \
-    -e '://[A-Za-z0-9.-]+/[A-Za-z0-9_-]{12,}/' 2>/dev/null)
-  grep_rc=$?
+  xargs -0 sh -c '
+    grep -EIno \
+      -e "/var/www/html/[A-Za-z0-9_-]{12,}" \
+      -e "location[^/]*\^/[A-Za-z0-9_-]{12,}" \
+      -e "://[A-Za-z0-9.-]+/[A-Za-z0-9_-]{12,}/" "$@" 2>> "$ERR_FILE"
+    rc=$?
+    if [ "$rc" -gt 1 ]; then
+      echo "FAILED" >> "$ERR_FILE"
+    fi
+    exit 0
+  ' sh < "$files_list" > "$hits_file"
   set -e
-  if [ "$grep_rc" -gt 1 ]; then
-    echo "::error::grep failed while scanning served-key paths (rc=$grep_rc)"
+  if grep -q '^FAILED$' "$errors_file"; then
+    echo "::error::grep failed while scanning served-key paths:"
+    cat "$errors_file" >&2
     exit 2
   fi
 fi
@@ -106,9 +128,7 @@ while IFS= read -r hit; do
   echo "  ↑ looks like the served access-key directory. It lives in the node's"
   echo "    config.toml as [access_keys] write_dir, never in the repository."
   fail=1
-done <<EOF
-$hits
-EOF
+done < "$hits_file"
 
 # ── 3. the generator keeps taking the directory from the config ─────────────
 
