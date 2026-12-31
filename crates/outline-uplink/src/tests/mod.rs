@@ -1,3 +1,4 @@
+mod diagnostics;
 pub(crate) mod fallback;
 mod owf_share_link;
 mod resume;

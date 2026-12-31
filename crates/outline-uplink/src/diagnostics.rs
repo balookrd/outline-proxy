@@ -116,8 +116,15 @@ async fn send_owf_diagnostic_batch(
 /// attempted within one shared deadline; a failure never removes the queued
 /// batch. The caller retries after connectivity returns.
 pub async fn send_diagnostic_batch(uplink: &UplinkConfig, batch: DiagnosticBatch) -> Result<()> {
+    send_diagnostic_batch_with_budget(uplink, batch, Duration::from_secs(32)).await
+}
+
+pub(crate) async fn send_diagnostic_batch_with_budget(
+    uplink: &UplinkConfig,
+    batch: DiagnosticBatch,
+    total_budget: Duration,
+) -> Result<()> {
     use crate::UplinkTransport;
-    let total_budget = Duration::from_secs(32);
     let deadline = Instant::now() + total_budget;
     let max_wire = uplink.fallbacks.len().min(usize::from(u8::MAX));
     let delivery = async {
