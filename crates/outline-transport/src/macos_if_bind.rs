@@ -8,6 +8,8 @@ pub fn bind_socket_to_interface(fd: RawFd, if_index: u32) -> io::Result<()> {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "if_index must be > 0"));
     }
     let idx: libc::c_uint = if_index;
+    // SAFETY: `fd` is a valid open socket descriptor and `idx` is a stack-allocated `c_uint`
+    // with matching `socklen_t` size passed to `setsockopt(IP_BOUND_IF)`.
     let rc = unsafe {
         libc::setsockopt(
             fd,

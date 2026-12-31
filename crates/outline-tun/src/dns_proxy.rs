@@ -120,6 +120,8 @@ async fn handle_dns_packet(
         outline_transport::macos_if_bind::bind_socket_to_interface(up_sock.as_raw_fd(), idx)
             .with_context(|| format!("bind DNS proxy upstream socket to if_index={idx}"))?;
     }
+    #[cfg(not(target_os = "macos"))]
+    let _ = cfg.bypass_if_index;
 
     up_sock.connect(upstream).await.context("connect upstream DNS")?;
     up_sock.send(req).await.context("send upstream DNS query")?;

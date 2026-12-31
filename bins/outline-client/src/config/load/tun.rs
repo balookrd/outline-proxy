@@ -383,6 +383,7 @@ pub(super) fn build_macos_dns_proxy_config_from_hosts(
     build_macos_dns_proxy_config_with_bootstrap(uplink_hosts, bypass_if_index, None)
 }
 
+#[cfg(any(target_os = "macos", test))]
 pub(super) fn build_macos_dns_proxy_config_with_bootstrap(
     uplink_hosts: Vec<String>,
     bypass_if_index: Option<u32>,
@@ -402,6 +403,7 @@ pub(super) fn build_macos_dns_proxy_config_with_bootstrap(
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
 pub(super) fn parse_scutil_ipv4_dns(output: &str) -> Option<std::net::SocketAddr> {
     for line in output.lines() {
         let trimmed = line.trim();
@@ -471,6 +473,7 @@ pub(super) fn detect_default_interface_index() -> Option<u32> {
         .find_map(|line| line.trim().strip_prefix("interface:"))?
         .trim();
     let c_name = std::ffi::CString::new(ifname).ok()?;
+    // SAFETY: `c_name` is a valid NUL-terminated C string created by `CString::new`.
     let idx = unsafe { libc::if_nametoindex(c_name.as_ptr()) };
     if idx > 0 { Some(idx) } else { None }
 }

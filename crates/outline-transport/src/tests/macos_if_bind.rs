@@ -6,6 +6,7 @@ use super::bind_socket_to_interface;
 #[test]
 fn bind_socket_to_loopback_interface_succeeds() {
     let sock = UdpSocket::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)).unwrap();
+    // SAFETY: `c"lo0"` is a static NUL-terminated C string literal.
     let lo_index = unsafe { libc::if_nametoindex(c"lo0".as_ptr()) };
     assert!(lo_index > 0);
     let res = bind_socket_to_interface(sock.as_raw_fd(), lo_index);
