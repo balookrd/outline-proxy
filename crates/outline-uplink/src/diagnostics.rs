@@ -1,4 +1,4 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
 use outline_transport::{
@@ -6,6 +6,7 @@ use outline_transport::{
     owf::{DialSource, OwfDialOptions, connect_owf_tcp, global_cookie_cache},
 };
 use outline_wire::owf::{OwfAuthKey, diagnostics::DiagnosticBatch};
+use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::{UplinkConfig, WireSpec, dial::dial_in_wire_scope};
 
@@ -49,7 +50,6 @@ async fn send_owf_diagnostic_batch(
     uplink: &UplinkConfig,
     spec: WireSpec<'_>,
     batch: DiagnosticBatch,
-    budget: Duration,
 ) -> Result<()> {
     let url = spec
         .owf_url
@@ -59,7 +59,7 @@ async fn send_owf_diagnostic_batch(
         .ok_or_else(|| anyhow!("OWF secret is missing on wire {}", spec.wire))?;
     let auth_key = OwfAuthKey::derive(secret);
     let cache = DnsCache::default();
-    let exchange = dial_in_wire_scope(uplink, spec.fingerprint_profile, async {
+    dial_in_wire_scope(uplink, spec.fingerprint_profile, async {
         let connection = connect_owf_tcp(OwfDialOptions {
             cache: &cache,
             url,
@@ -105,10 +105,8 @@ async fn send_owf_diagnostic_batch(
                 Err(error)
             },
         }
-    });
-    tokio::time::timeout(budget.min(Duration::from_secs(12)), exchange)
-        .await
-        .context("diagnostic delivery timed out")?
+    })
+    .await
 }
 
 /// Try every configured wire in order (primary then fallbacks), preferring
@@ -124,45 +122,46 @@ pub(crate) async fn send_diagnostic_batch_with_budget(
     batch: DiagnosticBatch,
     total_budget: Duration,
 ) -> Result<()> {
-    use crate::UplinkTransport;
+    use crate::{Plane, UplinkTransport};
     let deadline = Instant::now() + total_budget;
-    let max_wire = uplink.fallbacks.len().min(usize::from(u8::MAX));
+    let max_wire = uplink.fallbacks.len().min(usize::from(u8::MAX)) as u8;
+    let wires: Vec<_> = (0..=max_wire)
+        .filter_map(|wire| WireSpec::of(uplink, wire))
+        .filter(|spec| {
+            spec.transport == UplinkTransport::Owf || spec.dial_url(Plane::Tcp).is_some()
+        })
+        .collect();
+    let wire_count = wires.len();
     let delivery = async {
         let mut last_error = anyhow!("no diagnostic carrier available");
-        for wire in 0..=max_wire {
+        for (index, spec) in wires.into_iter().enumerate() {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 return Err(last_error.context("diagnostic delivery timed out"));
             }
-            let Some(spec) = WireSpec::of(uplink, wire as u8) else { break };
-            if spec.transport == UplinkTransport::Owf {
-                let attempt_budget = remaining.min(Duration::from_secs(12));
-                match send_owf_diagnostic_batch(uplink, spec, batch.clone(), attempt_budget).await {
-                    Ok(()) => return Ok(()),
-                    Err(error) => {
-                        last_error = error;
-                        continue;
-                    },
+            let owf = spec.transport == UplinkTransport::Owf;
+            let wire_cap = Duration::from_secs(if owf { 12 } else { 8 });
+            // Share the remaining time so sequential stalls cannot exhaust it
+            // before a later wire gets to dial.
+            let attempt_budget = (remaining / (wire_count - index) as u32).min(wire_cap);
+            let attempt = async {
+                if owf {
+                    send_owf_diagnostic_batch(uplink, spec, batch.clone()).await
+                } else {
+                    send_legacy_diagnostic_batch(uplink, spec, batch.clone()).await
                 }
-            }
-            if spec.dial_url(crate::Plane::Tcp).is_none() {
-                continue;
-            }
-            let attempt_budget = remaining.min(Duration::from_secs(8));
-            match tokio::time::timeout(
-                attempt_budget,
-                send_legacy_diagnostic_batch(uplink, spec, batch.clone()),
-            )
-            .await
+            };
+            match timeout(attempt_budget, attempt)
+                .await
+                .context("diagnostic delivery timed out")
             {
                 Ok(Ok(())) => return Ok(()),
-                Ok(Err(error)) => last_error = error,
-                Err(error) => last_error = error.into(),
+                Ok(Err(error)) | Err(error) => last_error = error,
             }
         }
         Err(last_error)
     };
-    tokio::time::timeout(total_budget, delivery)
+    timeout_at(deadline, delivery)
         .await
         .context("diagnostic delivery timed out")?
 }

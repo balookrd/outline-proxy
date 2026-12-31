@@ -145,6 +145,50 @@ fn candidate() -> UplinkCandidate {
     UplinkCandidate { index: 0, uplink: h3_uplink().into() }
 }
 
+#[tokio::test]
+async fn resume_cancel_attempts_fallback_when_primary_hangs() {
+    use std::net::Ipv4Addr;
+
+    use outline_transport::SessionId;
+    use outline_wire::owf::OwfSecret;
+    use tokio::net::TcpListener;
+
+    let primary = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let fallback = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let fallback_url = format!("http://{}/owf", fallback.local_addr().unwrap())
+        .parse()
+        .unwrap();
+    let mut fallback_wire = fallback_wire_at(&fallback_url);
+    fallback_wire.transport = UplinkTransport::Owf;
+    fallback_wire.owf_url = Some(fallback_url);
+    fallback_wire.owf_mode = TransportMode::XhttpH1;
+    fallback_wire.owf_secret = Some(OwfSecret::from_bytes([7; 32]));
+    fallback_wire.owf_cookie_name = "sid".to_owned();
+
+    let mut uplink = h3_uplink();
+    uplink.transport = UplinkTransport::Owf;
+    uplink.owf_url = Some(
+        format!("http://{}/owf", primary.local_addr().unwrap())
+            .parse()
+            .unwrap(),
+    );
+    uplink.owf_mode = TransportMode::XhttpH1;
+    uplink.owf_secret = Some(OwfSecret::from_bytes([7; 32]));
+    uplink.owf_cookie_name = "sid".to_owned();
+    uplink.fallbacks = vec![fallback_wire];
+    let manager =
+        UplinkManager::new_for_test("main", vec![uplink.clone()], probe_cfg(), lb()).unwrap();
+    let candidate = UplinkCandidate { index: 0, uplink: uplink.into() };
+
+    let cancel = manager.cancel_owf_tcp_resume(&candidate, SessionId::from_bytes([3; 16]));
+    tokio::pin!(cancel);
+    tokio::select! {
+        accepted = fallback.accept() => { accepted.unwrap(); },
+        result = &mut cancel => panic!("fallback was not attempted: {result:?}"),
+        () = tokio::time::sleep(Duration::from_secs(6)) => panic!("primary consumed the fallback budget"),
+    }
+}
+
 /// The exact runtime error the field logs show collapsing the shared carrier.
 fn h3_connection_collapse() -> anyhow::Error {
     anyhow::anyhow!(

@@ -57,15 +57,23 @@ fn ss_fallback(addr: std::net::SocketAddr) -> FallbackTransport {
 #[tokio::test]
 async fn diagnostic_delivery_shares_one_deadline_across_all_wires() {
     let mut addrs = Vec::new();
-    for _ in 0..4 {
+    for _ in 0..3 {
         addrs.push(spawn_hanging_listener().await);
     }
+    let last = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    addrs.push(last.local_addr().unwrap());
     let mut uplink = make_uplink("up", &format!("http://{}/x", addrs[0]));
     uplink.fallbacks = addrs[1..].iter().map(|addr| ss_fallback(*addr)).collect();
     let batch = DiagnosticBatch::from_labels([1; 16], &[("h3", "timeout")]).unwrap();
 
     let started = Instant::now();
-    let error = send_diagnostic_batch_with_budget(&uplink, batch, Duration::from_millis(150))
+    let delivery = send_diagnostic_batch_with_budget(&uplink, batch, Duration::from_millis(600));
+    tokio::pin!(delivery);
+    let _last_socket = tokio::select! {
+        accepted = last.accept() => accepted.unwrap().0,
+        result = &mut delivery => panic!("last wire was not attempted: {result:?}"),
+    };
+    let error = delivery
         .await
         .expect_err("four hanging wires must not deliver a batch");
     let elapsed = started.elapsed();

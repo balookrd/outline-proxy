@@ -328,16 +328,8 @@ impl TunTcpEngine {
             let _pending = pending;
             let _ = timeout(std::time::Duration::from_secs(30), async {
                 let Ok(_dial) = DIALS.acquire().await else { return };
-                let attempt_budget = std::time::Duration::from_secs(8);
                 if let Ok(candidate) = migration_candidate(&manager, index)
-                    && matches!(
-                        timeout(
-                            attempt_budget,
-                            manager.cancel_owf_tcp_resume(&candidate, session_id)
-                        )
-                        .await,
-                        Ok(Ok(()))
-                    )
+                    && manager.cancel_owf_tcp_resume(&candidate, session_id).await.is_ok()
                 {
                     return;
                 }
@@ -348,11 +340,7 @@ impl TunTcpEngine {
                         .into_iter()
                         .find(|candidate| candidate.index != index)
                 {
-                    let _ = timeout(
-                        attempt_budget,
-                        manager.cancel_owf_tcp_resume(&candidate, session_id),
-                    )
-                    .await;
+                    let _ = manager.cancel_owf_tcp_resume(&candidate, session_id).await;
                 }
             })
             .await;

@@ -112,7 +112,9 @@ The OWF protocol (`crates/outline-wire/src/owf/frames.rs`) embeds session resump
 When TUN abandons a TCP carrier migration, it makes a bounded, best-effort
 cancellation on a separate authenticated OWF stream. The request is an
 `OPEN` with flag `0x40` alone, followed by the 16-byte `SessionId` and no
-target or data. It does not delay local TCP teardown. The edge routes the
+target or data. It does not delay local TCP teardown. For each uplink, the
+client starts with the active OWF wire and divides the remaining eight-second
+budget among the wires it has yet to try. The edge routes the
 request to the session's home shard when necessary. The home checks ownership
 and removes only a matching parked OWF TCP entry. It may wait for an existing
 park reservation, but never preempts a live stream. The same empty

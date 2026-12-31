@@ -312,10 +312,9 @@ impl UplinkManager {
         ))
     }
 
-    /// Sends a cancellation on every configured OWF wire, trying the currently
-    /// active wire first. The flow layer does not carry the wire that created
-    /// the resume, so attempting all OWF wires guarantees the parked session
-    /// gets the Reset even after a failover/offload changed `active_wire`.
+    /// Attempts cancellation on all configured OWF wires in one eight-second
+    /// budget, starting with the active wire. Success means at least one peer
+    /// acknowledged the request, even if it had no matching parked session.
     pub async fn cancel_owf_tcp_resume(
         &self,
         candidate: &UplinkCandidate,
@@ -341,30 +340,31 @@ impl UplinkManager {
         let placeholder = socks5_proto::TargetAddr::IpV4(std::net::Ipv4Addr::UNSPECIFIED, 0);
         let mut last_error = None;
         let mut delivered = false;
-        for wire in wires {
-            match self
-                .connect_owf_tcp_on_wire_inner(
-                    candidate,
-                    wire,
-                    &placeholder,
-                    None,
-                    epoch,
-                    Some((session_id, 0)),
-                )
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let wire_count = wires.len();
+        for (index, wire) in wires.into_iter().enumerate() {
+            let now = Instant::now();
+            let remaining = deadline.saturating_duration_since(now);
+            let attempt_deadline = now + remaining / (wire_count - index) as u32;
+            let attempt = async {
+                let mut connected = self
+                    .connect_owf_tcp_on_wire_inner(
+                        candidate,
+                        wire,
+                        &placeholder,
+                        None,
+                        epoch,
+                        Some((session_id, 0)),
+                    )
+                    .await?;
+                connected.writer.cancel_pending_resume(&mut connected.reader).await
+            };
+            match tokio::time::timeout_at(attempt_deadline, attempt)
                 .await
+                .with_context(|| format!("OWF resume cancel timed out on wire {wire}"))
             {
-                Ok(mut connected) => {
-                    match connected.writer.cancel_pending_resume(&mut connected.reader).await {
-                        // The server acknowledges CancelResume with OPEN_OK even
-                        // when it holds no parked session (e.g. the resume lived
-                        // on another node or already moved). Keep walking every
-                        // OWF wire so the wire/original node that still owns the
-                        // parked session definitely receives the cancellation.
-                        Ok(()) => delivered = true,
-                        Err(error) => last_error = Some(error),
-                    }
-                },
-                Err(error) => last_error = Some(error),
+                Ok(Ok(())) => delivered = true,
+                Ok(Err(error)) | Err(error) => last_error = Some(error),
             }
         }
         if delivered {

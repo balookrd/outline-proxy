@@ -162,17 +162,24 @@ async fn diagnostics_fall_back_from_unavailable_owf_and_dead_wires_to_ss_xhttp()
     Ok(())
 }
 
-/// All wires hang: the shared 32 s budget must cap the whole walk, not reset
-/// for every wire, and the failure must be reported as a timeout.
+/// Four earlier wires can each stall for eight seconds. The shared deadline
+/// must leave time for the live fifth wire to deliver the batch.
 #[tokio::test]
-async fn diagnostics_share_the_global_deadline_across_five_hanging_wires()
+async fn diagnostics_reach_live_fallback_after_four_hanging_wires()
 -> Result<(), Box<dyn std::error::Error>> {
     if !e2e_enabled() {
         return Ok(());
     }
     let dir = TestDir::new()?;
+    let addr = reserve_addr()?;
+    let metrics = reserve_addr()?;
+    let cfg = ServerConfig::new(addr).all_paths().with_metrics(metrics).render();
+    let path = write_file(dir.path(), "server.toml", &cfg)?;
+    let mut server = ServerProcess::start(&path, &dir.path().join("server.log"), addr)?;
+    server.wait_ready(Duration::from_secs(15))?;
+
     let mut addrs = Vec::new();
-    for _ in 0..5 {
+    for _ in 0..4 {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
         addrs.push(listener.local_addr()?);
         tokio::spawn(async move {
@@ -182,6 +189,7 @@ async fn diagnostics_share_the_global_deadline_across_five_hanging_wires()
             }
         });
     }
+    addrs.push(addr);
     let wire = |index: usize| Wire::SsXhttp {
         tcp_url: format!("http://{}{PATH_SS_XHTTP}", addrs[index]),
         udp_url: None,
@@ -204,17 +212,22 @@ async fn diagnostics_share_the_global_deadline_across_five_hanging_wires()
     let config = outline_client::config::load_config(&path, &args).await?;
     let batch = DiagnosticBatch::from_labels([5u8; 16], &[("ss_xhttp_h1", "runtime")]).unwrap();
     let started = std::time::Instant::now();
-    let error = outline_uplink::send_diagnostic_batch(&config.groups[0].uplinks[0], batch)
-        .await
-        .expect_err("five hanging wires must exhaust the diagnostic deadline");
+    outline_uplink::send_diagnostic_batch(&config.groups[0].uplinks[0], batch).await?;
     let elapsed = started.elapsed();
     assert!(
-        elapsed >= Duration::from_secs(30) && elapsed < Duration::from_secs(37),
+        elapsed < Duration::from_secs(37),
         "diagnostic deadline must be shared globally across wires, took {elapsed:?}"
     );
+    let text = metrics_scrape(metrics)?;
     assert!(
-        format!("{error:#}").contains("timed out"),
-        "deadline exhaustion must surface as a timeout: {error:#}"
+        text.raw()
+            .lines()
+            .any(|line| line.starts_with("outline_ss_client_diagnostic_events_total")
+                && line.contains("family=\"ss_xhttp_h1\"")
+                && line.contains("stage=\"runtime\"")),
+        "diagnostic batch did not reach the live fifth wire: {}",
+        text.raw()
     );
+    server.kill()?;
     Ok(())
 }
