@@ -339,7 +339,6 @@ fn compute_config_drift(alive_configs: &[(String, Value)]) -> Vec<String> {
         ("access_keys.public_host", "/access_keys/public_host"),
         ("access_keys.public_scheme", "/access_keys/public_scheme"),
         ("access_keys.url_base", "/access_keys/url_base"),
-        ("access_keys.file_extension", "/access_keys/file_extension"),
         ("access_keys.nodes", "/access_keys/nodes"),
         ("session_resumption", "/session_resumption"),
         ("outbound.prefer_ipv4", "/outbound/prefer_ipv4"),

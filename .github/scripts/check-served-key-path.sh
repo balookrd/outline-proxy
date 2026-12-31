@@ -77,13 +77,14 @@ fi
 
 # `grep -o` prints just the match, so the candidate segment is the tail of it.
 # -I skips binary files; the pyc gate above is what covers those.
-hits=$(grep -rEIno \
-  --exclude-dir=.git --exclude-dir=target --exclude-dir=vendor \
-  --exclude-dir=node_modules --exclude-dir=build --exclude-dir=__pycache__ \
-  -e '/var/www/html/[A-Za-z0-9_-]{12,}' \
-  -e 'location[^/]*\^/[A-Za-z0-9_-]{12,}' \
-  -e '://[A-Za-z0-9.-]+/[A-Za-z0-9_-]{12,}/' \
-  . || true)
+# Scan tracked and non-ignored untracked files so local gitignored scratch/memory
+# directories do not trip the repository gate.
+hits=$(git ls-files -co --exclude-standard -z \
+  | xargs -0 grep -EIno \
+    -e '/var/www/html/[A-Za-z0-9_-]{12,}' \
+    -e 'location[^/]*\^/[A-Za-z0-9_-]{12,}' \
+    -e '://[A-Za-z0-9.-]+/[A-Za-z0-9_-]{12,}/' \
+  || true)
 
 while IFS= read -r hit; do
   [ -n "$hit" ] || continue
