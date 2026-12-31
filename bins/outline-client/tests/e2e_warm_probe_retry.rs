@@ -3,13 +3,13 @@
 //! carries traffic the regular probe cycle is skipped and runs only every
 //! `liveness_interval`, while the warm-slot keepalive stays off because the
 //! configured probe interval is short. The server meanwhile reaps the idle
-//! probe session at its pong deadline (3 × its keepalive tick, 180 s in
-//! production), so the next liveness cycle finds the warm transport dead. That cycle must redial
+//! datagram session in the XHTTP registry sweep after three keepalive intervals
+//! without uplink progress, so the next liveness cycle finds the warm transport dead. It must redial
 //! instead of reporting a failed probe and capping the UDP carrier from H3 to
 //! H2 — the fleet saw one such cap every ten minutes on each active uplink.
 //!
 //! The server's `test-hooks` build shortens its keepalive to
-//! [`SERVER_KEEPALIVE_SECS`], so the reap takes seconds, not three minutes.
+//! [`SERVER_KEEPALIVE_SECS`], making the session eligible at the first sweep.
 //!
 //! Run with:
 //! `RUN_E2E_FAILOVER=1 cargo test -p outline-client --features test-tls
@@ -29,12 +29,11 @@ use harness::*;
 
 type BoxError = Box<dyn std::error::Error>;
 
-/// Server keepalive tick for this test; the pong deadline is three of them.
+/// The XHTTP idle eviction window is three times the server keepalive interval.
 const SERVER_KEEPALIVE_SECS: u64 = 5;
 
-/// Longer than the server's idle reap (3 × [`SERVER_KEEPALIVE_SECS`] deadline,
-/// checked on each keepalive tick).
-const LIVENESS_SECS: u64 = 30;
+/// Leave time for the server's 30-second XHTTP registry sweep to run.
+const LIVENESS_SECS: u64 = 45;
 
 /// DNS probe runs with the given `result` label (`success` / `error`).
 fn dns_runs(metrics: SocketAddr, result: &str) -> Result<f64, BoxError> {
@@ -130,6 +129,8 @@ fn reaped_warm_udp_probe_transport_is_redialled_not_reported() -> Result<(), Box
     );
     let successes = dns_runs(metrics, "success")?;
     let errors = dns_runs(metrics, "error")?;
+    let udp_sessions = server.logs()?.matches("command=Udp").count();
+    assert!(udp_sessions > 0, "the initial DNS probe did not open a UDP session");
 
     // Live traffic makes the scheduler skip every cycle until the liveness one.
     let stop = Arc::new(AtomicBool::new(false));
@@ -159,8 +160,8 @@ fn reaped_warm_udp_probe_transport_is_redialled_not_reported() -> Result<(), Box
         "traffic never made the scheduler skip a cycle, so the test proved nothing:\n{logs}"
     );
     assert!(
-        server_logs.contains("pong deadline exceeded"),
-        "the server never reaped the idle probe session, so the test proved nothing:\n{server_logs}"
+        server_logs.matches("command=Udp").count() > udp_sessions,
+        "the server did not accept a replacement UDP session:\n{server_logs}"
     );
     assert_eq!(
         dns_runs(metrics, "error")?,
