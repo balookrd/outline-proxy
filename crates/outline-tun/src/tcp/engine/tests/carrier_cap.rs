@@ -84,6 +84,48 @@ async fn carrier_cap_binds_before_the_flow_table_limit() {
     );
 }
 
+#[tokio::test]
+async fn carrier_admission_skips_stale_lru_candidate() {
+    let (engine, manager, _slots) = engine_with_carrier_cap(1, 8).await;
+    let now = Instant::now();
+    let victim = test_flow_key(40115);
+    engine
+        .insert_flow(
+            victim.clone(),
+            Arc::new(Mutex::new(eviction_test_flow_state(
+                &engine,
+                &manager,
+                victim.clone(),
+                2,
+                now,
+            ))),
+        )
+        .await
+        .unwrap();
+    engine.inner.carrier_eviction_index.upsert(
+        test_flow_key(40114),
+        1,
+        now - Duration::from_secs(1),
+    );
+
+    let newcomer = test_flow_key(40116);
+    engine
+        .insert_flow(
+            newcomer.clone(),
+            Arc::new(Mutex::new(eviction_test_flow_state(
+                &engine,
+                &manager,
+                newcomer.clone(),
+                3,
+                now,
+            ))),
+        )
+        .await
+        .unwrap();
+    assert!(engine.inner.flows.contains_key(&newcomer));
+    assert!(!engine.inner.flows.contains_key(&victim));
+}
+
 /// Direct flows are ~28× cheaper and deliberately outside the budget: charging
 /// them would make the cap bind on traffic that owns no carrier at all.
 #[tokio::test]

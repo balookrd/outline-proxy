@@ -392,6 +392,8 @@ listen = "[::1]:9090"
 # `outline_ws_tun_carrier_flow_memory_estimate_bytes` and the RAM you are
 # willing to spend, and watch `outline_ws_tun_carrier_flows_active` to see
 # whether it binds. Must not exceed max_flows. Default 0 (off).
+# At the cap, TCP admission skips stale eviction entries and evicts the
+# least recently used live tunnelled TCP flow if one is available.
 #
 # NOTE: this used to bind on the UDP path alone, so a value tuned before that
 # change is effectively twice as strict now — the two paths together used to

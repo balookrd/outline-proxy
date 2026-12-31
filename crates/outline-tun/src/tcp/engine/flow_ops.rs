@@ -321,38 +321,33 @@ impl TunTcpEngine {
         // process rather than a per-protocol slice of it — counting the two
         // paths separately let them together reach roughly twice the cap.
         if is_tunnelled && let Some(slots) = self.inner.carrier_slots.get() {
-            let slot = match slots.try_acquire() {
-                Some(slot) => slot,
-                None => {
-                    // Evict from the carrier index, never the shared one: its
-                    // oldest entry may well be a direct flow, and tearing that
-                    // down would free no carrier at all.
-                    let Some(candidate) = self.inner.carrier_eviction_index.pop_oldest() else {
-                        bail!(
-                            "TUN TCP carrier limit reached and no tunnelled flow could be evicted"
-                        )
-                    };
-                    debug!(
-                        evicted_flow_id = candidate.flow_id,
-                        admitted_flow_id = flow_id,
-                        // Shared with the UDP engine, so this can exceed the
-                        // TCP flow count on its own.
-                        carriers_in_use = slots.in_use(),
-                        carrier_limit = slots.cap(),
-                        "TUN TCP carrier budget full: evicting the least recently used tunnelled flow"
-                    );
-                    if !self
-                        .abort_flow_with_rst_if_id(&candidate.key, candidate.flow_id, "carrier_cap")
-                        .await
-                    {
-                        bail!(
-                            "TUN TCP carrier limit reached and candidate flow was already retired"
-                        );
-                    }
+            let slot = loop {
+                if let Some(slot) = slots.try_acquire() {
+                    break slot;
+                }
+                // Evict from the carrier index, never the shared one: its
+                // oldest entry may well be a direct flow, and tearing that
+                // down would free no carrier at all.
+                let Some(candidate) = self.inner.carrier_eviction_index.pop_oldest() else {
+                    bail!("TUN TCP carrier limit reached and no tunnelled flow could be evicted")
+                };
+                debug!(
+                    evicted_flow_id = candidate.flow_id,
+                    admitted_flow_id = flow_id,
+                    // Shared with the UDP engine, so this can exceed the
+                    // TCP flow count on its own.
+                    carriers_in_use = slots.in_use(),
+                    carrier_limit = slots.cap(),
+                    "TUN TCP carrier budget full: evicting the least recently used tunnelled flow"
+                );
+                if self
+                    .abort_flow_with_rst_if_id(&candidate.key, candidate.flow_id, "carrier_cap")
+                    .await
+                {
                     // The victim returns its slot only once its state is
                     // dropped, so claim the place we just made directly.
-                    slots.acquire_evicted()
-                },
+                    break slots.acquire_evicted();
+                }
             };
             flow.lock().await.carrier_slot = Some(slot);
             self.inner
