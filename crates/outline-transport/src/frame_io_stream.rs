@@ -53,19 +53,18 @@ use crate::{AbortOnDrop, CarrierClosed, TransportOperation, TransportStream, Try
 pub(crate) const WS_READ_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Carrier-aware liveness knobs `(read_idle_timeout, keepalive)` for a
-/// WebSocket-over-* session.
+/// frame-oriented session over XHTTP.
 ///
-/// On the H3 carrier the WS stream rides a QUIC connection that already runs
-/// its own keep-alive (10 s) and `max_idle_timeout` liveness check, so both
-/// the WS read-idle watchdog and the client keepalive Ping are redundant —
-/// and the Ping is unsafe: the server cannot deliver a reactive Pong on a
-/// quiet H3 stream without risking a connection-level `H3_INTERNAL_ERROR`
-/// that tears down every multiplexed stream on the QUIC connection, so
-/// proving liveness from inbound WS frames would spuriously kill a
-/// healthy-but-quiet session. Both are disabled on H3 (we trust QUIC). On
-/// h1/h2 there is no shared QUIC keep-alive underneath, so the configured
-/// watchdog and keepalive stay. Mirrors the server, which sends no keepalive
-/// Ping on H3.
+/// XHTTP carries no on-wire Ping/Pong framing: the server handles relay
+/// keepalive ticks out-of-band via `XhttpMsg::Noop` (`touch_keepalive`),
+/// refreshes progress on `drain_downlink`, and relies on HTTP/2/3 keep-alive
+/// plus registry idle eviction.
+///
+/// On H3 the stream rides a QUIC connection with its own keep-alive (10 s) and
+/// `max_idle_timeout`, so both the read-idle watchdog and client keepalive
+/// ticks are redundant and disabled. On h1/h2 there is no shared QUIC
+/// keep-alive underneath, so the configured watchdog and keepalive interval
+/// remain enabled.
 pub(crate) fn carrier_liveness(
     is_h3: bool,
     keepalive_interval: Option<Duration>,

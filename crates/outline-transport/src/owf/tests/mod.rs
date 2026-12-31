@@ -5941,7 +5941,7 @@ async fn owf_dial_falls_back_across_dual_stack_addresses_and_tags_endpoint_unrea
                         let (_user, nonce) = verify_cookie_headers(
                             req.headers(),
                             "sid",
-                            &format!("dual.test:{port}"),
+                            &format!("localhost:{port}"),
                             "/owf-ds",
                             now_sec,
                             std::iter::once(&auth),
@@ -5971,7 +5971,7 @@ async fn owf_dial_falls_back_across_dual_stack_addresses_and_tags_endpoint_unrea
     // Insert [::1 (dead on `port`), 127.0.0.1 (live on `port`)] into DnsCache.
     let dns = DnsCache::default();
     dns.insert(
-        "dual.test",
+        "localhost",
         port,
         false,
         Arc::from([
@@ -5980,7 +5980,7 @@ async fn owf_dial_falls_back_across_dual_stack_addresses_and_tags_endpoint_unrea
         ]),
     );
 
-    let url = Url::parse(&format!("http://dual.test:{port}/owf-ds")).unwrap();
+    let url = Url::parse(&format!("http://localhost:{port}/owf-ds")).unwrap();
     let cache = OwfCookieCache::new();
     let conn = connect_owf_tcp(OwfDialOptions {
         cache: &dns,
@@ -6007,7 +6007,7 @@ async fn owf_dial_falls_back_across_dual_stack_addresses_and_tags_endpoint_unrea
     let dead_port = dead_listener.local_addr().expect("addr").port();
     drop(dead_listener);
     dns.insert(
-        "dual.test",
+        "localhost",
         dead_port,
         false,
         Arc::from([
@@ -6015,7 +6015,7 @@ async fn owf_dial_falls_back_across_dual_stack_addresses_and_tags_endpoint_unrea
             SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), dead_port),
         ]),
     );
-    let dead_url = Url::parse(&format!("http://dual.test:{dead_port}/owf-ds")).unwrap();
+    let dead_url = Url::parse(&format!("http://localhost:{dead_port}/owf-ds")).unwrap();
     let err = connect_owf_tcp(OwfDialOptions {
         cache: &dns,
         url: &dead_url,
@@ -7685,4 +7685,64 @@ async fn owf_udp_resume_only_without_cached_entry_is_miss() {
     .err()
     .expect("resume-only without a cached entry must error");
     assert!(crate::is_owf_resume_miss(&err), "got: {err:#}");
+}
+
+#[tokio::test]
+async fn plaintext_owf_rejects_non_loopback_domain_names() {
+    let auth_key = OwfAuthKey::from_bytes([7u8; 32]);
+    let dns = DnsCache::default();
+    let cache = OwfCookieCache::new();
+    for raw in [
+        "http://example.com:8080/owf",
+        "http://dual.test:8080/owf",
+        "ws://example.com:8080/owf",
+        "http://192.0.2.1:8080/owf",
+    ] {
+        let url = Url::parse(raw).unwrap();
+        let err = connect_owf_tcp(OwfDialOptions {
+            cache: &dns,
+            url: &url,
+            mode: TransportMode::XhttpH1,
+            source: DialSource::Traffic,
+            network: DialNetworkOptions::default(),
+            target: TargetAddr::Domain("target.example".into(), 443),
+            auth_key: &auth_key,
+            cookie_name: "sid",
+            cookie_cache: Some(&cache),
+            resume_capable: false,
+            home_affinity: None,
+            device_id: None,
+            resume: None,
+            on_session_id: None,
+        })
+        .await
+        .err()
+        .unwrap_or_else(|| panic!("expected rejection for {raw}"));
+        assert!(
+            err.downcast_ref::<OwfConfigRejected>().is_some(),
+            "expected OwfConfigRejected for {raw}, got: {err:#}"
+        );
+    }
+}
+
+#[test]
+fn plaintext_owf_loopback_host_policy_accepts_only_loopback() {
+    for ok_url in [
+        "http://127.0.0.1:8080/owf",
+        "http://[::1]:8080/owf",
+        "http://localhost:8080/owf",
+        "http://LOCALHOST.:8080/owf",
+    ] {
+        let url = Url::parse(ok_url).unwrap();
+        assert!(super::tcp::is_plaintext_loopback_allowed(&url), "must allow {ok_url}");
+    }
+    for bad_url in [
+        "http://example.com:8080/owf",
+        "http://dual.test:8080/owf",
+        "http://localhost.example.com:8080/owf",
+        "http://192.0.2.1:8080/owf",
+    ] {
+        let url = Url::parse(bad_url).unwrap();
+        assert!(!super::tcp::is_plaintext_loopback_allowed(&url), "must reject {bad_url}");
+    }
 }

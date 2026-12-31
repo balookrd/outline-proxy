@@ -1,6 +1,8 @@
 //! Bounded diagnostic batches carried inside an authenticated OWF OPEN.
 
 pub const MAX_DIAGNOSTIC_EVENTS: usize = 50;
+// Event codes are encoded as 1-based `u8` values; the table is append-only so
+// historical wire codes (including legacy `ws_*` entries) stay stable.
 const EVENT_LABELS: &[(&str, &str)] = &[
     ("h3", "ok"),
     ("h3", "timeout"),
@@ -159,6 +161,8 @@ const EVENT_LABELS: &[(&str, &str)] = &[
     ("vless_udp_xhttp_h3", "runtime"),
     ("vless_udp_xhttp_h3", "other"),
 ];
+
+const _: () = assert!(EVENT_LABELS.len() <= u8::MAX as usize);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiagnosticBatch {

@@ -150,6 +150,18 @@ pub(in crate::owf) fn resolve_owf_url_fp_pin(
     }
 }
 
+pub(super) fn is_plaintext_loopback_allowed(url: &Url) -> bool {
+    match url.host() {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(url::Host::Domain(domain)) => {
+            let trimmed = domain.trim_end_matches('.');
+            trimmed.eq_ignore_ascii_case("localhost")
+        },
+        None => false,
+    }
+}
+
 async fn connect_owf_with_kind(
     options: OwfDialOptions<'_>,
     is_udp: bool,
@@ -165,15 +177,11 @@ async fn connect_owf_with_kind(
                 options.cookie_name
             };
             let requested_mode = options.mode;
-            if matches!(options.url.scheme(), "http" | "ws") {
-                let host = options.url.host_str().unwrap_or("");
-                let bare = host.trim_start_matches('[').trim_end_matches(']');
-                if let Ok(ip) = bare.parse::<std::net::IpAddr>()
-                    && !ip.is_loopback()
-                {
-                    return Err(anyhow!(OwfConfigRejected)
-                        .context("plaintext OWF is only permitted for loopback hosts"));
-                }
+            if matches!(options.url.scheme(), "http" | "ws")
+                && !is_plaintext_loopback_allowed(options.url)
+            {
+                return Err(anyhow!(OwfConfigRejected)
+                    .context("plaintext OWF is only permitted for loopback hosts"));
             }
             if requested_mode == TransportMode::XhttpH3
                 && !matches!(options.url.scheme(), "https" | "wss")

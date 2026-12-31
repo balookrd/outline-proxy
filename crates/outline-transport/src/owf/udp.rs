@@ -316,7 +316,11 @@ impl OwfUdpTransport {
         };
         if raced_close {
             if self.cancelled.load(Ordering::Acquire) {
-                let _ = active.writer.lock().await.cancel_local_close().await;
+                let _ = tokio::time::timeout(
+                    Duration::from_millis(250),
+                    active.writer.lock().await.cancel_local_close(),
+                )
+                .await;
                 if let (Some(key), Some(sid)) =
                     (active.resume_key.as_deref(), active.issued_session.get().copied())
                 {
