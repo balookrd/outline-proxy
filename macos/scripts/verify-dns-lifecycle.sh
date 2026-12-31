@@ -187,7 +187,7 @@ if [ -f "$RUN_DIR/tun.watchdog.pid" ]; then
     exit 1
 fi
 
-# 6b. A reused/unrelated pid is never signalled.
+# 6b. A reused/unrelated pid is never signalled (even if command mentions tun-runner.sh).
 bash -c 'while true; do sleep 1; done' unrelated >/dev/null 2>&1 &
 UNRELATED=$!
 echo "$UNRELATED" > "$RUN_DIR/tun.watchdog.pid"
@@ -197,5 +197,50 @@ if ! kill -0 "$UNRELATED" 2>/dev/null; then
     exit 1
 fi
 kill "$UNRELATED" 2>/dev/null || true
+
+bash -c 'while true; do sleep 1; done' fake-tun-runner.sh >/dev/null 2>&1 &
+FAKE_RUNNER=$!
+echo "$FAKE_RUNNER" > "$RUN_DIR/tun.watchdog.pid"
+stop_watchdog
+if ! kill -0 "$FAKE_RUNNER" 2>/dev/null; then
+    echo "FAIL: stop_watchdog killed a non-watchdog process matching tun-runner.sh ($FAKE_RUNNER)" >&2
+    exit 1
+fi
+kill "$FAKE_RUNNER" 2>/dev/null || true
+wait "$FAKE_RUNNER" 2>/dev/null || true
+
+# 7. restore_dns read-back must match exact DNS addresses, not substrings (1.1.1.1 != 1.1.1.10).
+cat > "$RUN_DIR/dns.backup" << 'BACKUP'
+SERVICE_ID=SVC-123
+SERVERS=1.1.1.1
+BACKUP
+cat > "$SCUTIL_STATE" << 'STATE'
+<dictionary> {
+  ServerAddresses : <array> {
+    0 : 1.1.1.10
+  }
+}
+STATE
+export MOCK_SCUTIL_SEMANTIC_FAIL=1
+if restore_dns; then
+    echo "FAIL: restore_dns matched substring 1.1.1.1 inside 1.1.1.10" >&2
+    exit 1
+fi
+if [ ! -f "$RUN_DIR/dns.backup" ]; then
+    echo "FAIL: restore_dns deleted backup on substring read-back mismatch" >&2
+    exit 1
+fi
+export MOCK_SCUTIL_SEMANTIC_FAIL=0
+
+# 8. acquire_lifecycle_lock recovers from a stale lock directory missing its pid file.
+rm -rf "$RUN_DIR/lifecycle.lock"
+mkdir -p "$RUN_DIR/lifecycle.lock"
+touch -t 202001010000 "$RUN_DIR/lifecycle.lock"
+acquire_lifecycle_lock
+if [ "$(cat "$RUN_DIR/lifecycle.lock/pid" 2>/dev/null || true)" != "$$" ]; then
+    echo "FAIL: acquire_lifecycle_lock did not recover stale pid-less lock" >&2
+    exit 1
+fi
+release_lifecycle_lock
 
 echo "PASS: macOS DNS lifecycle tests"

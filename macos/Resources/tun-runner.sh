@@ -108,8 +108,22 @@ acquire_lifecycle_lock() {
             local owner
             owner=$(cat "$lock/pid" 2>/dev/null || true)
             if [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null; then
-                rm -rf "$lock"
-                continue
+                local stale="$lock.stale.$$.$tries"
+                if mv "$lock" "$stale" 2>/dev/null; then
+                    rm -rf "$stale"
+                    continue
+                fi
+            fi
+        else
+            local lock_mtime now_ts
+            lock_mtime=$(stat -f '%m' "$lock" 2>/dev/null || echo 0)
+            now_ts=$(date +%s)
+            if [ "$lock_mtime" -gt 0 ] && [ $((now_ts - lock_mtime)) -ge 5 ]; then
+                local stale="$lock.stale.$$.$tries"
+                if mv "$lock" "$stale" 2>/dev/null; then
+                    rm -rf "$stale"
+                    continue
+                fi
             fi
         fi
         tries=$((tries + 1))
@@ -139,7 +153,7 @@ stop_watchdog() {
     if [ -n "$wd_pid" ] && [ "$wd_pid" -gt 1 ] 2>/dev/null; then
         cmd=$(ps -p "$wd_pid" -o command= 2>/dev/null || true)
         case "$cmd" in
-            *__watchdog*|*tun-runner.sh*)
+            *__watchdog*)
                 if kill -0 "$wd_pid" 2>/dev/null; then
                     kill -TERM "$wd_pid" 2>/dev/null || true
                     for _ in $(seq 1 10); do
@@ -247,12 +261,14 @@ restore_dns() {
     else
         if printf 'd.init\nd.add ServerAddresses * %s\nset State:/Network/Service/%s/DNS\n' "$safe_servers" "$service_id" \
             | "$SCUTIL_BIN" >/dev/null 2>&1; then
-            local restored_state
+            local restored_state restored_addrs
             restored_state=$(printf 'show State:/Network/Service/%s/DNS\n' "$service_id" | "$SCUTIL_BIN" 2>/dev/null || true)
+            restored_addrs=$(printf '%s\n' "$restored_state" \
+                | awk '/ServerAddresses : <array>/ {in_arr=1; next} in_arr && /}/ {exit} in_arr && /:/ {print $3}' || true)
             scutil_ok=1
             local addr
             for addr in $safe_servers; do
-                if ! printf '%s\n' "$restored_state" | grep -Fq -- "$addr"; then
+                if ! printf '%s\n' "$restored_addrs" | grep -Fixq -- "$addr"; then
                     scutil_ok=0
                     break
                 fi
@@ -574,19 +590,22 @@ case "$ACTION" in
                 rm -f "$WD_PID_FILE"
             fi
         }
-        trap 'cleanup_watchdog; exit 0' TERM INT
+        trap 'cleanup_watchdog; release_lifecycle_lock; exit 0' TERM INT
         while kill -0 "$WS_PID" 2>/dev/null; do
             sleep 1
         done
-        CURRENT_PID=""
-        if [ -f "$PID_FILE" ]; then
-            CURRENT_PID=$(cat "$PID_FILE" 2>/dev/null || true)
-        fi
-        # Only the still-active session restores DNS. If `stop` or a newer
-        # `start` already replaced/removed tun.pid, it owns DNS restoration;
-        # an old watchdog must never restore on top of a newer session.
-        if [ -n "$CURRENT_PID" ] && [ "$CURRENT_PID" = "$WS_PID" ]; then
-            restore_dns || true
+        if acquire_lifecycle_lock; then
+            CURRENT_PID=""
+            if [ -f "$PID_FILE" ]; then
+                CURRENT_PID=$(cat "$PID_FILE" 2>/dev/null || true)
+            fi
+            # Only the still-active session restores DNS. If `stop` or a newer
+            # `start` already replaced/removed tun.pid, it owns DNS restoration;
+            # an old watchdog must never restore on top of a newer session.
+            if [ -n "$CURRENT_PID" ] && [ "$CURRENT_PID" = "$WS_PID" ]; then
+                restore_dns || true
+            fi
+            release_lifecycle_lock
         fi
         cleanup_watchdog
         ;;
