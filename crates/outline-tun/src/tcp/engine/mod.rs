@@ -54,6 +54,10 @@ pub(super) struct TunTcpEngineInner {
     pub(super) writer: SharedTunWriter,
     pub(super) dispatch: TunRouting,
     pub(super) flows: DashMap<TcpFlowKey, Arc<Mutex<TcpFlowState>>>,
+    /// Flows that have entered retirement but keep their `flows` map entry
+    /// until the final carrier shutdown write completes. They no longer occupy
+    /// admission capacity: `max_flows` bounds live flows, not teardown tails.
+    retired_flows: std::sync::atomic::AtomicUsize,
     pub(in crate::tcp::engine) eviction_index: FlowEvictionIndex,
     pub(super) pending_connects: Mutex<HashSet<TcpFlowKey>>,
     /// Negative cache of direct-connect destinations that recently failed, so a
@@ -120,6 +124,7 @@ impl TunTcpEngine {
                 writer,
                 dispatch,
                 flows: DashMap::new(),
+                retired_flows: std::sync::atomic::AtomicUsize::new(0),
                 eviction_index: FlowEvictionIndex::new(),
                 pending_connects: Mutex::new(HashSet::new()),
                 connect_failures: Mutex::new(ConnectFailureCache::new(

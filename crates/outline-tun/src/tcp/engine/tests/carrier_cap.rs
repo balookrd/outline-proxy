@@ -136,3 +136,60 @@ async fn tearing_a_flow_down_returns_its_carrier_slot() {
     engine.abort_flow_with_rst(&key, "test").await;
     assert_eq!(slots.in_use(), 0, "the slot came back when the flow was dropped");
 }
+
+#[tokio::test]
+async fn retiring_flow_does_not_block_admission_at_max_flows() {
+    let manager = build_test_manager("http://127.0.0.1:1/".parse().unwrap()).await;
+    let (writer, _capture) = TunCapture::new().await;
+    let engine = super::super::TunTcpEngine::new(
+        writer,
+        crate::TunRouting::from_single_manager(manager.clone()),
+        1,
+        Duration::from_secs(60),
+        false,
+        test_tun_tcp_config(),
+        Arc::new(outline_transport::DnsCache::default()),
+    );
+    let now = Instant::now();
+
+    let first = test_flow_key(40500);
+    engine
+        .insert_flow(
+            first.clone(),
+            Arc::new(Mutex::new(eviction_test_flow_state(
+                &engine,
+                &manager,
+                first.clone(),
+                1,
+                now,
+            ))),
+        )
+        .await
+        .unwrap();
+
+    // Hold the retirement guard: the old flow stays in `flows` while its final
+    // carrier teardown is in flight, but must not consume a `max_flows` slot.
+    let (_flow, retirement) = engine
+        .begin_retire_flow(&first)
+        .await
+        .expect("retiring the live first flow must succeed");
+
+    let second = test_flow_key(40501);
+    engine
+        .insert_flow(
+            second.clone(),
+            Arc::new(Mutex::new(eviction_test_flow_state(
+                &engine,
+                &manager,
+                second.clone(),
+                2,
+                now + Duration::from_millis(1),
+            ))),
+        )
+        .await
+        .expect("a retiring flow must not block admission to the freed slot");
+
+    assert!(engine.inner.flows.contains_key(&second));
+    drop(retirement);
+    assert!(!engine.inner.flows.contains_key(&first));
+}

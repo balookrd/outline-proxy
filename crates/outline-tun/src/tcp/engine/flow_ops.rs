@@ -30,12 +30,13 @@ use crate::TunRoute;
 
 // Dropping this guard detaches the old incarnation and wakes its tasks if
 // teardown is cancelled. The write gate is disabled before creating it.
-struct FlowRetirement {
+pub(super) struct FlowRetirement {
     inner: Arc<super::TunTcpEngineInner>,
     key: TcpFlowKey,
     flow: Arc<Mutex<TcpFlowState>>,
     id: u64,
     close_signal: watch::Sender<bool>,
+    counted_retired: bool,
 }
 
 impl Drop for FlowRetirement {
@@ -45,6 +46,11 @@ impl Drop for FlowRetirement {
             .remove_if(&self.key, |_, current| Arc::ptr_eq(current, &self.flow));
         self.inner.eviction_index.remove(&self.key, self.id);
         self.inner.carrier_eviction_index.remove(&self.key, self.id);
+        if self.counted_retired {
+            self.inner
+                .retired_flows
+                .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+        }
         let _ = self.close_signal.send(true);
     }
 }
@@ -244,10 +250,13 @@ impl TunTcpEngine {
                     skipped.push(candidate);
                 },
                 Some(_) => {
-                    self.abort_flow_with_rst_if_id(&candidate.key, candidate.flow_id, "evicted")
-                        .await;
-                    evicted = true;
-                    break;
+                    if self
+                        .abort_flow_with_rst_if_id(&candidate.key, candidate.flow_id, "evicted")
+                        .await
+                    {
+                        evicted = true;
+                        break;
+                    }
                 },
                 None => {
                     continue;
@@ -275,6 +284,13 @@ impl TunTcpEngine {
         Ok(())
     }
 
+    fn active_flow_count(&self) -> usize {
+        self.inner
+            .flows
+            .len()
+            .saturating_sub(self.inner.retired_flows.load(std::sync::atomic::Ordering::Acquire))
+    }
+
     pub(super) async fn insert_flow(
         &self,
         key: TcpFlowKey,
@@ -292,7 +308,7 @@ impl TunTcpEngine {
             )
         };
 
-        while self.inner.flows.len() >= self.inner.max_flows {
+        while self.active_flow_count() >= self.inner.max_flows {
             self.evict_flow_for_admission(is_new_syn).await?;
         }
 
@@ -349,7 +365,7 @@ impl TunTcpEngine {
     // Keep the old map entry until its final write completes. No DashMap
     // guard is held across an await. The per-incarnation gate prevents any
     // pending TUN write from overtaking teardown or a later SYNACK.
-    async fn begin_retire_flow(
+    pub(super) async fn begin_retire_flow(
         &self,
         key: &TcpFlowKey,
     ) -> Option<(Arc<Mutex<TcpFlowState>>, FlowRetirement)> {
@@ -367,12 +383,16 @@ impl TunTcpEngine {
         // No subsequent scoped write can proceed. Release the gate before
         // waiting for carrier shutdown or the final unscoped RST.
         drop(active);
+        self.inner
+            .retired_flows
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         let retirement = FlowRetirement {
             inner: Arc::clone(&self.inner),
             key: key.clone(),
             flow: Arc::clone(&flow),
             id,
             close_signal,
+            counted_retired: true,
         };
         Some((flow, retirement))
     }
@@ -389,21 +409,22 @@ impl TunTcpEngine {
         key: &TcpFlowKey,
         expected_flow_id: u64,
         reason: &'static str,
-    ) {
+    ) -> bool {
         let Some(flow) = self.lookup_flow(key).await else {
             self.inner.eviction_index.remove(key, expected_flow_id);
             self.inner.carrier_eviction_index.remove(key, expected_flow_id);
-            return;
+            return false;
         };
         if flow.lock().await.id != expected_flow_id {
             self.inner.eviction_index.remove(key, expected_flow_id);
             self.inner.carrier_eviction_index.remove(key, expected_flow_id);
-            return;
+            return false;
         }
-        self.for_flow(key.clone(), flow)
-            .await
-            .abort_flow_with_rst(key, reason)
-            .await;
+        let Some((flow, _retirement)) = self.begin_retire_flow(key).await else {
+            return false;
+        };
+        self.abort_removed_flow_with_rst(key, Arc::clone(&flow), reason).await;
+        true
     }
 
     async fn abort_removed_flow_with_rst(
