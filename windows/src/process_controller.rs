@@ -112,6 +112,9 @@ pub struct ProcessController {
     logs: Arc<RwLock<VecDeque<String>>>,
     active_config_path: Arc<RwLock<Option<PathBuf>>>,
     child_handle: Arc<tokio::sync::Mutex<Option<RunningChild>>>,
+    /// Serializes start/stop transitions so a double `start` cannot spawn two
+    /// clients and `stop` cannot return while `start` is still bringing one up.
+    lifecycle: tokio::sync::Mutex<()>,
     started_at: Arc<RwLock<Option<Instant>>>,
     pub traffic_monitor: Arc<crate::traffic_monitor::TrafficMonitor>,
     session_generation: Arc<AtomicU64>,
@@ -135,6 +138,7 @@ impl ProcessController {
             logs: Arc::new(RwLock::new(VecDeque::with_capacity(MAX_LOG_LINES))),
             active_config_path: Arc::new(RwLock::new(None)),
             child_handle: Arc::new(tokio::sync::Mutex::new(None)),
+            lifecycle: tokio::sync::Mutex::new(()),
             started_at: Arc::new(RwLock::new(None)),
             traffic_monitor: Arc::new(crate::traffic_monitor::TrafficMonitor::new()),
             session_generation: Arc::new(AtomicU64::new(0)),
@@ -215,9 +219,13 @@ impl ProcessController {
         settings: &AppSettings,
         app_handle: Option<&tauri::AppHandle>,
     ) -> Result<()> {
+        let _lifecycle = self.lifecycle.lock().await;
         let current_state = self.state();
-        if matches!(current_state, ProcessState::Running { .. } | ProcessState::Starting) {
-            bail!("Process is already starting or running");
+        if matches!(
+            current_state,
+            ProcessState::Running { .. } | ProcessState::Starting | ProcessState::Stopping
+        ) {
+            bail!("Process is already starting, running, or stopping");
         }
 
         {
@@ -628,6 +636,7 @@ impl ProcessController {
 
     /// Stops the running background process, resets system proxy, and deletes temp files.
     pub async fn stop(&self, app_handle: Option<&tauri::AppHandle>) -> Result<()> {
+        let _lifecycle = self.lifecycle.lock().await;
         let current_state = self.state();
         if current_state == ProcessState::Stopped {
             return Ok(());
