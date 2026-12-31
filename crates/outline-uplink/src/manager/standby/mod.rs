@@ -340,6 +340,7 @@ impl UplinkManager {
         let (_, epoch) = self.current_home_affinity_with_epoch();
         let placeholder = socks5_proto::TargetAddr::IpV4(std::net::Ipv4Addr::UNSPECIFIED, 0);
         let mut last_error = None;
+        let mut delivered = false;
         for wire in wires {
             match self
                 .connect_owf_tcp_on_wire_inner(
@@ -354,15 +355,24 @@ impl UplinkManager {
             {
                 Ok(mut connected) => {
                     match connected.writer.cancel_pending_resume(&mut connected.reader).await {
-                        Ok(()) => return Ok(()),
+                        // The server acknowledges CancelResume with OPEN_OK even
+                        // when it holds no parked session (e.g. the resume lived
+                        // on another node or already moved). Keep walking every
+                        // OWF wire so the wire/original node that still owns the
+                        // parked session definitely receives the cancellation.
+                        Ok(()) => delivered = true,
                         Err(error) => last_error = Some(error),
                     }
                 },
                 Err(error) => last_error = Some(error),
             }
         }
-        Err(last_error
-            .unwrap_or_else(|| anyhow::anyhow!("no OWF wire available for resume cancel")))
+        if delivered {
+            Ok(())
+        } else {
+            Err(last_error
+                .unwrap_or_else(|| anyhow::anyhow!("no OWF wire available for resume cancel")))
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
