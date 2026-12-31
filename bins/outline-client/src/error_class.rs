@@ -49,7 +49,7 @@ pub(crate) fn is_client_write_disconnect(error: &Error) -> bool {
     is_client_write_failure(error) && is_transport_level_disconnect(error)
 }
 
-pub(crate) fn is_ws_closed(error: &Error) -> bool {
+pub(crate) fn is_carrier_closed(error: &Error) -> bool {
     if find_typed::<OwfCarrierBroken>(error).is_some() {
         return false;
     }
@@ -61,7 +61,7 @@ pub(crate) fn is_ws_closed(error: &Error) -> bool {
 pub(crate) fn is_upstream_runtime_failure(error: &Error) -> bool {
     !is_client_read_failure(error)
         && !is_client_write_failure(error)
-        && !is_ws_closed(error)
+        && !is_carrier_closed(error)
         && !is_owf_upstream_reset(error)
         && !is_target_connect_rejected(error)
         && !is_owf_config_rejected(error)

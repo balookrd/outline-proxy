@@ -29,7 +29,7 @@ fn reader(frames: &[&[u8]]) -> VlessTcpReader {
     )
 }
 
-fn is_ws_closed(result: Result<Bytes>) -> bool {
+fn is_carrier_closed(result: Result<Bytes>) -> bool {
     result.is_err_and(|error| error.downcast_ref::<CarrierClosed>().is_some())
 }
 
@@ -39,12 +39,12 @@ fn is_ws_closed(result: Result<Bytes>) -> bool {
 // close: one clean end of stream, not a protocol error.
 #[tokio::test]
 async fn close_before_the_response_header_reads_as_a_plain_close() {
-    assert!(is_ws_closed(reader(&[]).read_chunk().await));
+    assert!(is_carrier_closed(reader(&[]).read_chunk().await));
 }
 
 #[tokio::test]
 async fn close_after_a_bare_response_header_reads_as_a_plain_close() {
-    assert!(is_ws_closed(reader(&[&[VLESS_VERSION, 0]]).read_chunk().await));
+    assert!(is_carrier_closed(reader(&[&[VLESS_VERSION, 0]]).read_chunk().await));
 }
 
 #[tokio::test]
@@ -52,7 +52,7 @@ async fn response_header_bundled_with_data_yields_the_data() {
     let mut reader = reader(&[&[VLESS_VERSION, 0, b'h', b'i'], b"there"]);
     assert_eq!(reader.read_chunk().await.unwrap(), Bytes::from_static(b"hi"));
     assert_eq!(reader.read_chunk().await.unwrap(), Bytes::from_static(b"there"));
-    assert!(is_ws_closed(reader.read_chunk().await));
+    assert!(is_carrier_closed(reader.read_chunk().await));
 }
 
 #[tokio::test]

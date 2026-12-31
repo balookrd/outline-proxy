@@ -1,8 +1,8 @@
 use anyhow::anyhow;
 
 use super::{
-    is_client_write_disconnect, is_expected_client_disconnect, is_upstream_runtime_failure,
-    is_ws_closed,
+    is_carrier_closed, is_client_write_disconnect, is_expected_client_disconnect,
+    is_upstream_runtime_failure,
 };
 
 #[test]
@@ -10,7 +10,7 @@ fn abrupt_websocket_reset_is_treated_as_closed() {
     let error = anyhow!(
         "websocket read failed: WebSocket protocol error: Connection reset without closing handshake"
     );
-    assert!(is_ws_closed(&error));
+    assert!(is_carrier_closed(&error));
     assert!(!is_upstream_runtime_failure(&error));
 }
 
@@ -19,7 +19,7 @@ fn tls_close_notify_missing_is_treated_as_closed() {
     let error = anyhow!(
         "websocket read failed: IO error: peer closed connection without sending TLS close_notify: https://docs.rs/rustls/latest/rustls/manual/_03_howto/index.html#unexpected-eof"
     );
-    assert!(is_ws_closed(&error));
+    assert!(is_carrier_closed(&error));
     assert!(!is_upstream_runtime_failure(&error));
 }
 
@@ -28,7 +28,7 @@ fn h3_no_error_remote_close_is_classified_as_clean_close() {
     let error = anyhow!(
         "websocket read failed: IO error: I/O error: Connection error: Remote error: ApplicationClose: H3_NO_ERROR: I/O error: Connection error: Remote error: ApplicationClose: H3_NO_ERROR"
     );
-    assert!(is_ws_closed(&error));
+    assert!(is_carrier_closed(&error));
     assert!(!is_upstream_runtime_failure(&error));
 }
 
@@ -36,7 +36,7 @@ fn h3_no_error_remote_close_is_classified_as_clean_close() {
 fn typed_websocket_closed_is_detected() {
     use outline_transport::CarrierClosed;
     let error = anyhow::Error::from(CarrierClosed).context("websocket read failed");
-    assert!(is_ws_closed(&error));
+    assert!(is_carrier_closed(&error));
     assert!(!is_upstream_runtime_failure(&error));
 }
 
@@ -116,7 +116,7 @@ fn string_fallback_still_works_for_external_websocket_strings() {
     // and there's no client-read marker → not an expected client disconnect
     assert!(!is_expected_client_disconnect(&error));
     // And not a websocket close either
-    assert!(!is_ws_closed(&error));
+    assert!(!is_carrier_closed(&error));
     // But IS a runtime failure (no typed markers filtering it out)
     assert!(is_upstream_runtime_failure(&error));
 }
@@ -128,7 +128,7 @@ fn owf_carrier_broken_with_tls_close_notify_is_upstream_runtime_failure() {
         "OWF H2 response body failed: error reading a body from connection: peer closed connection without sending TLS close_notify"
     )
     .context(OwfCarrierBroken);
-    assert!(!is_ws_closed(&error));
+    assert!(!is_carrier_closed(&error));
     assert!(is_upstream_runtime_failure(&error));
 }
 
@@ -136,7 +136,7 @@ fn owf_carrier_broken_with_tls_close_notify_is_upstream_runtime_failure() {
 fn owf_upstream_reset_is_not_upstream_runtime_failure() {
     use outline_transport::OwfUpstreamReset;
     let error = anyhow!("OWF stream reset by peer: UpstreamReset").context(OwfUpstreamReset);
-    assert!(!is_ws_closed(&error));
+    assert!(!is_carrier_closed(&error));
     assert!(!is_upstream_runtime_failure(&error));
 }
 
@@ -145,6 +145,6 @@ fn owf_server_reset_is_upstream_runtime_failure() {
     use outline_transport::OwfServerReset;
     let error = anyhow!("OWF stream reset by peer: ResourceLimit")
         .context(OwfServerReset(outline_wire::owf::OwfResetCode::ResourceLimit));
-    assert!(!is_ws_closed(&error));
+    assert!(!is_carrier_closed(&error));
     assert!(is_upstream_runtime_failure(&error));
 }

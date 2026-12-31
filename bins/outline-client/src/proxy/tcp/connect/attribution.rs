@@ -41,7 +41,7 @@ pub(super) async fn attribute_terminal_chunk0_failure(
                     chunk0_error,
                 )
                 .await;
-        } else if crate::error_class::is_ws_closed(chunk0_error) {
+        } else if crate::error_class::is_carrier_closed(chunk0_error) {
             uplinks.report_upstream_close(active.index, TransportKind::Tcp).await;
         }
     } else {

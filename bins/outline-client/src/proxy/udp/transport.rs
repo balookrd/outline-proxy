@@ -192,7 +192,7 @@ pub(super) async fn failover_udp_transport(
     };
     let is_non_carrier = !crate::error_class::is_upstream_runtime_failure(&error);
     if is_non_carrier {
-        if crate::error_class::is_ws_closed(&error) {
+        if crate::error_class::is_carrier_closed(&error) {
             uplinks.report_upstream_close(failed_index, TransportKind::Udp).await;
         }
     } else {

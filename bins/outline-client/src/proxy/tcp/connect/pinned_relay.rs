@@ -802,7 +802,7 @@ async fn report_relay_failure(
         uplinks
             .report_runtime_failure_for_wire(active_index, TransportKind::Tcp, wire_index, err)
             .await;
-    } else if crate::error_class::is_ws_closed(err) {
+    } else if crate::error_class::is_carrier_closed(err) {
         // Server-initiated WS close mid-stream. We do not set a
         // full runtime-failure cooldown to avoid penalising the
         // uplink for normal per-connection lifetime limits, but we
