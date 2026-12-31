@@ -200,6 +200,11 @@ impl DiagnosticBatch {
         self.timestamps.as_deref()
     }
 
+    #[cfg(test)]
+    pub(crate) fn wire_codes(&self) -> &[u8] {
+        &self.codes
+    }
+
     pub fn labels(&self) -> impl Iterator<Item = (&'static str, &'static str)> + '_ {
         self.codes.iter().map(|code| EVENT_LABELS[usize::from(*code) - 1])
     }
