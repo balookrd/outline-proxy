@@ -232,14 +232,24 @@ impl ServiceEngine {
 
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
-        {
+        let cancelled = {
             let mut inner = self.inner.lock().unwrap();
-            inner.state = ServiceState::Running { pid };
-            inner.pid = Some(pid);
-            inner.started_at = Some(Instant::now());
-            inner.config_path = Some(config_path.clone());
-            inner.logs.clear();
-            inner.next_seq = 1;
+            if !matches!(inner.state, ServiceState::Starting) {
+                true
+            } else {
+                inner.state = ServiceState::Running { pid };
+                inner.pid = Some(pid);
+                inner.started_at = Some(Instant::now());
+                inner.config_path = Some(config_path.clone());
+                inner.logs.clear();
+                inner.next_seq = 1;
+                false
+            }
+        };
+        if cancelled {
+            terminate_pid(pid);
+            cleanup_session_files(&config_path);
+            return Err("TUN start was cancelled by stop".to_string());
         }
         self.push_log(format!("outline-client started successfully (PID {pid})"));
 
@@ -303,7 +313,7 @@ impl ServiceEngine {
         let mut resp = ServiceResponse::ok();
         resp.state = Some(ServiceState::Running { pid });
         resp.pid = Some(pid);
-        resp.next_log_seq = self.next_log_seq();
+        resp.next_log_seq = 0;
         Ok(resp)
     }
 
@@ -348,7 +358,7 @@ impl ServiceEngine {
         resp.pid = inner.pid;
         resp.exit_code = inner.exit_code;
         resp.uptime_secs = inner.started_at.map(|t| t.elapsed().as_secs());
-        resp.next_log_seq = inner.next_seq;
+        resp.next_log_seq = after_log_seq;
         if let ServiceState::Error(message) = &inner.state {
             resp.error = Some(message.clone());
         }
@@ -360,7 +370,7 @@ impl ServiceEngine {
             .cloned()
             .collect();
         if let Some(last) = resp.logs.last() {
-            resp.next_log_seq = last.seq + 1;
+            resp.next_log_seq = last.seq;
         }
         resp
     }

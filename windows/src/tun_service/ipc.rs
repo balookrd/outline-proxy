@@ -18,11 +18,12 @@ mod win {
     };
     use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
     use windows_sys::Win32::Storage::FileSystem::{
-        CreateFileW, FlushFileBuffers, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile, WriteFile,
+        CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FlushFileBuffers, OPEN_EXISTING,
+        PIPE_ACCESS_DUPLEX, ReadFile, WriteFile,
     };
     use windows_sys::Win32::System::Pipes::{
         ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
-        PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+        PIPE_TYPE_BYTE, PIPE_WAIT, PeekNamedPipe,
     };
 
     use super::super::protocol::{
@@ -30,7 +31,9 @@ mod win {
         decode_response_line, encode_message,
     };
 
-    const PIPE_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;IU)";
+    // Restrict Interactive Users to read/write only (no GENERIC_ALL / create-instance rights).
+    const PIPE_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)";
+    const PIPE_READ_TIMEOUT: Duration = Duration::from_secs(5);
 
     struct PipeHandle(HANDLE);
     // SAFETY: a Win32 HANDLE is an opaque kernel handle value; ownership is
@@ -72,10 +75,41 @@ mod win {
         Ok(())
     }
 
-    fn read_line(handle: HANDLE) -> io::Result<Option<String>> {
+    fn read_line(handle: HANDLE, timeout: Option<Duration>) -> io::Result<Option<String>> {
         let mut buf = Vec::new();
         let mut chunk = [0u8; 4096];
+        let deadline = timeout.map(|t| Instant::now() + t);
         loop {
+            if let Some(dl) = deadline {
+                loop {
+                    let mut available = 0u32;
+                    // SAFETY: handle is an open pipe handle; available points to a local u32.
+                    let ok = unsafe {
+                        PeekNamedPipe(
+                            handle,
+                            ptr::null_mut(),
+                            0,
+                            ptr::null_mut(),
+                            &mut available,
+                            ptr::null_mut(),
+                        )
+                    };
+                    if ok == 0 {
+                        let err = io::Error::last_os_error();
+                        if buf.is_empty() && err.raw_os_error() == Some(109) {
+                            return Ok(None);
+                        }
+                        return Err(err);
+                    }
+                    if available > 0 {
+                        break;
+                    }
+                    if Instant::now() >= dl {
+                        return Err(io::Error::new(io::ErrorKind::TimedOut, "pipe read timed out"));
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
             let mut read = 0u32;
             // SAFETY: chunk is a valid writable buffer of 4096 bytes; read
             // points to a local u32; handle is an open pipe handle.
@@ -152,9 +186,9 @@ mod win {
         let handle = unsafe {
             CreateNamedPipeW(
                 name.as_ptr(),
-                PIPE_ACCESS_DUPLEX,
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
                 PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
-                PIPE_UNLIMITED_INSTANCES,
+                1,
                 64 * 1024,
                 64 * 1024,
                 0,
@@ -195,7 +229,7 @@ mod win {
                 }
             }
 
-            let response = match read_line(pipe.0) {
+            let response = match read_line(pipe.0, Some(PIPE_READ_TIMEOUT)) {
                 Ok(Some(line)) => match decode_request_line(&line) {
                     Ok(req) => handler(req),
                     Err(err) => ServiceResponse::error(err),
@@ -246,7 +280,7 @@ mod win {
                 if let Err(err) = write_all(pipe.0, &encoded) {
                     return Err(format!("write request to TUN service: {err}"));
                 }
-                let line = match read_line(pipe.0) {
+                let line = match read_line(pipe.0, Some(PIPE_READ_TIMEOUT)) {
                     Ok(Some(line)) => line,
                     Ok(None) => return Err("TUN service closed the pipe without a response".into()),
                     Err(err) => return Err(format!("read response from TUN service: {err}")),

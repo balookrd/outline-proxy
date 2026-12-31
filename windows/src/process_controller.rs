@@ -467,7 +467,9 @@ impl ProcessController {
         // the start line and any reader-thread lines are not missed.
         let after_seq = 0u64;
         let handle = tokio::spawn(async move {
+            const MAX_CONSECUTIVE_STATUS_ERRORS: u32 = 3;
             let mut after_seq = after_seq;
+            let mut consecutive_errors = 0u32;
             loop {
                 tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
                 if generation_counter.load(Ordering::SeqCst) != generation {
@@ -481,24 +483,51 @@ impl ProcessController {
                     break;
                 }
                 let resp = match result {
-                    Ok(resp) if resp.ok => resp,
+                    Ok(resp) if resp.ok => {
+                        consecutive_errors = 0;
+                        resp
+                    },
                     Ok(resp) => {
+                        consecutive_errors += 1;
+                        let msg = format!(
+                            "TUN service status failed ({consecutive_errors}/{MAX_CONSECUTIVE_STATUS_ERRORS}): {}",
+                            resp.error.unwrap_or_else(|| "unknown error".into())
+                        );
                         ProcessController::append_log(
                             &logs,
-                            format!(
-                                "Error: TUN service status failed: {}",
-                                resp.error.unwrap_or_else(|| "unknown error".into())
-                            ),
+                            format!("Warning: {msg}"),
                             app.as_ref(),
                         );
+                        if consecutive_errors < MAX_CONSECUTIVE_STATUS_ERRORS {
+                            continue;
+                        }
+                        let err_state = ProcessState::Error(msg);
+                        *state.write().unwrap() = err_state.clone();
+                        traffic.stop();
+                        if let Some(app) = app.as_ref() {
+                            let _ = app.emit("status-changed", &err_state);
+                        }
                         break;
                     },
                     Err(err) => {
+                        consecutive_errors += 1;
+                        let msg = format!(
+                            "TUN service is unavailable ({consecutive_errors}/{MAX_CONSECUTIVE_STATUS_ERRORS}): {err}"
+                        );
                         ProcessController::append_log(
                             &logs,
-                            format!("Error: TUN service is unavailable: {err}"),
+                            format!("Warning: {msg}"),
                             app.as_ref(),
                         );
+                        if consecutive_errors < MAX_CONSECUTIVE_STATUS_ERRORS {
+                            continue;
+                        }
+                        let err_state = ProcessState::Error(msg);
+                        *state.write().unwrap() = err_state.clone();
+                        traffic.stop();
+                        if let Some(app) = app.as_ref() {
+                            let _ = app.emit("status-changed", &err_state);
+                        }
                         break;
                     },
                 };
