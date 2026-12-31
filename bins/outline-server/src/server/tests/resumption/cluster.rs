@@ -6,7 +6,7 @@
 //! intentionally absent: the mesh relay and replay-echo contracts are pinned on
 //! XHTTP h2/h3 packet-up and stream-one.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -16,18 +16,24 @@ use anyhow::{Context, Result, bail};
 use arc_swap::ArcSwap;
 use axum::http::{Method, Request, StatusCode, Version, header};
 use bytes::Bytes;
-use futures_util::StreamExt;
+use futures_util::{SinkExt, StreamExt};
 use http_body_util::{BodyExt, Full, StreamBody, combinators::BoxBody};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use outline_transport::{
-    CarrierReadDiag, DialNetworkOptions, DnsCache as ClientDnsCache, SessionId as ClientSessionId,
-    TcpShadowsocksReader, TcpShadowsocksWriter, TransportMode, UdpCarrierTransport,
-    UpstreamTransportGuard, vless::VlessUdpTransport, vless::vless_tcp_pair_from_ws,
+    CarrierFrame, CarrierReadDiag, DialNetworkOptions, DnsCache as ClientDnsCache,
+    SessionId as ClientSessionId, TcpShadowsocksReader, TcpShadowsocksWriter, TransportMode,
+    UdpCarrierTransport, UpstreamTransportGuard, vless::VlessUdpTransport,
+    vless::vless_tcp_pair_from_ws,
 };
 use outline_wire::cluster::{ObfuscationKey, ShardId};
 use outline_wire::resume::{
     ACK_PREFIX_HEADER, RESUME_CAPABLE_HEADER, RESUME_REQUEST_HEADER, SESSION_RESPONSE_HEADER,
     SYMMETRIC_REPLAY_HEADER,
+};
+use outline_wire::vless::{COMMAND_MUX, VERSION as VLESS_VERSION};
+use outline_wire::vless_mux::{
+    Network as MuxNetwork, OPTION_DATA, SessionStatus, encode_frame as encode_mux_frame,
+    parse_frame as parse_mux_frame,
 };
 use quinn::Endpoint;
 use rustls::pki_types::CertificateDer;
@@ -35,6 +41,7 @@ use std::convert::Infallible;
 use std::time::Instant;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, UdpSocket};
+use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::JoinHandle;
 use url::Url;
 
@@ -67,6 +74,7 @@ const TEST_CIPHER: CipherKind = CipherKind::Chacha20IetfPoly1305;
 const TEST_PASSWORD: &str = "secret-b";
 const V2_DOWNLINK_BUFFER_BYTES: usize = 64 * 1024;
 const CLUSTER_VLESS_UUID: &str = "550e8400-e29b-41d4-a716-446655440000";
+const SS2022_PSK: &str = "MDEyMzQ1Njc4OWFiY2RlZg==";
 
 struct ClusterNode {
     listen_addr: SocketAddr,
@@ -126,7 +134,7 @@ fn build_cluster_parts(
     let user = ss_users[0].clone();
     let users = Arc::from(ss_users.clone().into_boxed_slice());
     let vless_users = if vless_path.is_some() {
-        vec![VlessUser::new(CLUSTER_VLESS_UUID.into(), Arc::from("cluster-vless"), None, None)?]
+        vec![VlessUser::new(CLUSTER_VLESS_UUID.into(), Arc::from("bob"), None, None)?]
     } else {
         Vec::new()
     };
@@ -320,6 +328,71 @@ async fn spawn_ss_udp_xhttp_node(
     boot_node(parts).await
 }
 
+async fn spawn_ss2022_udp_node(
+    psk: &[u8],
+    shard: u8,
+    peers: HashMap<ShardId, SocketAddr>,
+    budget: Duration,
+    path: &str,
+) -> Result<(ClusterNode, UserKey)> {
+    let parts = build_cluster_parts(psk, shard, peers, budget, None, Some(path), 0, true, None)?;
+    boot_node(parts).await
+}
+
+async fn spawn_dual_protocol_node(
+    psk: &[u8],
+    shard: u8,
+    peers: HashMap<ShardId, SocketAddr>,
+    budget: Duration,
+) -> Result<(ClusterNode, UserKey)> {
+    let parts = build_cluster_parts(
+        psk,
+        shard,
+        peers,
+        budget,
+        Some("/ssx"),
+        None,
+        0,
+        false,
+        Some("/vless"),
+    )?;
+    boot_node(parts).await
+}
+
+async fn ss2022_udp_connect(
+    url: &Url,
+    resume: Option<ClientSessionId>,
+) -> Result<(UdpCarrierTransport, ClientSessionId)> {
+    let cache = ClientDnsCache::new(Duration::from_secs(30));
+    let (transport, issued, _downgraded) = UdpCarrierTransport::connect_with_resume(
+        &cache,
+        url,
+        TransportMode::XhttpH2,
+        CipherKind::Aes128Gcm2022,
+        SS2022_PSK,
+        DialNetworkOptions::default(),
+        "cluster-udp-ss2022",
+        None,
+        resume,
+        None,
+    )
+    .await?;
+    let issued = issued.context("the server must mint a resume id for a new SS-2022 session")?;
+    Ok((transport, issued))
+}
+
+async fn ss2022_roundtrip(
+    transport: &UdpCarrierTransport,
+    target: SocketAddr,
+    payload: &[u8],
+) -> Result<Vec<u8>> {
+    transport.send_packet(&ss_first_chunk(target, payload)).await?;
+    let reply = tokio::time::timeout(Duration::from_secs(5), transport.read_packet())
+        .await
+        .context("no SS-2022 reply from the relayed edge")??;
+    Ok(reply.to_vec())
+}
+
 async fn vless_udp_connect(
     url: &Url,
     resume: Option<ClientSessionId>,
@@ -352,16 +425,19 @@ async fn vless_udp_connect(
     Ok((transport, issued))
 }
 
-async fn spawn_echo_udp_target() -> Result<SocketAddr> {
+async fn spawn_echo_udp_target() -> Result<(SocketAddr, Arc<AsyncMutex<HashSet<SocketAddr>>>)> {
     let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let addr = socket.local_addr()?;
+    let sources = Arc::new(AsyncMutex::new(HashSet::new()));
+    let seen = Arc::clone(&sources);
     tokio::spawn(async move {
         let mut buf = [0u8; 2048];
         while let Ok((n, peer)) = socket.recv_from(&mut buf).await {
+            seen.lock().await.insert(peer);
             let _ = socket.send_to(&buf[..n], peer).await;
         }
     });
-    Ok(addr)
+    Ok((addr, sources))
 }
 
 async fn udp_xhttp_connect(
@@ -423,19 +499,23 @@ async fn vless_tcp_over_xhttp(
     label: &'static str,
 ) -> Result<(ClientSessionId, Vec<u8>)> {
     let cache = ClientDnsCache::new(Duration::from_secs(30));
-    let stream = connect_websocket_with_resume(
-        &cache,
-        url,
-        TransportMode::XhttpH2,
-        None,
-        false,
-        label,
-        resume,
-        false,
-        false,
-        0,
+    let stream = tokio::time::timeout(
+        Duration::from_secs(10),
+        connect_websocket_with_resume(
+            &cache,
+            url,
+            TransportMode::XhttpH2,
+            None,
+            false,
+            label,
+            resume,
+            false,
+            false,
+            0,
+        ),
     )
-    .await?;
+    .await
+    .context("VLESS XHTTP connect timed out")??;
     let issued = stream
         .issued_session_id()
         .context("the server must mint a resume id for a new VLESS session")?;
@@ -456,8 +536,12 @@ async fn vless_tcp_over_xhttp(
         CarrierReadDiag::default(),
         None,
     )?;
-    writer.send_chunk(payload).await?;
-    let echoed = reader.read_chunk().await?;
+    tokio::time::timeout(Duration::from_secs(10), writer.send_chunk(payload))
+        .await
+        .context("VLESS send timed out")??;
+    let echoed = tokio::time::timeout(Duration::from_secs(10), reader.read_chunk())
+        .await
+        .context("VLESS read timed out")??;
     Ok((issued, echoed.to_vec()))
 }
 
@@ -474,6 +558,124 @@ async fn park_vless_session_on_home(
     let server_id = SessionId::from_bytes(*issued.as_bytes());
     wait_for_park_in(&home.registry, server_id).await?;
     Ok(server_id)
+}
+
+async fn mux_over_xhttp(
+    url: &Url,
+    resume: Option<ClientSessionId>,
+    first_frame: Vec<u8>,
+    expect_session: u16,
+    expect_len: usize,
+    label: &'static str,
+) -> Result<(ClientSessionId, Vec<u8>)> {
+    let cache = ClientDnsCache::new(Duration::from_secs(30));
+    let stream = tokio::time::timeout(
+        Duration::from_secs(10),
+        connect_websocket_with_resume(
+            &cache,
+            url,
+            TransportMode::XhttpH2,
+            None,
+            false,
+            label,
+            resume,
+            false,
+            false,
+            0,
+        ),
+    )
+    .await
+    .context("mux XHTTP connect timed out")??;
+    let issued = stream
+        .issued_session_id()
+        .context("the server must mint a resume id for a VLESS mux session")?;
+    let uuid = parse_uuid(CLUSTER_VLESS_UUID)?;
+    let mut stream = stream;
+    let mut request = Vec::with_capacity(19 + first_frame.len());
+    request.push(VLESS_VERSION);
+    request.extend_from_slice(&uuid);
+    request.push(0); // no addons
+    request.push(COMMAND_MUX);
+    request.extend_from_slice(&first_frame);
+    stream
+        .send(CarrierFrame::Binary(request.into()))
+        .await
+        .context("send mux request")?;
+
+    let mut buf = Vec::new();
+    let mut header_seen = false;
+    let mut payload = Vec::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while payload.len() < expect_len {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            bail!("mux read timed out after {} bytes", payload.len());
+        }
+        let next = tokio::time::timeout(remaining, stream.next())
+            .await
+            .context("mux read timed out")?;
+        match next {
+            Some(Ok(CarrierFrame::Binary(bytes))) => buf.extend_from_slice(&bytes),
+            Some(Ok(CarrierFrame::Close(_))) | None => break,
+            Some(Ok(_)) => continue,
+            Some(Err(error)) => return Err(error).context("mux stream error"),
+        }
+        if !header_seen && buf.len() >= 2 {
+            if buf[0] != VLESS_VERSION || buf[1] != 0x00 {
+                bail!("unexpected VLESS response header: {:?}", &buf[..2]);
+            }
+            buf.drain(..2);
+            header_seen = true;
+        }
+        if header_seen {
+            loop {
+                let Some(frame) = parse_mux_frame(&buf).context("parse mux frame")? else { break };
+                let consumed = frame.consumed;
+                if frame.meta.session_id == expect_session
+                    && let Some(data) = frame.data
+                {
+                    payload.extend_from_slice(data);
+                }
+                buf.drain(..consumed);
+            }
+        }
+    }
+    Ok((issued, payload))
+}
+
+fn mux_request_frame(session_id: u16, target: SocketAddr, payload: &[u8]) -> Result<Vec<u8>> {
+    let target = TargetAddr::IpV4(
+        match target.ip() {
+            std::net::IpAddr::V4(v4) => v4,
+            std::net::IpAddr::V6(_) => unreachable!("test upstream is ipv4"),
+        },
+        target.port(),
+    );
+    let mut out = bytes::BytesMut::new();
+    encode_mux_frame(
+        &mut out,
+        session_id,
+        SessionStatus::New,
+        OPTION_DATA,
+        Some(MuxNetwork::Tcp),
+        Some(&target),
+        Some(payload),
+    )?;
+    Ok(out.to_vec())
+}
+
+fn mux_keep_frame(session_id: u16, payload: &[u8]) -> Result<Vec<u8>> {
+    let mut out = bytes::BytesMut::new();
+    encode_mux_frame(
+        &mut out,
+        session_id,
+        SessionStatus::Keep,
+        OPTION_DATA,
+        None,
+        None,
+        Some(payload),
+    )?;
+    Ok(out.to_vec())
 }
 
 async fn spawn_echo_target() -> Result<(SocketAddr, Arc<AtomicUsize>)> {
@@ -956,7 +1158,7 @@ async fn cluster_vless_tcp_survives_edge_switch() -> Result<()> {
 #[tokio::test]
 async fn cluster_udp_xhttp_relays_to_home() -> Result<()> {
     const PSK: &[u8] = b"cluster-e2e-udp-xhttp-psk";
-    let target_addr = spawn_echo_udp_target().await?;
+    let (target_addr, _sources) = spawn_echo_udp_target().await?;
 
     let (home, _user) =
         spawn_ss_udp_xhttp_node(PSK, 1, HashMap::new(), Duration::from_secs(4), "/ssu").await?;
@@ -985,7 +1187,7 @@ async fn cluster_udp_xhttp_relays_to_home() -> Result<()> {
 #[tokio::test]
 async fn cluster_vless_udp_relay_preserves_datagram_boundaries() -> Result<()> {
     const PSK: &[u8] = b"cluster-e2e-vless-udp-boundary-psk";
-    let target_addr = spawn_echo_udp_target().await?;
+    let (target_addr, _sources) = spawn_echo_udp_target().await?;
 
     let (home, _user) =
         spawn_vless_xhttp_node(PSK, 1, HashMap::new(), Duration::from_secs(4), "/vless").await?;
@@ -1021,5 +1223,202 @@ async fn cluster_vless_udp_relay_preserves_datagram_boundaries() -> Result<()> {
         assert_eq!(&reply[..], payload, "VLESS-UDP relay must preserve datagram boundaries");
     }
     transport.close().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn cluster_udp_direct_park_resumes_through_a_relay() -> Result<()> {
+    const PSK: &[u8] = b"cluster-e2e-udp-direct-to-relay-psk";
+    let (target_addr, sources) = spawn_echo_udp_target().await?;
+
+    let (home, _user) =
+        spawn_ss2022_udp_node(PSK, 1, HashMap::new(), Duration::from_secs(4), "/ssu").await?;
+    let peers = HashMap::from([(ShardId::new(1).unwrap(), home.mesh_addr)]);
+    let (edge, _user) =
+        spawn_ss2022_udp_node(PSK, 2, peers, Duration::from_secs(4), "/ssu").await?;
+
+    let home_url = Url::parse(&format!("http://{}/ssu", home.listen_addr))?;
+    let (direct, issued) = ss2022_udp_connect(&home_url, None).await?;
+    let echo = ss2022_roundtrip(&direct, target_addr, b"direct").await?;
+    assert!(echo.ends_with(b"direct"), "the home must serve the direct leg: {echo:?}");
+    direct.close().await?;
+    let session_id = SessionId::from_bytes(*issued.as_bytes());
+    wait_for_park_in(&home.registry, session_id).await?;
+    let bound = sources.lock().await.clone();
+    assert_eq!(bound.len(), 1, "the direct leg must bind exactly one upstream socket");
+
+    let edge_url = Url::parse(&format!("http://{}/ssu", edge.listen_addr))?;
+    let (relayed, _issued) =
+        ss2022_udp_connect(&edge_url, Some(ClientSessionId::from_bytes(*session_id.as_bytes())))
+            .await?;
+    let echo = ss2022_roundtrip(&relayed, target_addr, b"relayed").await?;
+    assert!(
+        echo.ends_with(b"relayed"),
+        "the edge must seal the home's plaintext response under the client's key: {echo:?}",
+    );
+    assert_eq!(
+        *sources.lock().await,
+        bound,
+        "the relayed carrier must reuse the parked upstream socket, not bind a new one",
+    );
+    relayed.close().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn cluster_udp_relayed_nat_entry_resumes_on_a_direct_carrier() -> Result<()> {
+    const PSK: &[u8] = b"cluster-e2e-udp-relay-to-direct-psk";
+    let (target_a, _sources_a) = spawn_echo_udp_target().await?;
+    let (target_b, sources_b) = spawn_echo_udp_target().await?;
+
+    let (home, _user) =
+        spawn_ss2022_udp_node(PSK, 1, HashMap::new(), Duration::from_secs(4), "/ssu").await?;
+    let peers = HashMap::from([(ShardId::new(1).unwrap(), home.mesh_addr)]);
+    let (edge, _user) =
+        spawn_ss2022_udp_node(PSK, 2, peers, Duration::from_secs(4), "/ssu").await?;
+
+    let home_url = Url::parse(&format!("http://{}/ssu", home.listen_addr))?;
+    let (direct, issued) = ss2022_udp_connect(&home_url, None).await?;
+    let echo = ss2022_roundtrip(&direct, target_a, b"seed").await?;
+    assert!(echo.ends_with(b"seed"), "the home must serve the seeding leg: {echo:?}");
+    direct.close().await?;
+    let session_id = SessionId::from_bytes(*issued.as_bytes());
+    wait_for_park_in(&home.registry, session_id).await?;
+
+    let edge_url = Url::parse(&format!("http://{}/ssu", edge.listen_addr))?;
+    let (relayed, _issued) =
+        ss2022_udp_connect(&edge_url, Some(ClientSessionId::from_bytes(*session_id.as_bytes())))
+            .await?;
+    let echo = ss2022_roundtrip(&relayed, target_b, b"via-relay").await?;
+    assert!(echo.ends_with(b"via-relay"), "the relayed leg must reach target B: {echo:?}");
+    let bound_b = sources_b.lock().await.clone();
+    assert_eq!(bound_b.len(), 1, "target B must see exactly one upstream socket");
+    relayed.close().await?;
+    wait_for_park_in(&home.registry, session_id).await?;
+
+    let (back, _issued) =
+        ss2022_udp_connect(&home_url, Some(ClientSessionId::from_bytes(*session_id.as_bytes())))
+            .await?;
+    let echo = ss2022_roundtrip(&back, target_b, b"back-direct").await?;
+    assert!(
+        echo.ends_with(b"back-direct"),
+        "a direct carrier must seal responses out of a socket a relayed carrier created: {echo:?}",
+    );
+    assert_eq!(
+        *sources_b.lock().await,
+        bound_b,
+        "the hand-back must reuse the socket the relayed carrier created",
+    );
+    back.close().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn cluster_ss_park_resumes_through_a_vless_edge() -> Result<()> {
+    const PSK: &[u8] = b"cluster-e2e-cross-ss-to-vless";
+    const VIA_HOME: &[u8] = b"seventeen-bytes!!";
+    const VIA_EDGE: &[u8] = b"after-the-reroll";
+    let (echo_addr, echo_accepts) = spawn_echo_target().await?;
+
+    let (home, _user) =
+        spawn_dual_protocol_node(PSK, 1, HashMap::new(), Duration::from_secs(4)).await?;
+    let peers = HashMap::from([(ShardId::new(1).unwrap(), home.mesh_addr)]);
+    let (edge, _user) = spawn_dual_protocol_node(PSK, 2, peers, Duration::from_secs(4)).await?;
+
+    let session_id = park_session_on_home(&home, "/ssx", echo_addr).await?;
+
+    let edge_url = Url::parse(&format!("http://{}/vless", edge.listen_addr))?;
+    let (_issued, echoed) = vless_tcp_over_xhttp(
+        &edge_url,
+        Some(ClientSessionId::from_bytes(*session_id.as_bytes())),
+        echo_addr,
+        VIA_EDGE,
+        "cluster-cross-ss-to-vless",
+    )
+    .await?;
+    assert_eq!(echoed, VIA_EDGE, "the crossing must carry VLESS payload byte-exact");
+    assert_eq!(
+        echo_accepts.load(Ordering::SeqCst),
+        1,
+        "the crossing must reuse the parked upstream, not dial a fresh one",
+    );
+    let _ = VIA_HOME;
+    Ok(())
+}
+
+#[tokio::test]
+async fn cluster_vless_park_resumes_through_an_ss_edge() -> Result<()> {
+    const PSK: &[u8] = b"cluster-e2e-cross-vless-to-ss";
+    const VIA_HOME: &[u8] = b"seventeen-bytes!!";
+    const VIA_EDGE: &[u8] = b"after-the-reroll";
+    let (echo_addr, echo_accepts) = spawn_echo_target().await?;
+
+    let (home, _user) =
+        spawn_dual_protocol_node(PSK, 1, HashMap::new(), Duration::from_secs(4)).await?;
+    let peers = HashMap::from([(ShardId::new(1).unwrap(), home.mesh_addr)]);
+    let (edge, _user) = spawn_dual_protocol_node(PSK, 2, peers, Duration::from_secs(4)).await?;
+
+    let session_id = park_vless_session_on_home(&home, "/vless", echo_addr, VIA_HOME).await?;
+
+    let edge_url = Url::parse(&format!("http://{}/ssx", edge.listen_addr))?;
+    let (_issued, echoed) = ss_stream_over_xhttp(
+        &edge_url,
+        Some(ClientSessionId::from_bytes(*session_id.as_bytes())),
+        echo_addr,
+        VIA_EDGE,
+        "cluster-cross-vless-to-ss",
+    )
+    .await?;
+    assert_eq!(echoed, VIA_EDGE, "the crossing must carry SS payload byte-exact");
+    assert_eq!(
+        echo_accepts.load(Ordering::SeqCst),
+        1,
+        "the crossing must reuse the parked upstream, not dial a fresh one",
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn cluster_vless_mux_survives_edge_switch() -> Result<()> {
+    const PSK: &[u8] = b"cluster-e2e-vless-mux-switch-psk";
+    let (echo_addr, echo_accepts) = spawn_echo_target().await?;
+
+    let (home, _user) =
+        spawn_vless_xhttp_node(PSK, 1, HashMap::new(), Duration::from_secs(4), "/vless").await?;
+    let peers = HashMap::from([(ShardId::new(1).unwrap(), home.mesh_addr)]);
+    let (edge, _user) =
+        spawn_vless_xhttp_node(PSK, 2, peers, Duration::from_secs(4), "/vless").await?;
+
+    let home_url = Url::parse(&format!("http://{}/vless", home.listen_addr))?;
+    let (issued, echoed) = mux_over_xhttp(
+        &home_url,
+        None,
+        mux_request_frame(1, echo_addr, b"mux-home")?,
+        1,
+        b"mux-home".len(),
+        "cluster-mux-home",
+    )
+    .await?;
+    assert_eq!(echoed, b"mux-home");
+    assert_eq!(echo_accepts.load(Ordering::SeqCst), 1);
+    let session_id = SessionId::from_bytes(*issued.as_bytes());
+    wait_for_park_in(&home.registry, session_id).await?;
+
+    let edge_url = Url::parse(&format!("http://{}/vless", edge.listen_addr))?;
+    let (_issued, echoed) = mux_over_xhttp(
+        &edge_url,
+        Some(ClientSessionId::from_bytes(*session_id.as_bytes())),
+        mux_keep_frame(1, b"mux-edge")?,
+        1,
+        b"mux-edge".len(),
+        "cluster-mux-edge",
+    )
+    .await?;
+    assert_eq!(echoed, b"mux-edge", "the relayed mux sub-connection must reach its park");
+    assert_eq!(
+        echo_accepts.load(Ordering::SeqCst),
+        1,
+        "resume across the edge switch must reuse the parked mux sub-connection",
+    );
     Ok(())
 }
