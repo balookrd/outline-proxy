@@ -18,10 +18,12 @@ use crate::metrics::Metrics;
 use crate::protocol::vless::VlessUser;
 use arc_swap::ArcSwap;
 
+mod archived_h3;
 mod auth;
 mod connect;
 mod cross_repo_ss_h3_datagram;
 mod cross_repo_ss_xhttp;
+mod cross_repo_vless_h3_datagram;
 mod cross_repo_xhttp;
 mod dns_cache;
 mod fallback;
