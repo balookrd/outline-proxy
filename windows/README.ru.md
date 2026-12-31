@@ -125,8 +125,10 @@ padding, failover).
 Служба зарегистрирована как `OutlineProxyTun` (тип `SERVICE_WIN32_OWN_PROCESS`,
 автозапуск, учётная запись LocalSystem). Именованный канал:
 `\\.\pipe\OutlineProxyTun-v1` с SDDL
-`D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;IU)` — доступ только SYSTEM,
-Administrators и интерактивным пользователям.
+`D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;<user-sid>)` — доступ только SYSTEM,
+Administrators и SID установившего пользователя из
+`%ProgramData%\OutlineProxy\run\pipe_user.sid` (файл защищён ACL только для
+Administrators/SYSTEM).
 
 ### Установка, обновление и удаление
 
@@ -153,7 +155,7 @@ TOML-конфига — 512 KiB, все запросы содержат `protoco
 
 - `Ping { protocol }` → версия и коммит службы.
 - `Connect { protocol, config_toml }` → валидация конфига, запись в
-  `%ProgramData%\OutlineProxy\run\config-<ms>.toml` с ACL только
+  `%ProgramData%\OutlineProxy\run\config-{stamp}-{pid}-{nonce}.toml` с ACL только
   SYSTEM/Administrators, запуск ядра с `--config <path>` и
   `CREATE_NO_WINDOW`, перенаправленные stdout/stderr. Один активный туннель;
   повторный `Connect` отклоняется.
@@ -303,7 +305,7 @@ cargo build -p outline-windows --release --target x86_64-pc-windows-msvc
 - `%TEMP%\outline_client_<hex>.toml` — временный конфиг SOCKS5/локального
   запуска; удаляется при штатной остановке.
 - `%ProgramFiles%\OutlineProxy\` — привилегированные копии службы, ядра и Wintun.
-- `%ProgramData%\OutlineProxy\run\config-<ms>.toml` — временный конфиг TUN-сессии
+- `%ProgramData%\OutlineProxy\run\config-{stamp}-{pid}-{nonce}.toml` — временный конфиг TUN-сессии
   службы (ACL только SYSTEM/Administrators); удаляется после остановки/выхода
   ядра.
 

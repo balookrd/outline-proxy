@@ -83,6 +83,9 @@ struct Inner {
     next_seq: u64,
     last_seen: Instant,
     job: Option<SafeHandle>,
+    /// Monotonic session generation; reader/wait threads capture it and may
+    /// only append logs/cleanup their own session.
+    generation: u64,
 }
 
 pub struct ServiceEngine {
@@ -105,6 +108,7 @@ impl ServiceEngine {
                 next_seq: 1,
                 last_seen: Instant::now(),
                 job,
+                generation: 0,
             }),
         })
     }
@@ -162,7 +166,17 @@ impl ServiceEngine {
     }
 
     fn push_log(&self, line: String) {
+        let generation = self.inner.lock().unwrap().generation;
+        self.push_log_for_generation(Some(generation), line);
+    }
+
+    fn push_log_for_generation(&self, generation: Option<u64>, line: String) {
         let mut inner = self.inner.lock().unwrap();
+        if let Some(expected) = generation
+            && inner.generation != expected
+        {
+            return;
+        }
         let seq = inner.next_seq;
         inner.next_seq = seq + 1;
         if inner.logs.len() >= MAX_SERVICE_LOG_LINES {
@@ -214,13 +228,15 @@ impl ServiceEngine {
         }
 
         let config_path = self.prepare_config_file(config_toml)?;
-        {
+        let generation = {
             let mut inner = self.inner.lock().unwrap();
             inner.state = ServiceState::Starting;
             inner.config_path = Some(config_path.clone());
             inner.exit_code = None;
             inner.pid = None;
-        }
+            inner.generation = inner.generation.wrapping_add(1);
+            inner.generation
+        };
 
         let job = self.job_handle();
         let (mut child, pid) = match spawn_client(&self.paths, &config_path, job) {
@@ -265,7 +281,7 @@ impl ServiceEngine {
             std::thread::spawn(move || {
                 for line in BufReader::new(stdout).lines() {
                     match line {
-                        Ok(line) => engine.push_log(line),
+                        Ok(line) => engine.push_log_for_generation(Some(generation), line),
                         Err(_) => break,
                     }
                 }
@@ -276,7 +292,7 @@ impl ServiceEngine {
             std::thread::spawn(move || {
                 for line in BufReader::new(stderr).lines() {
                     match line {
-                        Ok(line) => engine.push_log(line),
+                        Ok(line) => engine.push_log_for_generation(Some(generation), line),
                         Err(_) => break,
                     }
                 }
@@ -284,13 +300,14 @@ impl ServiceEngine {
         }
 
         let engine = Arc::clone(self);
+        let session_config = config_path.clone();
         std::thread::spawn(move || {
             let status = child.wait();
             let exit_code = status.as_ref().ok().and_then(|s| s.code());
             let mut inner = engine.inner.lock().unwrap();
             let was_running =
                 matches!(inner.state, ServiceState::Running { pid: cur } if cur == pid);
-            if was_running {
+            if was_running && inner.generation == generation {
                 let code_text =
                     exit_code.map(|c| c.to_string()).unwrap_or_else(|| "unknown".into());
                 let err_msg = format!("Процесс прокси неожиданно завершился (код {code_text})");
@@ -310,7 +327,13 @@ impl ServiceEngine {
                     ),
                 });
             }
-            let config = inner.config_path.take();
+            // Remove only this session's config, never a newer session's
+            // `inner.config_path` that replaced it during stop -> connect.
+            let config = if inner.config_path.as_ref() == Some(&session_config) {
+                inner.config_path.take()
+            } else {
+                Some(session_config)
+            };
             drop(inner);
             if let Some(path) = config {
                 cleanup_session_files(&path);
@@ -349,6 +372,7 @@ impl ServiceEngine {
             inner.started_at = None;
             inner.exit_code = None;
             inner.config_path = None;
+            inner.generation = inner.generation.wrapping_add(1);
             config
         };
         if let Some(path) = config_path {
@@ -479,7 +503,7 @@ fn terminate_pid(pid: u32) {
     }
 }
 
-fn harden_acl(path: &Path, is_dir: bool) -> Result<(), String> {
+pub(super) fn harden_acl(path: &Path, is_dir: bool) -> Result<(), String> {
     let mut cmd = Command::new("icacls.exe");
     cmd.arg(path).arg("/inheritance:r");
     if is_dir {

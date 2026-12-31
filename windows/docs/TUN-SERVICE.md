@@ -37,7 +37,7 @@ GUI (regular user)
   │  Ping / Connect(config_toml) / Status / Stop
   ▼  \\.\pipe\OutlineProxyTun-v1 (JSON lines, ACL: SY, BA, installer user SID)
 outline-proxy-service.exe (LocalSystem)
-  │  fixed path, --config %ProgramData%\OutlineProxy\run\config-<ms>.toml
+  │  fixed path, --config %ProgramData%\OutlineProxy\run\config-{stamp}-{pid}-{nonce}.toml
   ▼
 %ProgramFiles%\OutlineProxy\outline-client.exe
   ├─ Wintun adapter OutlineProxy
@@ -117,7 +117,7 @@ Request error:
 - `ping` returns the service version and commit (`AppVersion::current()`).
 - `connect` validates `protocol`, non-empty TOML and the size limit, and rejects
   a second `connect` while `Running`/`Starting`/`Stopping`. The config is written
-  to `%ProgramData%\OutlineProxy\run\config-<ms>.toml`; the directory and file
+  to `%ProgramData%\OutlineProxy\run\config-{stamp}-{pid}-{nonce}.toml`; the directory and file
   receive an ACL granting only SYSTEM and Administrators via `icacls`. The core
   is started with `CREATE_NO_WINDOW`; stdout/stderr feed a 1000-line ring buffer.
 - `status` returns state (`stopped`, `starting`, `running`, `stopping`,

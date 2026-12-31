@@ -177,7 +177,9 @@ pub fn is_valid_windows_sid(sid: &str) -> bool {
     let Some(rest) = sid.strip_prefix("S-1-") else {
         return false;
     };
-    !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit() || b == b'-') && !rest.ends_with('-')
+    !rest.is_empty()
+        && rest.bytes().all(|b| b.is_ascii_digit() || b == b'-')
+        && !rest.ends_with('-')
 }
 
 /// Builds the named-pipe SDDL granting full access to SYSTEM and Administrators

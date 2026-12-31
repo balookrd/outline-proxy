@@ -117,8 +117,10 @@ copied into a protected directory on the first TUN connect:
 
 The service is registered as `OutlineProxyTun` (`SERVICE_WIN32_OWN_PROCESS`,
 auto-start, LocalSystem account). Named pipe: `\\.\pipe\OutlineProxyTun-v1`
-with SDDL `D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;IU)` — access only to SYSTEM,
-Administrators and interactive users.
+with SDDL `D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;<user-sid>)` — access only to
+SYSTEM, Administrators and the installer user SID stored in
+`%ProgramData%\OutlineProxy\run\pipe_user.sid` (protected by an
+Administrators/SYSTEM-only ACL).
 
 ### Install, update and uninstall
 
@@ -146,7 +148,7 @@ limit 512 KiB, every request carries `protocol: 1`.
 
 - `Ping { protocol }` → service version and commit.
 - `Connect { protocol, config_toml }` → validates the config, writes it to
-  `%ProgramData%\OutlineProxy\run\config-<ms>.toml` with an ACL granting only
+  `%ProgramData%\OutlineProxy\run\config-{stamp}-{pid}-{nonce}.toml` with an ACL granting only
   SYSTEM/Administrators, launches the core with `--config <path>` and
   `CREATE_NO_WINDOW`, pipes stdout/stderr. One active tunnel only; a second
   `Connect` is rejected.
@@ -295,7 +297,7 @@ cargo build -p outline-windows --release --target x86_64-pc-windows-msvc
   removed on normal stop.
 - `%ProgramFiles%\OutlineProxy\` — privileged copies of the service, core and
   Wintun.
-- `%ProgramData%\OutlineProxy\run\config-<ms>.toml` — temporary config of a TUN
+- `%ProgramData%\OutlineProxy\run\config-{stamp}-{pid}-{nonce}.toml` — temporary config of a TUN
   session (SYSTEM/Administrators ACL only); removed after stop/core exit.
 
 ### SOCKS5 check

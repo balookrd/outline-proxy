@@ -37,7 +37,7 @@ GUI (обычный пользователь)
   │  Ping / Connect(config_toml) / Status / Stop
   ▼  \\.\pipe\OutlineProxyTun-v1 (JSON lines, ACL: SY, BA, SID установщика)
 outline-proxy-service.exe (LocalSystem)
-  │  fixed path, --config %ProgramData%\OutlineProxy\run\config-<ms>.toml
+  │  fixed path, --config %ProgramData%\OutlineProxy\run\config-{stamp}-{pid}-{nonce}.toml
   ▼
 %ProgramFiles%\OutlineProxy\outline-client.exe
   ├─ Wintun adapter OutlineProxy
@@ -117,7 +117,7 @@ outline-proxy-service.exe (LocalSystem)
 - `ping` возвращает версию и коммит службы (`AppVersion::current()`).
 - `connect` проверяет `protocol`, непустой TOML и лимит размера, отклоняет
   повторный `connect` при `Running`/`Starting`/`Stopping`. Конфиг пишется в
-  `%ProgramData%\OutlineProxy\run\config-<ms>.toml`; каталог и файл получают
+  `%ProgramData%\OutlineProxy\run\config-{stamp}-{pid}-{nonce}.toml`; каталог и файл получают
   ACL только SYSTEM и Administrators через `icacls`. Ядро запускается с
   `CREATE_NO_WINDOW`, stdout/stderr перенаправляются в кольцевой буфер логов
   (1000 строк).

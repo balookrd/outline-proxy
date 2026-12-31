@@ -181,7 +181,10 @@ mod win {
             let _ = GetTokenInformation(token, TokenUser, ptr::null_mut(), 0, &mut needed);
         }
         if needed == 0 {
-            return Err(format!("GetTokenInformation(TokenUser) size failed: {}", io::Error::last_os_error()));
+            return Err(format!(
+                "GetTokenInformation(TokenUser) size failed: {}",
+                io::Error::last_os_error()
+            ));
         }
         let mut buf = vec![0u64; (needed as usize).div_ceil(8)];
         // SAFETY: buf is 8-byte aligned and holds at least `needed` bytes.
@@ -195,7 +198,10 @@ mod win {
             )
         };
         if ok == 0 {
-            return Err(format!("GetTokenInformation(TokenUser) failed: {}", io::Error::last_os_error()));
+            return Err(format!(
+                "GetTokenInformation(TokenUser) failed: {}",
+                io::Error::last_os_error()
+            ));
         }
         // SAFETY: Windows wrote a valid TOKEN_USER header into buf.
         let user = unsafe { &*(buf.as_ptr() as *const TOKEN_USER) };
@@ -218,7 +224,10 @@ mod win {
         // SAFETY: GetCurrentProcess returns a pseudo-handle; token is closed via PipeHandle.
         let ok = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) };
         if ok == 0 || token.is_null() {
-            return Err(format!("OpenProcessToken(current) failed: {}", io::Error::last_os_error()));
+            return Err(format!(
+                "OpenProcessToken(current) failed: {}",
+                io::Error::last_os_error()
+            ));
         }
         let _guard = PipeHandle(token);
         token_user_sid(token)
@@ -314,7 +323,10 @@ mod win {
         let program_data = std::env::var_os("ProgramData")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| std::path::PathBuf::from(r"C:\ProgramData"));
-        let path = program_data.join(INSTALL_DIR_NAME).join("run").join(PIPE_USER_SID_FILE);
+        let path = program_data
+            .join(INSTALL_DIR_NAME)
+            .join("run")
+            .join(PIPE_USER_SID_FILE);
         let content = std::fs::read_to_string(path).ok()?;
         let sid = content.trim();
         is_valid_windows_sid(sid).then(|| sid.to_string())
@@ -462,7 +474,9 @@ mod win {
             if handle != INVALID_HANDLE_VALUE && !handle.is_null() {
                 let pipe = PipeHandle(handle);
                 if let Err(err) = verify_pipe_server(pipe.0) {
-                    return Err(format!("refusing to send request to unverified TUN service: {err}"));
+                    return Err(format!(
+                        "refusing to send request to unverified TUN service: {err}"
+                    ));
                 }
                 if let Err(err) = write_all(pipe.0, &encoded) {
                     return Err(format!("write request to TUN service: {err}"));

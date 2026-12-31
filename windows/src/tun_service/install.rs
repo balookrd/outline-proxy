@@ -23,7 +23,7 @@ use windows_sys::Win32::System::Services::{
     SetServiceStatus, StartServiceCtrlDispatcherW, StartServiceW,
 };
 
-use super::engine::{EnginePaths, ServiceEngine};
+use super::engine::{EnginePaths, ServiceEngine, harden_acl};
 use super::ipc::serve_pipe;
 use super::protocol::{
     INSTALL_DIR_NAME, PIPE_USER_SID_FILE, SERVICE_BINARY_NAME, SERVICE_DESCRIPTION,
@@ -74,7 +74,7 @@ pub fn install_service() -> Result<(), String> {
         }
     }
 
-    let allowed_user_sid = parse_allow_user_sid_arg(std::env::args().skip(1));
+    let allowed_user_sid = parse_allow_user_sid_arg(std::env::args().skip(1))?;
     if let Some(ref sid) = allowed_user_sid {
         persist_allowed_user_sid(sid)?;
     } else if let Ok(sid) = super::ipc::current_process_user_sid()
@@ -82,9 +82,15 @@ pub fn install_service() -> Result<(), String> {
     {
         // Only write fallback SID when no prior pipe_user.sid exists so manual
         // elevated reinstalls preserve the originally authorized GUI user.
-        let sid_path = EnginePaths::production().run_dir.join(PIPE_USER_SID_FILE);
+        let run_dir = EnginePaths::production().run_dir;
+        std::fs::create_dir_all(&run_dir)
+            .map_err(|e| format!("create run dir {}: {e}", run_dir.display()))?;
+        harden_acl(&run_dir, true)?;
+        let sid_path = run_dir.join(PIPE_USER_SID_FILE);
         if !sid_path.exists() {
-            let _ = persist_allowed_user_sid(&sid);
+            persist_allowed_user_sid(&sid)?;
+        } else {
+            harden_acl(&sid_path, false)?;
         }
     }
 
@@ -347,20 +353,30 @@ fn same_path(a: &Path, b: &Path) -> bool {
     a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
 }
 
-fn parse_allow_user_sid_arg<I>(mut args: I) -> Option<String>
+fn parse_allow_user_sid_arg<I>(mut args: I) -> Result<Option<String>, String>
 where
     I: Iterator<Item = String>,
 {
     while let Some(arg) = args.next() {
         if arg == "--allow-user-sid" {
-            let sid = args.next()?;
-            return is_valid_windows_sid(sid.trim()).then(|| sid.trim().to_string());
+            let sid = args
+                .next()
+                .ok_or_else(|| "--allow-user-sid requires a value".to_string())?;
+            let trimmed = sid.trim();
+            if !is_valid_windows_sid(trimmed) {
+                return Err(format!("invalid --allow-user-sid value: {trimmed}"));
+            }
+            return Ok(Some(trimmed.to_string()));
         }
         if let Some(rest) = arg.strip_prefix("--allow-user-sid=") {
-            return is_valid_windows_sid(rest.trim()).then(|| rest.trim().to_string());
+            let trimmed = rest.trim();
+            if !is_valid_windows_sid(trimmed) {
+                return Err(format!("invalid --allow-user-sid value: {trimmed}"));
+            }
+            return Ok(Some(trimmed.to_string()));
         }
     }
-    None
+    Ok(None)
 }
 
 fn persist_allowed_user_sid(sid: &str) -> Result<(), String> {
@@ -370,16 +386,19 @@ fn persist_allowed_user_sid(sid: &str) -> Result<(), String> {
     let run_dir = EnginePaths::production().run_dir;
     std::fs::create_dir_all(&run_dir)
         .map_err(|e| format!("create run dir {}: {e}", run_dir.display()))?;
+    harden_acl(&run_dir, true)?;
     let path = run_dir.join(PIPE_USER_SID_FILE);
     let tmp = run_dir.join(format!("{PIPE_USER_SID_FILE}.tmp.{}", std::process::id()));
     let write_res = (|| -> Result<(), String> {
-        let mut f = std::fs::File::create(&tmp)
-            .map_err(|e| format!("create {}: {e}", tmp.display()))?;
+        let mut f =
+            std::fs::File::create(&tmp).map_err(|e| format!("create {}: {e}", tmp.display()))?;
         std::io::Write::write_all(&mut f, sid.as_bytes())
             .map_err(|e| format!("write {}: {e}", tmp.display()))?;
         f.sync_all().map_err(|e| format!("sync {}: {e}", tmp.display()))?;
         drop(f);
-        atomic_replace_file(&tmp, &path)
+        harden_acl(&tmp, false)?;
+        atomic_replace_file(&tmp, &path)?;
+        harden_acl(&path, false)
     })();
     if write_res.is_err() {
         let _ = std::fs::remove_file(&tmp);
@@ -403,7 +422,12 @@ fn atomic_replace_file(src_tmp: &Path, dst: &Path) -> Result<(), String> {
         )
     };
     if ok == 0 {
-        return Err(format!("MoveFileExW({} -> {}): {}", src_tmp.display(), dst.display(), last_error()));
+        return Err(format!(
+            "MoveFileExW({} -> {}): {}",
+            src_tmp.display(),
+            dst.display(),
+            last_error()
+        ));
     }
     Ok(())
 }
@@ -414,12 +438,32 @@ fn copy_with_retries(src: &Path, dst: &Path) -> Result<(), String> {
     let tmp = dst.with_file_name(format!("{file_name}.tmp.{}", std::process::id()));
     for attempt in 0..10 {
         let step = (|| -> Result<(), String> {
-            std::fs::copy(src, &tmp)
+            // Open the source once and copy from that handle: a concurrent
+            // replacement of the source path cannot swap bytes between a
+            // check and the copy of a different file object.
+            let mut src_file =
+                std::fs::File::open(src).map_err(|e| format!("open {}: {e}", src.display()))?;
+            let meta = src_file
+                .metadata()
+                .map_err(|e| format!("stat {}: {e}", src.display()))?;
+            if !meta.is_file() || meta.len() == 0 {
+                return Err(format!(
+                    "required payload file is invalid or empty: {}",
+                    src.display()
+                ));
+            }
+            let mut tmp_file = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(true)
+                .write(true)
+                .open(&tmp)
+                .map_err(|e| format!("create {}: {e}", tmp.display()))?;
+            std::io::copy(&mut src_file, &mut tmp_file)
                 .map_err(|e| format!("copy {} -> {}: {e}", src.display(), tmp.display()))?;
-            let f = std::fs::File::open(&tmp)
-                .map_err(|e| format!("open {}: {e}", tmp.display()))?;
-            f.sync_all().map_err(|e| format!("sync {}: {e}", tmp.display()))?;
-            drop(f);
+            tmp_file
+                .sync_all()
+                .map_err(|e| format!("sync {}: {e}", tmp.display()))?;
+            drop(tmp_file);
             atomic_replace_file(&tmp, dst)
         })();
         match step {
@@ -541,7 +585,29 @@ extern "system" fn service_main(_argc: u32, _argv: *mut windows_sys::core::PWSTR
     }
     set_status(status_handle, SERVICE_START_PENDING, 0, 3000);
 
-    let engine = ServiceEngine::new(EnginePaths::production());
+    let paths = EnginePaths::production();
+    if let Err(err) = harden_acl(&paths.run_dir, true) {
+        // Fail closed: never serve a privileged pipe when its authorization
+        // file could still be writable by a non-admin user.
+        let _ = std::fs::write(
+            paths.run_dir.join("service-error.log"),
+            format!("refusing to start: harden run dir failed: {err}"),
+        );
+        set_status(status_handle, SERVICE_STOPPED, 0, 0);
+        return;
+    }
+    let sid_path = paths.run_dir.join(PIPE_USER_SID_FILE);
+    if sid_path.exists()
+        && let Err(err) = harden_acl(&sid_path, false)
+    {
+        let _ = std::fs::write(
+            paths.run_dir.join("service-error.log"),
+            format!("refusing to start: harden pipe_user.sid failed: {err}"),
+        );
+        set_status(status_handle, SERVICE_STOPPED, 0, 0);
+        return;
+    }
+    let engine = ServiceEngine::new(paths);
     let pipe_engine = Arc::clone(&engine);
     std::thread::spawn(move || {
         serve_pipe(move |request| pipe_engine.handle_request(request));

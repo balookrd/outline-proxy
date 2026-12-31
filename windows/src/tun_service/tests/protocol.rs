@@ -26,26 +26,20 @@ fn pipe_sddl_rejects_invalid_sid() {
 #[test]
 fn verify_server_identity_requires_system_sid_and_expected_image() {
     let expected = r"C:\Program Files\OutlineProxy\outline-proxy-service.exe";
-    assert!(verify_server_identity_fields(
-        SYSTEM_SID,
-        r"\\?\c:\program files\outlineproxy\outline-proxy-service.exe",
-        expected,
-    )
-    .is_ok());
+    assert!(
+        verify_server_identity_fields(
+            SYSTEM_SID,
+            r"\\?\c:\program files\outlineproxy\outline-proxy-service.exe",
+            expected,
+        )
+        .is_ok()
+    );
 
-    let err_sid = verify_server_identity_fields(
-        "S-1-5-21-1-2-3-1001",
-        expected,
-        expected,
-    )
-    .unwrap_err();
+    let err_sid =
+        verify_server_identity_fields("S-1-5-21-1-2-3-1001", expected, expected).unwrap_err();
     assert!(err_sid.contains("S-1-5-18"));
 
-    let err_path = verify_server_identity_fields(
-        SYSTEM_SID,
-        r"C:\Temp\evil-service.exe",
-        expected,
-    )
-    .unwrap_err();
+    let err_path = verify_server_identity_fields(SYSTEM_SID, r"C:\Temp\evil-service.exe", expected)
+        .unwrap_err();
     assert!(err_path.contains("image"));
 }
