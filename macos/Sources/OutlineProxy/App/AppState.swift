@@ -89,36 +89,24 @@ public final class AppState: ObservableObject {
     public func setMode(_ newMode: ProxyMode) {
         guard mode != newMode else { return }
         let wasConnected = isConnected
-        if wasConnected {
-            disconnect()
-        }
-
         mode = newMode
         UserDefaults.standard.set(newMode.rawValue, forKey: "OutlineProxy.Mode")
         NotificationCenter.default.post(name: NSNotification.Name("AppStateUpdated"), object: nil)
 
         if wasConnected {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
-                self?.connect()
-            }
+            disconnect(reconnect: true)
         }
     }
 
     public func setTcpOnly(_ enabled: Bool) {
         guard tcpOnly != enabled else { return }
         let wasConnected = isConnected
-        if wasConnected {
-            disconnect()
-        }
-
         tcpOnly = enabled
         UserDefaults.standard.set(enabled, forKey: "OutlineProxy.TcpOnly")
         NotificationCenter.default.post(name: NSNotification.Name("AppStateUpdated"), object: nil)
 
         if wasConnected {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
-                self?.connect()
-            }
+            disconnect(reconnect: true)
         }
     }
 
@@ -199,15 +187,21 @@ public final class AppState: ObservableObject {
     }
 
     public func disconnect() {
+        disconnect(reconnect: false)
+    }
+
+    private func disconnect(reconnect: Bool) {
         status = .disconnecting
         NotificationCenter.default.post(name: NSNotification.Name("AppStateUpdated"), object: nil)
 
         Task.detached(priority: .userInitiated) {
             SystemProxyManager.shared.disableProxy()
-            ProcessController.shared.stop()
-            await MainActor.run {
-                AppState.shared.status = .disconnected
-                NotificationCenter.default.post(name: NSNotification.Name("AppStateUpdated"), object: nil)
+            let controller = ProcessController.shared
+            controller.stopSync()
+            if reconnect, controller.currentState == .stopped {
+                await MainActor.run {
+                    AppState.shared.connect()
+                }
             }
         }
     }
@@ -215,10 +209,7 @@ public final class AppState: ObservableObject {
     public func switchProfile(to id: String) {
         ProfileStore.shared.selectProfile(id: id)
         if isConnected {
-            disconnect()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
-                self?.connect()
-            }
+            disconnect(reconnect: true)
         }
     }
 

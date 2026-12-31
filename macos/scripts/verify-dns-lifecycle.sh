@@ -36,7 +36,7 @@ elif printf '%s\n' "$INPUT" | grep -q 'show State:/Network/Service/SVC-123/DNS';
     if [ -f "${SCUTIL_STATE:?}" ]; then
         cat "$SCUTIL_STATE"
     else
-        printf '%s\n' "${MOCK_SCUTIL_DNS:-}"
+        printf '%s\n' "${MOCK_SCUTIL_DNS:-No such key}"
     fi
 elif printf '%s\n' "$INPUT" | grep -q 'State:/Network/Service/SVC-123/DNS'; then
     if [ "${MOCK_SCUTIL_SEMANTIC_FAIL:-0}" = "1" ]; then
@@ -153,6 +153,41 @@ if [ ! -f "$RUN_DIR/dns.backup" ]; then
 fi
 export MOCK_SCUTIL_SHOW_SERVICE_FAIL=0
 
+# 3d. A failed initial DNS read must leave the live configuration untouched.
+rm -f "$RUN_DIR/dns.backup" "$SCUTIL_STATE"
+: > "$SCUTIL_LOG"
+export MOCK_SCUTIL_SHOW_SERVICE_FAIL=1
+if backup_and_set_dns; then
+    echo "FAIL: DNS setup accepted a failed initial read" >&2
+    exit 1
+fi
+if [ -f "$RUN_DIR/dns.backup" ] || grep -q '^set State:' "$SCUTIL_LOG"; then
+    echo "FAIL: DNS setup wrote configuration after a failed initial read" >&2
+    exit 1
+fi
+export MOCK_SCUTIL_SHOW_SERVICE_FAIL=0
+
+# scutil can print an error from show while exiting zero.
+export MOCK_SCUTIL_DNS='Permission denied'
+if backup_and_set_dns; then
+    echo "FAIL: DNS setup accepted error text as an empty initial state" >&2
+    exit 1
+fi
+if [ -f "$RUN_DIR/dns.backup" ] || grep -q '^set State:' "$SCUTIL_LOG"; then
+    echo "FAIL: DNS setup wrote configuration after a semantic show error" >&2
+    exit 1
+fi
+
+# 3e. A zero exit from set is insufficient if it did not switch DNS.
+export MOCK_SCUTIL_DNS=$'<dictionary> {\n  ServerAddresses : <array> {\n    0 : 9.9.9.9\n  }\n}'
+export MOCK_SCUTIL_SEMANTIC_FAIL=1
+if backup_and_set_dns; then
+    echo "FAIL: DNS setup accepted a successful command without applying DNS" >&2
+    exit 1
+fi
+assert_eq "$(grep '^SERVERS=' "$RUN_DIR/dns.backup")" "SERVERS=9.9.9.9" "failed install preserved original DNS"
+export MOCK_SCUTIL_SEMANTIC_FAIL=0
+
 # 4. backup_and_set_dns must preserve legitimate local/loopback resolvers.
 rm -f "$RUN_DIR/dns.backup" "$SCUTIL_STATE"
 export MOCK_SCUTIL_DNS=$'<dictionary> {\n  ServerAddresses : <array> {\n    0 : 127.0.0.1\n    1 : ::1\n    2 : 9.9.9.9\n  }\n}'
@@ -184,7 +219,65 @@ if ! ls "$RUN_DIR"/dns.backup.invalid.* >/dev/null 2>&1; then
     exit 1
 fi
 
-# 5c. Recovery must not delete another caller's replacement reap directory.
+# 5c. Restart clears stale routes before attempting to restore the prior DNS.
+route_command() {
+    printf 'ROUTE:%s\n' "$*" >> "$SCUTIL_LOG"
+}
+cat > "$RUN_DIR/dns.backup" << 'BACKUP'
+SERVICE_ID=SVC-123
+SERVERS=8.8.8.8
+BACKUP
+printf '192.0.2.1\n' > "$RUN_DIR/tun.gw"
+printf '192.0.2.2\n' > "$RUN_DIR/tun.server_ip"
+: > "$SCUTIL_LOG"
+export MOCK_SCUTIL_FAIL=1
+if prepare_tun_restart 2>"$TMP_DIR/restart.error"; then
+    echo "FAIL: restart accepted a failed DNS recovery" >&2
+    exit 1
+fi
+if [ ! -f "$RUN_DIR/dns.backup" ] || [ -e "$RUN_DIR/tun.gw" ] || [ -e "$RUN_DIR/tun.server_ip" ]; then
+    echo "FAIL: restart did not preserve DNS backup and clear stale routing state" >&2
+    exit 1
+fi
+assert_eq "$(sed -n '1p' "$SCUTIL_LOG")" "ROUTE:-q delete -net 0.0.0.0/1 10.0.85.1" "restart clears routes before restoring DNS"
+grep -Fxq 'ROUTE:-q delete -inet6 8000::/1 ::1' "$SCUTIL_LOG"
+grep -Fxq 'ROUTE:-q delete -host 192.0.2.2 192.0.2.1' "$SCUTIL_LOG"
+export MOCK_SCUTIL_FAIL=0
+export MOCK_SCUTIL_DNS='No such key'
+prepare_tun_restart
+if [ -e "$RUN_DIR/dns.backup" ]; then
+    echo "FAIL: successful restart did not consume the prior DNS backup" >&2
+    exit 1
+fi
+grep -Fxq '    0 : 8.8.8.8' "$SCUTIL_STATE"
+unset -f route_command
+
+# 5d. Explicit orphan recovery cannot overwrite DNS of a live tunnel.
+# A watchdog may recover only the session it started with.
+cat > "$RUN_DIR/dns.backup" << 'BACKUP'
+SERVICE_ID=SVC-123
+SERVERS=9.9.9.9
+BACKUP
+printf '%s\n' "$$" > "$RUN_DIR/tun.pid"
+: > "$SCUTIL_LOG"
+acquire_lifecycle_lock
+restore_orphaned_dns
+restore_watchdog_dns 1
+release_lifecycle_lock
+if [ ! -f "$RUN_DIR/dns.backup" ] || [ -s "$SCUTIL_LOG" ]; then
+    echo "FAIL: orphan recovery or prior watchdog changed the active session DNS" >&2
+    exit 1
+fi
+acquire_lifecycle_lock
+restore_watchdog_dns "$$"
+release_lifecycle_lock
+if [ -f "$RUN_DIR/dns.backup" ]; then
+    echo "FAIL: the watchdog did not restore its session DNS" >&2
+    exit 1
+fi
+rm -f "$RUN_DIR/tun.pid"
+
+# 5e. Recovery must not delete another caller's replacement reap directory.
 legacy_lock="$RUN_DIR/lifecycle.lock"
 legacy_reap="$legacy_lock.reap"
 mkdir -p "$legacy_lock" "$legacy_reap"
@@ -208,7 +301,7 @@ if [ ! -f "$legacy_reap/replacement" ]; then
     exit 1
 fi
 
-# 5d. A waiting caller can enter only after the owner dies.
+# 5f. A waiting caller can enter only after the owner dies.
 wait_for_file() {
     local file="$1"
     for _ in $(seq 1 50); do

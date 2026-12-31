@@ -276,7 +276,7 @@ public final class ProcessController: @unchecked Sendable {
             let output: String
             if PrivilegedHelperManager.shared.isSudoersConfigured() {
                 appendLog("[INFO] Запуск TUN через беспарольный sudo (в 1 клик)...")
-                output = runCommand("/usr/bin/sudo", [
+                output = try runCheckedCommand("/usr/bin/sudo", [
                     systemRunnerPath, "start", configPath.path, sanitizedHost
                 ])
             } else {
@@ -452,24 +452,45 @@ public final class ProcessController: @unchecked Sendable {
 
             appendLog("[INFO] Остановка TUN VPN и очистка системных маршрутов...")
 
-            if let runnerURL = locateTunRunner() {
+            stopTun {
                 if PrivilegedHelperManager.shared.canRunPasswordlessSudo() {
-                    _ = runCommand("/usr/bin/sudo", [PrivilegedHelperManager.systemRunnerPath, "stop"])
-                } else {
-                    let qRunner = PrivilegedHelperManager.shellQuote(runnerURL.path)
-                    let cmd = "\(qRunner) stop"
-                    _ = try? PrivilegedHelperManager.executeAsAdmin(command: cmd)
+                    return try runCheckedCommand("/usr/bin/sudo", [
+                        "-n", PrivilegedHelperManager.systemRunnerPath, "stop"
+                    ])
                 }
+                guard let runnerURL = locateTunRunner() else {
+                    throw NSError(domain: "ProcessController", code: 4, userInfo: [
+                        NSLocalizedDescriptionKey: "Скрипт tun-runner.sh не найден."
+                    ])
+                }
+                let qRunner = PrivilegedHelperManager.shellQuote(runnerURL.path)
+                return try PrivilegedHelperManager.executeAsAdmin(command: "\(qRunner) stop")
             }
-
-            stateLock.lock()
-            self.tunPid = nil
-            self.state = .stopped
-            stateLock.unlock()
-
-            appendLog("[INFO] TUN VPN успешно отключен.")
-            onStateChanged?(.stopped)
         }
+    }
+
+    func stopTun(runStop: () throws -> String) {
+        let finalState: State
+        let log: String
+        do {
+            _ = try runStop()
+            finalState = .stopped
+            log = "[INFO] TUN VPN успешно отключен."
+        } catch {
+            let message = "Ошибка остановки TUN: \(error.localizedDescription)"
+            finalState = .error(message)
+            log = "[ERROR] \(message)"
+        }
+
+        stateLock.lock()
+        if finalState == .stopped {
+            tunPid = nil
+        }
+        state = finalState
+        stateLock.unlock()
+
+        appendLog(log)
+        onStateChanged?(finalState)
     }
 
     /// Stops the running `outline-client` process gracefully in either mode.
@@ -511,8 +532,7 @@ public final class ProcessController: @unchecked Sendable {
         onLogLine?(formatted)
     }
 
-    @discardableResult
-    public func runCommand(_ launchPath: String, _ arguments: [String]) -> String {
+    func runCheckedCommand(_ launchPath: String, _ arguments: [String]) throws -> String {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: launchPath)
         process.arguments = arguments
@@ -521,13 +541,16 @@ public final class ProcessController: @unchecked Sendable {
         process.standardOutput = pipe
         process.standardError = pipe
 
-        do {
-            try process.run()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            return String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        } catch {
-            return ""
+        try process.run()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        let output = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard process.terminationStatus == 0 else {
+            let message = output.isEmpty ? "tun-runner завершился с кодом \(process.terminationStatus)" : output
+            throw NSError(domain: "ProcessController", code: Int(process.terminationStatus), userInfo: [
+                NSLocalizedDescriptionKey: message
+            ])
         }
+        return output
     }
 }

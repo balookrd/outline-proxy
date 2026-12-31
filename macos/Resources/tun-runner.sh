@@ -94,7 +94,7 @@ is_valid_dns_backup_file() {
     if [ "$servers" != "EMPTY" ]; then
         local addr
         for addr in $servers; do
-            printf '%s\n' "$addr" | grep -Eq '^[0-9A-Fa-f:.]+$' || return 1
+            printf '%s\n' "$addr" | grep -Eq '^[0-9A-Fa-f:.]+(%[A-Za-z0-9._-]+)?$' || return 1
         done
     fi
     return 0
@@ -151,13 +151,105 @@ stop_watchdog() {
     rm -f "$wd_pid_file"
 }
 
+dns_addresses() {
+    awk '/ServerAddresses : <array>/ {in_arr=1; next} in_arr && /}/ {exit} in_arr && /:/ {print $3}'
+}
+
+read_dns_state() {
+    local state
+    state=$(printf 'show State:/Network/Service/%s/DNS\n' "$1" | "$SCUTIL_BIN" 2>/dev/null) || return 1
+    # scutil can report a failed interactive command with exit status zero.
+    if printf '%s\n' "$state" | grep -Eq '^[[:space:]]*<dictionary> \{$'; then
+        printf '%s\n' "$state"
+    else
+        printf '%s\n' "$state" | grep -Eiq '^[[:space:]]*no such key\.?[[:space:]]*$'
+    fi
+}
+
+active_tun_pid() {
+    local pid
+    pid=$(cat "$RUN_DIR/tun.pid" 2>/dev/null) || return 1
+    [ "$pid" -gt 1 ] 2>/dev/null && kill -0 "$pid" 2>/dev/null || return 1
+    printf '%s\n' "$pid"
+}
+
+restore_orphaned_dns() {
+    # The caller holds the lifecycle lock, so a new session cannot appear between the check and restore.
+    if active_tun_pid >/dev/null; then
+        return 0
+    fi
+    restore_dns
+}
+
+restore_watchdog_dns() {
+    local current_pid
+    current_pid=$(cat "$RUN_DIR/tun.pid" 2>/dev/null) || return 0
+    if [ "$current_pid" = "$1" ]; then
+        restore_dns
+    fi
+}
+
+route_command() {
+    /sbin/route "$@"
+}
+
+clear_tun_routes() {
+    route_command -q delete -net 0.0.0.0/1 10.0.85.1 >/dev/null 2>&1 || true
+    route_command -q delete -net 128.0.0.0/1 10.0.85.1 >/dev/null 2>&1 || true
+    route_command -q delete -inet6 ::/1 ::1 >/dev/null 2>&1 || route_command -q delete -inet6 ::/1 >/dev/null 2>&1 || true
+    route_command -q delete -inet6 8000::/1 ::1 >/dev/null 2>&1 || route_command -q delete -inet6 8000::/1 >/dev/null 2>&1 || true
+
+    local server_ip_file="$RUN_DIR/tun.server_ip" gw_file="$RUN_DIR/tun.gw"
+    local gw ip
+    gw=$(cat "$gw_file" 2>/dev/null || true)
+    if [ -f "$server_ip_file" ]; then
+        while IFS= read -r ip; do
+            if is_valid_ipv4 "$ip"; then
+                if is_valid_ipv4 "$gw"; then
+                    route_command -q delete -host "$ip" "$gw" >/dev/null 2>&1 \
+                        || route_command -q delete -host "$ip" >/dev/null 2>&1 || true
+                else
+                    route_command -q delete -host "$ip" >/dev/null 2>&1 || true
+                fi
+            fi
+        done < "$server_ip_file"
+    fi
+    rm -f "$server_ip_file" "$gw_file"
+}
+
+cleanup_tun_state() {
+    local pid
+    stop_watchdog
+    if pid=$(active_tun_pid); then
+        kill -TERM "$pid" 2>/dev/null || true
+        for _ in $(seq 1 5); do
+            kill -0 "$pid" 2>/dev/null || break
+            sleep 0.1
+        done
+        kill -9 "$pid" 2>/dev/null || true
+    fi
+    rm -f "$RUN_DIR/tun.pid"
+    clear_tun_routes
+}
+
+prepare_tun_restart() {
+    cleanup_tun_state
+    if restore_dns || [ ! -f "$RUN_DIR/dns.backup" ]; then
+        return 0
+    fi
+    echo "ERROR: unable to restore leftover DNS; preserving backup and refusing to start" >&2
+    return 1
+}
+
 backup_and_set_dns() {
     local dns_backup_file="$RUN_DIR/dns.backup"
     local primary_service
-    primary_service=$(printf 'show State:/Network/Global/IPv4\n' | "$SCUTIL_BIN" 2>/dev/null | awk '/PrimaryService/ {print $3}' | head -n 1 || true)
+    local global_state
+    global_state=$(printf 'show State:/Network/Global/IPv4\n' | "$SCUTIL_BIN" 2>/dev/null) || return 1
+    primary_service=$(printf '%s\n' "$global_state" | awk '/PrimaryService/ {print $3; exit}')
     if ! is_valid_service_id "$primary_service"; then
         echo "WARNING: unable to determine PrimaryService for DNS management" >> "$RUN_DIR/tun.log"
-        return 0
+        return 1
     fi
 
     # Never overwrite an existing valid backup (e.g. from an unclean prior exit
@@ -169,15 +261,20 @@ backup_and_set_dns() {
         echo "WARNING: quarantined invalid dns.backup as $quarantine" >> "$RUN_DIR/tun.log"
     fi
     if [ ! -f "$dns_backup_file" ]; then
-        local existing_servers
-        existing_servers=$(printf 'show State:/Network/Service/%s/DNS\n' "$primary_service" | "$SCUTIL_BIN" 2>/dev/null \
-            | awk '/ServerAddresses : <array>/ {in_arr=1; next} in_arr && /}/ {exit} in_arr && /:/ {print $3}' || true)
+        local existing_state existing_servers
+        if ! existing_state=$(read_dns_state "$primary_service"); then
+            echo "WARNING: unable to read system DNS for service $primary_service" >> "$RUN_DIR/tun.log"
+            return 1
+        fi
+        existing_servers=$(printf '%s\n' "$existing_state" | dns_addresses)
 
         local filtered_servers=""
         for addr in $existing_servers; do
-            if printf '%s\n' "$addr" | grep -Eq '^[0-9A-Fa-f:.]+$'; then
-                filtered_servers="${filtered_servers:+$filtered_servers }$addr"
+            if ! printf '%s\n' "$addr" | grep -Eq '^[0-9A-Fa-f:.]+(%[A-Za-z0-9._-]+)?$'; then
+                echo "WARNING: DNS server address could not be captured for service $primary_service" >> "$RUN_DIR/tun.log"
+                return 1
             fi
+            filtered_servers="${filtered_servers:+$filtered_servers }$addr"
         done
 
         local backup_tmp="$dns_backup_file.tmp.$$"
@@ -188,18 +285,23 @@ backup_and_set_dns() {
             else
                 echo "SERVERS=EMPTY"
             fi
-        } > "$backup_tmp"
+        } > "$backup_tmp" || return 1
         chmod 0644 "$backup_tmp" 2>/dev/null || true
-        mv -f "$backup_tmp" "$dns_backup_file"
+        mv -f "$backup_tmp" "$dns_backup_file" || return 1
     fi
 
     # Loopback avoids resolver interface pinning to en0 and interception by
     # third-party DNS filters (e.g. AdGuard network extension); the built-in
     # DNS proxy in outline-client listens on 127.0.0.1:53.
-    if ! printf 'd.init\nd.add ServerAddresses * 127.0.0.1\nset State:/Network/Service/%s/DNS\n' "$primary_service" \
-        | "$SCUTIL_BIN" >/dev/null 2>&1; then
-        echo "WARNING: failed to set tunnel DNS 127.0.0.1 for service $primary_service" >> "$RUN_DIR/tun.log"
+    local installed_state installed_servers
+    if printf 'd.init\nd.add ServerAddresses * 127.0.0.1\nset State:/Network/Service/%s/DNS\n' "$primary_service" \
+        | "$SCUTIL_BIN" >/dev/null 2>&1 \
+        && installed_state=$(read_dns_state "$primary_service"); then
+        installed_servers=$(printf '%s\n' "$installed_state" | dns_addresses)
+        [ "$installed_servers" != "127.0.0.1" ] || return 0
     fi
+    echo "WARNING: failed to verify tunnel DNS 127.0.0.1 for service $primary_service" >> "$RUN_DIR/tun.log"
+    return 1
 }
 
 restore_dns() {
@@ -224,7 +326,7 @@ restore_dns() {
 
     local safe_servers=""
     for addr in $servers; do
-        if printf '%s\n' "$addr" | grep -Eq '^[0-9A-Fa-f:.]+$'; then
+        if printf '%s\n' "$addr" | grep -Eq '^[0-9A-Fa-f:.]+(%[A-Za-z0-9._-]+)?$'; then
             safe_servers="${safe_servers:+$safe_servers }$addr"
         fi
     done
@@ -233,7 +335,7 @@ restore_dns() {
     if [ "$servers" = "EMPTY" ] || [ -z "$servers" ] || [ -z "$safe_servers" ]; then
         if printf 'remove State:/Network/Service/%s/DNS\n' "$service_id" | "$SCUTIL_BIN" >/dev/null 2>&1; then
             local removed_state
-            if removed_state=$(printf 'show State:/Network/Service/%s/DNS\n' "$service_id" | "$SCUTIL_BIN" 2>/dev/null); then
+            if removed_state=$(read_dns_state "$service_id"); then
                 if ! printf '%s\n' "$removed_state" | grep -q 'ServerAddresses'; then
                     scutil_ok=1
                 fi
@@ -243,9 +345,9 @@ restore_dns() {
         if printf 'd.init\nd.add ServerAddresses * %s\nset State:/Network/Service/%s/DNS\n' "$safe_servers" "$service_id" \
             | "$SCUTIL_BIN" >/dev/null 2>&1; then
             local restored_state restored_addrs
-            if restored_state=$(printf 'show State:/Network/Service/%s/DNS\n' "$service_id" | "$SCUTIL_BIN" 2>/dev/null); then
+            if restored_state=$(read_dns_state "$service_id"); then
                 restored_addrs=$(printf '%s\n' "$restored_state" \
-                    | awk '/ServerAddresses : <array>/ {in_arr=1; next} in_arr && /}/ {exit} in_arr && /:/ {print $3}' || true)
+                    | dns_addresses)
                 scutil_ok=1
                 local addr
                 for addr in $safe_servers; do
@@ -334,27 +436,8 @@ case "$ACTION" in
         LOG_FILE="$RUN_DIR/tun.log"
         STATE_FILE="$RUN_DIR/tun.state.toml"
 
-        # 1. Stop any prior watchdog before killing old outline-client so it cannot
-        # restore DNS on top of the new session, then restore any leftover DNS backup.
-        stop_watchdog
-        if [ -f "$PID_FILE" ]; then
-            OLD_PID=$(cat "$PID_FILE" 2>/dev/null || true)
-            if [ -n "$OLD_PID" ] && [ "$OLD_PID" -gt 1 ] 2>/dev/null; then
-                kill -9 "$OLD_PID" 2>/dev/null || true
-            fi
-            rm -f "$PID_FILE"
-        fi
-        if ! restore_dns; then
-            if [ -f "$RUN_DIR/dns.backup" ]; then
-                echo "ERROR: unable to restore leftover DNS; preserving backup and refusing to start" >&2
-                exit 1
-            fi
-            echo "WARNING: invalid leftover dns.backup quarantined before start" >> "$LOG_FILE"
-        fi
-        /sbin/route -q delete -net 0.0.0.0/1 10.0.85.1 >/dev/null 2>&1 || true
-        /sbin/route -q delete -net 128.0.0.0/1 10.0.85.1 >/dev/null 2>&1 || true
-        /sbin/route -q delete -inet6 ::/1 ::1 >/dev/null 2>&1 || /sbin/route -q delete -inet6 ::/1 >/dev/null 2>&1 || true
-        /sbin/route -q delete -inet6 8000::/1 ::1 >/dev/null 2>&1 || /sbin/route -q delete -inet6 8000::/1 >/dev/null 2>&1 || true
+        # 1. Clear the previous session before trying DNS recovery.
+        prepare_tun_restart || exit 1
 
         # 2. Determine default physical gateway before TUN routes are installed
         DEFAULT_GW=$(/sbin/route -n get default 2>/dev/null | awk '/gateway:/ {print $2}')
@@ -366,17 +449,6 @@ case "$ACTION" in
             exit 1
         fi
         echo "$DEFAULT_GW" > "$GW_FILE"
-
-        # Clean prior host routes if leftover
-        if [ -f "$SERVER_IP_FILE" ]; then
-            while IFS= read -r OLD_IP; do
-                if is_valid_ipv4 "$OLD_IP"; then
-                    /sbin/route -q delete -host "$OLD_IP" "$DEFAULT_GW" >/dev/null 2>&1 \
-                        || /sbin/route -q delete -host "$OLD_IP" >/dev/null 2>&1 || true
-                fi
-            done < "$SERVER_IP_FILE"
-            rm -f "$SERVER_IP_FILE"
-        fi
 
         : > "$LOG_FILE"
         chmod 0644 "$LOG_FILE" 2>/dev/null || true
@@ -475,7 +547,12 @@ case "$ACTION" in
         /sbin/route -q add -inet6 8000::/1 ::1 -reject >/dev/null 2>&1 || true
 
         # 8. Save original DNS and switch active service DNS to local tunnel proxy
-        backup_and_set_dns
+        if ! backup_and_set_dns; then
+            cleanup_tun_state
+            restore_dns || true
+            echo "ERROR: unable to configure tunnel DNS; stopped TUN and cleared routes" >&2
+            exit 1
+        fi
 
         # 9. Watchdog: if outline-client exits unexpectedly, restore DNS automatically
         # only if this session is still the active one. Runs as a separate
@@ -497,50 +574,7 @@ case "$ACTION" in
         init_run_dir
         acquire_lifecycle_lock || exit 1
         trap 'release_lifecycle_lock' EXIT
-        PID_FILE="$RUN_DIR/tun.pid"
-        GW_FILE="$RUN_DIR/tun.gw"
-        SERVER_IP_FILE="$RUN_DIR/tun.server_ip"
-
-        # 1. Stop watchdog first, then terminate process
-        stop_watchdog
-        if [ -f "$PID_FILE" ]; then
-            PID=$(cat "$PID_FILE" 2>/dev/null || true)
-            if [ -n "$PID" ] && [ "$PID" -gt 1 ] 2>/dev/null; then
-                kill -TERM "$PID" 2>/dev/null || true
-                sleep 0.5
-                kill -9 "$PID" 2>/dev/null || true
-            fi
-            rm -f "$PID_FILE"
-        fi
-
-        # 2. Delete routing table entries
-        /sbin/route -q delete -net 0.0.0.0/1 10.0.85.1 >/dev/null 2>&1 || true
-        /sbin/route -q delete -net 128.0.0.0/1 10.0.85.1 >/dev/null 2>&1 || true
-
-        # 3. Clear IPv6 reject/blackhole routes
-        /sbin/route -q delete -inet6 ::/1 ::1 >/dev/null 2>&1 || /sbin/route -q delete -inet6 ::/1 >/dev/null 2>&1 || true
-        /sbin/route -q delete -inet6 8000::/1 ::1 >/dev/null 2>&1 || /sbin/route -q delete -inet6 8000::/1 >/dev/null 2>&1 || true
-
-        # 4. Clear host routes
-        if [ -f "$SERVER_IP_FILE" ]; then
-            GW=""
-            if [ -f "$GW_FILE" ]; then
-                GW=$(cat "$GW_FILE" 2>/dev/null || true)
-            fi
-            while IFS= read -r IP; do
-                if is_valid_ipv4 "$IP"; then
-                    if is_valid_ipv4 "$GW"; then
-                        /sbin/route -q delete -host "$IP" "$GW" >/dev/null 2>&1 \
-                            || /sbin/route -q delete -host "$IP" >/dev/null 2>&1 || true
-                    else
-                        /sbin/route -q delete -host "$IP" >/dev/null 2>&1 || true
-                    fi
-                fi
-            done < "$SERVER_IP_FILE"
-            rm -f "$SERVER_IP_FILE" "$GW_FILE"
-        fi
-
-        # 5. Restore original DNS configuration
+        cleanup_tun_state
         if ! restore_dns; then
             echo "ERROR: TUN VPN stopped and routes cleared, but DNS restore failed; backup preserved" >&2
             exit 1
@@ -553,7 +587,7 @@ case "$ACTION" in
         init_run_dir
         acquire_lifecycle_lock || exit 1
         trap 'release_lifecycle_lock' EXIT
-        if ! restore_dns; then
+        if ! restore_orphaned_dns; then
             echo "ERROR: DNS restore failed; backup preserved or quarantined" >&2
             exit 1
         fi
@@ -581,29 +615,17 @@ case "$ACTION" in
             sleep 1
         done
         if acquire_lifecycle_lock; then
-            CURRENT_PID=""
-            if [ -f "$PID_FILE" ]; then
-                CURRENT_PID=$(cat "$PID_FILE" 2>/dev/null || true)
-            fi
-            # Only the still-active session restores DNS. If `stop` or a newer
-            # `start` already replaced/removed tun.pid, it owns DNS restoration;
-            # an old watchdog must never restore on top of a newer session.
-            if [ -n "$CURRENT_PID" ] && [ "$CURRENT_PID" = "$WS_PID" ]; then
-                restore_dns || true
-            fi
+            # A newer session or explicit stop owns recovery if tun.pid changed.
+            restore_watchdog_dns "$WS_PID" || true
             release_lifecycle_lock
         fi
         cleanup_watchdog
         ;;
 
     status)
-        PID_FILE="$RUN_DIR/tun.pid"
-        if [ -f "$PID_FILE" ]; then
-            PID=$(cat "$PID_FILE" 2>/dev/null || true)
-            if [ -n "$PID" ] && [ "$PID" -gt 1 ] 2>/dev/null && ps -p "$PID" >/dev/null 2>&1; then
-                echo "running:$PID"
-                exit 0
-            fi
+        if PID=$(active_tun_pid); then
+            echo "running:$PID"
+            exit 0
         fi
         echo "stopped"
         ;;
