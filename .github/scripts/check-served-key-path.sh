@@ -66,7 +66,7 @@ looks_generated() {
 
 # ── 1. compiled Python must not be tracked ──────────────────────────────────
 
-compiled=$(git ls-files -- '*.pyc' '*__pycache__/*' || true)
+compiled=$(git ls-files -- '*.pyc' '*__pycache__/*')
 if [ -n "$compiled" ]; then
   echo "::error::compiled Python is tracked; a secret inside it survives textual history rewriting:"
   echo "$compiled"
@@ -85,34 +85,27 @@ trap cleanup_scan_dir EXIT
 
 files_list="$scan_dir/files"
 hits_file="$scan_dir/hits"
-errors_file="$scan_dir/errors"
-: > "$files_list"
 : > "$hits_file"
-: > "$errors_file"
 
-git ls-files -co --exclude-standard -z | grep -zv '^vendor/' > "$files_list" || true
+if ! git ls-files -co --exclude-standard -z -- . ':(exclude)vendor' > "$files_list"; then
+  echo "::error::could not list files for the served-key path scan" >&2
+  exit 2
+fi
 
 if [ -s "$files_list" ]; then
-  # Keep the NUL-separated file list out of command substitution (which would
-  # strip NUL bytes), and normalize grep's "no match" exit 1 inside each xargs
-  # batch instead of masking real grep errors (>=2) behind xargs' rc 123.
-  export ERR_FILE="$errors_file"
-  set +e
-  xargs -0 sh -c '
-    grep -EIno \
+  # Normalize grep's "no match" exit status inside each xargs batch.
+  if ! xargs -0 sh -c '
+    grep -EIHno \
       -e "/var/www/html/[A-Za-z0-9_-]{12,}" \
       -e "location[^/]*\^/[A-Za-z0-9_-]{12,}" \
-      -e "://[A-Za-z0-9.-]+/[A-Za-z0-9_-]{12,}/" "$@" 2>> "$ERR_FILE"
+      -e "://[A-Za-z0-9.-]+/[A-Za-z0-9_-]{12,}/" -- "$@"
     rc=$?
     if [ "$rc" -gt 1 ]; then
-      echo "FAILED" >> "$ERR_FILE"
+      exit "$rc"
     fi
     exit 0
-  ' sh < "$files_list" > "$hits_file"
-  set -e
-  if grep -q '^FAILED$' "$errors_file"; then
-    echo "::error::grep failed while scanning served-key paths:"
-    cat "$errors_file" >&2
+  ' sh < "$files_list" > "$hits_file"; then
+    echo "::error::could not scan files for served-key paths" >&2
     exit 2
   fi
 fi

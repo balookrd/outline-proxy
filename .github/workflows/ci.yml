@@ -254,7 +254,9 @@ jobs:
       # Also refuses tracked *.pyc — that is where the path once survived a
       # history rewrite, textual rewriting having skipped the binary blob.
       - name: invariant — served access-key path stays out of the repo
-        run: .github/scripts/check-served-key-path.sh
+        run: |
+          bash .github/scripts/tests/check-served-key-path.sh
+          .github/scripts/check-served-key-path.sh
 
   frontend:
     name: frontend (check + vitest + build + playwright) + embed-assets
@@ -351,6 +353,11 @@ jobs:
         run: |
           rm -f "/usr/bin/link.exe" "/c/Program Files/Git/usr/bin/link.exe" 2>/dev/null || true
           ./scripts/package-windows.sh --output-dir dist/windows
+      - name: Test Windows app and TUN service
+        shell: bash
+        env:
+          AR_x86_64_pc_windows_msvc: lib.exe
+        run: cargo test -p outline-windows --lib --target x86_64-pc-windows-msvc
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: OutlineProxy-Windows-preview
