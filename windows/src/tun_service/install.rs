@@ -494,7 +494,12 @@ fn verify_payload(mut input: impl Read, expected: Option<&str>) -> Result<(), St
         }
         digest.update(&buf[..len]);
     }
-    if format!("{:x}", digest.finalize()) == expected {
+    let mut actual = String::with_capacity(64);
+    for byte in digest.finalize() {
+        use std::fmt::Write;
+        let _ = write!(&mut actual, "{byte:02x}");
+    }
+    if actual == expected {
         Ok(())
     } else {
         Err("payload SHA-256 does not match the package".into())
