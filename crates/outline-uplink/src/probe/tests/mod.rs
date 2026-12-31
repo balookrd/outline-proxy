@@ -383,6 +383,14 @@ fn split_health_report_uses_udp_probe_result_only_when_dns_probe_configured() {
     let no_dns_report = split_health_report(false, &outcome);
     assert!(no_dns_report.dns_ok);
     assert_eq!(no_dns_report.diagnosis_label(), "healthy");
+
+    let tcp_only = ProbeOutcome { udp_applicable: false, ..outcome };
+    let tcp_only_report = split_health_report(true, &tcp_only);
+    assert!(
+        tcp_only_report.dns_ok,
+        "a TCP-only uplink has no UDP/DNS probe result to mark failed"
+    );
+    assert_eq!(tcp_only_report.diagnosis_label(), "healthy");
 }
 
 #[test]

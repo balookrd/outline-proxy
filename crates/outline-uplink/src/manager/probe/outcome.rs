@@ -457,7 +457,7 @@ pub(crate) fn split_health_report(
     dns_configured: bool,
     result: &ProbeOutcome,
 ) -> crate::probe::SplitHealthReport {
-    let dns_ok = !dns_configured || result.udp_ok;
+    let dns_ok = !dns_configured || !result.udp_applicable || result.udp_ok;
     crate::probe::SplitHealthReport::from_probe_outcome(dns_ok, result)
 }
 
