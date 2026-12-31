@@ -74,6 +74,7 @@ pub(super) fn spawn_maintenance(
                             if salt_purged > 0 {
                                 debug!(salt_purged, "swept idle tcp handshake replay salts");
                             }
+                            metrics.prune_diagnostic_batches();
                         }
                     }
                 }

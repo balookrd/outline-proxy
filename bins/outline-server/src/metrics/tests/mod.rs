@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use crate::config::Config;
 
@@ -761,4 +762,21 @@ fn owf_tcp_carrier_break_reasons_are_counted_separately() {
         );
         assert!(rendered.contains(&line), "missing {line} in:\n{rendered}");
     }
+}
+
+#[test]
+fn prune_diagnostic_batches_drops_expired_and_empty_users() {
+    let metrics = Metrics::new(&test_config());
+    let now = Instant::now();
+    let old = now - super::DIAGNOSTIC_BATCH_TTL - Duration::from_secs(1);
+    metrics
+        .diagnostic_batches
+        .insert(Arc::from("expired"), vec![([0u8; 16], old)].into());
+    metrics
+        .diagnostic_batches
+        .insert(Arc::from("fresh"), vec![([1u8; 16], now)].into());
+    metrics.prune_diagnostic_batches_at(now);
+    assert!(!metrics.diagnostic_batches.contains_key("expired"));
+    assert!(metrics.diagnostic_batches.contains_key("fresh"));
+    assert_eq!(metrics.diagnostic_batches.len(), 1);
 }

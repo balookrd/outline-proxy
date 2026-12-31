@@ -43,6 +43,8 @@ use crate::server::topology::{Registry as TopologyRegistry, SessionGuard, Sessio
 /// folds into the `<overflow>` bucket and the operator gets a single
 /// signal to either widen the cap or harden `match_sni`.
 const TLS_NO_CERT_CHAIN_SNI_CAP: usize = 64;
+/// TTL for the per-account diagnostic batch deduplication cache.
+const DIAGNOSTIC_BATCH_TTL: Duration = Duration::from_secs(86_400);
 
 pub struct Metrics {
     pub(super) started_at: Instant,
@@ -971,6 +973,25 @@ impl Metrics {
         });
     }
 
+    /// Drop expired diagnostic batches and remove empty per-user entries.
+    /// Called periodically from maintenance so accounts that stop sending
+    /// diagnostics do not leave bookkeeping entries behind forever.
+    pub(crate) fn prune_diagnostic_batches(&self) {
+        self.prune_diagnostic_batches_at(Instant::now());
+    }
+
+    fn prune_diagnostic_batches_at(&self, now: Instant) {
+        self.diagnostic_batches.retain(|_, q| {
+            while q
+                .front()
+                .is_some_and(|(_, at)| now.duration_since(*at) >= DIAGNOSTIC_BATCH_TTL)
+            {
+                q.pop_front();
+            }
+            !q.is_empty()
+        });
+    }
+
     /// Accept at most one new batch per second per authenticated account.
     /// Recent retries are acknowledged without recounting. The cache is bounded per account.
     pub(crate) fn record_client_diagnostics(
@@ -978,18 +999,15 @@ impl Metrics {
         user: &Arc<str>,
         batch: &outline_wire::owf::diagnostics::DiagnosticBatch,
     ) -> bool {
-        const TTL: Duration = Duration::from_secs(86_400);
         let now = Instant::now();
         if self.diagnostic_batches.len() > 256 && !self.diagnostic_batches.contains_key(user) {
-            self.diagnostic_batches.retain(|_, q| {
-                while q.front().is_some_and(|(_, at)| now.duration_since(*at) >= TTL) {
-                    q.pop_front();
-                }
-                !q.is_empty()
-            });
+            self.prune_diagnostic_batches_at(now);
         }
         let mut batches = self.diagnostic_batches.entry(Arc::clone(user)).or_default();
-        while batches.front().is_some_and(|(_, at)| now.duration_since(*at) >= TTL) {
+        while batches
+            .front()
+            .is_some_and(|(_, at)| now.duration_since(*at) >= DIAGNOSTIC_BATCH_TTL)
+        {
             batches.pop_front();
         }
         if batches.iter().any(|(id, _)| *id == batch.id) {
