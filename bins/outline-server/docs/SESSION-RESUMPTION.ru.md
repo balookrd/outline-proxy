@@ -575,7 +575,7 @@ downlink_buffer_bytes = 0
 | `outline_ss_orphan_resume_hit_total` | counter | `kind` | Успешные resume |
 | `outline_ss_orphan_resume_cross_protocol_total` | counter | `parked`, `resumed` | Resume, где протоколы парковки и возобновления различаются (`ss` / `vless`); подмножество счётчика попаданий |
 | `outline_ss_orphan_resume_miss_total` | counter | `reason` | Неудачные resume: `unknown` (включая несовпадение владельца), `expired`, `disabled` |
-| `outline_ss_orphan_evicted_total` | counter | `kind`, `reason` | Вытеснения: `per_user_cap`, `global_cap`, `ttl_expired`, `client_reset` |
+| `outline_ss_orphan_evicted_total` | counter | `kind`, `reason` | Вытеснения: `per_user_cap`, `global_cap`, `ttl_expired`, `client_reset`, `cancel_resume` |
 | `outline_ss_orphan_current` | gauge | `kind` | Запаркованных записей по видам |
 | `outline_ss_orphan_downlink_replay_bytes_total` | counter | `transport` | Байт, повторённых в downstream при попаданиях resume с v2 / OWF |
 | `outline_ss_orphan_downlink_replay_truncated_total` | counter | `transport`, `reason`, `path` | Downlink-replay, который сервер не смог отдать, по `reason`: `no_ring`, `evicted`, `client_ahead` (`offset_ahead` на OWF). `path="direct"`: legacy v2 на этом узле отправил `REPLAY_TRUNCATED`; `path="xhttp_h3"\|"xhttp_h2"\|"xhttp_h1"`: прямой OWF на соответствующем носителе отправил `ResumeTruncated`; `path="mesh"`: этот узел — home сессии, перенесённой с edge кластера (на legacy v2 у edge нет флага для клиента, тогда как в OWF mesh `ResumeTruncated` передаётся клиенту) |

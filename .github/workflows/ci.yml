@@ -184,7 +184,8 @@ jobs:
       # Monorepo invariant: the vendored quinn-proto patch adds
       # `TransportConfig::initial_stream_receive_window`, the browser-shaped
       # transport-parameter options, `initial_crypto_layout`, `fixed_spin_bit`,
-      # `MtuDiscoveryConfig::first_probe`, `MtuDiscoveryConfig::first_probe_caps` and
+      # `server_handshake_datagram_size`, `MtuDiscoveryConfig::first_probe`,
+      # `MtuDiscoveryConfig::first_probe_caps` and
       # `PathStats::plpmtud_settled`; production code reaches it only via
       # crates/outline-transport/src/quic/vendored.rs (and, for `first_probe`
       # on the server, bins/outline-server/src/server/h3/vendored.rs), so a

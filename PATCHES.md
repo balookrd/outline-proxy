@@ -43,7 +43,9 @@ modules (client h3, server h3, client QUIC, client rustls, client hyper):
   (request-stream finalization after write errors and RFC 9297 quarter stream ids).
 - [`bins/outline-server/src/server/h3/vendored.rs`](bins/outline-server/src/server/h3/vendored.rs) — server
   (request-stream splitting/finalization and patched `quinn-proto`
-  `MtuDiscoveryConfig::first_probe` for `[server.h3].mtu_first_probe`).
+  `MtuDiscoveryConfig::first_probe` for `[server.h3].mtu_first_probe`,
+  `TransportConfig::server_handshake_datagram_size` for the 1200-byte
+  server-handshake datagram cap).
 - [`crates/outline-transport/src/quic/vendored.rs`](crates/outline-transport/src/quic/vendored.rs) — client, patched
   `quinn-proto` (`TransportConfig::initial_stream_receive_window`, the browser-shaped
   transport-parameter options, `TransportConfig::initial_crypto_layout`,
@@ -67,7 +69,7 @@ test modules impersonate the client side on purpose.
 
 | CI step | Matched names | Allowed only in |
 |---|---|---|
-| `invariant — patched quinn-proto API only behind the gate module` | `initial_stream_receive_window`, the browser-shaped transport-parameter setters (`.advertise_min_ack_delay(`, `.version_information(`, `.transport_parameter_order(`, …), `.initial_crypto_layout(`, `.fixed_spin_bit(`, `.first_probe(`, `.first_probe_caps(`, `plpmtud_settled` | `crates/outline-transport/src/quic/vendored.rs`, `bins/outline-server/src/server/h3/vendored.rs` |
+| `invariant — patched quinn-proto API only behind the gate module` | `initial_stream_receive_window`, the browser-shaped transport-parameter setters (`.advertise_min_ack_delay(`, `.version_information(`, `.transport_parameter_order(`, …), `.initial_crypto_layout(`, `.fixed_spin_bit(`, `.server_handshake_datagram_size(`, `.first_probe(`, `.first_probe_caps(`, `plpmtud_settled` | `crates/outline-transport/src/quic/vendored.rs`, `bins/outline-server/src/server/h3/vendored.rs` |
 | `invariant — patched rustls API only behind the gate module` | `client_hello_shape`, `ClientHelloShape`, `ExtensionOrder`, `kx_group::SECP521R1` | `crates/outline-transport/src/tls_vendored.rs` |
 | `invariant — patched hyper API only behind the gate module` | `HeaderCaseMap`, `hyper::ext::*` (also scans `android/rust/src`) | `crates/outline-transport/src/hyper_vendored.rs` |
 
@@ -248,8 +250,9 @@ Baseline — crates.io `quinn-proto 0.11.19`. Logical changes carried by
 
 11. `caddy-server-handshake-datagrams` (`src/config/transport.rs`, `src/connection/mod.rs`)
     — the public HTTP/3 listener caps UDP payloads at 1200 bytes during the server-side
-    handshake. The setting is applied through the server vendored gate. It leaves the path
-    MTU, MTU discovery, and the cluster endpoint configuration unchanged.
+    handshake via `TransportConfig::server_handshake_datagram_size`. The setting is applied
+    through the server vendored gate. It leaves the path MTU, MTU discovery, and the cluster
+    endpoint configuration unchanged.
 
 Conformance check: apply the patch to a clean copy of crates.io 0.11.19 and
 compare `diff -r src/` — byte-identical.

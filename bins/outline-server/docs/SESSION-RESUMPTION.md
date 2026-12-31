@@ -575,7 +575,7 @@ All metrics are exported through the server's Prometheus endpoint.
 | `outline_ss_orphan_resume_hit_total` | counter | `kind` | Successful resumes |
 | `outline_ss_orphan_resume_cross_protocol_total` | counter | `parked`, `resumed` | Resumes where the parked and resuming protocols differ (`ss` / `vless`); subset of the hit counter |
 | `outline_ss_orphan_resume_miss_total` | counter | `reason` | Failed resumes: `unknown` (includes owner mismatch), `expired`, `disabled` |
-| `outline_ss_orphan_evicted_total` | counter | `kind`, `reason` | Evictions: `per_user_cap`, `global_cap`, `ttl_expired`, `client_reset` |
+| `outline_ss_orphan_evicted_total` | counter | `kind`, `reason` | Evictions: `per_user_cap`, `global_cap`, `ttl_expired`, `client_reset`, `cancel_resume` |
 | `outline_ss_orphan_current` | gauge | `kind` | Parked entries by kind |
 | `outline_ss_orphan_downlink_replay_bytes_total` | counter | `transport` | Bytes replayed downstream on v2 / OWF resume hits |
 | `outline_ss_orphan_downlink_replay_truncated_total` | counter | `transport`, `reason`, `path` | Downlink replays the server could not serve, by `reason`: `no_ring`, `evicted`, `client_ahead` (`offset_ahead` on OWF). `path="direct"`: legacy v2 resume on this node sent `REPLAY_TRUNCATED`; `path="xhttp_h3"\|"xhttp_h2"\|"xhttp_h1"`: direct OWF resume on that carrier sent `ResumeTruncated`; `path="mesh"`: this node is the home of a session relayed from a cluster edge (on legacy v2 the edge has no flag to pass on, whereas on OWF mesh `ResumeTruncated` is forwarded to the client) |

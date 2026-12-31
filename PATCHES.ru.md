@@ -44,7 +44,9 @@ QUIC-сокетов, TLS ClientHello и регистр HTTP/1.1-заголовк
   (завершение request stream после ошибки записи и quarter stream id для RFC 9297).
 - [`bins/outline-server/src/server/h3/vendored.rs`](bins/outline-server/src/server/h3/vendored.rs) — сервер
   (разделение/завершение request stream и пропатченный `quinn-proto`
-  `MtuDiscoveryConfig::first_probe` для `[server.h3].mtu_first_probe`).
+  `MtuDiscoveryConfig::first_probe` для `[server.h3].mtu_first_probe`,
+  `TransportConfig::server_handshake_datagram_size` для лимита 1200 байт на
+  серверное рукопожатие).
 - [`crates/outline-transport/src/quic/vendored.rs`](crates/outline-transport/src/quic/vendored.rs) — клиент, пропатченный
   `quinn-proto` (`TransportConfig::initial_stream_receive_window`, браузерные опции
   transport parameters, `TransportConfig::initial_crypto_layout`,
@@ -67,7 +69,7 @@ QUIC-сокетов, TLS ClientHello и регистр HTTP/1.1-заголовк
 
 | Шаг CI | Что ищется | Где разрешено |
 |---|---|---|
-| `invariant — patched quinn-proto API only behind the gate module` | `initial_stream_receive_window`, браузерные сеттеры transport parameters (`.advertise_min_ack_delay(`, `.version_information(`, `.transport_parameter_order(`, …), `.initial_crypto_layout(`, `.fixed_spin_bit(`, `.first_probe(`, `.first_probe_caps(`, `plpmtud_settled` | `crates/outline-transport/src/quic/vendored.rs`, `bins/outline-server/src/server/h3/vendored.rs` |
+| `invariant — patched quinn-proto API only behind the gate module` | `initial_stream_receive_window`, браузерные сеттеры transport parameters (`.advertise_min_ack_delay(`, `.version_information(`, `.transport_parameter_order(`, …), `.initial_crypto_layout(`, `.fixed_spin_bit(`, `.server_handshake_datagram_size(`, `.first_probe(`, `.first_probe_caps(`, `plpmtud_settled` | `crates/outline-transport/src/quic/vendored.rs`, `bins/outline-server/src/server/h3/vendored.rs` |
 | `invariant — patched rustls API only behind the gate module` | `client_hello_shape`, `ClientHelloShape`, `ExtensionOrder`, `kx_group::SECP521R1` | `crates/outline-transport/src/tls_vendored.rs` |
 | `invariant — patched hyper API only behind the gate module` | `HeaderCaseMap`, `hyper::ext::*` (сканирует ещё и `android/rust/src`) | `crates/outline-transport/src/hyper_vendored.rs` |
 
@@ -247,8 +249,9 @@ Baseline — crates.io `quinn-proto 0.11.19`. Логические измене�
 
 11. `caddy-server-handshake-datagrams` (`src/config/transport.rs`, `src/connection/mod.rs`)
     — публичный HTTP/3-слушатель ограничивает UDP-payload до 1200 байт на время
-    серверного рукопожатия. Настройку задаёт серверный модуль vendored API. Лимит
-    не меняет MTU пути, его поиск и конфигурацию кластерного endpoint.
+    серверного рукопожатия через `TransportConfig::server_handshake_datagram_size`.
+    Настройку задаёт серверный модуль vendored API. Лимит не меняет MTU пути, его поиск
+    и конфигурацию кластерного endpoint.
 
 Проверка соответствия: применить патч к чистой копии crates.io 0.11.19 и сравнить
 `diff -r src/` — совпадение побайтово.

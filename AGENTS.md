@@ -150,10 +150,11 @@ lock-файлов вместе с vendored-крейтами, которые об
   графа зависимостей workspace; для AEAD/HKDF/SHA-256 везде используется
   `aws-lc-rs` (или `sha2` в GUI). aws-lc-sys требует cmake при сборке.
 - **Единый `vendor/`.** Не плоди вторые копии vendored и не поднимай версии без
-  явной причины. `vendor/quinn-proto` = upstream 0.11.19 + девять
+  явной причины. `vendor/quinn-proto` = upstream 0.11.19 + десять
   логических патчей (advertised-stream-window, browser-shaped-transport-parameters,
   browser-order-and-firefox, mtud-first-probe, initial-crypto-layout,
-  stream-chunk-limit, fixed-spin-bit, caddy-grease-id, caddy-version-negotiation) и vendoring-trim,
+  stream-chunk-limit, fixed-spin-bit, caddy-grease-id, caddy-version-negotiation,
+  caddy-server-handshake-datagrams) и vendoring-trim,
   описано в `PATCHES*.md`.
   `vendor/rustls` = upstream 0.23.46 + три логических патча (client-hello-shape:
   `ClientConfig::client_hello_shape` для браузерного ClientHello H3- и
