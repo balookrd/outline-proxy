@@ -274,6 +274,10 @@ pub enum Wire {
         url: String,
         mode: String,
     },
+    Owf {
+        url: String,
+        mode: String,
+    },
 }
 
 impl Wire {
@@ -281,6 +285,7 @@ impl Wire {
         match self {
             Wire::SsXhttp { .. } | Wire::SsXhttpCombined { .. } => "ss",
             Wire::VlessXhttp { .. } => "vless",
+            Wire::Owf { .. } => "owf",
         }
     }
 
@@ -302,6 +307,10 @@ impl Wire {
                 let _ = writeln!(out, "vless_xhttp_url = \"{url}\"");
                 let _ = writeln!(out, "vless_mode = \"{mode}\"");
             },
+            Wire::Owf { url, mode } => {
+                let _ = writeln!(out, "owf_url = \"{url}\"");
+                let _ = writeln!(out, "owf_mode = \"{mode}\"");
+            },
         }
     }
 }
@@ -313,6 +322,7 @@ impl Wire {
 pub enum Creds {
     Ss { method: String, password: String },
     Vless { id: String },
+    Owf { secret: String },
 }
 
 impl Creds {
@@ -327,6 +337,10 @@ impl Creds {
         Creds::Vless { id: TEST_VLESS_ID.into() }
     }
 
+    pub fn owf(secret: &str) -> Self {
+        Creds::Owf { secret: secret.into() }
+    }
+
     fn render_fields(&self, out: &mut String) {
         match self {
             Creds::Ss { method, password } => {
@@ -335,6 +349,9 @@ impl Creds {
             },
             Creds::Vless { id } => {
                 let _ = writeln!(out, "vless_id = \"{id}\"");
+            },
+            Creds::Owf { secret } => {
+                let _ = writeln!(out, "owf_secret = \"{secret}\"");
             },
         }
     }
