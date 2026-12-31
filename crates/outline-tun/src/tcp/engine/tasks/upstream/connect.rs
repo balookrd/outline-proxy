@@ -215,11 +215,20 @@ impl TunTcpEngine {
                         manager = engine.inner.dispatch.default_group().clone()
                     },
                 }
-                let was_tunnelled = {
+                let (was_tunnelled, write_active) = {
                     let state = flow.lock().await;
-                    matches!(state.routing.route, crate::TunRoute::Group { .. })
+                    (
+                        matches!(state.routing.route, crate::TunRoute::Group { .. }),
+                        Arc::clone(&state.write_active),
+                    )
                 };
                 let now_tunnelled = matches!(new_route, crate::TunRoute::Group { .. });
+                // Keep this incarnation alive while claiming a replacement
+                // slot and publishing the SNI route.
+                let active = write_active.read().await;
+                if !*active {
+                    return;
+                }
 
                 let acquired_carrier_slot = if !was_tunnelled && now_tunnelled {
                     if let Some(slots) = engine.inner.carrier_slots.get() {
@@ -253,13 +262,14 @@ impl TunTcpEngine {
                                     // retiring): keep walking instead of
                                     // overrunning the carrier budget.
                                 }
-                                if let Some(slot) = evicted_slot {
+                                if let Some(slot) = evicted_slot.or_else(|| slots.try_acquire()) {
                                     Some(slot)
                                 } else {
                                     warn!(
                                         flow_id,
                                         "TUN TCP carrier limit reached during SNI re-routing and no flow could be evicted; aborting"
                                     );
+                                    drop(active);
                                     engine
                                         .abort_flow_with_rst_if_id(&key, flow_id, "carrier_limit")
                                         .await;

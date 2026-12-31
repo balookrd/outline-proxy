@@ -510,23 +510,26 @@ impl TunTcpEngine {
     }
 }
 
+const UPSTREAM_WRITER_TEARDOWN_TIMEOUT: Duration = Duration::from_secs(2);
+
 pub(super) async fn close_upstream_writer(carrier: Option<Arc<Mutex<UpstreamCarrier>>>) {
     let Some(carrier) = carrier else {
         return;
     };
-    let mut carrier = carrier.lock().await;
-    let _ = carrier.writer.close().await;
+    let _ = tokio::time::timeout(UPSTREAM_WRITER_TEARDOWN_TIMEOUT, async {
+        let mut carrier = carrier.lock().await;
+        let _ = carrier.writer.close().await;
+    })
+    .await;
     #[cfg(test)]
     trace_teardown("writer_finish");
 }
-
-const CANCEL_UPSTREAM_WRITER_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(super) async fn cancel_upstream_writer(carrier: Option<Arc<Mutex<UpstreamCarrier>>>) {
     let Some(carrier) = carrier else {
         return;
     };
-    let _ = tokio::time::timeout(CANCEL_UPSTREAM_WRITER_TIMEOUT, async {
+    let _ = tokio::time::timeout(UPSTREAM_WRITER_TEARDOWN_TIMEOUT, async {
         let mut carrier = carrier.lock().await;
         let _ = carrier.writer.cancel_local_close().await;
     })

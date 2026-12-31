@@ -180,6 +180,63 @@ async fn tearing_a_flow_down_returns_its_carrier_slot() {
 }
 
 #[tokio::test]
+async fn scoped_sni_reroute_can_evict_a_different_carrier_flow() {
+    let (engine, manager, slots) = engine_with_carrier_cap(1, 8).await;
+    let victim = test_flow_key(40131);
+    let newcomer = test_flow_key(40132);
+    let now = Instant::now();
+    let mut direct = eviction_test_flow_state(&engine, &manager, newcomer.clone(), 2, now);
+    direct.routing.route = crate::TunRoute::Direct { fwmark: None, dscp: None };
+    let direct = Arc::new(Mutex::new(direct));
+    engine
+        .insert_flow(newcomer.clone(), Arc::clone(&direct))
+        .await
+        .unwrap();
+    engine
+        .insert_flow(
+            victim.clone(),
+            Arc::new(Mutex::new(eviction_test_flow_state(
+                &engine,
+                &manager,
+                victim.clone(),
+                1,
+                now,
+            ))),
+        )
+        .await
+        .unwrap();
+    let scoped = engine.for_flow(newcomer.clone(), direct).await;
+    assert!(scoped.abort_flow_with_rst_if_id(&victim, 1, "carrier_cap").await);
+    assert!(!engine.inner.flows.contains_key(&victim));
+    assert!(engine.inner.flows.contains_key(&newcomer));
+    assert_eq!(slots.in_use(), 0);
+}
+
+#[tokio::test]
+async fn stalled_retirements_cannot_grow_the_flow_table_without_bound() {
+    let (engine, manager, _slots) = engine_with_carrier_cap(0, 1).await;
+    let now = Instant::now();
+    let mut retirements = Vec::new();
+    for (index, port) in [40520, 40521].into_iter().enumerate() {
+        let key = test_flow_key(port);
+        let flow = eviction_test_flow_state(&engine, &manager, key.clone(), index as u64 + 1, now);
+        engine
+            .insert_flow(key.clone(), Arc::new(Mutex::new(flow)))
+            .await
+            .unwrap();
+        retirements.push(engine.begin_retire_flow(&key).await.unwrap());
+    }
+
+    let key = test_flow_key(40522);
+    let flow =
+        Arc::new(Mutex::new(eviction_test_flow_state(&engine, &manager, key.clone(), 3, now)));
+    assert!(engine.insert_flow(key.clone(), Arc::clone(&flow)).await.is_err());
+    assert_eq!(engine.inner.flows.len(), 2);
+    drop(retirements.pop());
+    engine.insert_flow(key, flow).await.unwrap();
+}
+
+#[tokio::test]
 async fn retiring_flow_does_not_block_admission_at_max_flows() {
     let manager = build_test_manager("http://127.0.0.1:1/".parse().unwrap()).await;
     let (writer, _capture) = TunCapture::new().await;

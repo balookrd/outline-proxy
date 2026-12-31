@@ -311,6 +311,14 @@ impl TunTcpEngine {
             )
         };
 
+        // The TUN read loop admits new keys serially. Reserve up to another
+        // max_flows entries for shutdown in progress, then wait for a later
+        // SYN by rejecting this one without evicting any live flow.
+        if self.inner.flows.len() >= self.inner.max_flows.saturating_mul(2)
+            && !self.inner.flows.contains_key(&key)
+        {
+            bail!("TUN TCP flow table is full while old flows are closing");
+        }
         while self.active_flow_count() >= self.inner.max_flows {
             self.evict_flow_for_admission(is_new_syn).await?;
         }
@@ -405,18 +413,18 @@ impl TunTcpEngine {
         if expected_flow_id.is_some_and(|expected| expected != id) {
             return None;
         }
-        *active = false;
         let counted = Arc::new(std::sync::atomic::AtomicBool::new(true));
         {
             let mut state = flow.lock().await;
+            *active = false;
+            self.inner
+                .retired_flows
+                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
             state.retiring_counted = Some(Arc::clone(&counted));
         }
         // No subsequent scoped write can proceed. Release the gate before
         // waiting for carrier shutdown or the final unscoped RST.
         drop(active);
-        self.inner
-            .retired_flows
-            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         let still_in_map = self
             .inner
             .flows
@@ -451,7 +459,20 @@ impl TunTcpEngine {
         expected_flow_id: u64,
         reason: &'static str,
     ) -> bool {
-        let Some(flow) = self.lookup_flow(key).await else {
+        // SNI re-routing runs in the new flow's scope but needs to evict a
+        // different flow by its exact id. Keep the scope for its own key.
+        let unscoped;
+        let engine = match &self.scope {
+            Some(scope) if scope.key != *key => {
+                unscoped = Self {
+                    inner: Arc::clone(&self.inner),
+                    scope: None,
+                };
+                &unscoped
+            },
+            _ => self,
+        };
+        let Some(flow) = engine.lookup_flow(key).await else {
             self.inner.eviction_index.remove(key, expected_flow_id);
             self.inner.carrier_eviction_index.remove(key, expected_flow_id);
             return false;
@@ -463,12 +484,15 @@ impl TunTcpEngine {
         }
         // Retire the exact incarnation whose id matched above. Re-looking up a
         // fresh flow with the same 4-tuple here would reset the replacement.
-        let Some((flow, _retirement)) =
-            self.begin_retire_flow_exact(key, &flow, Some(expected_flow_id)).await
+        let Some((flow, _retirement)) = engine
+            .begin_retire_flow_exact(key, &flow, Some(expected_flow_id))
+            .await
         else {
             return false;
         };
-        self.abort_removed_flow_with_rst(key, Arc::clone(&flow), reason).await;
+        engine
+            .abort_removed_flow_with_rst(key, Arc::clone(&flow), reason)
+            .await;
         true
     }
 

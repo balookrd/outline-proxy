@@ -94,6 +94,23 @@ async fn flow_with_direct_carrier(client_port: u16) -> TeardownFixture {
         .await
 }
 
+#[tokio::test]
+async fn clean_close_bounds_waiting_for_a_busy_carrier() {
+    let fixture = flow_with_direct_carrier(40630).await;
+    let flow = fixture.engine.lookup_flow(&fixture.key).await.unwrap();
+    let carrier = flow.lock().await.routing.upstream_carrier.clone().unwrap();
+    let _busy = carrier.lock().await;
+    tokio::time::pause();
+
+    tokio::time::timeout(
+        Duration::from_secs(3),
+        fixture.engine.close_flow(&fixture.key, "upstream_closed"),
+    )
+    .await
+    .expect("clean shutdown must release the retiring flow even if its writer is busy");
+    assert!(!fixture.engine.inner.flows.contains_key(&fixture.key));
+}
+
 async fn owf_h2_writer_fixture() -> (
     OwfTcpWriter,
     OwfTcpReader,
