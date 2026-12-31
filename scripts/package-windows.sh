@@ -414,7 +414,11 @@ if [[ "${SKIP_UI}" == "false" ]]; then
     fi
 
     echo "==> [4/5] Компиляция GUI-оболочки OutlineProxy.exe и TUN-службы (-p outline-windows)..."
-    (cd "${REPO_ROOT}" && "${CARGO_CMD[@]}" -p outline-windows)
+    client_sha256="$(compute_sha256 "${OUTPUT_DIR}/outline-client.exe")"
+    wintun_sha256="$(compute_sha256 "${OUTPUT_DIR}/wintun.dll")"
+    (cd "${REPO_ROOT}" &&
+        OUTLINE_TUN_CLIENT_SHA256="${client_sha256}" OUTLINE_TUN_WINTUN_SHA256="${wintun_sha256}" \
+            "${CARGO_CMD[@]}" -p outline-windows)
 
     SERVICE_EXE="${TARGET_DIR}/release/outline-proxy-service.exe"
     if [[ ! -f "${SERVICE_EXE}" ]]; then

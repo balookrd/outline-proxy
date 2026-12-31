@@ -115,6 +115,12 @@ pub fn run() {
                                 tracing::warn!(
                                     "Failed to refresh subscription before reconnect: {e:#}"
                                 );
+                                state_clone.process_controller.push_log(
+                                    format!(
+                                        "Failed to refresh subscription before reconnect: {e:#}"
+                                    ),
+                                    Some(&app_handle_clone),
+                                );
                             },
                         }
                         let _ = tray::update_tray_menu(&app_handle_clone, &state_clone);

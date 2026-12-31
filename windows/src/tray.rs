@@ -223,6 +223,10 @@ fn handle_tray_menu_event(app: &AppHandle, state: &Arc<AppState>, event_id: &str
                         },
                         Err(e) => {
                             tracing::warn!("Failed to refresh subscription before connect: {e:#}");
+                            state_clone.process_controller.push_log(
+                                format!("Failed to refresh subscription before connect: {e:#}"),
+                                Some(&app_clone),
+                            );
                         },
                     }
                 }

@@ -2,12 +2,14 @@
 //! `%ProgramFiles%\OutlineProxy\` and the SCM `ServiceMain` entrypoint.
 
 use std::ffi::c_void;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use sha2::{Digest, Sha256};
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_EXISTS,
 };
@@ -26,11 +28,16 @@ use windows_sys::Win32::System::Services::{
 use super::engine::{EnginePaths, ServiceEngine, harden_acl};
 use super::ipc::serve_pipe;
 use super::protocol::{
-    INSTALL_DIR_NAME, PIPE_USER_SID_FILE, SERVICE_BINARY_NAME, SERVICE_DESCRIPTION,
-    SERVICE_DISPLAY_NAME, SERVICE_NAME, is_valid_windows_sid, payload_files,
+    CLIENT_BINARY_NAME, INSTALL_DIR_NAME, PIPE_USER_SID_FILE, SERVICE_BINARY_NAME,
+    SERVICE_DESCRIPTION, SERVICE_DISPLAY_NAME, SERVICE_NAME, WINTUN_DLL_NAME, is_valid_windows_sid,
+    payload_files,
 };
 
 const ERROR_SERVICE_ALREADY_RUNNING: i32 = 1056;
+
+#[cfg(test)]
+#[path = "tests/install.rs"]
+mod tests;
 
 struct ScHandle(windows_sys::Win32::System::Services::SC_HANDLE);
 
@@ -65,15 +72,6 @@ pub fn install_service() -> Result<(), String> {
         .map(Path::to_path_buf)
         .ok_or_else(|| "current executable has no parent directory".to_string())?;
 
-    for name in payload_files() {
-        let path = source_dir.join(name);
-        let meta = std::fs::metadata(&path)
-            .map_err(|_| format!("required payload file is missing: {}", path.display()))?;
-        if !meta.is_file() || meta.len() == 0 {
-            return Err(format!("required payload file is invalid or empty: {}", path.display()));
-        }
-    }
-
     let allowed_user_sid = parse_allow_user_sid_arg(std::env::args().skip(1))?;
 
     let target_dir = install_dir();
@@ -97,6 +95,34 @@ pub fn install_service() -> Result<(), String> {
         ));
     }
     let scm = ScHandle(scm);
+
+    // Copy the source into an admin-only directory before stopping any service.
+    // Verify the exact staged bytes that will be installed after the stop.
+    let staging = tempfile::Builder::new()
+        .prefix(".tun-install-")
+        .tempdir_in(&target_dir)
+        .map_err(|err| format!("create TUN payload staging directory: {err}"))?;
+    harden_acl(staging.path(), true)?;
+    for name in payload_files() {
+        let src = source_dir.join(name);
+        let dst = target_dir.join(name);
+        let staged = staging.path().join(name);
+        let expected = match name {
+            CLIENT_BINARY_NAME => Some(option_env!("OUTLINE_TUN_CLIENT_SHA256")),
+            WINTUN_DLL_NAME => Some(option_env!("OUTLINE_TUN_WINTUN_SHA256")),
+            _ => None,
+        };
+        if same_path(&src, &dst) {
+            if let Some(expected) = expected {
+                verify_payload_file(&src, expected)?;
+            }
+            continue;
+        }
+        stage_payload(&src, &staged)?;
+        if let Some(expected) = expected {
+            verify_payload_file(&staged, expected)?;
+        }
+    }
 
     let name = wide(SERVICE_NAME);
     let display = wide(SERVICE_DISPLAY_NAME);
@@ -171,14 +197,13 @@ pub fn install_service() -> Result<(), String> {
         }
     }
 
-    // Copy payload after stopping any old service so file locks are released.
+    // Replace the verified payload only after the previous service stops.
     for name in payload_files() {
-        let src = source_dir.join(name);
+        let staged = staging.path().join(name);
         let dst = target_dir.join(name);
-        if same_path(&src, &dst) {
-            continue;
+        if staged.exists() {
+            replace_with_retries(&staged, &dst)?;
         }
-        copy_with_retries(&src, &dst)?;
     }
 
     // Best-effort service description.
@@ -435,52 +460,55 @@ fn atomic_replace_file(src_tmp: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn copy_with_retries(src: &Path, dst: &Path) -> Result<(), String> {
-    let mut last = String::new();
-    let file_name = dst.file_name().unwrap_or_default().to_string_lossy();
-    let tmp = dst.with_file_name(format!("{file_name}.tmp.{}", std::process::id()));
-    for attempt in 0..10 {
-        let step = (|| -> Result<(), String> {
-            // Open the source once and copy from that handle: a concurrent
-            // replacement of the source path cannot swap bytes between a
-            // check and the copy of a different file object.
-            let mut src_file =
-                std::fs::File::open(src).map_err(|e| format!("open {}: {e}", src.display()))?;
-            let meta = src_file
-                .metadata()
-                .map_err(|e| format!("stat {}: {e}", src.display()))?;
-            if !meta.is_file() || meta.len() == 0 {
-                return Err(format!(
-                    "required payload file is invalid or empty: {}",
-                    src.display()
-                ));
-            }
-            let mut tmp_file = std::fs::OpenOptions::new()
-                .create(true)
-                .truncate(true)
-                .write(true)
-                .open(&tmp)
-                .map_err(|e| format!("create {}: {e}", tmp.display()))?;
-            std::io::copy(&mut src_file, &mut tmp_file)
-                .map_err(|e| format!("copy {} -> {}: {e}", src.display(), tmp.display()))?;
-            tmp_file
-                .sync_all()
-                .map_err(|e| format!("sync {}: {e}", tmp.display()))?;
-            drop(tmp_file);
-            atomic_replace_file(&tmp, dst)
-        })();
-        match step {
-            Ok(()) => return Ok(()),
-            Err(e) => {
-                let _ = std::fs::remove_file(&tmp);
-                last = e;
-                if attempt < 9 {
-                    std::thread::sleep(Duration::from_millis(200));
-                }
-            },
+fn stage_payload(src: &Path, staged: &Path) -> Result<(), String> {
+    let copy = || -> std::io::Result<()> {
+        let mut source = std::fs::File::open(src)?;
+        let meta = source.metadata()?;
+        if !meta.is_file() || meta.len() == 0 {
+            return Err(std::io::Error::other("payload is invalid or empty"));
         }
+        let mut dest = std::fs::File::create_new(staged)?;
+        std::io::copy(&mut source, &mut dest)?;
+        dest.sync_all()
+    };
+    copy().map_err(|err| format!("stage {}: {err}", src.display()))
+}
+
+fn verify_payload_file(path: &Path, expected: Option<&str>) -> Result<(), String> {
+    let file = std::fs::File::open(path)
+        .map_err(|err| format!("open staged payload {}: {err}", path.display()))?;
+    verify_payload(file, expected).map_err(|err| format!("{}: {err}", path.display()))
+}
+
+fn verify_payload(mut input: impl Read, expected: Option<&str>) -> Result<(), String> {
+    let expected = expected.ok_or_else(|| {
+        "missing embedded payload SHA-256; build the Windows package with package-windows.sh"
+            .to_string()
+    })?;
+    let mut digest = Sha256::new();
+    let mut buf = [0; 8192];
+    loop {
+        let len = input.read(&mut buf).map_err(|err| format!("read payload: {err}"))?;
+        if len == 0 {
+            break;
+        }
+        digest.update(&buf[..len]);
     }
-    Err(last)
+    if format!("{:x}", digest.finalize()) == expected {
+        Ok(())
+    } else {
+        Err("payload SHA-256 does not match the package".into())
+    }
+}
+
+fn replace_with_retries(src: &Path, dst: &Path) -> Result<(), String> {
+    for _ in 0..9 {
+        if atomic_replace_file(src, dst).is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    atomic_replace_file(src, dst)
 }
 
 fn stop_service_handle(

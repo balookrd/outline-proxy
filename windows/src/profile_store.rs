@@ -1158,7 +1158,8 @@ impl SubscriptionFetcher {
             .header("User-Agent", "OutlineProxy-Windows/1.0")
             .send()
             .await
-            .with_context(|| format!("HTTP request to '{trimmed_url}' failed"))?;
+            .map_err(reqwest::Error::without_url)
+            .context("HTTP subscription request failed")?;
 
         if !response.status().is_success() {
             bail!("subscription HTTP request failed with status: {}", response.status());
@@ -1179,8 +1180,11 @@ impl SubscriptionFetcher {
         }
 
         let mut raw_bytes = Vec::new();
-        while let Some(chunk) =
-            response.chunk().await.context("failed to read response body chunk")?
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(reqwest::Error::without_url)
+            .context("failed to read response body chunk")?
         {
             if raw_bytes.len().saturating_add(chunk.len()) > MAX_SUBSCRIPTION_BYTES {
                 bail!("subscription payload exceeds {} KiB limit", MAX_SUBSCRIPTION_BYTES / 1024);

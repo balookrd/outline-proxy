@@ -464,6 +464,8 @@ impl ProcessController {
         }
 
         self.push_log("Подключение через службу OutlineProxyTun...".to_string(), app_handle);
+        // The service can accept Connect even if its response is lost.
+        self.service_mode.store(true, Ordering::SeqCst);
         let connect_result =
             tokio::task::spawn_blocking(move || crate::tun_service::connect_tunnel(&toml_content))
                 .await
@@ -507,7 +509,6 @@ impl ProcessController {
             let mut start_lock = self.started_at.write().unwrap();
             *start_lock = Some(Instant::now());
         }
-        self.service_mode.store(true, Ordering::SeqCst);
         self.traffic_monitor.start(true);
         if let Some(handle) = self.service_monitor.lock().await.take() {
             handle.abort();

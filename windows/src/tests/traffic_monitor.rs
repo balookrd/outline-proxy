@@ -21,7 +21,8 @@ fn tun_mode_does_not_use_ethernet_baseline_before_adapter_appears() {
 fn tun_mode_counts_only_dedicated_adapter() {
     let rows = vec![
         row("Ethernet", "VirtIO Ethernet", 1, 6, 25_000_000, 1_500_000),
-        row("OutlineProxy", "OutlineProxyPool Tunnel", 1, 6, 120_000, 30_000),
+        row("OutlineProxy\0\0", "OutlineProxyPool Tunnel", 1, 6, 120_000, 30_000),
+        row("Other Wintun", "Wintun", 1, 6, 2_000, 3_000),
     ];
     assert_eq!(sum_traffic(&rows, true), (120_000, 30_000));
 }

@@ -3,22 +3,23 @@
 
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader};
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::io::{AsHandle, AsRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, HANDLE, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
     SetInformationJobObject,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess,
-    WaitForSingleObject,
+    CREATE_NO_WINDOW, TerminateProcess, WaitForSingleObject,
 };
 
 use super::protocol::{
@@ -26,6 +27,10 @@ use super::protocol::{
     ServiceLogLine, ServiceRequest, ServiceResponse, ServiceState, validate_connect_config,
     validate_request_protocol,
 };
+
+#[cfg(test)]
+#[path = "tests/engine.rs"]
+mod tests;
 
 struct SafeHandle(HANDLE);
 // SAFETY: Win32 HANDLE values are opaque kernel object identifiers; ownership
@@ -76,12 +81,14 @@ impl EnginePaths {
 struct Inner {
     state: ServiceState,
     pid: Option<u32>,
+    process: Option<Arc<OwnedHandle>>,
     started_at: Option<Instant>,
     exit_code: Option<u32>,
     config_path: Option<PathBuf>,
     logs: VecDeque<ServiceLogLine>,
     next_seq: u64,
     last_seen: Instant,
+    last_idle_check: Instant,
     job: Option<SafeHandle>,
     /// Monotonic session generation; reader/wait threads capture it and may
     /// only append logs/cleanup their own session.
@@ -90,6 +97,7 @@ struct Inner {
 
 pub struct ServiceEngine {
     paths: EnginePaths,
+    lifecycle: Mutex<()>,
     inner: Mutex<Inner>,
 }
 
@@ -98,15 +106,18 @@ impl ServiceEngine {
         let job = create_kill_on_close_job();
         Arc::new(Self {
             paths,
+            lifecycle: Mutex::new(()),
             inner: Mutex::new(Inner {
                 state: ServiceState::Stopped,
                 pid: None,
+                process: None,
                 started_at: None,
                 exit_code: None,
                 config_path: None,
                 logs: VecDeque::with_capacity(MAX_SERVICE_LOG_LINES),
                 next_seq: 1,
                 last_seen: Instant::now(),
+                last_idle_check: Instant::now(),
                 job,
                 generation: 0,
             }),
@@ -214,8 +225,12 @@ impl ServiceEngine {
 
     fn connect(self: &Arc<Self>, config_toml: &str) -> Result<ServiceResponse, String> {
         validate_connect_config(config_toml)?;
+        let _lifecycle = self.lifecycle.lock().unwrap();
         {
             let inner = self.inner.lock().unwrap();
+            if inner.process.is_some() {
+                return Err("the previous TUN process must be stopped before connecting".into());
+            }
             match &inner.state {
                 ServiceState::Stopped | ServiceState::Error(_) => {},
                 ServiceState::Running { .. } | ServiceState::Starting => {
@@ -239,7 +254,7 @@ impl ServiceEngine {
         };
 
         let job = self.job_handle();
-        let (mut child, pid) = match spawn_client(&self.paths, &config_path, job) {
+        let (mut child, process) = match spawn_client(&self.paths, &config_path, job) {
             Ok(v) => v,
             Err(err) => {
                 let _ = std::fs::remove_file(&config_path);
@@ -253,26 +268,17 @@ impl ServiceEngine {
             },
         };
 
+        let pid = child.id();
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
-        let cancelled = {
+        {
             let mut inner = self.inner.lock().unwrap();
-            if !matches!(inner.state, ServiceState::Starting) {
-                true
-            } else {
-                inner.state = ServiceState::Running { pid };
-                inner.pid = Some(pid);
-                inner.started_at = Some(Instant::now());
-                inner.config_path = Some(config_path.clone());
-                inner.logs.clear();
-                inner.next_seq = 1;
-                false
-            }
-        };
-        if cancelled {
-            terminate_pid(pid);
-            cleanup_session_files(&config_path);
-            return Err("TUN start was cancelled by stop".to_string());
+            inner.state = ServiceState::Running { pid };
+            inner.pid = Some(pid);
+            inner.process = Some(Arc::new(process));
+            inner.started_at = Some(Instant::now());
+            inner.logs.clear();
+            inner.next_seq = 1;
         }
         self.push_log(format!("outline-client started successfully (PID {pid})"));
 
@@ -313,8 +319,11 @@ impl ServiceEngine {
                 let err_msg = format!("Процесс прокси неожиданно завершился (код {code_text})");
                 inner.state = ServiceState::Error(err_msg);
                 inner.exit_code = exit_code.map(|c| c as u32);
-                inner.pid = None;
-                inner.started_at = None;
+                if status.is_ok() {
+                    inner.pid = None;
+                    inner.process = None;
+                    inner.started_at = None;
+                }
                 let seq = inner.next_seq;
                 inner.next_seq = seq + 1;
                 if inner.logs.len() >= MAX_SERVICE_LOG_LINES {
@@ -329,7 +338,9 @@ impl ServiceEngine {
             }
             // Remove only this session's config, never a newer session's
             // `inner.config_path` that replaced it during stop -> connect.
-            let config = if inner.config_path.as_ref() == Some(&session_config) {
+            let config = if status.is_err() {
+                None
+            } else if inner.config_path.as_ref() == Some(&session_config) {
                 inner.config_path.take()
             } else {
                 Some(session_config)
@@ -348,20 +359,28 @@ impl ServiceEngine {
     }
 
     pub fn stop(&self) -> Result<(), String> {
-        let pid = {
+        let _lifecycle = self.lifecycle.lock().unwrap();
+        self.stop_locked()
+    }
+
+    fn stop_locked(&self) -> Result<(), String> {
+        let process = {
             let mut inner = self.inner.lock().unwrap();
-            match &inner.state {
-                ServiceState::Stopped => return Ok(()),
-                ServiceState::Stopping => inner.pid,
-                _ => {
-                    inner.state = ServiceState::Stopping;
-                    inner.pid
+            if matches!(inner.state, ServiceState::Stopped) {
+                return Ok(());
+            }
+            inner.state = ServiceState::Stopping;
+            match (&inner.process, inner.pid) {
+                (Some(process), _) => Some(Arc::clone(process)),
+                (None, Some(_)) => {
+                    return Err("missing process handle for TUN service child".into());
                 },
+                (None, None) => None,
             }
         };
 
-        if let Some(pid) = pid {
-            terminate_pid(pid);
+        if let Some(process) = process {
+            terminate_process(&process)?;
         }
 
         let config_path = {
@@ -369,6 +388,7 @@ impl ServiceEngine {
             let config = inner.config_path.take();
             inner.state = ServiceState::Stopped;
             inner.pid = None;
+            inner.process = None;
             inner.started_at = None;
             inner.exit_code = None;
             inner.config_path = None;
@@ -407,14 +427,24 @@ impl ServiceEngine {
     }
 
     pub fn check_idle(&self) {
+        let _lifecycle = self.lifecycle.lock().unwrap();
         let should_stop = {
-            let inner = self.inner.lock().unwrap();
+            let mut inner = self.inner.lock().unwrap();
+            let now = Instant::now();
+            if now.duration_since(inner.last_idle_check) > CLIENT_IDLE_STOP {
+                // Allow the GUI a fresh poll window after suspension or a long
+                // service scheduling delay.
+                inner.last_seen = now;
+            }
+            inner.last_idle_check = now;
             matches!(inner.state, ServiceState::Running { .. })
-                && inner.last_seen.elapsed() > CLIENT_IDLE_STOP
+                && now.duration_since(inner.last_seen) > CLIENT_IDLE_STOP
         };
         if should_stop {
             self.push_log("GUI stopped polling the service for 5s; stopping tunnel".to_string());
-            let _ = self.stop();
+            if let Err(err) = self.stop_locked() {
+                self.push_log(format!("Failed to stop idle TUN tunnel: {err}"));
+            }
         }
     }
 }
@@ -459,7 +489,7 @@ fn spawn_client(
     paths: &EnginePaths,
     config_path: &Path,
     job: Option<HANDLE>,
-) -> Result<(Child, u32), String> {
+) -> Result<(Child, OwnedHandle), String> {
     let Some(job) = job else {
         return Err("refusing to start outline-client without a kill-on-close job object".into());
     };
@@ -474,7 +504,11 @@ fn spawn_client(
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("failed to spawn {}: {e}", paths.client_exe.display()))?;
-    let pid = child.id();
+    let process = child.as_handle().try_clone_to_owned().map_err(|err| {
+        let _ = child.kill();
+        let _ = child.wait();
+        format!("failed to retain outline-client process handle: {err}")
+    })?;
     // SAFETY: job is an owned job handle; child.as_raw_handle() is valid
     // while Child is alive and not yet waited.
     let ok = unsafe { AssignProcessToJobObject(job, child.as_raw_handle() as HANDLE) };
@@ -486,20 +520,36 @@ fn spawn_client(
             std::io::Error::last_os_error()
         ));
     }
-    Ok((child, pid))
+    Ok((child, process))
 }
 
-fn terminate_pid(pid: u32) {
-    // SAFETY: OpenProcess returns a new handle owned here and closed below.
-    let handle = unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, pid) };
-    if handle.is_null() {
-        return;
+fn terminate_process(process: &OwnedHandle) -> Result<(), String> {
+    let handle = process.as_raw_handle() as HANDLE;
+    // SAFETY: this is a borrowed handle to the exact child process, valid
+    // for the wait and termination calls below.
+    match unsafe { WaitForSingleObject(handle, 0) } {
+        WAIT_OBJECT_0 => return Ok(()),
+        WAIT_TIMEOUT => {},
+        _ => {
+            return Err(format!(
+                "checking outline-client exit: {}",
+                std::io::Error::last_os_error()
+            ));
+        },
     }
-    // SAFETY: handle is a valid process handle with TERMINATE|SYNCHRONIZE access.
-    unsafe {
-        let _ = TerminateProcess(handle, 1);
-        WaitForSingleObject(handle, 3000);
-        CloseHandle(handle);
+    // SAFETY: the retained process handle has the child's terminate access.
+    let terminated = unsafe { TerminateProcess(handle, 1) };
+    let terminate_error = (terminated == 0).then(std::io::Error::last_os_error);
+    // SAFETY: the borrowed process handle remains valid during the bounded wait.
+    match unsafe { WaitForSingleObject(handle, 3000) } {
+        WAIT_OBJECT_0 => Ok(()),
+        WAIT_FAILED => {
+            Err(format!("waiting for outline-client exit: {}", std::io::Error::last_os_error()))
+        },
+        _ => match terminate_error {
+            Some(err) => Err(format!("terminating outline-client: {err}")),
+            None => Err("outline-client did not exit within 3 seconds".into()),
+        },
     }
 }
 

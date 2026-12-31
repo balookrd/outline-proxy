@@ -79,6 +79,10 @@ pub async fn add_profile(
             },
             Err(e) => {
                 tracing::warn!("Failed to fetch initial subscription content: {e}");
+                state.process_controller.push_log(
+                    format!("Failed to fetch initial subscription content: {e}"),
+                    Some(&app),
+                );
             },
         }
     }

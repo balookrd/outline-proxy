@@ -507,3 +507,13 @@ fn test_parse_update_interval_hours_and_needs_auto_refresh() {
     };
     assert!(ws_cached.needs_auto_refresh(now));
 }
+#[tokio::test]
+async fn subscription_request_error_omits_private_link() {
+    let url = "https://example.test:invalid/private-token?secret=query-token";
+    let error = crate::profile_store::SubscriptionFetcher::fetch_subscription_with_meta(url)
+        .await
+        .unwrap_err();
+    let message = format!("{error:#}");
+    assert!(!message.contains("private-token"));
+    assert!(!message.contains("query-token"));
+}

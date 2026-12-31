@@ -79,10 +79,7 @@ pub fn sum_traffic(rows: &[IfRow], target_is_tun: bool) -> (u64, u64) {
 
     if target_is_tun {
         for row in rows {
-            let is_tun = row.alias.contains("Outline")
-                || row.alias.contains("Wintun")
-                || row.description.contains("Outline")
-                || row.description.contains("Wintun");
+            let is_tun = row.alias.trim_end_matches('\0').eq_ignore_ascii_case("OutlineProxy");
             if is_tun {
                 total_tx += row.tx;
                 total_rx += row.rx;
