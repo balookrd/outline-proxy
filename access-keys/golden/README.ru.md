@@ -100,5 +100,9 @@ cp access-keys/golden/expected/both.toml \
 
 Вне узла генератор пишет в stderr предупреждение, что не смог выставить группу
 `www-data` (на macOS её нет); в stdout-отчёт, то есть в `expected-users.txt`,
-оно не попадает и на результат не влияет. После перегенерации прогоните
-`python3 -B -m unittest discover -p 'test_*.py'` из `access-keys`.
+оно не попадает и на результат не влияет. После перегенерации из корня
+репозитория прогоните:
+
+```bash
+python3 -B -m unittest discover -s access-keys -p "test_*.py"
+```

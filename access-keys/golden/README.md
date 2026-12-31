@@ -5,8 +5,10 @@
 For generator developers: this directory is a byte-for-byte snapshot produced
 by `generate_keys.py` from the synthetic [config.toml](config.toml).
 All credentials are fake. The corpus anchors the Python generator; it is no
-longer a Rust/Python equivalence test. Review intentional format changes
-together with the generator diff.
+longer a Rust/Python equivalence test. The golden corpus is the source of
+truth: if a golden test fails, the Python generator is wrong — or it is an
+intentional format change, in which case the golden diff belongs in the same
+commit as the generator change.
 
 ## Coverage
 
@@ -44,9 +46,12 @@ removed. TOML and JSON snapshots remain unchanged: they already used XHTTP/OWF.
   `test_generate_keys.GoldenCorpusTest` checks the entire set; JSON, TOML and
   artifact tests check individual formats.
 - `expected-ws/`: historical App Config name; byte-identical copies of
-  `both.toml` and `ss-only.toml` from `expected/`. The Rust
-  `generated_android_config_fixture_loads` test also loads `both.toml` through
-  the real client's strict configuration schema.
+  `both.toml` and `ss-only.toml` from `expected/`. They serve as fixtures for
+  `test_ws_toml.py::FixtureTest`, and `both.toml` is additionally loaded by the
+  real `outline-client` config loader in
+  `generated_android_config_fixture_loads`
+  (`bins/outline-client/src/config/tests/mod.rs`): its `deny_unknown_fields`
+  schema catches format drift that would crash the binary on startup.
 - `expected-users.txt`: reference stdout report, with repository-relative paths.
   It is not read by a test and must be refreshed when reporting changes.
 
