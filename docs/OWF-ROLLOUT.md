@@ -271,7 +271,9 @@ Verify the telemetry checklist before moving to the next client node:
 
 ### 4.4. OWF DPI diagnostics & telemetry
 
-For an uplink with a primary OWF wire, entering a fallback starts an independent random hold of 180–300 seconds per uplink and per TCP/UDP plane. New traffic can move among fallbacks during the hold. The primary OWF wire returns to the dial order after the hold and two consecutive successful primary OWF probes on that plane. An unsuccessful probe resets the streak. Existing flows keep their carriers. The hold is separate from the H3/H2/H1 downgrade timer.
+For an uplink with a primary OWF wire, entering a fallback starts an independent random hold of 180–300 seconds per uplink and per TCP/UDP plane. New traffic can move among fallbacks while the hold and primary recovery checks run. Those moves preserve the hold deadline and the count of successful primary probes. The primary OWF wire returns to the dial order after the hold and two consecutive successful primary OWF probes on that plane. An unsuccessful probe resets the streak. Existing flows keep their carriers. The hold is separate from the H3/H2/H1 downgrade timer.
+
+The `split_health` log reports `dns_failed` when a DNS probe sent a query and failed to receive a valid reply. Timeouts while waiting for a dial permit or opening the carrier leave the DNS check without a verdict.
 
 Deploy CancelResume support on both mesh nodes before shipping clients with the new cancellation request. Older peers keep the regular park TTL. See [session resumption](../bins/outline-server/docs/SESSION-RESUMPTION.md#cancelresume-for-owf-tcp).
 

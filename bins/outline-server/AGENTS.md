@@ -201,13 +201,12 @@ Prometheus metrics и локально пропатченные копии `h3` 
 - Session resumption и NAT behavior stateful. Сохраняй bounded queues, idle
   timeouts, replay windows и cancellation/shutdown semantics, если задача явно
   не меняет их.
-- Keepalive и pong-deadline: реле (`run_tcp_relay` / `run_vless_relay` /
-  `run_udp_relay`) держит периодический keepalive-тик (`keepalive_interval()`),
-  который на XHTTP-носителе — серверный `touch()` сессии (без wire-фрейма),
-  плюс pong-deadline reaping для молчаливых сессий. На H3-носителе живость
-  держит QUIC keep-alive / idle-timeout, и серверный Ping не пишется — реле
-  лишь учитывает полученные кадры в метрике. Не подменяй этот механизм
-  server-originated Ping или Pong-по-таймеру на H3.
+- Реле (`run_tcp_relay` / `run_vless_relay` / `run_udp_relay`) использует
+  `keepalive_interval()` для серверного `touch()` XHTTP-сессии без wire-фрейма.
+  `XhttpDuplex::has_pong_liveness()` возвращает `false`. Поэтому реле не закрывает
+  XHTTP-сессии по `pong_deadline`, если они передают данные только клиенту.
+  Состояние XHTTP-сессии отслеживает реестр, а живость соединения H3 определяют
+  QUIC keep-alive и idle timeout.
 
 ## Vendored patches
 

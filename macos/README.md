@@ -38,7 +38,7 @@ with an English gloss.
   IPv6 `reject` routes via loopback (`::/1` and `8000::/1`), preventing IPv6
   traffic from bypassing the tunnel on dual-stack networks while letting sockets
   fall back to IPv4 immediately without blackhole timeouts.
-- DNS management in TUN mode: before raising `utun`, `tun-runner.sh` saves the
+- DNS management in TUN mode: after setting up the TUN routes, `tun-runner.sh` saves the
   active service DNS in `/var/run/outline-proxy/dns.backup` and switches it to
   `127.0.0.1`, where the built-in `outline-tun` DNS proxy (UDP and TCP) handles
   queries. Uplink hostnames are resolved through the physical interface using
@@ -54,6 +54,11 @@ with an English gloss.
   lock on `/var/run/outline-proxy/lifecycle.flock`, acquired through macOS's
   `/usr/bin/perl`. A process waits up to 10 seconds for the lock. The kernel
   releases it when the last descriptor referring to it closes.
+  The helper reads the original DNS before changing it and verifies that the
+  service uses `127.0.0.1` before reporting a successful start. If either check
+  fails, it stops the tunnel, clears its routes and attempts DNS recovery.
+  If recovery fails, the helper reports an error and keeps the backup for a
+  retry. Startup recovery checks for a live tunnel under the same lock.
 - Menu-bar item: connect/disconnect, status, mode and server selection.
 - "TCP only" mode (no HTTP/3), a switch in Settings and in the menu-bar menu.
   It rewrites `xhttp_h3` to `xhttp_h2` in `owf_mode`, `vless_mode`, `ss_mode`,

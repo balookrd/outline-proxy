@@ -208,6 +208,8 @@ The park sequence also runs when the carrier failed, not only when it closed cle
 
 The Session ID is reserved at the start of the park sequence, before the reader is harvested (step 3 awaits the relay task), and the reservation is cleared once the entry is committed or the park is abandoned. Without it, a fast client redial that arrives while its own session is still parking would look the id up before it is in `by_id`, miss, and start a fresh session, losing the mid-stream bytes. With the reservation, a concurrent resume waits up to 5 s (`RESERVATION_WAIT`) for the park to commit or be abandoned. The same reservation covers the cluster edge-switch / failover path, where the redial arrives on an independent network stream.
 
+Resume and `CancelResume` subscribe to the observed reservation while holding its map read guard. If it is completed and replaced under the same Session ID before the waiter runs, the waiter still receives the first reservation's completion and rechecks `by_id`.
+
 ### Resume sequence
 
 On a new stream that carries `X-Outline-Resume`:

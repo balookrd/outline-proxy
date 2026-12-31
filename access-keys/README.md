@@ -174,6 +174,13 @@ existing directory modes are unchanged. A leftover `.tmp` file is not served by
 nginx — dotfile serving is closed (`location ~ /\.` in
 `nginx-subscription-headers.conf`).
 
+Before the first run on the node, create `<keys-dir>` with
+`sudo install -d -o root -g www-data -m 0750 <keys-dir>`. The nginx worker
+needs search permission on this directory and each parent. Check with
+`sudo -u www-data test -x <keys-dir>`. The generator changes the group of
+artifact files. A directory created by root under a `root:root` parent can
+still return HTTP 403 until its group or traversal permissions are corrected.
+
 The `www-data` group is set explicitly. `0640` works only with the right group:
 a file left as `root:root` is unreadable by the nginx worker, and every
 subscription answers `403` from the moment it is regenerated — clients discover

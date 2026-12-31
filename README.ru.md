@@ -127,7 +127,7 @@ outline-proxy/
 ├── macos/                 # клиент для строки меню macOS (Swift/AppKit)
 ├── windows/               # Windows GUI-клиент (Tauri v2 + Svelte 5) + README/CHANGELOG
 ├── crates/                # общие крейты (wire-протокол, transport, uplink, tun, crypto, routing, …)
-├── vendor/                # пропатченные h3, quinn-proto, rustls, hyper (одна копия, на уровне workspace)
+├── vendor/                # пропатченные h3, h3-quinn, quinn-proto, quinn-udp, rustls, hyper (одна копия, на уровне workspace)
 ├── .cargo/config.toml     # cross-build алиасы (server-* / client-* / ui-*)
 ├── .github/workflows/     # CI: lint/test-гейт, единый release / tag пайплайн, nightly по компонентам
 ├── AGENTS.md              # правила для контрибьюторов + монорепо-инварианты

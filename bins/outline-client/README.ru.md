@@ -1499,4 +1499,4 @@ cargo test -p outline-uplink standby
 
 ## Отслеживание локальных патчей
 
-Патчи vendored-крейтов (`vendor/h3`, `vendor/quinn-proto`, `vendor/rustls`, `vendor/hyper`) перечислены в общем для workspace [`PATCHES.ru.md`](../../PATCHES.ru.md).
+Патчи vendored-крейтов (`vendor/h3`, `vendor/h3-quinn`, `vendor/quinn-proto`, `vendor/quinn-udp`, `vendor/rustls`, `vendor/hyper`) перечислены в общем для workspace [`PATCHES.ru.md`](../../PATCHES.ru.md).

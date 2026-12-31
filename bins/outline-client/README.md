@@ -1495,4 +1495,4 @@ cargo test -p outline-uplink standby
 
 ## Local patch tracking
 
-Patches to vendored crates (`vendor/h3`, `vendor/quinn-proto`, `vendor/rustls`, `vendor/hyper`) are listed in the workspace-wide [`PATCHES.md`](../../PATCHES.md).
+Patches to vendored crates (`vendor/h3`, `vendor/h3-quinn`, `vendor/quinn-proto`, `vendor/quinn-udp`, `vendor/rustls`, `vendor/hyper`) are listed in the workspace-wide [`PATCHES.md`](../../PATCHES.md).
