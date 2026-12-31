@@ -24,6 +24,13 @@ is_valid_ipv4() {
     [ -n "$candidate" ] && printf '%s\n' "$candidate" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$'
 }
 
+extract_ipv4_dns_servers() {
+    awk '/nameserver\[[0-9]+\][[:space:]]*:/ { print $3 }' \
+        | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' \
+        | grep -Ev '^(127\.|10\.0\.85\.)' \
+        | sort -u || true
+}
+
 extract_valid_hosts() {
     local cfg="${1:-}"
     local extra_host="${2:-}"
@@ -251,6 +258,28 @@ case "$ACTION" in
                 fi
             done
         done <<< "$ALL_HOSTS"
+
+        # 3b. Add host bypass routes for the bootstrap DNS servers used by the
+        # built-in DNS proxy (original system DNS from scutil plus 1.1.1.1 and
+        # 8.8.8.8). Without them the 0.0.0.0/1 and 128.0.0.0/1 utun routes
+        # capture bootstrap queries and reconnect resolution of uplink
+        # hostnames hangs after the DNS cache expires.
+        DNS_SERVERS=$( {
+            /usr/sbin/scutil --dns 2>/dev/null | extract_ipv4_dns_servers
+            printf '%s\n' 1.1.1.1 8.8.8.8
+        } | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | sort -u || true )
+        for IP in $DNS_SERVERS; do
+            if is_valid_ipv4 "$IP"; then
+                if ! grep -Fxq "$IP" "$SERVER_IP_FILE" 2>/dev/null; then
+                    /sbin/route -q delete -host "$IP" >/dev/null 2>&1 || true
+                    if /sbin/route -n add -host "$IP" "$DEFAULT_GW" >/dev/null 2>&1; then
+                        echo "$IP" >> "$SERVER_IP_FILE"
+                    else
+                        echo "WARNING: failed to add DNS bypass route for $IP via $DEFAULT_GW" >> "$LOG_FILE"
+                    fi
+                fi
+            fi
+        done
 
         # 4. Launch outline-client in background from fixed root-owned path with isolated STATE_PATH
         STATE_PATH="$STATE_FILE" "$SYSTEM_BIN" --config "$CONFIG" >> "$LOG_FILE" 2>&1 &
