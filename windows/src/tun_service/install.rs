@@ -75,24 +75,6 @@ pub fn install_service() -> Result<(), String> {
     }
 
     let allowed_user_sid = parse_allow_user_sid_arg(std::env::args().skip(1))?;
-    if let Some(ref sid) = allowed_user_sid {
-        persist_allowed_user_sid(sid)?;
-    } else if let Ok(sid) = super::ipc::current_process_user_sid()
-        && is_valid_windows_sid(&sid)
-    {
-        // Only write fallback SID when no prior pipe_user.sid exists so manual
-        // elevated reinstalls preserve the originally authorized GUI user.
-        let run_dir = EnginePaths::production().run_dir;
-        std::fs::create_dir_all(&run_dir)
-            .map_err(|e| format!("create run dir {}: {e}", run_dir.display()))?;
-        harden_acl(&run_dir, true)?;
-        let sid_path = run_dir.join(PIPE_USER_SID_FILE);
-        if !sid_path.exists() {
-            persist_allowed_user_sid(&sid)?;
-        } else {
-            harden_acl(&sid_path, false)?;
-        }
-    }
 
     let target_dir = install_dir();
     std::fs::create_dir_all(&target_dir)
@@ -211,6 +193,27 @@ pub fn install_service() -> Result<(), String> {
             SERVICE_CONFIG_DESCRIPTION,
             &desc as *const _ as *const c_void,
         );
+    }
+
+    // Persist authorized pipe client SID only after SCM access and payload copy
+    // succeed, and before starting the service so it loads the updated value.
+    if let Some(ref sid) = allowed_user_sid {
+        persist_allowed_user_sid(sid)?;
+    } else if let Ok(sid) = super::ipc::current_process_user_sid()
+        && is_valid_windows_sid(&sid)
+    {
+        // Only write fallback SID when no prior pipe_user.sid exists so manual
+        // elevated reinstalls preserve the originally authorized GUI user.
+        let run_dir = EnginePaths::production().run_dir;
+        std::fs::create_dir_all(&run_dir)
+            .map_err(|e| format!("create run dir {}: {e}", run_dir.display()))?;
+        harden_acl(&run_dir, true)?;
+        let sid_path = run_dir.join(PIPE_USER_SID_FILE);
+        if !sid_path.exists() {
+            persist_allowed_user_sid(&sid)?;
+        } else {
+            harden_acl(&sid_path, false)?;
+        }
     }
 
     // SAFETY: service handle is valid; zero arguments and null arg vector are
@@ -586,6 +589,10 @@ extern "system" fn service_main(_argc: u32, _argv: *mut windows_sys::core::PWSTR
     set_status(status_handle, SERVICE_START_PENDING, 0, 3000);
 
     let paths = EnginePaths::production();
+    if std::fs::create_dir_all(&paths.run_dir).is_err() {
+        set_status(status_handle, SERVICE_STOPPED, 0, 0);
+        return;
+    }
     if let Err(err) = harden_acl(&paths.run_dir, true) {
         // Fail closed: never serve a privileged pipe when its authorization
         // file could still be writable by a non-admin user.

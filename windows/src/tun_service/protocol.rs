@@ -14,6 +14,7 @@ pub const SERVICE_BINARY_NAME: &str = "outline-proxy-service.exe";
 pub const CLIENT_BINARY_NAME: &str = "outline-client.exe";
 pub const WINTUN_DLL_NAME: &str = "wintun.dll";
 pub const SYSTEM_SID: &str = "S-1-5-18";
+pub const ADMINISTRATORS_SID: &str = "S-1-5-32-544";
 pub const PIPE_USER_SID_FILE: &str = "pipe_user.sid";
 
 pub const MAX_CONFIG_TOML_BYTES: usize = 512 * 1024;
@@ -178,8 +179,28 @@ pub fn is_valid_windows_sid(sid: &str) -> bool {
         return false;
     };
     !rest.is_empty()
-        && rest.bytes().all(|b| b.is_ascii_digit() || b == b'-')
-        && !rest.ends_with('-')
+        && rest
+            .split('-')
+            .all(|seg| !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Authorizes a connected named-pipe client matching the pipe SDDL
+/// (`SY`, enabled `BA`, or the configured installing user SID).
+pub fn authorize_pipe_client(
+    client_sid: &str,
+    is_admin_enabled: bool,
+    allowed_user_sid: Option<&str>,
+) -> Result<(), String> {
+    let sid = client_sid.trim();
+    if sid.eq_ignore_ascii_case(SYSTEM_SID) || is_admin_enabled {
+        return Ok(());
+    }
+    if let Some(allowed) = allowed_user_sid.map(str::trim)
+        && sid.eq_ignore_ascii_case(allowed)
+    {
+        return Ok(());
+    }
+    Err(format!("unauthorized TUN service pipe client SID: {sid}"))
 }
 
 /// Builds the named-pipe SDDL granting full access to SYSTEM and Administrators

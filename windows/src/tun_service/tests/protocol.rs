@@ -20,7 +20,25 @@ fn pipe_sddl_rejects_invalid_sid() {
     assert!(!is_valid_windows_sid("IU"));
     assert!(!is_valid_windows_sid("S-1-5-21;bad"));
     assert!(!is_valid_windows_sid("S-1-"));
+    assert!(!is_valid_windows_sid("S-1-5--1"));
+    assert!(!is_valid_windows_sid("S-1--5"));
     assert_eq!(pipe_sddl_for_user(Some("IU")), "D:P(A;;GA;;;SY)(A;;GA;;;BA)");
+    assert_eq!(pipe_sddl_for_user(Some("S-1-5--1")), "D:P(A;;GA;;;SY)(A;;GA;;;BA)");
+}
+
+#[test]
+fn authorize_pipe_client_allows_system_admins_and_installed_user() {
+    let user = "S-1-5-21-1-2-3-1001";
+    let other_admin = "S-1-5-21-1-2-3-500";
+    let other_user = "S-1-5-21-1-2-3-1002";
+
+    assert!(authorize_pipe_client(SYSTEM_SID, false, Some(user)).is_ok());
+    assert!(authorize_pipe_client(user, false, Some(user)).is_ok());
+    assert!(authorize_pipe_client("s-1-5-21-1-2-3-1001", false, Some(user)).is_ok());
+    assert!(authorize_pipe_client(other_admin, true, Some(user)).is_ok());
+    assert!(authorize_pipe_client(other_admin, true, None).is_ok());
+    assert!(authorize_pipe_client(other_user, false, Some(user)).is_err());
+    assert!(authorize_pipe_client(other_user, false, None).is_err());
 }
 
 #[test]

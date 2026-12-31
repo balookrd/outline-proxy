@@ -18,8 +18,8 @@ mod win {
         SDDL_REVISION_1,
     };
     use windows_sys::Win32::Security::{
-        GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
-        TokenUser,
+        GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_GROUPS, TOKEN_QUERY,
+        TOKEN_USER, TokenGroups, TokenUser,
     };
     use windows_sys::Win32::Storage::FileSystem::{
         CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FlushFileBuffers, OPEN_EXISTING,
@@ -35,10 +35,14 @@ mod win {
     };
 
     use super::super::protocol::{
-        INSTALL_DIR_NAME, MAX_MESSAGE_BYTES, PIPE_NAME, PIPE_USER_SID_FILE, SERVICE_BINARY_NAME,
-        SYSTEM_SID, ServiceRequest, ServiceResponse, decode_request_line, decode_response_line,
-        encode_message, is_valid_windows_sid, pipe_sddl_for_user, verify_server_identity_fields,
+        ADMINISTRATORS_SID, INSTALL_DIR_NAME, MAX_MESSAGE_BYTES, PIPE_NAME, PIPE_USER_SID_FILE,
+        SERVICE_BINARY_NAME, ServiceRequest, ServiceResponse, authorize_pipe_client,
+        decode_request_line, decode_response_line, encode_message, is_valid_windows_sid,
+        pipe_sddl_for_user, verify_server_identity_fields,
     };
+
+    const SE_GROUP_ENABLED: u32 = 0x0000_0004;
+    const SE_GROUP_USE_FOR_DENY_ONLY: u32 = 0x0000_0010;
 
     const PIPE_READ_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -205,18 +209,7 @@ mod win {
         }
         // SAFETY: Windows wrote a valid TOKEN_USER header into buf.
         let user = unsafe { &*(buf.as_ptr() as *const TOKEN_USER) };
-        let mut sid_w: windows_sys::core::PWSTR = ptr::null_mut();
-        // SAFETY: user.User.Sid is owned by buf for the duration of this call.
-        let converted = unsafe { ConvertSidToStringSidW(user.User.Sid, &mut sid_w) };
-        if converted == 0 || sid_w.is_null() {
-            return Err(format!("ConvertSidToStringSidW failed: {}", io::Error::last_os_error()));
-        }
-        let sid = wide_ptr_to_string(sid_w);
-        // SAFETY: sid_w was allocated by ConvertSidToStringSidW.
-        unsafe {
-            LocalFree(sid_w as *mut c_void);
-        }
-        Ok(sid)
+        sid_ptr_to_string(user.User.Sid)
     }
 
     pub(super) fn current_process_user_sid() -> Result<String, String> {
@@ -233,7 +226,72 @@ mod win {
         token_user_sid(token)
     }
 
-    fn process_user_sid(pid: u32) -> Result<String, String> {
+    fn sid_ptr_to_string(sid_ptr: windows_sys::Win32::Security::PSID) -> Result<String, String> {
+        let mut sid_w: windows_sys::core::PWSTR = ptr::null_mut();
+        // SAFETY: caller ensures `sid_ptr` points to a live SID buffer for this call.
+        let converted = unsafe { ConvertSidToStringSidW(sid_ptr, &mut sid_w) };
+        if converted == 0 || sid_w.is_null() {
+            return Err(format!("ConvertSidToStringSidW failed: {}", io::Error::last_os_error()));
+        }
+        let sid = wide_ptr_to_string(sid_w);
+        // SAFETY: sid_w was allocated by ConvertSidToStringSidW.
+        unsafe {
+            LocalFree(sid_w as *mut c_void);
+        }
+        Ok(sid)
+    }
+
+    fn token_has_enabled_admin_group(token: HANDLE) -> Result<bool, String> {
+        let mut needed = 0u32;
+        // SAFETY: probe buffer size; token is a valid handle with TOKEN_QUERY.
+        unsafe {
+            let _ = GetTokenInformation(token, TokenGroups, ptr::null_mut(), 0, &mut needed);
+        }
+        if needed == 0 {
+            return Err(format!(
+                "GetTokenInformation(TokenGroups) size failed: {}",
+                io::Error::last_os_error()
+            ));
+        }
+        let mut buf = vec![0u64; (needed as usize).div_ceil(8)];
+        // SAFETY: buf is 8-byte aligned and holds at least `needed` bytes.
+        let ok = unsafe {
+            GetTokenInformation(
+                token,
+                TokenGroups,
+                buf.as_mut_ptr() as *mut c_void,
+                (buf.len() * 8) as u32,
+                &mut needed,
+            )
+        };
+        if ok == 0 {
+            return Err(format!(
+                "GetTokenInformation(TokenGroups) failed: {}",
+                io::Error::last_os_error()
+            ));
+        }
+        // SAFETY: Windows wrote a valid TOKEN_GROUPS header followed by
+        // `GroupCount` SID_AND_ATTRIBUTES entries within `buf`.
+        let groups = unsafe {
+            let header = &*(buf.as_ptr() as *const TOKEN_GROUPS);
+            std::slice::from_raw_parts(header.Groups.as_ptr(), header.GroupCount as usize)
+        };
+        for entry in groups {
+            if (entry.Attributes & SE_GROUP_ENABLED) == 0
+                || (entry.Attributes & SE_GROUP_USE_FOR_DENY_ONLY) != 0
+            {
+                continue;
+            }
+            if let Ok(sid) = sid_ptr_to_string(entry.Sid)
+                && sid.eq_ignore_ascii_case(ADMINISTRATORS_SID)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn process_identity(pid: u32) -> Result<(String, bool, String), String> {
         // SAFETY: opens target process with minimal query rights; closed via PipeHandle.
         let proc_handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
         if proc_handle.is_null() {
@@ -247,16 +305,8 @@ mod win {
             return Err(format!("OpenProcessToken({pid}) failed: {}", io::Error::last_os_error()));
         }
         let _tok_guard = PipeHandle(token);
-        token_user_sid(token)
-    }
-
-    fn process_image_path(pid: u32) -> Result<String, String> {
-        // SAFETY: opens target process with minimal query rights; closed via PipeHandle.
-        let proc_handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-        if proc_handle.is_null() {
-            return Err(format!("OpenProcess({pid}) failed: {}", io::Error::last_os_error()));
-        }
-        let _proc_guard = PipeHandle(proc_handle);
+        let sid = token_user_sid(token)?;
+        let is_admin = token_has_enabled_admin_group(token)?;
         let mut buf = vec![0u16; 1024];
         let mut len = buf.len() as u32;
         // SAFETY: buf is writable for `len` u16 elements.
@@ -267,7 +317,8 @@ mod win {
                 io::Error::last_os_error()
             ));
         }
-        Ok(String::from_utf16_lossy(&buf[..len as usize]))
+        let image = String::from_utf16_lossy(&buf[..len as usize]);
+        Ok((sid, is_admin, image))
     }
 
     fn expected_service_exe_path() -> String {
@@ -291,8 +342,7 @@ mod win {
                 io::Error::last_os_error()
             ));
         }
-        let sid = process_user_sid(server_pid)?;
-        let image = process_image_path(server_pid)?;
+        let (sid, _is_admin, image) = process_identity(server_pid)?;
         let expected = expected_service_exe_path();
         verify_server_identity_fields(&sid, &image, &expected)
     }
@@ -307,16 +357,8 @@ mod win {
                 io::Error::last_os_error()
             ));
         }
-        let sid = process_user_sid(client_pid)?;
-        if sid == SYSTEM_SID {
-            return Ok(());
-        }
-        if let Some(allowed) = allowed_user_sid
-            && sid.eq_ignore_ascii_case(allowed)
-        {
-            return Ok(());
-        }
-        Err(format!("unauthorized TUN service pipe client SID: {sid}"))
+        let (sid, is_admin, _image) = process_identity(client_pid)?;
+        authorize_pipe_client(&sid, is_admin, allowed_user_sid)
     }
 
     fn load_allowed_user_sid() -> Option<String> {
