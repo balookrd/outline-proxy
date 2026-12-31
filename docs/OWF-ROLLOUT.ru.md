@@ -302,7 +302,8 @@ curl -fsS -X POST http://127.0.0.1:9191/control/apply \
   - `outline_ws_owf_h2_pool_carriers{state}`,
     `outline_ws_owf_h2_carriers_dialed_total{result}`,
     `outline_ws_owf_h2_redials_total{reason,uplink,source}` — состояние пула `owf_h2`.
-  - `outline_ws_owf_h1_flow_cap_rejected_total{uplink,source}` и
+  - `outline_ws_owf_h1_flow_cap_rejected_total{uplink,source}`,
+    `outline_ws_owf_h1_flow_wait_seconds` и
     `outline_ws_owf_h1_post_errors_total{reason,uplink,source}` — диагностика `owf_h1`
     (`packet-up`).
   - `outline_ws_h3_pool_carriers{kind,state}`,

@@ -794,7 +794,7 @@ async fn do_tcp_ss_setup(
         debug!(
             uplink = %setup.name,
             target = %target,
-            transport = "ws",
+            transport = "xhttp",
             protocol = "vless",
             "opened VLESS uplink"
         );
@@ -828,7 +828,7 @@ async fn do_tcp_ss_setup(
         .with_diag(diag)
         .with_expect_ack_prefix(expect_ack_prefix)
         .with_expect_downlink_replay(expect_downlink_replay);
-    send_initial_ss_target(&mut writer, setup, target, "ws").await?;
+    send_initial_ss_target(&mut writer, setup, target, "xhttp").await?;
     Ok((writer, reader))
 }
 

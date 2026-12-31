@@ -305,7 +305,8 @@ exports low-cardinality Prometheus metrics on both sides:
   - `outline_ws_owf_h2_pool_carriers{state}`,
     `outline_ws_owf_h2_carriers_dialed_total{result}`,
     `outline_ws_owf_h2_redials_total{reason,uplink,source}` — `owf_h2` carrier-pool health.
-  - `outline_ws_owf_h1_flow_cap_rejected_total{uplink,source}` and
+  - `outline_ws_owf_h1_flow_cap_rejected_total{uplink,source}`,
+    `outline_ws_owf_h1_flow_wait_seconds`, and
     `outline_ws_owf_h1_post_errors_total{reason,uplink,source}` — `owf_h1` (`packet-up`)
     diagnostics.
   - `outline_ws_h3_pool_carriers{kind,state}`,

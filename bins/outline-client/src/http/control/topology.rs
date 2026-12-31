@@ -306,7 +306,7 @@ fn effective_mode(
     capped_to: Option<&str>,
 ) -> Option<String> {
     let mode = configured?;
-    let supports_downgrade = matches!(transport, "ss" | "vless" | "owf" | "ws");
+    let supports_downgrade = matches!(transport, "ss" | "vless" | "owf");
     if !(downgrade_active && supports_downgrade) {
         return Some(mode.to_string());
     }

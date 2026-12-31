@@ -23,7 +23,7 @@ async fn send_owf_diagnostic_batch(uplink: &UplinkConfig, batch: DiagnosticBatch
                 cache: &cache,
                 url,
                 mode: uplink.owf_mode,
-                source: DialSource::Probe,
+                source: DialSource::Traffic,
                 network: uplink.dial_network(),
                 target: TargetAddr::Domain("diagnostics.invalid".into(), 443),
                 auth_key: &auth_key,

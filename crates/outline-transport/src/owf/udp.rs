@@ -358,7 +358,10 @@ impl OwfUdpTransport {
                 }
                 matches!(res, Ok(Ok(())))
             } else {
-                active.writer.lock().await.abort_without_open().await;
+                let _ = tokio::time::timeout(Duration::from_secs(2), async {
+                    active.writer.lock().await.cancel_local_close().await
+                })
+                .await;
                 false
             };
             let task = active.reader_task.lock().take();
@@ -621,7 +624,10 @@ impl OwfUdpTransport {
                 }
                 matches!(res, Ok(Ok(())))
             } else {
-                active.writer.lock().await.abort_without_open().await;
+                let _ = tokio::time::timeout(Duration::from_secs(2), async {
+                    active.writer.lock().await.cancel_local_close().await
+                })
+                .await;
                 false
             };
             let task = active.reader_task.lock().take();

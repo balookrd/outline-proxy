@@ -1,8 +1,15 @@
-use anyhow::{Context, Result, anyhow};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+#[cfg(test)]
+use anyhow::anyhow;
+use anyhow::{Context, Result};
+use std::net::SocketAddr;
+#[cfg(test)]
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
+#[cfg(test)]
 use std::time::Duration;
-use tokio::net::{UdpSocket, lookup_host};
+#[cfg(test)]
+use tokio::net::UdpSocket;
+use tokio::net::lookup_host;
 use tracing::warn;
 
 use crate::dns_cache::{AddrPreference, DnsCache};
@@ -64,6 +71,7 @@ pub async fn resolve_host_with_preference(
 
 /// Resolves `host` via `upstream_dns` over UDP, optionally binding the socket
 /// to `if_index` on macOS (`IP_BOUND_IF`) so the query bypasses `utun`.
+#[cfg(test)]
 pub async fn resolve_via_upstream_bypass(
     host: &str,
     port: u16,
@@ -108,6 +116,7 @@ pub async fn resolve_via_upstream_bypass(
     parse_dns_a_answers(&resp[..len], txid, port)
 }
 
+#[cfg(test)]
 fn build_dns_a_query(txid: u16, host: &str) -> Result<Vec<u8>> {
     let trimmed = host.trim_end_matches('.');
     if trimmed.is_empty() || trimmed.len() > 253 {
@@ -128,6 +137,7 @@ fn build_dns_a_query(txid: u16, host: &str) -> Result<Vec<u8>> {
     Ok(pkt)
 }
 
+#[cfg(test)]
 fn skip_dns_name(pkt: &[u8], mut offset: usize) -> Option<usize> {
     let mut jumps = 0;
     while offset < pkt.len() {
@@ -150,6 +160,7 @@ fn skip_dns_name(pkt: &[u8], mut offset: usize) -> Option<usize> {
     None
 }
 
+#[cfg(test)]
 fn parse_dns_a_answers(pkt: &[u8], expected_txid: u16, port: u16) -> Result<Vec<SocketAddr>> {
     if pkt.len() < 12 {
         return Err(anyhow!("truncated DNS response"));

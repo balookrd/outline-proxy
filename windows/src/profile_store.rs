@@ -1027,7 +1027,7 @@ fn is_ws_transport_line(line: &str) -> bool {
     let Some(rest) = rest.strip_prefix('=') else {
         return false;
     };
-    let val = rest.trim();
+    let val = rest.split('#').next().unwrap_or("").trim();
     val.eq_ignore_ascii_case("\"ws\"") || val.eq_ignore_ascii_case("'ws'")
 }
 

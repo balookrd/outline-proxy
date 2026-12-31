@@ -127,7 +127,7 @@ pub(crate) struct ServerH3Section {
     #[serde(default)]
     pub certs: Option<Vec<TlsCertSection>>,
     /// ALPN protocols to advertise on the HTTP/3 QUIC endpoint. Only `"h3"`
-    /// (HTTP/3 + WebSocket-over-HTTP/3) is supported; defaults to `["h3"]`
+    /// (HTTP/3 for XHTTP/OWF) is supported; defaults to `["h3"]`
     /// when unset.
     #[serde(default)]
     pub alpn: Option<Vec<String>>,
