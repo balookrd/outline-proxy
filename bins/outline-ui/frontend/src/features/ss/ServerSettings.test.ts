@@ -20,6 +20,9 @@ describe('ServerSettings view (SS)', () => {
 
     await user.click(screen.getByRole('tab', { name: 'Subscriptions' }));
     expect(screen.queryByLabelText(/file_extension/i)).not.toBeInTheDocument();
+    expect(screen.getByLabelText('url_base')).toHaveAccessibleDescription(
+      'Base HTTP URL for generated subscription files (.toml, .json, and .txt).',
+    );
   });
 
   it('renders all 5 tabs, supports click + keyboard tab switching, and shows DriftBadge', async () => {

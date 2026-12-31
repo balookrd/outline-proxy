@@ -2337,7 +2337,7 @@
                       aria-describedby="ak-url-base-hint"
                     />
                     <span id="ak-url-base-hint" class="hint">
-                      Base HTTP URL serving generated subscription artifacts (for <code>owf://</code> / <code>happ://</code> links).
+                      Base HTTP URL for generated subscription files (.toml, .json, and .txt).
                     </span>
                   </div>
 
