@@ -22,11 +22,12 @@ use super::super::carrier_padding::CoverParams;
 use super::super::frame_writer::run_frame_writer;
 use super::super::h3_datagram::DatagramActivity;
 use super::super::session_socket::{SessionFrame, SessionSocket};
-use outline_wire::padding::PaddingScheme;
+use outline_wire::padding::{ControlSignal, PaddingDecoder, PaddingScheme};
 
 #[derive(Default)]
 struct Counters {
     send: AtomicUsize,
+    sent: std::sync::Mutex<Vec<u8>>,
 }
 
 /// A `SessionSocket` whose writer half only records how many times the writer
@@ -57,8 +58,11 @@ impl SessionSocket for MockSession {
         unimplemented!("the writer task never reads")
     }
 
-    async fn send(writer: &mut Self::Writer, _msg: Self::Msg) -> Result<()> {
+    async fn send(writer: &mut Self::Writer, msg: Self::Msg) -> Result<()> {
         writer.0.send.fetch_add(1, Ordering::SeqCst);
+        if let MockMsg::Binary(bytes) = msg {
+            writer.0.sent.lock().unwrap().extend_from_slice(&bytes);
+        }
         Ok(())
     }
 
@@ -283,4 +287,61 @@ async fn writer_stops_cover_after_max_frames_and_wakes_on_activity() {
     drop(ctrl_tx);
     drop(data_tx);
     let _ = task.await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn throttle_monitor_signal_makes_writer_emit_switch_octl() {
+    use super::super::throughput_monitor::{
+        ThrottleDetectParams, ThroughputMonitor, run_throttle_tick,
+    };
+
+    let params = ThrottleDetectParams {
+        enabled: true,
+        ratio: 2.0,
+        window: Duration::from_secs(1),
+        sustain_windows: 1,
+        min_in_bytes_per_sec: 0,
+        signal_cooldown: Duration::from_secs(1),
+    };
+    let monitor = ThroughputMonitor::new(params);
+    let tick = tokio::spawn(run_throttle_tick(Arc::clone(&monitor)));
+
+    let counters = Arc::new(Counters::default());
+    let writer = MockWriter(Arc::clone(&counters));
+    let (ctrl_tx, ctrl_rx) = mpsc::channel::<MockMsg>(8);
+    let (data_tx, data_rx) = mpsc::channel::<MockMsg>(8);
+    let writer_task = tokio::spawn(run_frame_writer::<MockSession>(
+        writer,
+        ctrl_rx,
+        data_rx,
+        test_metrics(),
+        Transport::Udp,
+        Protocol::Http1,
+        AppProtocol::Shadowsocks,
+        None,
+        Some(Arc::clone(&monitor)),
+        None,
+    ));
+
+    monitor.add_inbound(10_000_000);
+    monitor.note_backlog();
+    tokio::time::sleep(Duration::from_millis(1600)).await;
+    assert!(
+        counters.send.load(Ordering::SeqCst) >= 1,
+        "throttle monitor must trigger a writer control frame"
+    );
+    let sent = counters.sent.lock().unwrap().clone();
+    let mut decoder = PaddingDecoder::new();
+    let mut discard = Vec::new();
+    decoder.push(&sent, &mut discard);
+    assert_eq!(
+        decoder.take_control(),
+        Some(ControlSignal::ThrottleSwitchUplink),
+        "writer must emit an OCTL ThrottleSwitchUplink cover frame"
+    );
+
+    tick.abort();
+    drop(ctrl_tx);
+    drop(data_tx);
+    let _ = writer_task.await;
 }
