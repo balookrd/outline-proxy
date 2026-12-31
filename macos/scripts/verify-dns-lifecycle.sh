@@ -26,6 +26,10 @@ echo "CALL:$INPUT" >> "${SCUTIL_LOG:?}"
 if [ "${MOCK_SCUTIL_FAIL:-0}" = "1" ]; then
     exit 1
 fi
+if [ "${MOCK_SCUTIL_SHOW_SERVICE_FAIL:-0}" = "1" ] \
+    && printf '%s\n' "$INPUT" | grep -q 'show State:/Network/Service/SVC-123/DNS'; then
+    exit 42
+fi
 if printf '%s\n' "$INPUT" | grep -q 'show State:/Network/Global/IPv4'; then
     echo "  PrimaryService : SVC-123"
 elif printf '%s\n' "$INPUT" | grep -q 'show State:/Network/Service/SVC-123/DNS'; then
@@ -132,17 +136,40 @@ if [ ! -f "$RUN_DIR/dns.backup" ]; then
 fi
 export MOCK_SCUTIL_SEMANTIC_FAIL=0
 
-# 4. backup_and_set_dns must NOT record 127.0.0.1 or ::1 as original DNS.
+# 3c. EMPTY restore must not treat a failed read-back as proof of removal.
+cat > "$RUN_DIR/dns.backup" << 'BACKUP'
+SERVICE_ID=SVC-123
+SERVERS=EMPTY
+BACKUP
+rm -f "$SCUTIL_STATE"
+export MOCK_SCUTIL_SHOW_SERVICE_FAIL=1
+if restore_dns; then
+    echo "FAIL: restore_dns accepted failed scutil show as EMPTY success" >&2
+    exit 1
+fi
+if [ ! -f "$RUN_DIR/dns.backup" ]; then
+    echo "FAIL: restore_dns deleted backup after failed show read-back" >&2
+    exit 1
+fi
+export MOCK_SCUTIL_SHOW_SERVICE_FAIL=0
+
+# 4. backup_and_set_dns must preserve legitimate local/loopback resolvers.
 rm -f "$RUN_DIR/dns.backup" "$SCUTIL_STATE"
 export MOCK_SCUTIL_DNS=$'<dictionary> {\n  ServerAddresses : <array> {\n    0 : 127.0.0.1\n    1 : ::1\n    2 : 9.9.9.9\n  }\n}'
 backup_and_set_dns
-assert_eq "$(grep '^SERVERS=' "$RUN_DIR/dns.backup")" "SERVERS=9.9.9.9" "loopback filtered from backup"
+assert_eq "$(grep '^SERVERS=' "$RUN_DIR/dns.backup")" "SERVERS=127.0.0.1 ::1 9.9.9.9" "local resolvers preserved in backup"
 
-# 5. backup_and_set_dns with only loopback stores EMPTY.
+# 5. backup_and_set_dns with a local loopback resolver preserves it.
 rm -f "$RUN_DIR/dns.backup" "$SCUTIL_STATE"
 export MOCK_SCUTIL_DNS=$'<dictionary> {\n  ServerAddresses : <array> {\n    0 : 127.0.0.1\n  }\n}'
 backup_and_set_dns
-assert_eq "$(grep '^SERVERS=' "$RUN_DIR/dns.backup")" "SERVERS=EMPTY" "loopback-only DNS saved as EMPTY"
+assert_eq "$(grep '^SERVERS=' "$RUN_DIR/dns.backup")" "SERVERS=127.0.0.1" "local loopback resolver preserved"
+
+# 5a. Truly empty DNS stores EMPTY.
+rm -f "$RUN_DIR/dns.backup" "$SCUTIL_STATE"
+export MOCK_SCUTIL_DNS='<dictionary> {'
+backup_and_set_dns
+assert_eq "$(grep '^SERVERS=' "$RUN_DIR/dns.backup")" "SERVERS=EMPTY" "empty DNS saved as EMPTY"
 
 # 5b. Corrupt backup is quarantined so it cannot block future sessions.
 rm -f "$RUN_DIR/dns.backup" "$RUN_DIR"/dns.backup.invalid.* "$SCUTIL_STATE"

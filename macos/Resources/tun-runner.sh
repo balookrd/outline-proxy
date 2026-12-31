@@ -102,28 +102,38 @@ is_valid_dns_backup_file() {
 
 acquire_lifecycle_lock() {
     local lock="$RUN_DIR/lifecycle.lock"
+    local reap="$lock.reap"
     local tries=0
     while ! mkdir "$lock" 2>/dev/null; do
-        if [ -f "$lock/pid" ]; then
-            local owner
-            owner=$(cat "$lock/pid" 2>/dev/null || true)
-            if [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null; then
-                local stale="$lock.stale.$$.$tries"
-                if mv "$lock" "$stale" 2>/dev/null; then
-                    rm -rf "$stale"
-                    continue
+        # Only one process may inspect/remove a stale lock at a time; otherwise
+        # two reapers can race and remove a fresh lock created by one of them.
+        if mkdir "$reap" 2>/dev/null; then
+            local stale=0
+            if [ -f "$lock/pid" ]; then
+                local owner
+                owner=$(cat "$lock/pid" 2>/dev/null || true)
+                if [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null; then
+                    stale=1
+                fi
+            else
+                local lock_mtime now_ts
+                lock_mtime=$(stat -f '%m' "$lock" 2>/dev/null || echo 0)
+                now_ts=$(date +%s)
+                if [ "$lock_mtime" -gt 0 ] && [ $((now_ts - lock_mtime)) -ge 5 ]; then
+                    stale=1
                 fi
             fi
+            if [ "$stale" -eq 1 ]; then
+                rm -rf "$lock"
+            fi
+            rm -rf "$reap"
+            sleep 0.05
         else
-            local lock_mtime now_ts
-            lock_mtime=$(stat -f '%m' "$lock" 2>/dev/null || echo 0)
+            local reap_mtime now_ts
+            reap_mtime=$(stat -f '%m' "$reap" 2>/dev/null || echo 0)
             now_ts=$(date +%s)
-            if [ "$lock_mtime" -gt 0 ] && [ $((now_ts - lock_mtime)) -ge 5 ]; then
-                local stale="$lock.stale.$$.$tries"
-                if mv "$lock" "$stale" 2>/dev/null; then
-                    rm -rf "$stale"
-                    continue
-                fi
+            if [ "$reap_mtime" -gt 0 ] && [ $((now_ts - reap_mtime)) -ge 5 ]; then
+                rm -rf "$reap"
             fi
         fi
         tries=$((tries + 1))
@@ -197,7 +207,7 @@ backup_and_set_dns() {
 
         local filtered_servers=""
         for addr in $existing_servers; do
-            if printf '%s\n' "$addr" | grep -Eq '^[0-9A-Fa-f:.]+$' && ! is_loopback_dns "$addr"; then
+            if printf '%s\n' "$addr" | grep -Eq '^[0-9A-Fa-f:.]+$'; then
                 filtered_servers="${filtered_servers:+$filtered_servers }$addr"
             fi
         done
@@ -246,7 +256,7 @@ restore_dns() {
 
     local safe_servers=""
     for addr in $servers; do
-        if printf '%s\n' "$addr" | grep -Eq '^[0-9A-Fa-f:.]+$' && ! is_loopback_dns "$addr"; then
+        if printf '%s\n' "$addr" | grep -Eq '^[0-9A-Fa-f:.]+$'; then
             safe_servers="${safe_servers:+$safe_servers }$addr"
         fi
     done
@@ -255,26 +265,28 @@ restore_dns() {
     if [ "$servers" = "EMPTY" ] || [ -z "$servers" ] || [ -z "$safe_servers" ]; then
         if printf 'remove State:/Network/Service/%s/DNS\n' "$service_id" | "$SCUTIL_BIN" >/dev/null 2>&1; then
             local removed_state
-            removed_state=$(printf 'show State:/Network/Service/%s/DNS\n' "$service_id" | "$SCUTIL_BIN" 2>/dev/null || true)
-            if ! printf '%s\n' "$removed_state" | grep -q 'ServerAddresses'; then
-                scutil_ok=1
+            if removed_state=$(printf 'show State:/Network/Service/%s/DNS\n' "$service_id" | "$SCUTIL_BIN" 2>/dev/null); then
+                if ! printf '%s\n' "$removed_state" | grep -q 'ServerAddresses'; then
+                    scutil_ok=1
+                fi
             fi
         fi
     else
         if printf 'd.init\nd.add ServerAddresses * %s\nset State:/Network/Service/%s/DNS\n' "$safe_servers" "$service_id" \
             | "$SCUTIL_BIN" >/dev/null 2>&1; then
             local restored_state restored_addrs
-            restored_state=$(printf 'show State:/Network/Service/%s/DNS\n' "$service_id" | "$SCUTIL_BIN" 2>/dev/null || true)
-            restored_addrs=$(printf '%s\n' "$restored_state" \
-                | awk '/ServerAddresses : <array>/ {in_arr=1; next} in_arr && /}/ {exit} in_arr && /:/ {print $3}' || true)
-            scutil_ok=1
-            local addr
-            for addr in $safe_servers; do
-                if ! printf '%s\n' "$restored_addrs" | grep -Fixq -- "$addr"; then
-                    scutil_ok=0
-                    break
-                fi
-            done
+            if restored_state=$(printf 'show State:/Network/Service/%s/DNS\n' "$service_id" | "$SCUTIL_BIN" 2>/dev/null); then
+                restored_addrs=$(printf '%s\n' "$restored_state" \
+                    | awk '/ServerAddresses : <array>/ {in_arr=1; next} in_arr && /}/ {exit} in_arr && /:/ {print $3}' || true)
+                scutil_ok=1
+                local addr
+                for addr in $safe_servers; do
+                    if ! printf '%s\n' "$restored_addrs" | grep -Fixq -- "$addr"; then
+                        scutil_ok=0
+                        break
+                    fi
+                done
+            fi
         fi
     fi
 
