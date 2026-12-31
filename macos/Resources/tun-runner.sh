@@ -75,28 +75,86 @@ is_valid_service_id() {
 
 is_loopback_dns() {
     local addr="${1:-}"
-    case "$addr" in
-        127.*|::1|0:0:0:0:0:0:0:1) return 0 ;;
+    local lower
+    lower=$(printf '%s' "$addr" | tr 'A-F' 'a-f')
+    case "$lower" in
+        127.*|::1|0:0:0:0:0:0:0:1|::ffff:127.*) return 0 ;;
         *) return 1 ;;
     esac
+}
+
+is_valid_dns_backup_file() {
+    local f="${1:-}"
+    [ -f "$f" ] || return 1
+    local sid servers
+    sid=$(sed -n 's/^SERVICE_ID=//p' "$f" | head -n 1)
+    servers=$(sed -n 's/^SERVERS=//p' "$f" | head -n 1)
+    is_valid_service_id "$sid" || return 1
+    [ -n "$servers" ] || return 1
+    if [ "$servers" != "EMPTY" ]; then
+        local addr
+        for addr in $servers; do
+            printf '%s\n' "$addr" | grep -Eq '^[0-9A-Fa-f:.]+$' || return 1
+        done
+    fi
+    return 0
+}
+
+acquire_lifecycle_lock() {
+    local lock="$RUN_DIR/lifecycle.lock"
+    local tries=0
+    while ! mkdir "$lock" 2>/dev/null; do
+        if [ -f "$lock/pid" ]; then
+            local owner
+            owner=$(cat "$lock/pid" 2>/dev/null || true)
+            if [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null; then
+                rm -rf "$lock"
+                continue
+            fi
+        fi
+        tries=$((tries + 1))
+        if [ "$tries" -ge 100 ]; then
+            echo "WARNING: timed out waiting for lifecycle lock $lock" >> "$RUN_DIR/tun.log"
+            return 1
+        fi
+        sleep 0.1
+    done
+    echo "$$" > "$lock/pid"
+}
+
+release_lifecycle_lock() {
+    local lock="$RUN_DIR/lifecycle.lock"
+    local owner
+    owner=$(cat "$lock/pid" 2>/dev/null || true)
+    if [ "$owner" = "$$" ]; then
+        rm -rf "$lock"
+    fi
 }
 
 stop_watchdog() {
     local wd_pid_file="$RUN_DIR/tun.watchdog.pid"
     [ -f "$wd_pid_file" ] || return 0
-    local wd_pid
+    local wd_pid cmd
     wd_pid=$(cat "$wd_pid_file" 2>/dev/null || true)
     if [ -n "$wd_pid" ] && [ "$wd_pid" -gt 1 ] 2>/dev/null; then
-        if kill -0 "$wd_pid" 2>/dev/null; then
-            kill -TERM "$wd_pid" 2>/dev/null || true
-            for _ in $(seq 1 10); do
-                kill -0 "$wd_pid" 2>/dev/null || break
-                sleep 0.1
-            done
-            if kill -0 "$wd_pid" 2>/dev/null; then
-                kill -9 "$wd_pid" 2>/dev/null || true
-            fi
-        fi
+        cmd=$(ps -p "$wd_pid" -o command= 2>/dev/null || true)
+        case "$cmd" in
+            *__watchdog*|*tun-runner.sh*)
+                if kill -0 "$wd_pid" 2>/dev/null; then
+                    kill -TERM "$wd_pid" 2>/dev/null || true
+                    for _ in $(seq 1 10); do
+                        kill -0 "$wd_pid" 2>/dev/null || break
+                        sleep 0.1
+                    done
+                    if kill -0 "$wd_pid" 2>/dev/null; then
+                        kill -9 "$wd_pid" 2>/dev/null || true
+                    fi
+                fi
+                ;;
+            *)
+                echo "WARNING: refusing to signal non-watchdog pid $wd_pid ($cmd)" >> "$RUN_DIR/tun.log"
+                ;;
+        esac
     fi
     rm -f "$wd_pid_file"
 }
@@ -111,7 +169,13 @@ backup_and_set_dns() {
     fi
 
     # Never overwrite an existing valid backup (e.g. from an unclean prior exit
-    # where system DNS may still be pointed at 127.0.0.1).
+    # where system DNS may still be pointed at 127.0.0.1). Quarantine a corrupt
+    # or half-written file so it cannot block every future session forever.
+    if [ -f "$dns_backup_file" ] && ! is_valid_dns_backup_file "$dns_backup_file"; then
+        local quarantine="$dns_backup_file.invalid.$(date +%s).$$"
+        mv -f "$dns_backup_file" "$quarantine" 2>/dev/null || true
+        echo "WARNING: quarantined invalid dns.backup as $quarantine" >> "$RUN_DIR/tun.log"
+    fi
     if [ ! -f "$dns_backup_file" ]; then
         local existing_servers
         existing_servers=$(printf 'show State:/Network/Service/%s/DNS\n' "$primary_service" | "$SCUTIL_BIN" 2>/dev/null \
@@ -119,11 +183,12 @@ backup_and_set_dns() {
 
         local filtered_servers=""
         for addr in $existing_servers; do
-            if ! is_loopback_dns "$addr"; then
+            if printf '%s\n' "$addr" | grep -Eq '^[0-9A-Fa-f:.]+$' && ! is_loopback_dns "$addr"; then
                 filtered_servers="${filtered_servers:+$filtered_servers }$addr"
             fi
         done
 
+        local backup_tmp="$dns_backup_file.tmp.$$"
         {
             echo "SERVICE_ID=$primary_service"
             if [ -n "$filtered_servers" ]; then
@@ -131,8 +196,9 @@ backup_and_set_dns() {
             else
                 echo "SERVERS=EMPTY"
             fi
-        } > "$dns_backup_file"
-        chmod 0644 "$dns_backup_file" 2>/dev/null || true
+        } > "$backup_tmp"
+        chmod 0644 "$backup_tmp" 2>/dev/null || true
+        mv -f "$backup_tmp" "$dns_backup_file"
     fi
 
     # Loopback avoids resolver interface pinning to en0 and interception by
@@ -146,6 +212,13 @@ restore_dns() {
     local dns_backup_file="$RUN_DIR/dns.backup"
     [ -f "$dns_backup_file" ] || return 0
 
+    if ! is_valid_dns_backup_file "$dns_backup_file"; then
+        local quarantine="$dns_backup_file.invalid.$(date +%s).$$"
+        mv -f "$dns_backup_file" "$quarantine" 2>/dev/null || true
+        echo "WARNING: invalid dns.backup quarantined as $quarantine" >> "$RUN_DIR/tun.log"
+        return 1
+    fi
+
     local service_id=""
     local servers=""
     while IFS='=' read -r k v; do
@@ -155,32 +228,35 @@ restore_dns() {
         esac
     done < "$dns_backup_file"
 
-    if ! is_valid_service_id "$service_id"; then
-        echo "WARNING: invalid SERVICE_ID in dns.backup; keeping file for manual inspection" >> "$RUN_DIR/tun.log"
-        return 1
-    fi
+    local safe_servers=""
+    for addr in $servers; do
+        if printf '%s\n' "$addr" | grep -Eq '^[0-9A-Fa-f:.]+$' && ! is_loopback_dns "$addr"; then
+            safe_servers="${safe_servers:+$safe_servers }$addr"
+        fi
+    done
 
     local scutil_ok=0
-    if [ "$servers" = "EMPTY" ] || [ -z "$servers" ]; then
+    if [ "$servers" = "EMPTY" ] || [ -z "$servers" ] || [ -z "$safe_servers" ]; then
         if printf 'remove State:/Network/Service/%s/DNS\n' "$service_id" | "$SCUTIL_BIN" >/dev/null 2>&1; then
-            scutil_ok=1
+            local removed_state
+            removed_state=$(printf 'show State:/Network/Service/%s/DNS\n' "$service_id" | "$SCUTIL_BIN" 2>/dev/null || true)
+            if ! printf '%s\n' "$removed_state" | grep -q 'ServerAddresses'; then
+                scutil_ok=1
+            fi
         fi
     else
-        local safe_servers=""
-        for addr in $servers; do
-            if printf '%s\n' "$addr" | grep -Eq '^[0-9A-Fa-f:.]+$' && ! is_loopback_dns "$addr"; then
-                safe_servers="${safe_servers:+$safe_servers }$addr"
-            fi
-        done
-        if [ -n "$safe_servers" ]; then
-            if printf 'd.init\nd.add ServerAddresses * %s\nset State:/Network/Service/%s/DNS\n' "$safe_servers" "$service_id" \
-                | "$SCUTIL_BIN" >/dev/null 2>&1; then
-                scutil_ok=1
-            fi
-        else
-            if printf 'remove State:/Network/Service/%s/DNS\n' "$service_id" | "$SCUTIL_BIN" >/dev/null 2>&1; then
-                scutil_ok=1
-            fi
+        if printf 'd.init\nd.add ServerAddresses * %s\nset State:/Network/Service/%s/DNS\n' "$safe_servers" "$service_id" \
+            | "$SCUTIL_BIN" >/dev/null 2>&1; then
+            local restored_state
+            restored_state=$(printf 'show State:/Network/Service/%s/DNS\n' "$service_id" | "$SCUTIL_BIN" 2>/dev/null || true)
+            scutil_ok=1
+            local addr
+            for addr in $safe_servers; do
+                if ! printf '%s\n' "$restored_state" | grep -Fq -- "$addr"; then
+                    scutil_ok=0
+                    break
+                fi
+            done
         fi
     fi
 
@@ -188,7 +264,7 @@ restore_dns() {
         rm -f "$dns_backup_file"
         return 0
     fi
-    echo "WARNING: scutil failed while restoring DNS; preserving $dns_backup_file for retry" >> "$RUN_DIR/tun.log"
+    echo "WARNING: scutil failed or state read-back did not match while restoring DNS; preserving $dns_backup_file for retry" >> "$RUN_DIR/tun.log"
     return 1
 }
 
@@ -228,6 +304,8 @@ case "$ACTION" in
     start)
         check_binary
         init_run_dir
+        acquire_lifecycle_lock || exit 1
+        trap 'release_lifecycle_lock' EXIT
 
         CONFIG="${2:-}"
         RAW_SERVER_HOST="${3:-}"
@@ -268,7 +346,13 @@ case "$ACTION" in
             fi
             rm -f "$PID_FILE"
         fi
-        restore_dns || true
+        if ! restore_dns; then
+            if [ -f "$RUN_DIR/dns.backup" ]; then
+                echo "ERROR: unable to restore leftover DNS; preserving backup and refusing to start" >&2
+                exit 1
+            fi
+            echo "WARNING: invalid leftover dns.backup quarantined before start" >> "$LOG_FILE"
+        fi
         /sbin/route -q delete -net 0.0.0.0/1 10.0.85.1 >/dev/null 2>&1 || true
         /sbin/route -q delete -net 128.0.0.0/1 10.0.85.1 >/dev/null 2>&1 || true
         /sbin/route -q delete -inet6 ::/1 ::1 >/dev/null 2>&1 || /sbin/route -q delete -inet6 ::/1 >/dev/null 2>&1 || true
@@ -395,30 +479,22 @@ case "$ACTION" in
         backup_and_set_dns
 
         # 9. Watchdog: if outline-client exits unexpectedly, restore DNS automatically
-        # only if this session is still the active one.
-        (
-            trap 'exit 0' TERM INT
-            while kill -0 "$WS_PID" 2>/dev/null; do
-                sleep 1
-            done
-            CURRENT_PID=""
-            if [ -f "$PID_FILE" ]; then
-                CURRENT_PID=$(cat "$PID_FILE" 2>/dev/null || true)
-            fi
-            if [ -z "$CURRENT_PID" ] || [ "$CURRENT_PID" = "$WS_PID" ]; then
-                restore_dns || true
-            fi
-            rm -f "$RUN_DIR/tun.watchdog.pid"
-        ) >/dev/null 2>&1 &
+        # only if this session is still the active one. Runs as a separate
+        # process so it can write its own PID and only remove its own pidfile.
+        "$0" __watchdog "$WS_PID" >/dev/null 2>&1 &
         WD_PID=$!
-        echo "$WD_PID" > "$RUN_DIR/tun.watchdog.pid"
-        chmod 0644 "$RUN_DIR/tun.watchdog.pid" 2>/dev/null || true
+        for _ in $(seq 1 20); do
+            [ -f "$RUN_DIR/tun.watchdog.pid" ] && break
+            sleep 0.05
+        done
 
         echo "SUCCESS: TUN VPN active (PID: $WS_PID)"
         ;;
 
     stop)
         init_run_dir
+        acquire_lifecycle_lock || exit 1
+        trap 'release_lifecycle_lock' EXIT
         PID_FILE="$RUN_DIR/tun.pid"
         GW_FILE="$RUN_DIR/tun.gw"
         SERVER_IP_FILE="$RUN_DIR/tun.server_ip"
@@ -463,15 +539,56 @@ case "$ACTION" in
         fi
 
         # 5. Restore original DNS configuration
-        restore_dns || true
+        if ! restore_dns; then
+            echo "ERROR: TUN VPN stopped and routes cleared, but DNS restore failed; backup preserved" >&2
+            exit 1
+        fi
 
         echo "SUCCESS: TUN VPN stopped and routes cleared."
         ;;
 
     restore-dns)
         init_run_dir
-        restore_dns
+        acquire_lifecycle_lock || exit 1
+        trap 'release_lifecycle_lock' EXIT
+        if ! restore_dns; then
+            echo "ERROR: DNS restore failed; backup preserved or quarantined" >&2
+            exit 1
+        fi
         echo "SUCCESS: DNS restored."
+        ;;
+
+    __watchdog)
+        WS_PID="${2:-}"
+        WD_PID_FILE="$RUN_DIR/tun.watchdog.pid"
+        PID_FILE="$RUN_DIR/tun.pid"
+        if [ -z "$WS_PID" ]; then
+            exit 1
+        fi
+        echo "$$" > "$WD_PID_FILE"
+        chmod 0644 "$WD_PID_FILE" 2>/dev/null || true
+        cleanup_watchdog() {
+            local current
+            current=$(cat "$WD_PID_FILE" 2>/dev/null || true)
+            if [ "$current" = "$$" ]; then
+                rm -f "$WD_PID_FILE"
+            fi
+        }
+        trap 'cleanup_watchdog; exit 0' TERM INT
+        while kill -0 "$WS_PID" 2>/dev/null; do
+            sleep 1
+        done
+        CURRENT_PID=""
+        if [ -f "$PID_FILE" ]; then
+            CURRENT_PID=$(cat "$PID_FILE" 2>/dev/null || true)
+        fi
+        # Only the still-active session restores DNS. If `stop` or a newer
+        # `start` already replaced/removed tun.pid, it owns DNS restoration;
+        # an old watchdog must never restore on top of a newer session.
+        if [ -n "$CURRENT_PID" ] && [ "$CURRENT_PID" = "$WS_PID" ]; then
+            restore_dns || true
+        fi
+        cleanup_watchdog
         ;;
 
     status)

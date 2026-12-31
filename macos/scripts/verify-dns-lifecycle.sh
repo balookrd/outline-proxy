@@ -17,8 +17,9 @@ export TUN_RUNNER_LIB_ONLY=1
 source "$RUNNER"
 
 SCUTIL_LOG="$TMP_DIR/scutil.log"
+SCUTIL_STATE="$TMP_DIR/scutil.state"
 MOCK_SCUTIL="$TMP_DIR/mock-scutil"
-cat > "$MOCK_SCUTIL" << 'EOF'
+cat > "$MOCK_SCUTIL" << 'MOCK'
 #!/bin/bash
 INPUT="$(cat)"
 echo "CALL:$INPUT" >> "${SCUTIL_LOG:?}"
@@ -28,12 +29,37 @@ fi
 if printf '%s\n' "$INPUT" | grep -q 'show State:/Network/Global/IPv4'; then
     echo "  PrimaryService : SVC-123"
 elif printf '%s\n' "$INPUT" | grep -q 'show State:/Network/Service/SVC-123/DNS'; then
-    printf '%s\n' "${MOCK_SCUTIL_DNS:-}"
+    if [ -f "${SCUTIL_STATE:?}" ]; then
+        cat "$SCUTIL_STATE"
+    else
+        printf '%s\n' "${MOCK_SCUTIL_DNS:-}"
+    fi
+elif printf '%s\n' "$INPUT" | grep -q 'State:/Network/Service/SVC-123/DNS'; then
+    if [ "${MOCK_SCUTIL_SEMANTIC_FAIL:-0}" = "1" ]; then
+        exit 0
+    fi
+    if printf '%s\n' "$INPUT" | grep -q '^remove '; then
+        rm -f "$SCUTIL_STATE"
+    else
+        ADDRS=$(printf '%s\n' "$INPUT" | sed -n 's/^d\.add ServerAddresses \* //p' | head -n 1)
+        {
+            echo '<dictionary> {'
+            echo '  ServerAddresses : <array> {'
+            local_i=0
+            for a in $ADDRS; do
+                echo "    $local_i : $a"
+                local_i=$((local_i + 1))
+            done
+            echo '  }'
+            echo '}'
+        } > "$SCUTIL_STATE"
+    fi
 fi
-EOF
+MOCK
 chmod +x "$MOCK_SCUTIL"
 export SCUTIL_BIN="$MOCK_SCUTIL"
 export SCUTIL_LOG
+export SCUTIL_STATE
 
 assert_eq() {
     local got="$1"
@@ -46,10 +72,11 @@ assert_eq() {
 }
 
 # 1. Existing backup must NOT be overwritten with loopback 127.0.0.1.
-cat > "$RUN_DIR/dns.backup" << 'EOF'
+rm -f "$SCUTIL_STATE"
+cat > "$RUN_DIR/dns.backup" << 'BACKUP'
 SERVICE_ID=SVC-123
 SERVERS=8.8.8.8 1.1.1.1
-EOF
+BACKUP
 export MOCK_SCUTIL_DNS=$'<dictionary> {\n  ServerAddresses : <array> {\n    0 : 127.0.0.1\n  }\n}'
 backup_and_set_dns
 if ! grep -q '^SERVERS=8.8.8.8 1.1.1.1$' "$RUN_DIR/dns.backup"; then
@@ -69,38 +96,106 @@ if [ ! -f "$RUN_DIR/dns.backup" ]; then
     exit 1
 fi
 
-# 3. restore_dns deletes dns.backup after scutil succeeds.
+# 3. restore_dns deletes dns.backup only after scutil succeeds AND read-back matches.
 export MOCK_SCUTIL_FAIL=0
+rm -f "$SCUTIL_STATE"
 restore_dns
 if [ -f "$RUN_DIR/dns.backup" ]; then
-    echo "FAIL: restore_dns did not delete dns.backup after successful scutil" >&2
+    echo "FAIL: restore_dns did not delete dns.backup after successful restore" >&2
+    exit 1
+fi
+if ! grep -q 'd.add ServerAddresses \* 8.8.8.8 1.1.1.1' "$SCUTIL_LOG"; then
+    echo "FAIL: restore_dns did not send expected ServerAddresses to scutil" >&2
     exit 1
 fi
 
+# 3b. scutil may return 0 while ignoring the semantic command; read-back must catch it.
+cat > "$RUN_DIR/dns.backup" << 'BACKUP'
+SERVICE_ID=SVC-123
+SERVERS=9.9.9.9
+BACKUP
+cat > "$SCUTIL_STATE" << 'STATE'
+<dictionary> {
+  ServerAddresses : <array> {
+    0 : 127.0.0.1
+  }
+}
+STATE
+export MOCK_SCUTIL_SEMANTIC_FAIL=1
+if restore_dns; then
+    echo "FAIL: restore_dns accepted semantic scutil failure without read-back" >&2
+    exit 1
+fi
+if [ ! -f "$RUN_DIR/dns.backup" ]; then
+    echo "FAIL: restore_dns deleted backup despite read-back mismatch" >&2
+    exit 1
+fi
+export MOCK_SCUTIL_SEMANTIC_FAIL=0
+
 # 4. backup_and_set_dns must NOT record 127.0.0.1 or ::1 as original DNS.
+rm -f "$RUN_DIR/dns.backup" "$SCUTIL_STATE"
 export MOCK_SCUTIL_DNS=$'<dictionary> {\n  ServerAddresses : <array> {\n    0 : 127.0.0.1\n    1 : ::1\n    2 : 9.9.9.9\n  }\n}'
 backup_and_set_dns
 assert_eq "$(grep '^SERVERS=' "$RUN_DIR/dns.backup")" "SERVERS=9.9.9.9" "loopback filtered from backup"
 
 # 5. backup_and_set_dns with only loopback stores EMPTY.
-rm -f "$RUN_DIR/dns.backup"
+rm -f "$RUN_DIR/dns.backup" "$SCUTIL_STATE"
 export MOCK_SCUTIL_DNS=$'<dictionary> {\n  ServerAddresses : <array> {\n    0 : 127.0.0.1\n  }\n}'
 backup_and_set_dns
 assert_eq "$(grep '^SERVERS=' "$RUN_DIR/dns.backup")" "SERVERS=EMPTY" "loopback-only DNS saved as EMPTY"
 
-# 6. stop_watchdog terminates and waits for the old watchdog pid.
-sleep 30 &
+# 5b. Corrupt backup is quarantined so it cannot block future sessions.
+rm -f "$RUN_DIR/dns.backup" "$RUN_DIR"/dns.backup.invalid.* "$SCUTIL_STATE"
+printf 'garbage\n' > "$RUN_DIR/dns.backup"
+backup_and_set_dns
+if [ ! -f "$RUN_DIR/dns.backup" ] || ! is_valid_dns_backup_file "$RUN_DIR/dns.backup"; then
+    echo "FAIL: corrupt dns.backup was not replaced with a valid one" >&2
+    exit 1
+fi
+if ! ls "$RUN_DIR"/dns.backup.invalid.* >/dev/null 2>&1; then
+    echo "FAIL: corrupt dns.backup was not quarantined" >&2
+    exit 1
+fi
+
+# 5c. Lifecycle lock serializes and releases.
+rm -rf "$RUN_DIR/lifecycle.lock"
+acquire_lifecycle_lock
+if [ ! -f "$RUN_DIR/lifecycle.lock/pid" ]; then
+    echo "FAIL: lifecycle lock pid file missing" >&2
+    exit 1
+fi
+release_lifecycle_lock
+if [ -d "$RUN_DIR/lifecycle.lock" ]; then
+    echo "FAIL: lifecycle lock was not released" >&2
+    exit 1
+fi
+
+# 6. stop_watchdog terminates a real watchdog-shaped process.
+bash -c 'while true; do sleep 1; done' __watchdog >/dev/null 2>&1 &
 FAKE_WD=$!
 echo "$FAKE_WD" > "$RUN_DIR/tun.watchdog.pid"
 stop_watchdog
 if kill -0 "$FAKE_WD" 2>/dev/null; then
     kill -9 "$FAKE_WD" 2>/dev/null || true
+    wait "$FAKE_WD" 2>/dev/null || true
     echo "FAIL: stop_watchdog did not terminate watchdog pid $FAKE_WD" >&2
     exit 1
 fi
+wait "$FAKE_WD" 2>/dev/null || true
 if [ -f "$RUN_DIR/tun.watchdog.pid" ]; then
     echo "FAIL: stop_watchdog did not remove tun.watchdog.pid" >&2
     exit 1
 fi
+
+# 6b. A reused/unrelated pid is never signalled.
+bash -c 'while true; do sleep 1; done' unrelated >/dev/null 2>&1 &
+UNRELATED=$!
+echo "$UNRELATED" > "$RUN_DIR/tun.watchdog.pid"
+stop_watchdog
+if ! kill -0 "$UNRELATED" 2>/dev/null; then
+    echo "FAIL: stop_watchdog killed an unrelated pid $UNRELATED" >&2
+    exit 1
+fi
+kill "$UNRELATED" 2>/dev/null || true
 
 echo "PASS: macOS DNS lifecycle tests"
