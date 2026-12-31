@@ -312,19 +312,33 @@ impl UplinkManager {
         ))
     }
 
-    /// Sends a cancellation on the primary OWF wire, even if ordinary traffic
-    /// currently uses a legacy fallback.
+    /// Sends a cancellation on the active OWF wire when it uses OWF, otherwise
+    /// on the first configured OWF wire in the uplink chain.
     pub async fn cancel_owf_tcp_resume(
         &self,
         candidate: &UplinkCandidate,
         session_id: outline_transport::SessionId,
     ) -> Result<()> {
+        let active_wire = self.active_wire(candidate.index, crate::TransportKind::Tcp);
+        let wire = if crate::WireSpec::of(&candidate.uplink, active_wire)
+            .is_some_and(|spec| spec.transport == crate::UplinkTransport::Owf)
+        {
+            active_wire
+        } else {
+            let max_wire = candidate.uplink.fallbacks.len().min(usize::from(u8::MAX)) as u8;
+            (0..=max_wire)
+                .find(|&w| {
+                    crate::WireSpec::of(&candidate.uplink, w)
+                        .is_some_and(|spec| spec.transport == crate::UplinkTransport::Owf)
+                })
+                .unwrap_or(0)
+        };
         let (_, epoch) = self.current_home_affinity_with_epoch();
         let placeholder = socks5_proto::TargetAddr::IpV4(std::net::Ipv4Addr::UNSPECIFIED, 0);
         let mut connected = self
             .connect_owf_tcp_on_wire_inner(
                 candidate,
-                0,
+                wire,
                 &placeholder,
                 None,
                 epoch,

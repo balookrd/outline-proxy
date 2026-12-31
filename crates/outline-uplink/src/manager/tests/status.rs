@@ -413,3 +413,20 @@ fn selection_view_carries_h1_cap_until() {
     assert_eq!(view.of(TransportKind::Tcp).h1_cap_until, Some(until));
     assert_eq!(view.of(TransportKind::Udp).h1_cap_until, None);
 }
+
+#[test]
+fn owf_failback_hold_active_respects_probe_flag_and_expiry() {
+    let now = Instant::now();
+    let mut st = crate::manager::status::PerTransportStatus {
+        owf_failback_hold: Some(crate::manager::status::OwfFailbackHold {
+            until: now - Duration::from_secs(1),
+            successful_probes: 0,
+        }),
+        ..Default::default()
+    };
+    assert!(st.owf_failback_hold_active(true, now));
+    assert!(!st.owf_failback_hold_active(false, now));
+    assert!(st.owf_failback_hold_active(false, now - Duration::from_secs(2)));
+    assert!(st.clear_expired_owf_failback_hold_if_probes_disabled(false, now));
+    assert!(st.owf_failback_hold.is_none());
+}

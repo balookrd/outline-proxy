@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use anyhow::{Context, Result, anyhow};
 use outline_transport::{
     DnsCache, TargetAddr,
@@ -7,8 +9,47 @@ use outline_wire::owf::{OwfAuthKey, diagnostics::DiagnosticBatch};
 
 use crate::{UplinkConfig, dial::dial_in_uplink_scope};
 
+struct CancelOwfOnDrop {
+    writer: Option<outline_transport::owf::OwfTcpWriter>,
+    reader: Option<outline_transport::owf::OwfTcpReader>,
+}
+
+impl CancelOwfOnDrop {
+    fn new(
+        writer: outline_transport::owf::OwfTcpWriter,
+        reader: outline_transport::owf::OwfTcpReader,
+    ) -> Self {
+        Self {
+            writer: Some(writer),
+            reader: Some(reader),
+        }
+    }
+
+    fn take(
+        &mut self,
+    ) -> (outline_transport::owf::OwfTcpWriter, outline_transport::owf::OwfTcpReader) {
+        (self.writer.take().unwrap(), self.reader.take().unwrap())
+    }
+}
+
+impl Drop for CancelOwfOnDrop {
+    fn drop(&mut self) {
+        let Some(mut writer) = self.writer.take() else { return };
+        let _reader = self.reader.take();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                let _ = writer.cancel_local_close().await;
+            });
+        }
+    }
+}
+
 /// Sends a bounded batch through a dedicated authenticated OWF carrier.
-async fn send_owf_diagnostic_batch(uplink: &UplinkConfig, batch: DiagnosticBatch) -> Result<()> {
+async fn send_owf_diagnostic_batch(
+    uplink: &UplinkConfig,
+    batch: DiagnosticBatch,
+    budget: Duration,
+) -> Result<()> {
     let url = uplink.owf_url.as_ref().ok_or_else(|| anyhow!("OWF URL is missing"))?;
     let secret = uplink
         .owf_secret
@@ -17,7 +58,7 @@ async fn send_owf_diagnostic_batch(uplink: &UplinkConfig, batch: DiagnosticBatch
     let auth_key = OwfAuthKey::derive(secret);
     let cache = DnsCache::default();
     let exchange = async {
-        let mut connection = dial_in_uplink_scope(
+        let connection = dial_in_uplink_scope(
             uplink,
             Box::pin(connect_owf_tcp(OwfDialOptions {
                 cache: &cache,
@@ -37,19 +78,23 @@ async fn send_owf_diagnostic_batch(uplink: &UplinkConfig, batch: DiagnosticBatch
             })),
         )
         .await?;
-        let result = connection
+        let mut guard = CancelOwfOnDrop::new(connection.writer, connection.reader);
+        let result = guard
             .writer
-            .send_diagnostics(&mut connection.reader, batch)
+            .as_mut()
+            .unwrap()
+            .send_diagnostics(guard.reader.as_mut().unwrap(), batch)
             .await;
+        let (mut writer, reader) = guard.take();
         if result.is_ok() {
-            connection.reader.mark_clean_fin_if_unset();
-            let _ = connection.writer.finish().await;
+            reader.mark_clean_fin_if_unset();
+            let _ = writer.finish().await;
         } else {
-            let _ = connection.writer.cancel_local_close().await;
+            let _ = writer.cancel_local_close().await;
         }
         result
     };
-    tokio::time::timeout(std::time::Duration::from_secs(12), exchange)
+    tokio::time::timeout(budget.min(Duration::from_secs(12)), exchange)
         .await
         .context("diagnostic delivery timed out")?
 }
@@ -58,21 +103,33 @@ async fn send_owf_diagnostic_batch(uplink: &UplinkConfig, batch: DiagnosticBatch
 /// never removes the queued batch; the caller retries after connectivity returns.
 pub async fn send_diagnostic_batch(uplink: &UplinkConfig, batch: DiagnosticBatch) -> Result<()> {
     use crate::{Plane, UplinkTransport, WireSpec};
+    let total_budget = Duration::from_secs(32);
+    let deadline = Instant::now() + total_budget;
     let delivery = async {
-        if uplink.owf_url.is_some()
-            && uplink.owf_secret.is_some()
-            && send_owf_diagnostic_batch(uplink, batch.clone()).await.is_ok()
-        {
-            return Ok(());
-        }
         let mut last_error = anyhow!("no diagnostic carrier available");
-        for wire in 0..=2 {
-            let Some(spec) = WireSpec::of(uplink, wire) else { break };
+        if uplink.owf_url.is_some() && uplink.owf_secret.is_some() {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(anyhow!("diagnostic delivery timed out"));
+            }
+            match send_owf_diagnostic_batch(uplink, batch.clone(), remaining).await {
+                Ok(()) => return Ok(()),
+                Err(error) => last_error = error,
+            }
+        }
+        let max_wire = uplink.fallbacks.len().min(usize::from(u8::MAX));
+        for wire in 0..=max_wire {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(anyhow!("diagnostic delivery timed out").context(last_error));
+            }
+            let Some(spec) = WireSpec::of(uplink, wire as u8) else { break };
             if spec.transport == UplinkTransport::Owf || spec.dial_url(Plane::Tcp).is_none() {
                 continue;
             }
+            let attempt_budget = remaining.min(Duration::from_secs(8));
             match tokio::time::timeout(
-                std::time::Duration::from_secs(8),
+                attempt_budget,
                 send_legacy_diagnostic_batch(uplink, spec, batch.clone()),
             )
             .await
@@ -84,7 +141,7 @@ pub async fn send_diagnostic_batch(uplink: &UplinkConfig, batch: DiagnosticBatch
         }
         Err(last_error)
     };
-    tokio::time::timeout(std::time::Duration::from_secs(32), delivery)
+    tokio::time::timeout(total_budget, delivery)
         .await
         .context("diagnostic delivery timed out")?
 }

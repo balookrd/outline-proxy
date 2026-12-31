@@ -539,6 +539,26 @@ async fn endpoint_unreachable_is_cached_across_consecutive_dials_until_network_r
 }
 
 #[tokio::test]
+async fn network_reset_clears_owf_failback_hold_and_h1_cap() {
+    let manager = sample_manager_with_three_fallbacks().await;
+    let now = tokio::time::Instant::now();
+    manager.inner.with_status_mut(0, |status| {
+        status.tcp.hold_owf_failback(now);
+        status.udp.hold_owf_failback(now);
+        status.tcp.h1_cap_until = Some(now + std::time::Duration::from_secs(10));
+        status.udp.h1_cap_until = Some(now + std::time::Duration::from_secs(10));
+    });
+
+    manager.reset_for_network_change().await;
+
+    let after = manager.read_status_for_test(0);
+    assert!(after.tcp.owf_failback_hold.is_none(), "tcp owf_failback_hold must clear");
+    assert!(after.udp.owf_failback_hold.is_none(), "udp owf_failback_hold must clear");
+    assert!(after.tcp.h1_cap_until.is_none(), "tcp h1_cap_until must clear");
+    assert!(after.udp.h1_cap_until.is_none(), "udp h1_cap_until must clear");
+}
+
+#[tokio::test]
 async fn endpoint_unreachable_cache_respects_gate_off() {
     let manager = sample_manager_with_three_fallbacks().await;
     let candidate = manager.tcp_candidates_for_test(0).await;

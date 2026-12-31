@@ -150,12 +150,10 @@ impl UplinkManager {
     pub(super) fn owf_primary_held(&self, uplink_index: usize, transport: TransportKind) -> bool {
         let probes_enabled = self.inner.probe.enabled();
         let now = Instant::now();
-        self.inner.with_status(uplink_index, |status| {
-            status
-                .of(transport)
-                .owf_failback_hold
-                .as_ref()
-                .is_some_and(|hold| probes_enabled || now < hold.until)
+        self.inner.with_status_mut(uplink_index, |status| {
+            let st = status.of_mut(transport);
+            st.clear_expired_owf_failback_hold_if_probes_disabled(probes_enabled, now);
+            st.owf_failback_hold_active(probes_enabled, now)
         })
     }
 
@@ -303,6 +301,7 @@ impl UplinkManager {
         // closure and act on it (spawn the async pool drain) after the
         // status lock is released — async work can't happen inside the
         // sync closure.
+        let probes_enabled = self.inner.probe.enabled();
         let mut transition_away_from_primary = false;
         let mut chain_exhausted = false;
 
@@ -390,7 +389,8 @@ impl UplinkManager {
             let previous = st.active_wire;
             let mut next = (previous + 1) % total;
             if owf_primary {
-                if next == 0 && st.owf_failback_hold.is_some() {
+                st.clear_expired_owf_failback_hold_if_probes_disabled(probes_enabled, now);
+                if next == 0 && st.owf_failback_hold_active(probes_enabled, now) {
                     next = 1;
                 }
                 if next != 0 {
@@ -707,16 +707,18 @@ impl UplinkManager {
             // instead of once per tick.
             let mut roll =
                 |st: &mut super::status::PerTransportStatus| -> (u8, Option<u8>, bool, bool) {
+                    let probes_enabled = self.inner.probe.enabled();
                     let weights: Vec<f64> = (0..total)
                         .map(|w| st.wire_weight(w, now, &self.inner.load_balancing, floor))
                         .collect();
                     let active = st.active_wire;
+                    st.clear_expired_owf_failback_hold_if_probes_disabled(probes_enabled, now);
                     let pick = draw_reroll_wire(
                         &weights,
                         active,
                         floor,
                         weighted,
-                        st.owf_failback_hold.is_some(),
+                        st.owf_failback_hold_active(probes_enabled, now),
                         &mut rng,
                     );
                     let was_stuck = st.reroll_no_live_alt;

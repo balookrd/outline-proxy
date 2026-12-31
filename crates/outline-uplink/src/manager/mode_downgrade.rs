@@ -507,6 +507,10 @@ impl UplinkManager {
             self.inner.with_status_mut(u_idx, |status| {
                 status.tcp.descent.reset();
                 status.udp.descent.reset();
+                status.tcp.owf_failback_hold = None;
+                status.udp.owf_failback_hold = None;
+                status.tcp.h1_cap_until = None;
+                status.udp.h1_cap_until = None;
                 for slot in &mut status.tcp.fallback_mode_downgrades {
                     slot.descent.reset();
                 }

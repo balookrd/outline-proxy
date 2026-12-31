@@ -610,6 +610,25 @@ impl PerTransportStatus {
         self.owf_failback_hold.as_ref().is_some_and(|hold| now >= hold.until)
     }
 
+    pub(super) fn owf_failback_hold_active(&self, probes_enabled: bool, now: Instant) -> bool {
+        self.owf_failback_hold
+            .as_ref()
+            .is_some_and(|hold| probes_enabled || now < hold.until)
+    }
+
+    pub(super) fn clear_expired_owf_failback_hold_if_probes_disabled(
+        &mut self,
+        probes_enabled: bool,
+        now: Instant,
+    ) -> bool {
+        if !probes_enabled && self.owf_failback_hold.as_ref().is_some_and(|hold| now >= hold.until)
+        {
+            self.owf_failback_hold = None;
+            return true;
+        }
+        false
+    }
+
     /// `Copy` projection of this transport's selection-relevant fields.
     /// `config` resolves `base_latency` through [`Self::base_latency_with`]
     /// so the projection carries the loss-inflated value, not the raw one;

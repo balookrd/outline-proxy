@@ -173,7 +173,7 @@ fn resolve_fallback(
                     "uplink {parent_name}: fallbacks[{idx}] (transport=ss) must not set vless fields"
                 );
             }
-            if tcp_xhttp_url.is_some() || udp_xhttp_url.is_some() || udp_xhttp_url.is_some() {
+            if tcp_xhttp_url.is_some() || udp_xhttp_url.is_some() {
                 bail!(
                     "uplink {parent_name}: fallbacks[{idx}] combined `ss_xhttp_url` is \
                      mutually exclusive with the split `tcp_*`/`udp_*` URL fields"

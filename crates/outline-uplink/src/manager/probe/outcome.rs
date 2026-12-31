@@ -426,6 +426,14 @@ fn emit_split_health_log(uplink_name: &str, report: crate::probe::SplitHealthRep
 }
 
 fn maybe_reset_stalled_owf_carrier(uplink: &Uplink) {
+    let Some(url) = uplink.tcp_dial_url() else {
+        return;
+    };
+    let Some(host) = url.host_str().map(str::to_owned) else {
+        return;
+    };
+    let port = url.port_or_known_default().unwrap_or(443);
+    let gate_key = format!("{host}:{port}");
     static RESET_GATES: std::sync::OnceLock<
         std::sync::Mutex<
             std::collections::HashMap<String, outline_transport::owf::CarrierResetGate>,
@@ -435,7 +443,7 @@ fn maybe_reset_stalled_owf_carrier(uplink: &Uplink) {
     let Ok(mut guard) = gates.lock() else {
         return;
     };
-    let gate = guard.entry(uplink.name.clone()).or_insert_with(|| {
+    let gate = guard.entry(gate_key).or_insert_with(|| {
         outline_transport::owf::CarrierResetGate::new(std::time::Duration::from_secs(15))
     });
     if !gate.try_acquire() {
@@ -443,13 +451,6 @@ fn maybe_reset_stalled_owf_carrier(uplink: &Uplink) {
     }
     drop(guard);
 
-    let Some(url) = uplink.tcp_dial_url() else {
-        return;
-    };
-    let Some(host) = url.host_str().map(str::to_owned) else {
-        return;
-    };
-    let port = url.port_or_known_default().unwrap_or(443);
     if let Ok(handle) = tokio::runtime::Handle::try_current() {
         handle.spawn(async move {
             let removed = outline_transport::reset_owf_carriers(&host, port).await;
