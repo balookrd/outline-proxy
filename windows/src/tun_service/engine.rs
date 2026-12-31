@@ -184,10 +184,17 @@ impl ServiceEngine {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis();
-        let path = self.paths.run_dir.join(format!("config-{stamp}.toml"));
+        let nonce: u64 = rand::random();
+        let path = self
+            .paths
+            .run_dir
+            .join(format!("config-{stamp}-{}-{nonce:016x}.toml", std::process::id()));
         std::fs::write(&path, config_toml)
             .map_err(|e| format!("write config {}: {e}", path.display()))?;
-        harden_acl(&path, false)?;
+        if let Err(err) = harden_acl(&path, false) {
+            let _ = std::fs::remove_file(&path);
+            return Err(err);
+        }
         Ok(path)
     }
 
@@ -429,6 +436,9 @@ fn spawn_client(
     config_path: &Path,
     job: Option<HANDLE>,
 ) -> Result<(Child, u32), String> {
+    let Some(job) = job else {
+        return Err("refusing to start outline-client without a kill-on-close job object".into());
+    };
     let mut cmd = Command::new(&paths.client_exe);
     cmd.arg("--config")
         .arg(config_path)
@@ -441,18 +451,16 @@ fn spawn_client(
         .spawn()
         .map_err(|e| format!("failed to spawn {}: {e}", paths.client_exe.display()))?;
     let pid = child.id();
-    if let Some(job) = job {
-        // SAFETY: job is an owned job handle; child.as_raw_handle() is valid
-        // while Child is alive and not yet waited.
-        let ok = unsafe { AssignProcessToJobObject(job, child.as_raw_handle() as HANDLE) };
-        if ok == 0 {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(format!(
-                "failed to assign outline-client to job object: {}",
-                std::io::Error::last_os_error()
-            ));
-        }
+    // SAFETY: job is an owned job handle; child.as_raw_handle() is valid
+    // while Child is alive and not yet waited.
+    let ok = unsafe { AssignProcessToJobObject(job, child.as_raw_handle() as HANDLE) };
+    if ok == 0 {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(format!(
+            "failed to assign outline-client to job object: {}",
+            std::io::Error::last_os_error()
+        ));
     }
     Ok((child, pid))
 }

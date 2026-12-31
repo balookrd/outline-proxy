@@ -11,28 +11,35 @@ mod win {
 
     use windows_sys::Win32::Foundation::{
         CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GENERIC_READ,
-        GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
+        GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
     };
     use windows_sys::Win32::Security::Authorization::{
-        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+        ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+        SDDL_REVISION_1,
     };
-    use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
+        TokenUser,
+    };
     use windows_sys::Win32::Storage::FileSystem::{
         CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FlushFileBuffers, OPEN_EXISTING,
         PIPE_ACCESS_DUPLEX, ReadFile, WriteFile,
     };
     use windows_sys::Win32::System::Pipes::{
-        ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
-        PIPE_TYPE_BYTE, PIPE_WAIT, PeekNamedPipe,
+        ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId,
+        GetNamedPipeServerProcessId, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE, PIPE_WAIT, PeekNamedPipe,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+        QueryFullProcessImageNameW,
     };
 
     use super::super::protocol::{
-        MAX_MESSAGE_BYTES, PIPE_NAME, ServiceRequest, ServiceResponse, decode_request_line,
-        decode_response_line, encode_message,
+        INSTALL_DIR_NAME, MAX_MESSAGE_BYTES, PIPE_NAME, PIPE_USER_SID_FILE, SERVICE_BINARY_NAME,
+        SYSTEM_SID, ServiceRequest, ServiceResponse, decode_request_line, decode_response_line,
+        encode_message, is_valid_windows_sid, pipe_sddl_for_user, verify_server_identity_fields,
     };
 
-    // Restrict Interactive Users to read/write only (no GENERIC_ALL / create-instance rights).
-    const PIPE_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)";
     const PIPE_READ_TIMEOUT: Duration = Duration::from_secs(5);
 
     struct PipeHandle(HANDLE);
@@ -82,6 +89,9 @@ mod win {
         loop {
             if let Some(dl) = deadline {
                 loop {
+                    if Instant::now() >= dl {
+                        return Err(io::Error::new(io::ErrorKind::TimedOut, "pipe read timed out"));
+                    }
                     let mut available = 0u32;
                     // SAFETY: handle is an open pipe handle; available points to a local u32.
                     let ok = unsafe {
@@ -149,8 +159,169 @@ mod win {
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("invalid UTF-8: {e}")))
     }
 
-    fn security_attributes() -> Option<(SECURITY_ATTRIBUTES, *mut c_void)> {
-        let sddl = wide(PIPE_SDDL);
+    fn wide_ptr_to_string(ptr: *const u16) -> String {
+        if ptr.is_null() {
+            return String::new();
+        }
+        let mut len = 0usize;
+        // SAFETY: Windows API guarantees NUL-terminated UTF-16 string pointer.
+        unsafe {
+            while *ptr.add(len) != 0 {
+                len += 1;
+            }
+            let slice = std::slice::from_raw_parts(ptr, len);
+            String::from_utf16_lossy(slice)
+        }
+    }
+
+    fn token_user_sid(token: HANDLE) -> Result<String, String> {
+        let mut needed = 0u32;
+        // SAFETY: probe buffer size; token is a valid handle with TOKEN_QUERY.
+        unsafe {
+            let _ = GetTokenInformation(token, TokenUser, ptr::null_mut(), 0, &mut needed);
+        }
+        if needed == 0 {
+            return Err(format!("GetTokenInformation(TokenUser) size failed: {}", io::Error::last_os_error()));
+        }
+        let mut buf = vec![0u64; (needed as usize).div_ceil(8)];
+        // SAFETY: buf is 8-byte aligned and holds at least `needed` bytes.
+        let ok = unsafe {
+            GetTokenInformation(
+                token,
+                TokenUser,
+                buf.as_mut_ptr() as *mut c_void,
+                (buf.len() * 8) as u32,
+                &mut needed,
+            )
+        };
+        if ok == 0 {
+            return Err(format!("GetTokenInformation(TokenUser) failed: {}", io::Error::last_os_error()));
+        }
+        // SAFETY: Windows wrote a valid TOKEN_USER header into buf.
+        let user = unsafe { &*(buf.as_ptr() as *const TOKEN_USER) };
+        let mut sid_w: windows_sys::core::PWSTR = ptr::null_mut();
+        // SAFETY: user.User.Sid is owned by buf for the duration of this call.
+        let converted = unsafe { ConvertSidToStringSidW(user.User.Sid, &mut sid_w) };
+        if converted == 0 || sid_w.is_null() {
+            return Err(format!("ConvertSidToStringSidW failed: {}", io::Error::last_os_error()));
+        }
+        let sid = wide_ptr_to_string(sid_w);
+        // SAFETY: sid_w was allocated by ConvertSidToStringSidW.
+        unsafe {
+            LocalFree(sid_w as *mut c_void);
+        }
+        Ok(sid)
+    }
+
+    pub(super) fn current_process_user_sid() -> Result<String, String> {
+        let mut token: HANDLE = ptr::null_mut();
+        // SAFETY: GetCurrentProcess returns a pseudo-handle; token is closed via PipeHandle.
+        let ok = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) };
+        if ok == 0 || token.is_null() {
+            return Err(format!("OpenProcessToken(current) failed: {}", io::Error::last_os_error()));
+        }
+        let _guard = PipeHandle(token);
+        token_user_sid(token)
+    }
+
+    fn process_user_sid(pid: u32) -> Result<String, String> {
+        // SAFETY: opens target process with minimal query rights; closed via PipeHandle.
+        let proc_handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if proc_handle.is_null() {
+            return Err(format!("OpenProcess({pid}) failed: {}", io::Error::last_os_error()));
+        }
+        let _proc_guard = PipeHandle(proc_handle);
+        let mut token: HANDLE = ptr::null_mut();
+        // SAFETY: proc_handle is valid; token is closed via PipeHandle.
+        let ok = unsafe { OpenProcessToken(proc_handle, TOKEN_QUERY, &mut token) };
+        if ok == 0 || token.is_null() {
+            return Err(format!("OpenProcessToken({pid}) failed: {}", io::Error::last_os_error()));
+        }
+        let _tok_guard = PipeHandle(token);
+        token_user_sid(token)
+    }
+
+    fn process_image_path(pid: u32) -> Result<String, String> {
+        // SAFETY: opens target process with minimal query rights; closed via PipeHandle.
+        let proc_handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if proc_handle.is_null() {
+            return Err(format!("OpenProcess({pid}) failed: {}", io::Error::last_os_error()));
+        }
+        let _proc_guard = PipeHandle(proc_handle);
+        let mut buf = vec![0u16; 1024];
+        let mut len = buf.len() as u32;
+        // SAFETY: buf is writable for `len` u16 elements.
+        let ok = unsafe { QueryFullProcessImageNameW(proc_handle, 0, buf.as_mut_ptr(), &mut len) };
+        if ok == 0 {
+            return Err(format!(
+                "QueryFullProcessImageNameW({pid}) failed: {}",
+                io::Error::last_os_error()
+            ));
+        }
+        Ok(String::from_utf16_lossy(&buf[..len as usize]))
+    }
+
+    fn expected_service_exe_path() -> String {
+        let program_files = std::env::var_os("ProgramFiles")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Program Files"));
+        program_files
+            .join(INSTALL_DIR_NAME)
+            .join(SERVICE_BINARY_NAME)
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    fn verify_pipe_server(pipe: HANDLE) -> Result<(), String> {
+        let mut server_pid = 0u32;
+        // SAFETY: pipe is an open client pipe handle; server_pid is a local u32.
+        let ok = unsafe { GetNamedPipeServerProcessId(pipe, &mut server_pid) };
+        if ok == 0 {
+            return Err(format!(
+                "GetNamedPipeServerProcessId failed: {}",
+                io::Error::last_os_error()
+            ));
+        }
+        let sid = process_user_sid(server_pid)?;
+        let image = process_image_path(server_pid)?;
+        let expected = expected_service_exe_path();
+        verify_server_identity_fields(&sid, &image, &expected)
+    }
+
+    fn verify_pipe_client(pipe: HANDLE, allowed_user_sid: Option<&str>) -> Result<(), String> {
+        let mut client_pid = 0u32;
+        // SAFETY: pipe is a connected server pipe handle; client_pid is a local u32.
+        let ok = unsafe { GetNamedPipeClientProcessId(pipe, &mut client_pid) };
+        if ok == 0 {
+            return Err(format!(
+                "GetNamedPipeClientProcessId failed: {}",
+                io::Error::last_os_error()
+            ));
+        }
+        let sid = process_user_sid(client_pid)?;
+        if sid == SYSTEM_SID {
+            return Ok(());
+        }
+        if let Some(allowed) = allowed_user_sid
+            && sid.eq_ignore_ascii_case(allowed)
+        {
+            return Ok(());
+        }
+        Err(format!("unauthorized TUN service pipe client SID: {sid}"))
+    }
+
+    fn load_allowed_user_sid() -> Option<String> {
+        let program_data = std::env::var_os("ProgramData")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(r"C:\ProgramData"));
+        let path = program_data.join(INSTALL_DIR_NAME).join("run").join(PIPE_USER_SID_FILE);
+        let content = std::fs::read_to_string(path).ok()?;
+        let sid = content.trim();
+        is_valid_windows_sid(sid).then(|| sid.to_string())
+    }
+
+    fn security_attributes(sddl_str: &str) -> Option<(SECURITY_ATTRIBUTES, *mut c_void)> {
+        let sddl = wide(sddl_str);
         let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
         // SAFETY: sddl is a NUL-terminated UTF-16 string; descriptor receives
         // an allocated security descriptor that we free with LocalFree.
@@ -173,9 +344,10 @@ mod win {
         Some((attrs, descriptor))
     }
 
-    fn create_pipe_instance() -> io::Result<PipeHandle> {
+    fn create_pipe_instance(allowed_user_sid: Option<&str>) -> io::Result<PipeHandle> {
         let name = wide(PIPE_NAME);
-        let (attrs, descriptor) = match security_attributes() {
+        let sddl = pipe_sddl_for_user(allowed_user_sid);
+        let (attrs, descriptor) = match security_attributes(&sddl) {
             Some(v) => v,
             None => {
                 return Err(io::Error::last_os_error());
@@ -197,7 +369,7 @@ mod win {
         };
         // SAFETY: descriptor was allocated by ConvertStringSecurityDescriptor...
         unsafe {
-            windows_sys::Win32::Foundation::LocalFree(descriptor);
+            LocalFree(descriptor);
         }
         if handle == INVALID_HANDLE_VALUE || handle.is_null() {
             return Err(io::Error::last_os_error());
@@ -209,8 +381,14 @@ mod win {
     where
         F: Fn(ServiceRequest) -> ServiceResponse,
     {
+        let allowed_user_sid = load_allowed_user_sid();
+        if allowed_user_sid.is_none() {
+            tracing::warn!(
+                "pipe_user.sid not configured; restricting TUN service pipe to SYSTEM and Administrators"
+            );
+        }
         loop {
-            let pipe = match create_pipe_instance() {
+            let pipe = match create_pipe_instance(allowed_user_sid.as_deref()) {
                 Ok(p) => p,
                 Err(err) => {
                     tracing::warn!(error = %err, "failed to create service pipe instance");
@@ -229,13 +407,19 @@ mod win {
                 }
             }
 
-            let response = match read_line(pipe.0, Some(PIPE_READ_TIMEOUT)) {
-                Ok(Some(line)) => match decode_request_line(&line) {
-                    Ok(req) => handler(req),
-                    Err(err) => ServiceResponse::error(err),
-                },
-                Ok(None) => ServiceResponse::ok(),
-                Err(err) => ServiceResponse::error(format!("read request: {err}")),
+            let response = if let Err(err) = verify_pipe_client(pipe.0, allowed_user_sid.as_deref())
+            {
+                tracing::warn!(error = %err, "rejected unauthorized TUN service pipe client");
+                ServiceResponse::error(err)
+            } else {
+                match read_line(pipe.0, Some(PIPE_READ_TIMEOUT)) {
+                    Ok(Some(line)) => match decode_request_line(&line) {
+                        Ok(req) => handler(req),
+                        Err(err) => ServiceResponse::error(err),
+                    },
+                    Ok(None) => ServiceResponse::ok(),
+                    Err(err) => ServiceResponse::error(format!("read request: {err}")),
+                }
             };
             let encoded = match encode_message(&response) {
                 Ok(bytes) => bytes,
@@ -277,6 +461,9 @@ mod win {
             };
             if handle != INVALID_HANDLE_VALUE && !handle.is_null() {
                 let pipe = PipeHandle(handle);
+                if let Err(err) = verify_pipe_server(pipe.0) {
+                    return Err(format!("refusing to send request to unverified TUN service: {err}"));
+                }
                 if let Err(err) = write_all(pipe.0, &encoded) {
                     return Err(format!("write request to TUN service: {err}"));
                 }
@@ -324,4 +511,9 @@ where
     F: Fn(ServiceRequest) -> ServiceResponse,
 {
     win::serve(handler)
+}
+
+#[cfg(windows)]
+pub(super) fn current_process_user_sid() -> Result<String, String> {
+    win::current_process_user_sid()
 }

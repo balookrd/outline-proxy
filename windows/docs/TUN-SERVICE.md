@@ -35,7 +35,7 @@ Diagram:
 ```
 GUI (regular user)
   │  Ping / Connect(config_toml) / Status / Stop
-  ▼  \\.\pipe\OutlineProxyTun-v1 (JSON lines, ACL: SY, BA, IU)
+  ▼  \\.\pipe\OutlineProxyTun-v1 (JSON lines, ACL: SY, BA, installer user SID)
 outline-proxy-service.exe (LocalSystem)
   │  fixed path, --config %ProgramData%\OutlineProxy\run\config-<ms>.toml
   ▼
@@ -151,11 +151,21 @@ Request error:
   `icacls /inheritance:r` granting only `S-1-5-18` (SYSTEM) and `S-1-5-32-544`
   (Administrators): TOML secrets are not readable by a regular user.
 - The named pipe is created with SDDL
-  `D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;IU)`: access for SYSTEM, Administrators
-  and interactive local users.
-- Installation elevates a process from the user's app folder (zip), so trust
-  comes only from the UAC prompt: the build has no Authenticode signature and
-  shows "Unknown publisher". Code signing in CI would harden this.
+  `D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;<user-sid>)` (no broad `IU`): full
+  access for SYSTEM and Administrators, and read/write only for the SID recorded
+  in `%ProgramData%\OutlineProxy\run\pipe_user.sid` during `--install-service`
+  (or `SY`/`BA` only if that file is absent). The service also validates the
+  connected client's token SID via `GetNamedPipeClientProcessId` and
+  `OpenProcessToken`.
+- Before sending `config_toml`, the GUI verifies the pipe server via
+  `GetNamedPipeServerProcessId`, requiring token SID `S-1-5-18` (LocalSystem)
+  and executable path `%ProgramFiles%\OutlineProxy\outline-proxy-service.exe`.
+- During `--install-service`, payload files are copied to sibling temp files,
+  fsynced, and swapped into place via `MoveFileExW`
+  (`MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH`). Note that builds are
+  not yet Authenticode-signed: trust during the initial elevated install comes
+  from the UAC prompt ("Unknown publisher"). Code signing in CI would close the
+  remaining source-verification gap.
 
 ## Diagnostics
 

@@ -26,8 +26,8 @@ use windows_sys::Win32::System::Services::{
 use super::engine::{EnginePaths, ServiceEngine};
 use super::ipc::serve_pipe;
 use super::protocol::{
-    INSTALL_DIR_NAME, SERVICE_BINARY_NAME, SERVICE_DESCRIPTION, SERVICE_DISPLAY_NAME, SERVICE_NAME,
-    payload_files,
+    INSTALL_DIR_NAME, PIPE_USER_SID_FILE, SERVICE_BINARY_NAME, SERVICE_DESCRIPTION,
+    SERVICE_DISPLAY_NAME, SERVICE_NAME, is_valid_windows_sid, payload_files,
 };
 
 const ERROR_SERVICE_ALREADY_RUNNING: i32 = 1056;
@@ -67,8 +67,24 @@ pub fn install_service() -> Result<(), String> {
 
     for name in payload_files() {
         let path = source_dir.join(name);
-        if !path.is_file() {
-            return Err(format!("required payload file is missing: {}", path.display()));
+        let meta = std::fs::metadata(&path)
+            .map_err(|_| format!("required payload file is missing: {}", path.display()))?;
+        if !meta.is_file() || meta.len() == 0 {
+            return Err(format!("required payload file is invalid or empty: {}", path.display()));
+        }
+    }
+
+    let allowed_user_sid = parse_allow_user_sid_arg(std::env::args().skip(1));
+    if let Some(ref sid) = allowed_user_sid {
+        persist_allowed_user_sid(sid)?;
+    } else if let Ok(sid) = super::ipc::current_process_user_sid()
+        && is_valid_windows_sid(&sid)
+    {
+        // Only write fallback SID when no prior pipe_user.sid exists so manual
+        // elevated reinstalls preserve the originally authorized GUI user.
+        let sid_path = EnginePaths::production().run_dir.join(PIPE_USER_SID_FILE);
+        if !sid_path.exists() {
+            let _ = persist_allowed_user_sid(&sid);
         }
     }
 
@@ -242,7 +258,14 @@ pub fn install_service_elevated() -> Result<(), String> {
         .encode_wide()
         .chain(std::iter::once(0))
         .collect();
-    let params: Vec<u16> = std::ffi::OsStr::new("--install-service")
+    let mut arg_str = "--install-service".to_string();
+    if let Ok(sid) = super::ipc::current_process_user_sid()
+        && is_valid_windows_sid(&sid)
+    {
+        arg_str.push_str(" --allow-user-sid ");
+        arg_str.push_str(&sid);
+    }
+    let params: Vec<u16> = std::ffi::OsStr::new(&arg_str)
         .encode_wide()
         .chain(std::iter::once(0))
         .collect();
@@ -324,13 +347,86 @@ fn same_path(a: &Path, b: &Path) -> bool {
     a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
 }
 
+fn parse_allow_user_sid_arg<I>(mut args: I) -> Option<String>
+where
+    I: Iterator<Item = String>,
+{
+    while let Some(arg) = args.next() {
+        if arg == "--allow-user-sid" {
+            let sid = args.next()?;
+            return is_valid_windows_sid(sid.trim()).then(|| sid.trim().to_string());
+        }
+        if let Some(rest) = arg.strip_prefix("--allow-user-sid=") {
+            return is_valid_windows_sid(rest.trim()).then(|| rest.trim().to_string());
+        }
+    }
+    None
+}
+
+fn persist_allowed_user_sid(sid: &str) -> Result<(), String> {
+    if !is_valid_windows_sid(sid) {
+        return Err(format!("invalid --allow-user-sid value: {sid}"));
+    }
+    let run_dir = EnginePaths::production().run_dir;
+    std::fs::create_dir_all(&run_dir)
+        .map_err(|e| format!("create run dir {}: {e}", run_dir.display()))?;
+    let path = run_dir.join(PIPE_USER_SID_FILE);
+    let tmp = run_dir.join(format!("{PIPE_USER_SID_FILE}.tmp.{}", std::process::id()));
+    let write_res = (|| -> Result<(), String> {
+        let mut f = std::fs::File::create(&tmp)
+            .map_err(|e| format!("create {}: {e}", tmp.display()))?;
+        std::io::Write::write_all(&mut f, sid.as_bytes())
+            .map_err(|e| format!("write {}: {e}", tmp.display()))?;
+        f.sync_all().map_err(|e| format!("sync {}: {e}", tmp.display()))?;
+        drop(f);
+        atomic_replace_file(&tmp, &path)
+    })();
+    if write_res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    write_res
+}
+
+fn atomic_replace_file(src_tmp: &Path, dst: &Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    };
+    let src_w: Vec<u16> = src_tmp.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let dst_w: Vec<u16> = dst.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    // SAFETY: both paths are NUL-terminated UTF-16 buffers that outlive the call.
+    let ok = unsafe {
+        MoveFileExW(
+            src_w.as_ptr(),
+            dst_w.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if ok == 0 {
+        return Err(format!("MoveFileExW({} -> {}): {}", src_tmp.display(), dst.display(), last_error()));
+    }
+    Ok(())
+}
+
 fn copy_with_retries(src: &Path, dst: &Path) -> Result<(), String> {
     let mut last = String::new();
+    let file_name = dst.file_name().unwrap_or_default().to_string_lossy();
+    let tmp = dst.with_file_name(format!("{file_name}.tmp.{}", std::process::id()));
     for attempt in 0..10 {
-        match std::fs::copy(src, dst) {
-            Ok(_) => return Ok(()),
+        let step = (|| -> Result<(), String> {
+            std::fs::copy(src, &tmp)
+                .map_err(|e| format!("copy {} -> {}: {e}", src.display(), tmp.display()))?;
+            let f = std::fs::File::open(&tmp)
+                .map_err(|e| format!("open {}: {e}", tmp.display()))?;
+            f.sync_all().map_err(|e| format!("sync {}: {e}", tmp.display()))?;
+            drop(f);
+            atomic_replace_file(&tmp, dst)
+        })();
+        match step {
+            Ok(()) => return Ok(()),
             Err(e) => {
-                last = format!("copy {} -> {}: {e}", src.display(), dst.display());
+                let _ = std::fs::remove_file(&tmp);
+                last = e;
                 if attempt < 9 {
                     std::thread::sleep(Duration::from_millis(200));
                 }
@@ -432,6 +528,8 @@ fn set_status(handle: SERVICE_STATUS_HANDLE, state: u32, controls: u32, wait_hin
 }
 
 extern "system" fn service_main(_argc: u32, _argv: *mut windows_sys::core::PWSTR) {
+    // Reset before registering the control handler so an early STOP/SHUTDOWN is not lost.
+    STOP_REQUESTED.store(false, Ordering::SeqCst);
     let name = wide(SERVICE_NAME);
     // SAFETY: name is a NUL-terminated UTF-16 string and the handler has the
     // required extern "system" signature.
@@ -442,7 +540,6 @@ extern "system" fn service_main(_argc: u32, _argv: *mut windows_sys::core::PWSTR
         return;
     }
     set_status(status_handle, SERVICE_START_PENDING, 0, 3000);
-    STOP_REQUESTED.store(false, Ordering::SeqCst);
 
     let engine = ServiceEngine::new(EnginePaths::production());
     let pipe_engine = Arc::clone(&engine);

@@ -35,7 +35,7 @@ English version: [TUN-SERVICE.md](TUN-SERVICE.md).
 ```
 GUI (обычный пользователь)
   │  Ping / Connect(config_toml) / Status / Stop
-  ▼  \\.\pipe\OutlineProxyTun-v1 (JSON lines, ACL: SY, BA, IU)
+  ▼  \\.\pipe\OutlineProxyTun-v1 (JSON lines, ACL: SY, BA, SID установщика)
 outline-proxy-service.exe (LocalSystem)
   │  fixed path, --config %ProgramData%\OutlineProxy\run\config-<ms>.toml
   ▼
@@ -153,12 +153,21 @@ outline-proxy-service.exe (LocalSystem)
   `S-1-5-32-544` (Administrators): секреты из TOML недоступны обычному
   пользователю.
 - Именованный канал создаётся с SDDL
-  `D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;IU)`: доступ имеют SYSTEM,
-  Administrators и интерактивные пользователи локальной сессии.
-- Установка запускает elevated-процесс из пользовательской папки приложения
-  (zip), поэтому доверие к источнику обеспечивается только UAC-диалогом:
-  сборка не подписана Authenticode, издатель отображается как «Неизвестный».
-  Для ужесточения можно добавить подпись кода в CI.
+  `D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;<user-sid>)` (без широкого `IU`):
+  полный доступ имеют SYSTEM и Administrators, а чтение/запись — только SID
+  пользователя, сохранённый в `%ProgramData%\OutlineProxy\run\pipe_user.sid`
+  при `--install-service` (при отсутствии файла — только `SY`/`BA`). Служба
+  дополнительно проверяет SID токена подключённого клиента через
+  `GetNamedPipeClientProcessId` и `OpenProcessToken`.
+- Перед отправкой `config_toml` GUI проверяет сервер канала через
+  `GetNamedPipeServerProcessId`: требуется SID токена `S-1-5-18` (LocalSystem)
+  и путь образа `%ProgramFiles%\OutlineProxy\outline-proxy-service.exe`.
+- При `--install-service` payload-файлы копируются во временные соседние файлы,
+  синхронизируются (`sync_all`) и атомарно заменяются через `MoveFileExW`
+  (`MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH`). Сборка не подписана
+  Authenticode: доверие при повышенной установке обеспечивается только
+  UAC-диалогом (издатель отображается как «Неизвестный»). Добавление подписи
+  кода в CI закроет оставшийся риск подмены источника.
 
 ## Диагностика
 

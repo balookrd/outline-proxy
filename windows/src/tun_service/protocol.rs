@@ -13,6 +13,8 @@ pub const INSTALL_DIR_NAME: &str = "OutlineProxy";
 pub const SERVICE_BINARY_NAME: &str = "outline-proxy-service.exe";
 pub const CLIENT_BINARY_NAME: &str = "outline-client.exe";
 pub const WINTUN_DLL_NAME: &str = "wintun.dll";
+pub const SYSTEM_SID: &str = "S-1-5-18";
+pub const PIPE_USER_SID_FILE: &str = "pipe_user.sid";
 
 pub const MAX_CONFIG_TOML_BYTES: usize = 512 * 1024;
 pub const MAX_MESSAGE_BYTES: usize = 2 * 1024 * 1024;
@@ -169,3 +171,59 @@ pub fn service_needs_sync(
 pub fn payload_files() -> [&'static str; 3] {
     [SERVICE_BINARY_NAME, CLIENT_BINARY_NAME, WINTUN_DLL_NAME]
 }
+
+/// Validates a Windows string SID (e.g. `S-1-5-21-...`).
+pub fn is_valid_windows_sid(sid: &str) -> bool {
+    let Some(rest) = sid.strip_prefix("S-1-") else {
+        return false;
+    };
+    !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit() || b == b'-') && !rest.ends_with('-')
+}
+
+/// Builds the named-pipe SDDL granting full access to SYSTEM and Administrators
+/// and read/write only to the installing user's SID (never broad `IU`).
+pub fn pipe_sddl_for_user(allowed_user_sid: Option<&str>) -> String {
+    match allowed_user_sid.map(str::trim).filter(|s| is_valid_windows_sid(s)) {
+        Some(sid) => format!("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;{sid})"),
+        None => "D:P(A;;GA;;;SY)(A;;GA;;;BA)".to_string(),
+    }
+}
+
+fn normalize_windows_path(path: &str) -> String {
+    path.trim()
+        .strip_prefix(r"\\?\")
+        .unwrap_or_else(|| path.trim())
+        .replace('/', "\\")
+        .to_ascii_lowercase()
+}
+
+/// Checks whether a running pipe server executable path matches the expected
+/// protected install path under `%ProgramFiles%\OutlineProxy\`.
+pub fn is_expected_service_image_path(actual_path: &str, expected_path: &str) -> bool {
+    normalize_windows_path(actual_path) == normalize_windows_path(expected_path)
+}
+
+/// Validates the named-pipe server's token SID and executable path before the
+/// GUI sends `config_toml`.
+pub fn verify_server_identity_fields(
+    user_sid: &str,
+    image_path: &str,
+    expected_image_path: &str,
+) -> Result<(), String> {
+    if user_sid.trim() != SYSTEM_SID {
+        return Err(format!(
+            "TUN service pipe server is not running as LocalSystem ({SYSTEM_SID}); got {}",
+            user_sid.trim()
+        ));
+    }
+    if !is_expected_service_image_path(image_path, expected_image_path) {
+        return Err(format!(
+            "TUN service pipe server image mismatch: got {image_path:?}, expected {expected_image_path:?}"
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "tests/protocol.rs"]
+mod tests;
