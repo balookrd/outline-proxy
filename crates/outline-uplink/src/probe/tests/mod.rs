@@ -362,6 +362,30 @@ fn non_carrier_owf_error_keeps_carrier_ok_without_ws_carrier_probe() {
 }
 
 #[test]
+fn split_health_report_uses_udp_probe_result_only_when_dns_probe_configured() {
+    use crate::manager::probe::outcome::{ProbeOutcome, split_health_report};
+
+    let outcome = ProbeOutcome {
+        tcp_ok: true,
+        tcp_carrier_ok: true,
+        udp_ok: false,
+        udp_carrier_ok: true,
+        udp_applicable: true,
+        tcp_latency: None,
+        udp_latency: None,
+        tcp_downgraded_from: None,
+        udp_downgraded_from: None,
+    };
+    let dns_report = split_health_report(true, &outcome);
+    assert!(!dns_report.dns_ok);
+    assert_eq!(dns_report.diagnosis_label(), "dns_failed");
+
+    let no_dns_report = split_health_report(false, &outcome);
+    assert!(no_dns_report.dns_ok);
+    assert_eq!(no_dns_report.diagnosis_label(), "healthy");
+}
+
+#[test]
 fn split_health_report_distinguishes_dns_tcp_and_owf_carrier() {
     use crate::manager::probe::outcome::ProbeOutcome;
     use crate::probe::SplitHealthReport;

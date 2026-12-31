@@ -449,6 +449,18 @@ impl UplinkManager {
     }
 }
 
+/// Builds the split-health report from a probe outcome. `dns_ok` is only a
+/// real signal when a DNS sub-probe is configured; otherwise it is not
+/// applicable and stays `true` (the outcome's UDP app result describes a
+/// different probe).
+pub(crate) fn split_health_report(
+    dns_configured: bool,
+    result: &ProbeOutcome,
+) -> crate::probe::SplitHealthReport {
+    let dns_ok = !dns_configured || result.udp_ok;
+    crate::probe::SplitHealthReport::from_probe_outcome(dns_ok, result)
+}
+
 impl UplinkManager {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn process_probe_ok(
@@ -462,7 +474,7 @@ impl UplinkManager {
         h3_udp_recovery: &mut Vec<(usize, Uplink)>,
     ) -> (bool, bool) {
         let now = Instant::now();
-        let split_report = crate::probe::SplitHealthReport::from_probe_outcome(true, &result);
+        let split_report = split_health_report(self.inner.probe.dns.is_some(), &result);
         self.emit_split_health_log(&uplink.name, split_report);
         if uplink.transport == UplinkTransport::Owf
             && (!result.tcp_carrier_ok || (result.udp_applicable && !result.udp_carrier_ok))
