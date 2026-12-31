@@ -337,6 +337,10 @@ impl UplinkManager {
                 admin_enabled,
                 pinned_home_id: parking_lot::Mutex::new(self::state::PinnedHomeState::default()),
                 home_affinity_active: std::sync::atomic::AtomicBool::new(single_exit),
+                split_health_emit: parking_lot::Mutex::new(
+                    self::probe::outcome::SplitHealthEmitCache::default(),
+                ),
+                owf_reset_gates: parking_lot::Mutex::new(HashMap::new()),
                 dead_endpoints: parking_lot::Mutex::new(HashMap::new()),
                 owf_device_id: None,
             }),

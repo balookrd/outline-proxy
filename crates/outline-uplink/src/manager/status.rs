@@ -584,6 +584,9 @@ impl StatusView for UplinkStatus {
 
 impl PerTransportStatus {
     pub(super) fn hold_owf_failback(&mut self, now: Instant) {
+        if self.owf_failback_hold.as_ref().is_some_and(|hold| now >= hold.until) {
+            self.owf_failback_hold = None;
+        }
         self.owf_failback_hold.get_or_insert_with(|| OwfFailbackHold {
             until: now + Duration::from_secs(rand::random_range(180..=300)),
             successful_probes: 0,

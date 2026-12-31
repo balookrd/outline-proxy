@@ -536,8 +536,10 @@ async fn run_dns_probe_once(
             struct CloseOwfOnDrop(Option<outline_transport::owf::OwfUdpTransport>);
             impl Drop for CloseOwfOnDrop {
                 fn drop(&mut self) {
-                    if let Some(t) = self.0.take() {
-                        tokio::spawn(async move {
+                    if let Some(t) = self.0.take()
+                        && let Ok(handle) = tokio::runtime::Handle::try_current()
+                    {
+                        handle.spawn(async move {
                             // A timed-out/cancelled probe is a local abort, not
                             // a clean FIN exchange: send Reset(Abort) so the
                             // server classifies it as client_reset and the

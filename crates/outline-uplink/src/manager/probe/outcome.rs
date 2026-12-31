@@ -404,60 +404,48 @@ impl SplitHealthEmitCache {
     }
 }
 
-fn emit_split_health_log(uplink_name: &str, report: crate::probe::SplitHealthReport) {
-    static EMIT_CACHE: std::sync::OnceLock<std::sync::Mutex<SplitHealthEmitCache>> =
-        std::sync::OnceLock::new();
-    let cache = EMIT_CACHE.get_or_init(|| std::sync::Mutex::new(SplitHealthEmitCache::default()));
-    let should_emit = cache
-        .lock()
-        .map(|mut guard| guard.should_emit(uplink_name, report))
-        .unwrap_or(true);
-    if should_emit {
-        tracing::info!(
-            target: "outline_uplink::health",
-            uplink = %uplink_name,
-            dns_ok = report.dns_ok,
-            tcp_stream_ok = report.tcp_stream_ok,
-            owf_carrier_ok = report.owf_carrier_ok,
-            diagnosis = report.diagnosis_label(),
-            "split_health"
-        );
+impl UplinkManager {
+    fn emit_split_health_log(&self, uplink_name: &str, report: crate::probe::SplitHealthReport) {
+        let should_emit = self.inner.split_health_emit.lock().should_emit(uplink_name, report);
+        if should_emit {
+            tracing::info!(
+                target: "outline_uplink::health",
+                uplink = %uplink_name,
+                dns_ok = report.dns_ok,
+                tcp_stream_ok = report.tcp_stream_ok,
+                owf_carrier_ok = report.owf_carrier_ok,
+                diagnosis = report.diagnosis_label(),
+                "split_health"
+            );
+        }
     }
-}
 
-fn maybe_reset_stalled_owf_carrier(uplink: &Uplink) {
-    let Some(url) = uplink.tcp_dial_url() else {
-        return;
-    };
-    let Some(host) = url.host_str().map(str::to_owned) else {
-        return;
-    };
-    let port = url.port_or_known_default().unwrap_or(443);
-    let gate_key = format!("{host}:{port}");
-    static RESET_GATES: std::sync::OnceLock<
-        std::sync::Mutex<
-            std::collections::HashMap<String, outline_transport::owf::CarrierResetGate>,
-        >,
-    > = std::sync::OnceLock::new();
-    let gates = RESET_GATES.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
-    let Ok(mut guard) = gates.lock() else {
-        return;
-    };
-    let gate = guard.entry(gate_key).or_insert_with(|| {
-        outline_transport::owf::CarrierResetGate::new(std::time::Duration::from_secs(15))
-    });
-    if !gate.try_acquire() {
-        return;
-    }
-    drop(guard);
-
-    if let Ok(handle) = tokio::runtime::Handle::try_current() {
-        handle.spawn(async move {
-            let removed = outline_transport::reset_owf_carriers(&host, port).await;
-            if removed > 0 {
-                tracing::warn!(host = %host, port, removed, "reset stalled OWF carriers without dropping TUN");
-            }
+    fn maybe_reset_stalled_owf_carrier(&self, uplink: &Uplink) {
+        let Some(url) = uplink.tcp_dial_url() else {
+            return;
+        };
+        let Some(host) = url.host_str().map(str::to_owned) else {
+            return;
+        };
+        let port = url.port_or_known_default().unwrap_or(443);
+        let gate_key = format!("{host}:{port}");
+        let mut guard = self.inner.owf_reset_gates.lock();
+        let gate = guard.entry(gate_key).or_insert_with(|| {
+            outline_transport::owf::CarrierResetGate::new(std::time::Duration::from_secs(15))
         });
+        if !gate.try_acquire() {
+            return;
+        }
+        drop(guard);
+
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                let removed = outline_transport::reset_owf_carriers(&host, port).await;
+                if removed > 0 {
+                    tracing::warn!(host = %host, port, removed, "reset stalled OWF carriers without dropping TUN");
+                }
+            });
+        }
     }
 }
 
@@ -475,7 +463,7 @@ impl UplinkManager {
     ) -> (bool, bool) {
         let now = Instant::now();
         let split_report = crate::probe::SplitHealthReport::from_probe_outcome(true, &result);
-        emit_split_health_log(&uplink.name, split_report);
+        self.emit_split_health_log(&uplink.name, split_report);
         if uplink.transport == UplinkTransport::Owf
             && (!result.tcp_carrier_ok || (result.udp_applicable && !result.udp_carrier_ok))
         {
@@ -486,7 +474,7 @@ impl UplinkManager {
                     "split health check detected stalled OWF carrier"
                 );
             }
-            maybe_reset_stalled_owf_carrier(uplink);
+            self.maybe_reset_stalled_owf_carrier(uplink);
         }
         let min_failures = self.inner.probe.min_failures as u32;
         let rtt_ewma_alpha = self.inner.load_balancing.rtt_ewma_alpha;

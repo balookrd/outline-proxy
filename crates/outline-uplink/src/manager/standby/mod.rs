@@ -312,40 +312,57 @@ impl UplinkManager {
         ))
     }
 
-    /// Sends a cancellation on the active OWF wire when it uses OWF, otherwise
-    /// on the first configured OWF wire in the uplink chain.
+    /// Sends a cancellation on every configured OWF wire, trying the currently
+    /// active wire first. The flow layer does not carry the wire that created
+    /// the resume, so attempting all OWF wires guarantees the parked session
+    /// gets the Reset even after a failover/offload changed `active_wire`.
     pub async fn cancel_owf_tcp_resume(
         &self,
         candidate: &UplinkCandidate,
         session_id: outline_transport::SessionId,
     ) -> Result<()> {
         let active_wire = self.active_wire(candidate.index, crate::TransportKind::Tcp);
-        let wire = if crate::WireSpec::of(&candidate.uplink, active_wire)
+        let max_wire = candidate.uplink.fallbacks.len().min(usize::from(u8::MAX)) as u8;
+        let mut wires: Vec<u8> = Vec::new();
+        if crate::WireSpec::of(&candidate.uplink, active_wire)
             .is_some_and(|spec| spec.transport == crate::UplinkTransport::Owf)
         {
-            active_wire
-        } else {
-            let max_wire = candidate.uplink.fallbacks.len().min(usize::from(u8::MAX)) as u8;
-            (0..=max_wire)
-                .find(|&w| {
-                    crate::WireSpec::of(&candidate.uplink, w)
-                        .is_some_and(|spec| spec.transport == crate::UplinkTransport::Owf)
-                })
-                .unwrap_or(0)
-        };
+            wires.push(active_wire);
+        }
+        for wire in 0..=max_wire {
+            if !wires.contains(&wire)
+                && crate::WireSpec::of(&candidate.uplink, wire)
+                    .is_some_and(|spec| spec.transport == crate::UplinkTransport::Owf)
+            {
+                wires.push(wire);
+            }
+        }
         let (_, epoch) = self.current_home_affinity_with_epoch();
         let placeholder = socks5_proto::TargetAddr::IpV4(std::net::Ipv4Addr::UNSPECIFIED, 0);
-        let mut connected = self
-            .connect_owf_tcp_on_wire_inner(
-                candidate,
-                wire,
-                &placeholder,
-                None,
-                epoch,
-                Some((session_id, 0)),
-            )
-            .await?;
-        connected.writer.cancel_pending_resume(&mut connected.reader).await
+        let mut last_error = None;
+        for wire in wires {
+            match self
+                .connect_owf_tcp_on_wire_inner(
+                    candidate,
+                    wire,
+                    &placeholder,
+                    None,
+                    epoch,
+                    Some((session_id, 0)),
+                )
+                .await
+            {
+                Ok(mut connected) => {
+                    match connected.writer.cancel_pending_resume(&mut connected.reader).await {
+                        Ok(()) => return Ok(()),
+                        Err(error) => last_error = Some(error),
+                    }
+                },
+                Err(error) => last_error = Some(error),
+            }
+        }
+        Err(last_error
+            .unwrap_or_else(|| anyhow::anyhow!("no OWF wire available for resume cancel")))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -700,7 +717,7 @@ impl UplinkManager {
         let spec = crate::WireSpec::of(&candidate.uplink, dial.wire)
             .ok_or_else(|| anyhow!("uplink {} has no wire {}", candidate.uplink.name, dial.wire))?;
         if !spec.is_ws_family() {
-            bail!("uplink {} wire {} does not use websocket transport", spec.name, spec.wire);
+            bail!("uplink {} wire {} does not use an XHTTP carrier", spec.name, spec.wire);
         }
         // No `warm_standby_acquire{outcome="miss"}` here. This function serves
         // every fresh/redial/migrate dial, most of which never consult the pool
@@ -717,7 +734,7 @@ impl UplinkManager {
             mode = %mode,
             ack_prefix_requested = dial.ack_prefix_requested,
             bypass_mode_downgrade = dial.bypass_mode_downgrade,
-            "no warm-standby TCP websocket available, dialing on-demand"
+            "no warm-standby TCP carrier available, dialing on-demand"
         );
         let url = spec.dial_url(crate::Plane::Tcp).ok_or_else(|| {
             anyhow!("uplink {} wire {} missing tcp dial URL", spec.name, spec.wire)
@@ -1100,7 +1117,7 @@ impl UplinkManager {
             debug!(
                 uplink = %spec.name,
                 wire = spec.wire,
-                "no warm-standby UDP websocket available, dialing on-demand"
+                "no warm-standby UDP carrier available, dialing on-demand"
             );
         }
         // Combined-SS-aware: `dial_url()` resolves to `ss_xhttp_url` on a

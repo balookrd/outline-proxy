@@ -141,6 +141,15 @@ pub(crate) struct UplinkManagerInner {
     /// every wire pointing at the same dead `host:port`.
     pub(crate) dead_endpoints: SyncMutex<HashMap<super::wire_dial::WireEndpointKey, Instant>>,
     pub(crate) owf_device_id: Option<outline_wire::owf::OwfDeviceId>,
+    /// Per-manager split-health log deduplication (previously a process-global
+    /// static keyed only by uplink name, which leaked across hot reloads and
+    /// collided between groups with the same uplink names).
+    pub(crate) split_health_emit: SyncMutex<super::probe::outcome::SplitHealthEmitCache>,
+    /// Per-manager OWF carrier reset rate gates, keyed by `host:port`.
+    /// Bound to the manager lifetime so `/control/apply` hot-swaps start fresh
+    /// instead of inheriting old reset windows from a previous configuration.
+    pub(crate) owf_reset_gates:
+        SyncMutex<HashMap<String, outline_transport::owf::CarrierResetGate>>,
 }
 
 impl UplinkManager {
