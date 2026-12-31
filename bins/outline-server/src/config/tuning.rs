@@ -427,6 +427,14 @@ pub struct TuningOverrides {
     pub h3_max_concurrent_bidi_streams: Option<u32>,
     #[serde(default)]
     pub h3_max_concurrent_uni_streams: Option<u32>,
+    /// Legacy keys removed with the WebSocket data plane. Accepted and
+    /// ignored so an existing `config.toml` keeps loading across the upgrade;
+    /// remove them during the next config cleanup.
+    #[serde(default)]
+    pub h3_write_buffer_bytes: Option<usize>,
+    /// Legacy key accepted and ignored; see `h3_write_buffer_bytes`.
+    #[serde(default)]
+    pub h3_max_backpressure_bytes: Option<usize>,
     #[serde(default)]
     pub h3_udp_socket_buffer_bytes: Option<usize>,
     #[serde(default)]

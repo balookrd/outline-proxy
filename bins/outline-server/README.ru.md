@@ -944,6 +944,8 @@ sysctl -w kern.ipc.maxsockbuf=33554432
 | Интервал QUIC keep-alive | 10 с | `H3_QUIC_PING_INTERVAL_SECS` | Поддерживает записи NAT и файрволов |
 | QUIC idle timeout | 120 с | `H3_QUIC_IDLE_TIMEOUT_SECS` | Время неактивности, после которого сервер закрывает соединение |
 
+Устаревшие ключи `tuning.h3_write_buffer_bytes` и `tuning.h3_max_backpressure_bytes` из старых конфигураций всё ещё принимаются, но игнорируются; удалите их при следующей чистке конфигов. Они управляли удалённым WebSocket data plane и не влияют на XHTTP/OWF.
+
 ## Установка и эксплуатация
 
 ### `install-server.sh`

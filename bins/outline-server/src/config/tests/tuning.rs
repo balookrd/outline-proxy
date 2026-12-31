@@ -165,3 +165,23 @@ fn ws_data_channel_capacity_override_applies() {
     });
     assert_eq!(tuning.ws_data_channel_capacity, 96);
 }
+
+#[test]
+fn legacy_h3_write_and_backpressure_keys_are_accepted_and_ignored() {
+    let overrides: TuningOverrides = toml::from_str(
+        r#"
+h3_write_buffer_bytes = 131072
+h3_max_backpressure_bytes = 1048576
+h3_udp_socket_buffer_bytes = 2097152
+"#,
+    )
+    .expect("old tuning keys must keep parsing after removal from TuningProfile");
+    assert_eq!(overrides.h3_write_buffer_bytes, Some(131_072));
+    assert_eq!(overrides.h3_max_backpressure_bytes, Some(1_048_576));
+    let mut tuning = TuningPreset::Medium.preset();
+    tuning.apply_overrides(&overrides);
+    assert_eq!(tuning.h3_udp_socket_buffer_bytes, 2 * 1024 * 1024);
+    tuning
+        .validate()
+        .expect("legacy ignored keys must not fail validation");
+}

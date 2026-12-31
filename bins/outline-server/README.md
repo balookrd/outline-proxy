@@ -942,6 +942,8 @@ Values marked `tuning.*` depend on the profile and are given as `small` / `mediu
 | QUIC keep-alive interval | 10 s | `H3_QUIC_PING_INTERVAL_SECS` | Keeps NAT and firewall mappings alive |
 | QUIC idle timeout | 120 s | `H3_QUIC_IDLE_TIMEOUT_SECS` | Inactivity after which the server closes a connection |
 
+Legacy keys `tuning.h3_write_buffer_bytes` and `tuning.h3_max_backpressure_bytes` from older configurations are still accepted but ignored; remove them during the next config cleanup. They controlled the removed WebSocket data plane and have no effect on XHTTP/OWF.
+
 ## Installation and operation
 
 ### `install-server.sh`
