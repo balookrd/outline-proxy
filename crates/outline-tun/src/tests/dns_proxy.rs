@@ -53,9 +53,9 @@ async fn routes_uplink_queries_to_bootstrap_and_others_to_tunnel_dns() {
     let handle = spawn_dns_proxy(DnsProxyConfig {
         listen: proxy_addr,
         uplink_hosts: vec!["edge1.example.com".to_string()],
-        bootstrap_dns: bootstrap_addr,
+        bootstrap_dns: vec![bootstrap_addr],
         bypass_if_index: None,
-        tunnel_dns: tunnel_addr,
+        tunnel_dns: vec![tunnel_addr],
     })
     .await
     .unwrap();
@@ -78,5 +78,48 @@ async fn routes_uplink_queries_to_bootstrap_and_others_to_tunnel_dns() {
     let (n2, _) = client.recv_from(&mut r2).await.unwrap();
     assert_eq!(r2[n2 - 1], 0xBB);
 
+    handle.abort();
+}
+
+#[tokio::test]
+async fn falls_back_to_secondary_dns_when_primary_times_out() {
+    let silent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let silent_addr = silent.local_addr().unwrap();
+    let secondary = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let secondary_addr = secondary.local_addr().unwrap();
+
+    tokio::spawn(async move {
+        let mut buf = [0u8; 512];
+        let (len, peer) = secondary.recv_from(&mut buf).await.unwrap();
+        let mut resp = buf[..len].to_vec();
+        resp.push(0xCC);
+        secondary.send_to(&resp, peer).await.unwrap();
+    });
+
+    let probe_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let proxy_addr = probe_sock.local_addr().unwrap();
+    drop(probe_sock);
+
+    let handle = spawn_dns_proxy(DnsProxyConfig {
+        listen: proxy_addr,
+        uplink_hosts: vec![],
+        bootstrap_dns: vec![silent_addr, secondary_addr],
+        bypass_if_index: None,
+        tunnel_dns: vec![silent_addr, secondary_addr],
+    })
+    .await
+    .unwrap();
+
+    let client = UdpSocket::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+        .await
+        .unwrap();
+    let mut q = vec![0x55, 0x66, 0x01, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0];
+    q.extend_from_slice(b"\x03api\x06openai\x03com\x00\x00\x01\x00\x01");
+    client.send_to(&q, proxy_addr).await.unwrap();
+    let mut r = [0u8; 512];
+    let (n, _) = client.recv_from(&mut r).await.unwrap();
+    assert_eq!(r[n - 1], 0xCC);
+
+    drop(silent);
     handle.abort();
 }

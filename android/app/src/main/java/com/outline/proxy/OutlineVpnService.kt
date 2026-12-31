@@ -579,7 +579,9 @@ class OutlineVpnService : VpnService() {
             .addRoute("0.0.0.0", 0)
             .addRoute("::", 0)
             .addDnsServer("1.1.1.1")
+            .addDnsServer("8.8.8.8")
             .addDnsServer("2606:4700:4700::1111")
+            .addDnsServer("2001:4860:4860::8888")
 
         if (!applySplitTunnel(builder)) {
             Log.e(TAG, "failed to apply split-tunnel; aborting connection to prevent routing loop")

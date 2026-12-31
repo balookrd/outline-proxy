@@ -389,17 +389,28 @@ pub(super) fn build_macos_dns_proxy_config_with_bootstrap(
     bypass_if_index: Option<u32>,
     bootstrap_dns: Option<std::net::SocketAddr>,
 ) -> outline_tun::DnsProxyConfig {
-    let fallback_dns =
+    let cf_dns =
         std::net::SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::new(1, 1, 1, 1)), 53);
+    let google_dns =
+        std::net::SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::new(8, 8, 8, 8)), 53);
+    let mut bootstrap_list = Vec::with_capacity(3);
+    if let Some(sys_dns) = bootstrap_dns {
+        bootstrap_list.push(sys_dns);
+    }
+    for fallback in [cf_dns, google_dns] {
+        if !bootstrap_list.contains(&fallback) {
+            bootstrap_list.push(fallback);
+        }
+    }
     outline_tun::DnsProxyConfig {
         listen: std::net::SocketAddr::new(
             std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 85, 2)),
             53,
         ),
         uplink_hosts,
-        bootstrap_dns: bootstrap_dns.unwrap_or(fallback_dns),
+        bootstrap_dns: bootstrap_list,
         bypass_if_index,
-        tunnel_dns: fallback_dns,
+        tunnel_dns: vec![cf_dns, google_dns],
     }
 }
 

@@ -13,12 +13,12 @@ pub struct DnsProxyConfig {
     pub listen: SocketAddr,
     /// Hostnames of VPN entry uplinks resolved via physical interface bypass.
     pub uplink_hosts: Vec<String>,
-    /// Upstream DNS used for uplink hostnames (bypassing `utun`).
-    pub bootstrap_dns: SocketAddr,
+    /// Upstream DNS servers used for uplink hostnames (bypassing `utun`), tried in order.
+    pub bootstrap_dns: Vec<SocketAddr>,
     /// Physical interface index (`IP_BOUND_IF` on macOS) for bypass queries.
     pub bypass_if_index: Option<u32>,
-    /// Upstream DNS used for all other queries (routed through the tunnel).
-    pub tunnel_dns: SocketAddr,
+    /// Upstream DNS servers used for all other queries (routed through the tunnel), tried in order.
+    pub tunnel_dns: Vec<SocketAddr>,
 }
 
 /// Extracts the first question domain name (QNAME) from a raw DNS wire packet.
@@ -106,7 +106,31 @@ async fn handle_dns_packet(
         .as_deref()
         .is_some_and(|name| is_uplink_host(name, &cfg.uplink_hosts));
 
-    let upstream = if is_bypass { cfg.bootstrap_dns } else { cfg.tunnel_dns };
+    let upstreams = if is_bypass { &cfg.bootstrap_dns } else { &cfg.tunnel_dns };
+    let mut last_err = anyhow::anyhow!("no upstream DNS servers configured");
+    for &upstream in upstreams {
+        match query_single_upstream(req, upstream, is_bypass, cfg.bypass_if_index).await {
+            Ok(resp) => {
+                reply_sock
+                    .send_to(&resp, peer)
+                    .await
+                    .context("send DNS reply to client")?;
+                return Ok(());
+            },
+            Err(err) => {
+                last_err = err;
+            },
+        }
+    }
+    Err(last_err)
+}
+
+async fn query_single_upstream(
+    req: &[u8],
+    upstream: SocketAddr,
+    is_bypass: bool,
+    bypass_if_index: Option<u32>,
+) -> Result<Vec<u8>> {
     let bind_addr = if upstream.is_ipv4() {
         SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)
     } else {
@@ -115,28 +139,24 @@ async fn handle_dns_packet(
     let up_sock = UdpSocket::bind(bind_addr).await.context("bind upstream DNS socket")?;
 
     #[cfg(target_os = "macos")]
-    if is_bypass && let Some(idx) = cfg.bypass_if_index {
+    if is_bypass && let Some(idx) = bypass_if_index {
         use std::os::unix::io::AsRawFd;
         outline_transport::macos_if_bind::bind_socket_to_interface(up_sock.as_raw_fd(), idx)
             .with_context(|| format!("bind DNS proxy upstream socket to if_index={idx}"))?;
     }
     #[cfg(not(target_os = "macos"))]
-    let _ = cfg.bypass_if_index;
+    let _ = (is_bypass, bypass_if_index);
 
     up_sock.connect(upstream).await.context("connect upstream DNS")?;
     up_sock.send(req).await.context("send upstream DNS query")?;
 
     let mut resp = [0u8; 4096];
-    let n = tokio::time::timeout(Duration::from_secs(3), up_sock.recv(&mut resp))
+    let n = tokio::time::timeout(Duration::from_millis(1500), up_sock.recv(&mut resp))
         .await
         .context("upstream DNS timeout")?
         .context("recv upstream DNS response")?;
 
-    reply_sock
-        .send_to(&resp[..n], peer)
-        .await
-        .context("send DNS reply to client")?;
-    Ok(())
+    Ok(resp[..n].to_vec())
 }
 
 #[cfg(test)]

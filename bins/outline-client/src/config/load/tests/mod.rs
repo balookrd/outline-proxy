@@ -346,6 +346,14 @@ fn build_macos_dns_proxy_config_populates_listen_and_uplink_hosts() {
     assert_eq!(cfg.listen, "10.0.85.2:53".parse().unwrap());
     assert_eq!(cfg.uplink_hosts, hosts);
     assert_eq!(cfg.bypass_if_index, Some(4));
+    assert_eq!(
+        cfg.tunnel_dns,
+        vec!["1.1.1.1:53".parse().unwrap(), "8.8.8.8:53".parse().unwrap()]
+    );
+    assert_eq!(
+        cfg.bootstrap_dns,
+        vec!["1.1.1.1:53".parse().unwrap(), "8.8.8.8:53".parse().unwrap()]
+    );
 }
 
 #[test]
