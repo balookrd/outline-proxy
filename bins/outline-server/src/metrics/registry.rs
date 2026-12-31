@@ -502,6 +502,10 @@ pub(super) fn register_descriptions() {
         "Authenticated OWF sessions closed with silent_eof, protocol_error, or carrier_broken, \
          by carrier, cause, transport and user."
     );
+    describe_counter!(
+        "outline_ss_owf_tcp_carrier_break_total",
+        "OWF TCP carrier exits by carrier and relay exit reason, including resume preemption."
+    );
     describe_histogram!(
         "outline_ss_owf_broken_session_bytes",
         "Payload bytes transferred on OWF sessions that ended abnormally (silent_eof / \

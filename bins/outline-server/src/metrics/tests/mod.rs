@@ -748,3 +748,17 @@ fn owf_dpi_diagnostic_metrics_render_in_prometheus() {
         help_line(&rendered, metric);
     }
 }
+
+#[test]
+fn owf_tcp_carrier_break_reasons_are_counted_separately() {
+    let metrics = Metrics::new(&test_config());
+    metrics.record_owf_tcp_carrier_break("h2", "uplink_eof");
+    metrics.record_owf_tcp_carrier_break("h2", "resume_preempted");
+    let rendered = metrics.render_prometheus();
+    for reason in ["uplink_eof", "resume_preempted"] {
+        let line = format!(
+            "outline_ss_owf_tcp_carrier_break_total{{carrier=\"h2\",reason=\"{reason}\"}} 1"
+        );
+        assert!(rendered.contains(&line), "missing {line} in:\n{rendered}");
+    }
+}

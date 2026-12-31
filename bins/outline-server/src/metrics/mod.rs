@@ -1058,6 +1058,18 @@ impl Metrics {
         });
     }
 
+    /// Counts TCP carrier exits by the branch that ended the relay.
+    pub(crate) fn record_owf_tcp_carrier_break(&self, carrier: &'static str, reason: &'static str) {
+        with_local_recorder(&self.recorder, || {
+            counter!(
+                "outline_ss_owf_tcp_carrier_break_total",
+                "carrier" => carrier,
+                "reason" => reason,
+            )
+            .increment(1);
+        });
+    }
+
     /// Records byte volume and lifetime histograms for an abnormally terminated OWF session.
     pub(crate) fn record_owf_broken_session(
         &self,

@@ -77,7 +77,10 @@ impl OwfUplinkSource {
                     Some(Ok(chunk.copy_to_bytes(remaining)))
                 },
                 Ok(None) => None,
-                Err(_) => Some(Err(())),
+                Err(error) => {
+                    debug!(%error, carrier = "h3", "OWF uplink receive failed");
+                    Some(Err(()))
+                },
             },
         }
     }
@@ -126,7 +129,8 @@ impl OwfDownlinkSink {
             },
             Self::H2(tx) => tx.send(data).await.map_err(|_| ()),
             Self::H3 { send_half, poisoned } => {
-                if send_half.send_data(data).await.is_err() {
+                if let Err(error) = send_half.send_data(data).await {
+                    debug!(%error, carrier = "h3", "OWF downlink send failed");
                     *poisoned = true;
                     return Err(());
                 }
@@ -1645,11 +1649,12 @@ async fn run_owf_tcp_resume(
     .await
 }
 
+#[derive(Clone, Copy)]
 enum TcpRelayExit {
     CleanMutualFin,
     ClientReset,
     AbortedOrReset,
-    CarrierBroken,
+    CarrierBroken(&'static str),
     ServerShutdown,
 }
 
@@ -1945,10 +1950,10 @@ async fn run_owf_tcp_post_open_ok(
                             &[],
                             draw_owf_pad_len(),
                         ) else {
-                            break TcpRelayExit::CarrierBroken;
+                            break TcpRelayExit::CarrierBroken("fin_encode");
                         };
                         if sink.send_records(records).await.is_err() {
-                            break TcpRelayExit::CarrierBroken;
+                            break TcpRelayExit::CarrierBroken("fin_send");
                         }
                         server_fin_sent = true;
                         if client_fin_received {
@@ -1978,7 +1983,7 @@ async fn run_owf_tcp_post_open_ok(
                         .await
                         .is_err()
                         {
-                            break TcpRelayExit::CarrierBroken;
+                            break TcpRelayExit::CarrierBroken("data_send");
                         }
                     },
                     Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
@@ -2038,11 +2043,11 @@ async fn run_owf_tcp_post_open_ok(
                             }
                             uplink_closed = true;
                         } else {
-                            break TcpRelayExit::CarrierBroken;
+                            break TcpRelayExit::CarrierBroken("uplink_eof");
                         }
                     },
                     Some(Err(())) => {
-                        break TcpRelayExit::CarrierBroken;
+                        break TcpRelayExit::CarrierBroken("uplink_error");
                     },
                 }
             }
@@ -2057,10 +2062,10 @@ async fn run_owf_tcp_post_open_ok(
                 break TcpRelayExit::ServerShutdown;
             }
             _ = sink.wait_closed() => {
-                break TcpRelayExit::CarrierBroken;
+                break TcpRelayExit::CarrierBroken("sink_closed");
             }
             _ = wait_tcp_preempt(&mut live_guard) => {
-                break TcpRelayExit::CarrierBroken;
+                break TcpRelayExit::CarrierBroken("resume_preempted");
             }
         }
     };
@@ -2096,13 +2101,16 @@ async fn run_owf_tcp_post_open_ok(
             sink.finish().await;
             DisconnectReason::Error
         },
-        TcpRelayExit::CarrierBroken | TcpRelayExit::ServerShutdown => {
+        TcpRelayExit::CarrierBroken(_) | TcpRelayExit::ServerShutdown => {
             let is_shutdown = matches!(exit, TcpRelayExit::ServerShutdown);
             if is_shutdown {
                 services
                     .metrics
                     .record_owf_session_close(carrier, "clean", &user.id, "tcp");
             } else {
+                if let TcpRelayExit::CarrierBroken(reason) = exit {
+                    services.metrics.record_owf_tcp_carrier_break(carrier, reason);
+                }
                 let dur = relay_started_at.elapsed();
                 services.metrics.record_owf_session_close(
                     carrier,
