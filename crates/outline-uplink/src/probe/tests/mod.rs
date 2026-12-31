@@ -327,6 +327,41 @@ fn owf_probe_carrier_failure_after_dial_demotes_carrier() {
 }
 
 #[test]
+fn non_carrier_owf_error_keeps_carrier_ok_without_ws_carrier_probe() {
+    use outline_transport::{
+        OwfCarrierBroken, OwfCarrierFailure, OwfServerReset, OwfUpstreamReset,
+        TargetConnectRejected, TransportMode,
+    };
+    use outline_wire::owf::{OwfOpenStatus, OwfResetCode};
+
+    for err in [
+        anyhow!("failed to read TLS records from upstream").context(OwfUpstreamReset),
+        anyhow!("server abort").context(OwfServerReset(OwfResetCode::Abort)),
+        anyhow!("connect refused").context(TargetConnectRejected(OwfOpenStatus::ConnectRefused)),
+    ] {
+        assert!(
+            crate::probe::resolve_plane_carrier_ok(false, true, false, Some(&err)),
+            "non-carrier OWF error must not demote carrier even when probe.ws is disabled: {err:#}"
+        );
+    }
+
+    let mixed_carrier_failure = anyhow!("OWF stream reset before OPEN_OK")
+        .context(OwfUpstreamReset)
+        .context(OwfCarrierFailure { mode: TransportMode::XhttpH3 })
+        .context(OwfCarrierBroken);
+    assert!(
+        !crate::probe::resolve_plane_carrier_ok(false, true, false, Some(&mixed_carrier_failure)),
+        "carrier failure must still demote carrier when probe.ws is disabled"
+    );
+
+    let plain_err = anyhow!("L4 connection timed out");
+    assert!(
+        !crate::probe::resolve_plane_carrier_ok(false, true, false, Some(&plain_err)),
+        "plain L4 error must still demote carrier when probe.ws is disabled"
+    );
+}
+
+#[test]
 fn split_health_report_distinguishes_dns_tcp_and_owf_carrier() {
     use crate::manager::probe::outcome::ProbeOutcome;
     use crate::probe::SplitHealthReport;
