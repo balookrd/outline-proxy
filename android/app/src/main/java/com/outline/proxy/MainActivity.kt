@@ -370,15 +370,14 @@ class MainActivity : ComponentActivity() {
                                             SubscriptionRefresh.configForConnect(context, profile)
                                         }
                                         val idx = profiles.indexOfFirst { it.id == profile.id }
-                                        if (idx >= 0 && config != profile.cachedToml &&
-                                            profile.isSubscription && config.isNotBlank()
-                                        ) {
-                                            // Mirror the refreshed config into the UI list
-                                            // so the card's "updated" line is not stale.
-                                            profiles[idx] = profile.copy(
-                                                cachedToml = config,
-                                                updatedAt = System.currentTimeMillis(),
-                                            )
+                                        if (idx >= 0 && profile.isSubscription && config.isNotBlank()) {
+                                            // Mirror the refreshed profile (including updateIntervalHours
+                                            // and updatedAt) from ProfileStore even when the body is unchanged.
+                                            val persisted = ProfileStore.load(context)
+                                                .firstOrNull { it.id == profile.id }
+                                            if (persisted != null) {
+                                                profiles[idx] = persisted
+                                            }
                                         }
                                         if (config.isBlank()) {
                                             // A subscription that never downloaded has no

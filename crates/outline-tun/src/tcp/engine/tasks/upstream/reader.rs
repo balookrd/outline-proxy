@@ -195,7 +195,16 @@ impl TunTcpEngine {
                                 continue;
                             },
                             MigrationOutcome::NotMigrated => {
-                                engine.abort_flow_with_rst(&key, "h1_offload_failed").await;
+                                let already_closing = {
+                                    let state = flow.lock().await;
+                                    matches!(
+                                        state.status,
+                                        TcpFlowStatus::TimeWait | TcpFlowStatus::Closed
+                                    )
+                                };
+                                if !already_closing {
+                                    engine.abort_flow_with_rst(&key, "h1_offload_failed").await;
+                                }
                                 return;
                             },
                         }

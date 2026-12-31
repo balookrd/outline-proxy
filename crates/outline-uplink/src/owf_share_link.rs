@@ -140,7 +140,17 @@ impl OwfShareLink {
 
         let scheme = match params.first("security").map(|s| s.to_ascii_lowercase()).as_deref() {
             None | Some("") | Some("tls") => "https",
-            Some("none") => "http",
+            Some("none") => {
+                let is_loopback = bare_host.eq_ignore_ascii_case("localhost")
+                    || bare_host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
+                if !is_loopback {
+                    bail!(
+                        "owf link security=none is only permitted for loopback hosts \
+                         (got {bare_host})"
+                    );
+                }
+                "http"
+            },
             Some(other) => {
                 bail!("owf link security={other} is not supported (expected `tls` or `none`)")
             },

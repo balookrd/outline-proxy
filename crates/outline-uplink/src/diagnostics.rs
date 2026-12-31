@@ -37,10 +37,17 @@ async fn send_owf_diagnostic_batch(uplink: &UplinkConfig, batch: DiagnosticBatch
             })),
         )
         .await?;
-        connection
+        let result = connection
             .writer
             .send_diagnostics(&mut connection.reader, batch)
-            .await
+            .await;
+        if result.is_ok() {
+            connection.reader.mark_clean_fin_if_unset();
+            let _ = connection.writer.finish().await;
+        } else {
+            let _ = connection.writer.cancel_local_close().await;
+        }
+        result
     };
     tokio::time::timeout(std::time::Duration::from_secs(12), exchange)
         .await

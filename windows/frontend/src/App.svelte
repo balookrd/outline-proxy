@@ -719,7 +719,7 @@
 
         <!-- Refresh subtitle matching macOS -->
         <div class="text-[11px] text-[#64748B] mt-1">
-          Обновлено недавно · каждые 12 ч
+          Обновлено недавно · каждые {activeProfile?.update_interval_hours ?? activeProfile?.updateIntervalHours ?? 12} ч
         </div>
       </div>
 

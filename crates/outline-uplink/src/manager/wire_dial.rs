@@ -160,8 +160,7 @@ impl UplinkManager {
             {
                 if cached_dead {
                     skipped_by_cache = true;
-                }
-                if allow_fallbacks {
+                } else if allow_fallbacks {
                     self.record_wire_outcome(candidate.index, transport, wire, false, total_wires);
                 }
                 debug!(

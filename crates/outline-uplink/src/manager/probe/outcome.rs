@@ -426,18 +426,19 @@ fn emit_split_health_log(uplink_name: &str, report: crate::probe::SplitHealthRep
 }
 
 fn maybe_reset_stalled_owf_carrier(uplink: &Uplink) {
-    static RESET_GATE: std::sync::OnceLock<
-        std::sync::Mutex<outline_transport::owf::CarrierResetGate>,
+    static RESET_GATES: std::sync::OnceLock<
+        std::sync::Mutex<
+            std::collections::HashMap<String, outline_transport::owf::CarrierResetGate>,
+        >,
     > = std::sync::OnceLock::new();
-    let gate = RESET_GATE.get_or_init(|| {
-        std::sync::Mutex::new(outline_transport::owf::CarrierResetGate::new(
-            std::time::Duration::from_secs(15),
-        ))
-    });
-    let Ok(mut guard) = gate.lock() else {
+    let gates = RESET_GATES.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    let Ok(mut guard) = gates.lock() else {
         return;
     };
-    if !guard.try_acquire() {
+    let gate = guard.entry(uplink.name.clone()).or_insert_with(|| {
+        outline_transport::owf::CarrierResetGate::new(std::time::Duration::from_secs(15))
+    });
+    if !gate.try_acquire() {
         return;
     }
     drop(guard);

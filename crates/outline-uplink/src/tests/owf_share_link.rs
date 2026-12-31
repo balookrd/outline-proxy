@@ -80,14 +80,21 @@ fn alpn_security_path_fallback_and_ipv6_literal_are_supported() {
     assert_eq!(h1.mode, TransportMode::XhttpH1);
     assert!(h1.explicit_alpn);
 
-    let plain = OwfShareLink::parse(&format!(
-        "owf://{SECRET_A}@example.com:8080/api/v1/sync?security=none"
-    ))
-    .unwrap();
+    assert!(
+        OwfShareLink::parse(&format!(
+            "owf://{SECRET_A}@example.com:8080/api/v1/sync?security=none"
+        ))
+        .is_err(),
+        "plaintext OWF must be rejected outside loopback"
+    );
+
+    let plain =
+        OwfShareLink::parse(&format!("owf://{SECRET_A}@127.0.0.1:8080/api/v1/sync?security=none"))
+            .unwrap();
     assert_eq!(plain.owf_url.scheme(), "http");
     assert_eq!(plain.mode, TransportMode::XhttpH2);
     assert!(!plain.explicit_alpn);
-    assert_eq!(plain.owf_url.as_str(), "http://example.com:8080/api/v1/sync");
+    assert_eq!(plain.owf_url.as_str(), "http://127.0.0.1:8080/api/v1/sync");
     assert!(plain.to_uri().contains("security=none"));
     assert!(!plain.to_uri().contains("alpn="));
     assert_eq!(OwfShareLink::parse(&plain.to_uri()).unwrap(), plain);

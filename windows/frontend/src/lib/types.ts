@@ -18,6 +18,8 @@ export interface ServerProfile {
   cached_toml?: string;
   updatedAt?: number;
   updated_at?: number;
+  updateIntervalHours?: number;
+  update_interval_hours?: number;
   ping?: number | null;
 }
 
