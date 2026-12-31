@@ -502,6 +502,7 @@ impl UplinkManager {
     /// networks (e.g. public Wi-Fi ⇄ cellular on Android).
     pub async fn reset_for_network_change(&self) {
         self.inner.dns_cache.clear();
+        self.inner.dead_endpoints.lock().clear();
         for u_idx in 0..self.inner.uplinks.len() {
             self.inner.with_status_mut(u_idx, |status| {
                 status.tcp.descent.reset();

@@ -481,3 +481,85 @@ async fn wire_dial_h1_flow_cap_sets_backoff_and_success_clears_it() {
         "a successful H1 dial must clear the backoff"
     );
 }
+
+#[tokio::test]
+async fn endpoint_unreachable_is_cached_across_consecutive_dials_until_network_reset() {
+    let manager = sample_manager_with_three_fallbacks().await;
+    let candidate = manager.tcp_candidates_for_test(0).await;
+    let attempts = Arc::new(AtomicUsize::new(0));
+
+    let seen = Arc::clone(&attempts);
+    let first: Result<(u8, u8)> = manager
+        .dial_over_wires(&candidate, TransportKind::Tcp, true, move |_wire| {
+            let seen = Arc::clone(&seen);
+            async move {
+                seen.fetch_add(1, Ordering::SeqCst);
+                Err(anyhow!("l4 unreachable").context(outline_transport::EndpointUnreachable))
+            }
+        })
+        .await;
+    assert!(first.is_err());
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+
+    let seen = Arc::clone(&attempts);
+    let second: Result<(u8, u8)> = manager
+        .dial_over_wires(&candidate, TransportKind::Tcp, true, move |_wire| {
+            let seen = Arc::clone(&seen);
+            async move {
+                seen.fetch_add(1, Ordering::SeqCst);
+                Err(anyhow!("l4 unreachable").context(outline_transport::EndpointUnreachable))
+            }
+        })
+        .await;
+    assert!(second.is_err());
+    assert_eq!(
+        attempts.load(Ordering::SeqCst),
+        1,
+        "consecutive dial must skip cached unreachable endpoint without retrying"
+    );
+
+    manager.reset_for_network_change().await;
+
+    let seen = Arc::clone(&attempts);
+    let third: Result<(u8, u8)> = manager
+        .dial_over_wires(&candidate, TransportKind::Tcp, true, move |wire| {
+            let seen = Arc::clone(&seen);
+            async move {
+                seen.fetch_add(1, Ordering::SeqCst);
+                Ok(WireAttempt::Built(wire))
+            }
+        })
+        .await;
+    assert!(third.is_ok());
+    assert_eq!(
+        attempts.load(Ordering::SeqCst),
+        2,
+        "network reset must clear the cached unreachable endpoint"
+    );
+}
+
+#[tokio::test]
+async fn endpoint_unreachable_cache_respects_gate_off() {
+    let manager = sample_manager_with_three_fallbacks().await;
+    let candidate = manager.tcp_candidates_for_test(0).await;
+    let attempts = Arc::new(AtomicUsize::new(0));
+
+    for _ in 0..2 {
+        let seen = Arc::clone(&attempts);
+        let result: Result<(u8, u8)> = manager
+            .dial_over_wires(&candidate, TransportKind::Tcp, false, move |_wire| {
+                let seen = Arc::clone(&seen);
+                async move {
+                    seen.fetch_add(1, Ordering::SeqCst);
+                    Err(anyhow!("l4 unreachable").context(outline_transport::EndpointUnreachable))
+                }
+            })
+            .await;
+        assert!(result.is_err());
+    }
+    assert_eq!(
+        attempts.load(Ordering::SeqCst),
+        2,
+        "gate-off must neither write nor read the shared unreachable-endpoint cache"
+    );
+}

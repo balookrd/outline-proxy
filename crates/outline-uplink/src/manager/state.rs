@@ -135,6 +135,11 @@ pub(crate) struct UplinkManagerInner {
     /// group (or always in `single_exit` mode) so brand-new sessions send
     /// `x-outline-home-affinity`.
     pub(super) home_affinity_active: AtomicBool,
+    /// Short-lived cache of endpoints that recently failed at L4 with
+    /// [`outline_transport::EndpointUnreachable`]. Shared across consecutive
+    /// `dial_over_wires` calls so a burst of flows does not repeatedly probe
+    /// every wire pointing at the same dead `host:port`.
+    pub(crate) dead_endpoints: SyncMutex<HashMap<super::wire_dial::WireEndpointKey, Instant>>,
     pub(crate) owf_device_id: Option<outline_wire::owf::OwfDeviceId>,
 }
 

@@ -17,8 +17,12 @@ use tracing::{debug, warn};
 use crate::types::{TransportKind, UplinkCandidate, UplinkManager};
 use crate::wire_spec::{Plane, WireSpec};
 
+/// How long an L4-unreachable endpoint stays suppressed across consecutive
+/// `dial_over_wires` calls before being retried.
+const DEAD_ENDPOINT_TTL: std::time::Duration = std::time::Duration::from_secs(5);
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct WireEndpointKey {
+pub(crate) struct WireEndpointKey {
     host: String,
     port: u16,
     fwmark: Option<u32>,
@@ -125,6 +129,7 @@ impl UplinkManager {
 
         let mut last_err: Option<anyhow::Error> = None;
         let mut dead_endpoints: HashSet<WireEndpointKey> = HashSet::new();
+        let mut skipped_by_cache = false;
         for &wire in &order {
             // An earlier attempt or a concurrent dial may have put OWF on hold
             // since this order was computed.
@@ -132,9 +137,30 @@ impl UplinkManager {
                 continue;
             }
             let ep_key = wire_endpoint_key(candidate, wire, transport);
+            let cached_dead = if allow_fallbacks {
+                if let Some(ref key) = ep_key {
+                    let now = tokio::time::Instant::now();
+                    let mut cache = self.inner.dead_endpoints.lock();
+                    match cache.get(key).copied() {
+                        Some(deadline) if deadline > now => true,
+                        Some(_) => {
+                            cache.remove(key);
+                            false
+                        },
+                        None => false,
+                    }
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
             if let Some(ref key) = ep_key
-                && dead_endpoints.contains(key)
+                && (dead_endpoints.contains(key) || cached_dead)
             {
+                if cached_dead {
+                    skipped_by_cache = true;
+                }
                 if allow_fallbacks {
                     self.record_wire_outcome(candidate.index, transport, wire, false, total_wires);
                 }
@@ -145,6 +171,7 @@ impl UplinkManager {
                     wire_name = %wire_label(candidate, wire),
                     host = %key.host,
                     port = key.port,
+                    cached = cached_dead,
                     "skipping fallback wire pointing to already-unreachable L4 endpoint"
                 );
                 continue;
@@ -186,6 +213,9 @@ impl UplinkManager {
                     // own dial order. A flag documented as inert must not
                     // change behaviour for a different ingress.
                     if allow_fallbacks {
+                        if let Some(ref key) = ep_key {
+                            self.inner.dead_endpoints.lock().remove(key);
+                        }
                         self.record_wire_outcome(
                             candidate.index,
                             transport,
@@ -311,6 +341,12 @@ impl UplinkManager {
                     .is_some()
                         && let Some(key) = ep_key
                     {
+                        if allow_fallbacks {
+                            let now = tokio::time::Instant::now();
+                            let mut cache = self.inner.dead_endpoints.lock();
+                            cache.retain(|_, deadline| *deadline > now);
+                            cache.insert(key.clone(), now + DEAD_ENDPOINT_TTL);
+                        }
                         dead_endpoints.insert(key);
                     }
                     last_err = Some(error);
@@ -318,7 +354,14 @@ impl UplinkManager {
             }
         }
 
-        let error = last_err.unwrap_or_else(|| anyhow!("no wires configured"));
+        let error = last_err.unwrap_or_else(|| {
+            if skipped_by_cache {
+                anyhow!("endpoint temporarily unreachable at L4")
+                    .context(outline_transport::EndpointUnreachable)
+            } else {
+                anyhow!("no wires configured")
+            }
+        });
         // Only a genuine multi-wire exhaustion earns the "all wires failed"
         // wrapper: it exists to tell a caller that every sibling carrier was
         // tried, which is not true of a single-wire attempt (gate-off, or an
