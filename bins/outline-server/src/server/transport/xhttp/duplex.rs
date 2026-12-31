@@ -197,6 +197,13 @@ impl SessionSocket for XhttpDuplex {
         false
     }
 
+    fn has_pong_liveness() -> bool {
+        // Keepalive is an out-of-band session touch, not an inbound frame;
+        // a quiet download-only relay is healthy and must not be reaped by
+        // the pong deadline.
+        false
+    }
+
     fn classify(msg: XhttpMsg) -> SessionFrame {
         match msg {
             XhttpMsg::Binary(b) => SessionFrame::Binary(b),

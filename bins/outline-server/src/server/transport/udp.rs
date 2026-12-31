@@ -1467,7 +1467,7 @@ pub(in crate::server::transport) async fn run_udp_relay<T: SessionSocket>(
                         }
                     },
                     _ = keepalive.tick(), if !T::is_h3() => {
-                        if last_inbound.elapsed() > pong_deadline {
+                        if T::has_pong_liveness() && last_inbound.elapsed() > pong_deadline {
                             debug!(
                                 elapsed_secs = last_inbound.elapsed().as_secs(),
                                 "udp relay pong deadline exceeded; closing session"

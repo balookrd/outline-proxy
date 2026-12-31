@@ -10,6 +10,14 @@ use std::time::{Duration, Instant};
 /// a keepalive keeps a *healthy quiet* session alive but does not, on its own,
 /// rescue a downlink-stalled one (that distinction is covered by the
 /// `is_evictable` tests in `tests/mod.rs`).
+#[test]
+fn xhttp_has_no_wire_pong_liveness() {
+    assert!(
+        !XhttpDuplex::has_pong_liveness(),
+        "XHTTP keepalive is an out-of-band touch and cannot satisfy a pong deadline"
+    );
+}
+
 #[tokio::test]
 async fn noop_keepalive_spares_quiet_session() {
     let session = Arc::new(XhttpSession::new(Arc::from("test-session"), None, None, None));

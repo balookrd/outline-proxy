@@ -44,36 +44,22 @@ const WS_CLOSE_FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
 use crate::frame_io::{DatagramChannel, FrameSink, FrameSource};
 use crate::{AbortOnDrop, CarrierClosed, TransportOperation, TransportStream, TryAgain};
 
-/// Default idle watchdog for WS transports. If no inbound frame arrives
-/// within this window the reader tears the session down — the only way
-/// to detect a silently-dead peer (mobile in tunnel, NAT rebind, ISP
-/// black-hole) before the underlying TCP/QUIC keepalive fires, which
-/// can take minutes or never. Mirrors the value already used by the
-/// VLESS WS path and the SS WS reader.
-pub(crate) const WS_READ_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
-
 /// Carrier-aware liveness knobs `(read_idle_timeout, keepalive)` for a
 /// frame-oriented session over XHTTP.
 ///
 /// XHTTP carries no on-wire Ping/Pong framing: the server handles relay
 /// keepalive ticks out-of-band via `XhttpMsg::Noop` (`touch_keepalive`),
-/// refreshes progress on `drain_downlink`, and relies on HTTP/2/3 keep-alive
-/// plus registry idle eviction.
-///
-/// On H3 the stream rides a QUIC connection with its own keep-alive (10 s) and
-/// `max_idle_timeout`, so both the read-idle watchdog and client keepalive
-/// ticks are redundant and disabled. On h1/h2 there is no shared QUIC
-/// keep-alive underneath, so the configured watchdog and keepalive interval
-/// remain enabled.
+/// refreshes progress on `drain_downlink`, and relies on HTTP/1, HTTP/2 and
+/// HTTP/3 transport liveness plus registry idle eviction. A client-side
+/// `CarrierFrame::Ping` cannot reach the wire because every XHTTP driver drops
+/// control-only frames, so arming either the read-idle watchdog or the
+/// keepalive tick would only tear down healthy quiet sessions (for example a
+/// long upstream response) without ever refreshing the peer.
 pub(crate) fn carrier_liveness(
-    is_h3: bool,
-    keepalive_interval: Option<Duration>,
+    _is_h3: bool,
+    _keepalive_interval: Option<Duration>,
 ) -> (Option<Duration>, Option<Duration>) {
-    if is_h3 {
-        (None, None)
-    } else {
-        (Some(WS_READ_IDLE_TIMEOUT), keepalive_interval)
-    }
+    (None, None)
 }
 
 // ── Writer exit & keepalive ────────────────────────────────────────────────

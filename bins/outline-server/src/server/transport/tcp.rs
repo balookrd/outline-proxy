@@ -543,7 +543,7 @@ pub(in crate::server::transport) async fn run_tcp_relay<T: SessionSocket>(
                 // tunnel, NAT rebind, ISP black-hole). Without this check we
                 // wait on the underlying TCP/QUIC keepalive, which can be
                 // minutes — long enough to pin upstream sockets and buffers.
-                if last_inbound.elapsed() > pong_deadline {
+                if T::has_pong_liveness() && last_inbound.elapsed() > pong_deadline {
                     debug!(
                         elapsed_secs = last_inbound.elapsed().as_secs(),
                         "tcp relay pong deadline exceeded; closing session"

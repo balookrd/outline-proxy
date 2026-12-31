@@ -47,6 +47,15 @@ pub(super) trait SessionSocket: Send + Sized + 'static {
     /// XHTTP rides h2/h3 underneath but emits no server-originated Ping, so it
     /// reports `false` and keeps the relay's normal keepalive-tick bookkeeping.
     fn is_h3() -> bool;
+    /// Whether absence of inbound application frames past `pong_deadline`
+    /// proves the peer is gone. Only carriers with an on-wire Ping/Pong
+    /// exchange can assert that; XHTTP keepalive is an out-of-band `Noop`
+    /// that touches the registry without producing an inbound frame, so it
+    /// must not trip the relay's pong-deadline reap on a quiet download-only
+    /// stream.
+    fn has_pong_liveness() -> bool {
+        true
+    }
     fn classify(msg: Self::Msg) -> SessionFrame;
     fn binary_msg(data: Bytes) -> Self::Msg;
     fn close_msg() -> Self::Msg;

@@ -7,41 +7,19 @@ use bytes::BytesMut;
 use futures_util::StreamExt;
 use futures_util::stream::SplitStream;
 use outline_wire::padding::PaddingDecoder;
-use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::net::tcp::OwnedReadHalf;
 use tokio::sync::mpsc;
-use tokio::time::timeout;
 use tracing::debug;
 
 pub(super) type WsStream = SplitStream<TransportStream>;
 
-// Maximum time an upstream WebSocket read may sit idle without producing any
-// frame (data, ping, pong, or close) before the reader assumes the stream is
-// dead and lets the session fail over to a fresh uplink.  Without this bound,
-// a silently-broken shared H2/H3 connection (NAT loss on the router path, or a
-// middlebox that drops idle TCP without sending FIN) leaves the reader blocked
-// on `stream.next()` forever — the SOCKS session idle-watcher only fires after
-// 5 minutes of no payload, and during that window reconnects hit the same
-// half-dead cached shared connection and fail.
-//
-// H2/H3 keepalive PING frames operate at the protocol multiplexer level and
-// do NOT produce WS-layer messages, so stream.next() stays blocked even on a
-// healthy H2/H3 connection that is merely waiting for the upstream target to
-// start responding.  Long-running requests such as Codex/ChatGPT context
-// compact operations can legitimately spend 2–5 minutes receiving nothing
-// while the server processes the request before starting the streaming
-// response.  120s was too short and caused "stream disconnected before
-// completion" errors for those operations.
-//
-// Dead connections are detected by other mechanisms before this timeout fires:
-//  • H2 keepalive: detects a dead connection in ~40s (20s interval + 20s timeout)
-//  • H3 QUIC: idle timeout 120s with 10s ping interval
-//  • tungstenite IO error: NAT/middlebox RST propagates immediately
-// This timeout is therefore only a last-resort defence for H1 WS with a
-// completely silent middlebox.  300s matches the SOCKS idle-watcher timeout,
-// so both defences fire at the same time when the upstream is truly dead.
-const WS_READ_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+// XHTTP carriers have no on-wire Ping/Pong framing: the client keepalive
+// Ping is dropped by every XHTTP driver and the server keeps the session warm
+// out-of-band via `XhttpMsg::Noop`. A read-idle watchdog here would therefore
+// only false-fire on a healthy-but-quiet stream (e.g. a long-running upstream
+// response); liveness is owned by the HTTP/1, HTTP/2 and HTTP/3 layers and by
+// the SOCKS idle watcher.
 
 #[allow(async_fn_in_trait)]
 pub trait ReadTransport: Send + 'static {
@@ -115,44 +93,7 @@ impl ReadTransport for WsReadTransport {
 
     async fn read_exact(&mut self, len: usize, closed_cleanly: &mut bool) -> Result<BytesMut> {
         while self.buffer.len() < len {
-            // On the H3 carrier the QUIC layer owns liveness (~120 s idle
-            // timeout + 10 s keep-alive), and H3/QUIC keepalive frames never
-            // surface as WS messages — so a WS read-idle watchdog would only
-            // ever false-fire on a healthy-but-quiet stream (e.g. a server
-            // spending minutes processing before it streams a response).
-            // Disable it on H3 and let QUIC detect a dead peer; keep the 300 s
-            // last-resort watchdog on h1/h2, which have no multiplexer
-            // liveness underneath. Mirrors the server, which sends no keepalive
-            // Ping on H3 (it would risk H3_INTERNAL_ERROR).
-            let watchdog = (!self.diag.is_h3).then_some(WS_READ_IDLE_TIMEOUT);
-            let item = match watchdog {
-                Some(timeout_dur) => match timeout(timeout_dur, self.stream.next()).await {
-                    Err(_elapsed) => {
-                        // `closed_cleanly` stays false so the session layer reports
-                        // a runtime uplink failure; this is what triggers prompt
-                        // failover and cache eviction of the broken shared conn.
-                        debug!(
-                            target: "outline_client::session_death",
-                            timeout_secs = timeout_dur.as_secs(),
-                            need = len,
-                            have = self.buffer.len(),
-                            uplink = %self.diag.uplink,
-                            target_addr = %self.diag.target,
-                            mode = self.diag.mode,
-                            conn_id = ?self.diag.conn_id,
-                            "reader: websocket stream idle beyond timeout; treating as dead"
-                        );
-                        bail!(
-                            "websocket upstream read idle for {}s on uplink {} target {}",
-                            timeout_dur.as_secs(),
-                            self.diag.uplink,
-                            self.diag.target,
-                        );
-                    },
-                    Ok(item) => item,
-                },
-                None => self.stream.next().await,
-            };
+            let item = self.stream.next().await;
             let next = match item {
                 None => {
                     *closed_cleanly = true;

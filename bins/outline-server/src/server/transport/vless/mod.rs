@@ -341,7 +341,7 @@ pub(in crate::server::transport) async fn run_vless_relay<T: SessionSocket>(
             // QUIC keep-alive detects a dead peer; the writer task's periodic
             // flush delivers the reactive Pong queued by the H3 reader.
             _ = keepalive.tick(), if !T::is_h3() => {
-                if last_inbound.elapsed() > pong_deadline {
+                if T::has_pong_liveness() && last_inbound.elapsed() > pong_deadline {
                     debug!(
                         elapsed_secs = last_inbound.elapsed().as_secs(),
                         "vless relay pong deadline exceeded; closing session"
