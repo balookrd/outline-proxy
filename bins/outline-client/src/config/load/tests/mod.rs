@@ -336,3 +336,26 @@ name = \"tun0\"
         cfg.tcp.connect_timeout
     );
 }
+
+#[test]
+fn build_macos_dns_proxy_config_populates_listen_and_uplink_hosts() {
+    use super::tun::build_macos_dns_proxy_config_from_hosts;
+
+    let hosts = vec!["edge1.example.com".to_string(), "edge2.example.com".to_string()];
+    let cfg = build_macos_dns_proxy_config_from_hosts(hosts.clone(), Some(4));
+    assert_eq!(cfg.listen, "10.0.85.2:53".parse().unwrap());
+    assert_eq!(cfg.uplink_hosts, hosts);
+    assert_eq!(cfg.bypass_if_index, Some(4));
+}
+
+#[test]
+fn parse_scutil_ipv4_dns_picks_first_non_tun_resolver() {
+    use super::tun::parse_scutil_ipv4_dns;
+
+    let sample = "resolver #1\n  nameserver[0] : 10.0.85.2\n  nameserver[1] : 192.168.1.1\n  nameserver[2] : 8.8.8.8\n";
+    assert_eq!(parse_scutil_ipv4_dns(sample), Some("192.168.1.1:53".parse().unwrap()));
+    assert_eq!(
+        parse_scutil_ipv4_dns("resolver #1\n  nameserver[0] : 2001:4860:4860::8888\n"),
+        None
+    );
+}

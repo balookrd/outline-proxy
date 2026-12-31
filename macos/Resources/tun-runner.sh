@@ -115,7 +115,7 @@ backup_and_set_dns() {
     } > "$dns_backup_file"
     chmod 0644 "$dns_backup_file" 2>/dev/null || true
 
-    printf 'd.init\nd.add ServerAddresses * 10.0.85.1\nset State:/Network/Service/%s/DNS\n' "$primary_service" \
+    printf 'd.init\nd.add ServerAddresses * 10.0.85.2\nset State:/Network/Service/%s/DNS\n' "$primary_service" \
         | /usr/sbin/scutil >/dev/null 2>&1 || true
 }
 

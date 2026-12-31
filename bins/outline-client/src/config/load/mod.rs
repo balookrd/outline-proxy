@@ -125,6 +125,13 @@ pub(crate) async fn load_config_from_raw(
     }
     #[cfg(feature = "tun")]
     let tun = tun::load_tun_config(tun_section, args, config_dir)?;
+    #[cfg(all(feature = "tun", target_os = "macos"))]
+    let tun = tun.map(|mut cfg| {
+        if cfg.dns_proxy.is_none() {
+            cfg.dns_proxy = Some(tun::default_macos_dns_proxy_config(&groups));
+        }
+        cfg
+    });
     let h2 = h2::load_h2_config(h2_section);
     let quic = quic::load_quic_config(file.as_ref().and_then(|f| f.quic.as_ref()));
     let tcp_timeouts =

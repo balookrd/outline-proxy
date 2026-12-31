@@ -374,3 +374,114 @@ pub(super) fn load_tun_config(
         dns_proxy: None,
     }))
 }
+
+#[cfg(test)]
+pub(super) fn build_macos_dns_proxy_config_from_hosts(
+    uplink_hosts: Vec<String>,
+    bypass_if_index: Option<u32>,
+) -> outline_tun::DnsProxyConfig {
+    build_macos_dns_proxy_config_with_bootstrap(uplink_hosts, bypass_if_index, None)
+}
+
+pub(super) fn build_macos_dns_proxy_config_with_bootstrap(
+    uplink_hosts: Vec<String>,
+    bypass_if_index: Option<u32>,
+    bootstrap_dns: Option<std::net::SocketAddr>,
+) -> outline_tun::DnsProxyConfig {
+    let fallback_dns =
+        std::net::SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::new(1, 1, 1, 1)), 53);
+    outline_tun::DnsProxyConfig {
+        listen: std::net::SocketAddr::new(
+            std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 85, 2)),
+            53,
+        ),
+        uplink_hosts,
+        bootstrap_dns: bootstrap_dns.unwrap_or(fallback_dns),
+        bypass_if_index,
+        tunnel_dns: fallback_dns,
+    }
+}
+
+pub(super) fn parse_scutil_ipv4_dns(output: &str) -> Option<std::net::SocketAddr> {
+    for line in output.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix("nameserver[") else {
+            continue;
+        };
+        let Some((_, addr_str)) = rest.split_once(':') else {
+            continue;
+        };
+        if let Ok(ip) = addr_str.trim().parse::<std::net::Ipv4Addr>() {
+            let octets = ip.octets();
+            if !(octets[0] == 10 && octets[1] == 0 && octets[2] == 85) && !ip.is_loopback() {
+                return Some(std::net::SocketAddr::new(std::net::IpAddr::V4(ip), 53));
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn detect_bootstrap_dns() -> Option<std::net::SocketAddr> {
+    let out = std::process::Command::new("/usr/sbin/scutil")
+        .arg("--dns")
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    parse_scutil_ipv4_dns(&String::from_utf8_lossy(&out.stdout))
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn collect_uplink_hosts(groups: &[outline_uplink::UplinkGroupConfig]) -> Vec<String> {
+    let mut hosts = std::collections::BTreeSet::new();
+    let mut push_url = |url: Option<&url::Url>| {
+        if let Some(host) = url.and_then(|u| u.host_str())
+            && host.parse::<std::net::IpAddr>().is_err()
+        {
+            hosts.insert(host.to_ascii_lowercase());
+        }
+    };
+    for group in groups {
+        for uplink in &group.uplinks {
+            push_url(uplink.tcp_dial_url());
+            push_url(uplink.udp_dial_url());
+            for fb in &uplink.fallbacks {
+                push_url(fb.tcp_dial_url());
+                push_url(fb.udp_dial_url());
+            }
+        }
+    }
+    hosts.into_iter().collect()
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn detect_default_interface_index() -> Option<u32> {
+    let out = std::process::Command::new("/sbin/route")
+        .args(["-n", "get", "default"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let ifname = stdout
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("interface:"))?
+        .trim();
+    let c_name = std::ffi::CString::new(ifname).ok()?;
+    let idx = unsafe { libc::if_nametoindex(c_name.as_ptr()) };
+    if idx > 0 { Some(idx) } else { None }
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn default_macos_dns_proxy_config(
+    groups: &[outline_uplink::UplinkGroupConfig],
+) -> outline_tun::DnsProxyConfig {
+    build_macos_dns_proxy_config_with_bootstrap(
+        collect_uplink_hosts(groups),
+        detect_default_interface_index(),
+        detect_bootstrap_dns(),
+    )
+}
