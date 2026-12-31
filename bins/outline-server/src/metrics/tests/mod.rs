@@ -780,3 +780,25 @@ fn prune_diagnostic_batches_drops_expired_and_empty_users() {
     assert!(metrics.diagnostic_batches.contains_key("fresh"));
     assert_eq!(metrics.diagnostic_batches.len(), 1);
 }
+
+#[test]
+fn record_client_diagnostics_enforces_a_hard_account_cap() {
+    use outline_wire::owf::diagnostics::DiagnosticBatch;
+
+    let metrics = Metrics::new(&test_config());
+    let batch = DiagnosticBatch::from_labels([7; 16], &[("h3", "timeout")]).unwrap();
+    for index in 0..(super::DIAGNOSTIC_ACCOUNT_CAP + 32) {
+        let user: Arc<str> = Arc::from(format!("user-{index}"));
+        assert!(metrics.record_client_diagnostics(&user, &batch));
+    }
+    assert!(
+        metrics.diagnostic_batches.len() <= super::DIAGNOSTIC_ACCOUNT_CAP,
+        "active accounts must stay under the hard cap, got {}",
+        metrics.diagnostic_batches.len()
+    );
+    let newest: Arc<str> = Arc::from(format!("user-{}", super::DIAGNOSTIC_ACCOUNT_CAP + 31));
+    assert!(
+        metrics.diagnostic_batches.contains_key(&newest),
+        "the most recent reporter must be retained"
+    );
+}

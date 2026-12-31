@@ -30,7 +30,7 @@ use dashmap::DashMap;
 use metrics::{Counter, counter, gauge, histogram, with_local_recorder};
 use metrics_exporter_prometheus::{PrometheusHandle, PrometheusRecorder};
 use outline_wire::owf::OwfDeviceId;
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 
 use crate::config::Config;
 use crate::server::topology::{Registry as TopologyRegistry, SessionGuard, SessionKey, Traffic};
@@ -45,6 +45,9 @@ use crate::server::topology::{Registry as TopologyRegistry, SessionGuard, Sessio
 const TLS_NO_CERT_CHAIN_SNI_CAP: usize = 64;
 /// TTL for the per-account diagnostic batch deduplication cache.
 const DIAGNOSTIC_BATCH_TTL: Duration = Duration::from_secs(86_400);
+/// Hard cap on accounts tracked by the diagnostic deduplication cache.
+/// Fresh entries are evicted oldest-first when a new account would exceed it.
+const DIAGNOSTIC_ACCOUNT_CAP: usize = 1024;
 
 pub struct Metrics {
     pub(super) started_at: Instant,
@@ -56,6 +59,7 @@ pub struct Metrics {
     pub(super) client_last_seen: DashMap<Arc<str>, AtomicI64>,
     pub(super) user_counters_cache: DashMap<Arc<str>, Arc<PerUserCounters>>,
     diagnostic_batches: DashMap<Arc<str>, std::collections::VecDeque<([u8; 16], Instant)>>,
+    diagnostic_batches_lock: Mutex<()>,
     /// Set of distinct SNIs already observed for the
     /// `outline_ss_tls_handshake_no_cert_chain_total` metric. We cache
     /// the `Arc<str>` so repeat hits on the same SNI reuse the same
@@ -90,6 +94,7 @@ impl Metrics {
             client_last_seen: DashMap::new(),
             user_counters_cache: DashMap::new(),
             diagnostic_batches: DashMap::new(),
+            diagnostic_batches_lock: Mutex::new(()),
             tls_no_cert_chain_snis: DashMap::new(),
             frame_counters: frame_counters::FrameCounterMatrix::new(),
             device_tracker: Arc::new(DeviceTracker::new()),
@@ -977,6 +982,7 @@ impl Metrics {
     /// Called periodically from maintenance so accounts that stop sending
     /// diagnostics do not leave bookkeeping entries behind forever.
     pub(crate) fn prune_diagnostic_batches(&self) {
+        let _guard = self.diagnostic_batches_lock.lock();
         self.prune_diagnostic_batches_at(Instant::now());
     }
 
@@ -992,6 +998,20 @@ impl Metrics {
         });
     }
 
+    fn evict_oldest_diagnostic_account(&self, keeping: &str) -> bool {
+        let oldest = self
+            .diagnostic_batches
+            .iter()
+            .filter(|entry| entry.key().as_ref() != keeping)
+            .min_by_key(|entry| entry.value().back().map(|(_, at)| *at))
+            .map(|entry| Arc::clone(entry.key()));
+        let Some(oldest) = oldest else {
+            return false;
+        };
+        self.diagnostic_batches.remove(&oldest);
+        true
+    }
+
     /// Accept at most one new batch per second per authenticated account.
     /// Recent retries are acknowledged without recounting. The cache is bounded per account.
     pub(crate) fn record_client_diagnostics(
@@ -1000,8 +1020,18 @@ impl Metrics {
         batch: &outline_wire::owf::diagnostics::DiagnosticBatch,
     ) -> bool {
         let now = Instant::now();
-        if self.diagnostic_batches.len() > 256 && !self.diagnostic_batches.contains_key(user) {
-            self.prune_diagnostic_batches_at(now);
+        let _guard = self.diagnostic_batches_lock.lock();
+        if !self.diagnostic_batches.contains_key(user) {
+            if self.diagnostic_batches.len() >= DIAGNOSTIC_ACCOUNT_CAP {
+                self.prune_diagnostic_batches_at(now);
+            }
+            while self.diagnostic_batches.len() >= DIAGNOSTIC_ACCOUNT_CAP
+                && !self.diagnostic_batches.contains_key(user)
+            {
+                if !self.evict_oldest_diagnostic_account(user) {
+                    break;
+                }
+            }
         }
         let mut batches = self.diagnostic_batches.entry(Arc::clone(user)).or_default();
         while batches
@@ -1024,6 +1054,7 @@ impl Metrics {
         }
         batches.push_back((batch.id, now));
         drop(batches);
+        drop(_guard);
         let unix_now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
