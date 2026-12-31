@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
 
@@ -115,6 +115,9 @@ pub struct ProcessController {
     /// Serializes start/stop transitions so a double `start` cannot spawn two
     /// clients and `stop` cannot return while `start` is still bringing one up.
     lifecycle: tokio::sync::Mutex<()>,
+    /// Set by `stop` when it arrives while `start` is still in flight; the
+    /// in-flight start checks it and rolls back instead of enabling the proxy.
+    cancel_start: Arc<AtomicBool>,
     started_at: Arc<RwLock<Option<Instant>>>,
     pub traffic_monitor: Arc<crate::traffic_monitor::TrafficMonitor>,
     session_generation: Arc<AtomicU64>,
@@ -139,6 +142,7 @@ impl ProcessController {
             active_config_path: Arc::new(RwLock::new(None)),
             child_handle: Arc::new(tokio::sync::Mutex::new(None)),
             lifecycle: tokio::sync::Mutex::new(()),
+            cancel_start: Arc::new(AtomicBool::new(false)),
             started_at: Arc::new(RwLock::new(None)),
             traffic_monitor: Arc::new(crate::traffic_monitor::TrafficMonitor::new()),
             session_generation: Arc::new(AtomicU64::new(0)),
@@ -220,6 +224,7 @@ impl ProcessController {
         app_handle: Option<&tauri::AppHandle>,
     ) -> Result<()> {
         let _lifecycle = self.lifecycle.lock().await;
+        self.cancel_start.store(false, Ordering::SeqCst);
         let current_state = self.state();
         if matches!(
             current_state,
@@ -286,11 +291,26 @@ impl ProcessController {
             app_handle,
         );
 
+        if self.cancel_start.load(Ordering::SeqCst) {
+            self.mark_start_cancelled(app_handle);
+            return Ok(());
+        }
+
         // Spawn process
         let spawn_result = self.spawn_process(&binary_path, &temp_path, app_handle).await;
 
         match spawn_result {
-            Ok((child, pid)) => {
+            Ok((mut child, pid)) => {
+                if self.cancel_start.load(Ordering::SeqCst) {
+                    match &mut child {
+                        RunningChild::Tokio(tokio_child) => {
+                            let _ = tokio_child.kill().await;
+                            let _ = tokio_child.wait().await;
+                        },
+                    }
+                    self.mark_start_cancelled(app_handle);
+                    return Ok(());
+                }
                 {
                     let mut lock = self.child_handle.lock().await;
                     *lock = Some(child);
@@ -341,6 +361,10 @@ impl ProcessController {
                 Ok(())
             },
             Err(e) => {
+                if self.cancel_start.load(Ordering::SeqCst) {
+                    self.mark_start_cancelled(app_handle);
+                    return Ok(());
+                }
                 let err_msg = format!("Failed to spawn process: {e}");
                 self.set_error(&err_msg, app_handle);
                 self.cleanup_temp_config();
@@ -417,8 +441,16 @@ impl ProcessController {
         app_handle: Option<&tauri::AppHandle>,
     ) -> Result<()> {
         if let Err(err) = self.ensure_tun_service(app_handle).await {
+            if self.cancel_start.load(Ordering::SeqCst) {
+                self.mark_start_cancelled(app_handle);
+                return Ok(());
+            }
             self.set_error(&err, app_handle);
             bail!(err);
+        }
+        if self.cancel_start.load(Ordering::SeqCst) {
+            self.mark_start_cancelled(app_handle);
+            return Ok(());
         }
 
         self.push_log("Подключение через службу OutlineProxyTun...".to_string(), app_handle);
@@ -427,6 +459,13 @@ impl ProcessController {
                 .await
                 .map_err(|e| format!("connect task join error: {e}"))
                 .and_then(|r| r);
+
+        if self.cancel_start.load(Ordering::SeqCst) {
+            let _ = tokio::task::spawn_blocking(crate::tun_service::stop_tunnel).await;
+            self.service_mode.store(false, Ordering::SeqCst);
+            self.mark_start_cancelled(app_handle);
+            return Ok(());
+        }
 
         let resp = match connect_result {
             Ok(resp) if resp.ok => resp,
@@ -636,6 +675,9 @@ impl ProcessController {
 
     /// Stops the running background process, resets system proxy, and deletes temp files.
     pub async fn stop(&self, app_handle: Option<&tauri::AppHandle>) -> Result<()> {
+        if matches!(self.state(), ProcessState::Starting) {
+            self.cancel_start.store(true, Ordering::SeqCst);
+        }
         let _lifecycle = self.lifecycle.lock().await;
         let current_state = self.state();
         if current_state == ProcessState::Stopped {
@@ -650,7 +692,7 @@ impl ProcessController {
         self.push_log("Stopping outline-client...".to_string(), app_handle);
 
         #[cfg(windows)]
-        let was_tun_service = self.service_mode.swap(false, Ordering::SeqCst);
+        let was_tun_service = self.service_mode.load(Ordering::SeqCst);
         #[cfg(not(windows))]
         let was_tun_service = false;
 
@@ -661,10 +703,22 @@ impl ProcessController {
                 if let Some(handle) = self.service_monitor.lock().await.take() {
                     handle.abort();
                 }
-                if let Err(err) = tokio::task::spawn_blocking(crate::tun_service::stop_tunnel).await
-                {
-                    tracing::warn!("TUN service stop task join failed: {err}");
+                let stop_result =
+                    tokio::task::spawn_blocking(crate::tun_service::stop_tunnel).await;
+                let failure = match stop_result {
+                    Ok(Ok(resp)) if resp.ok => None,
+                    Ok(Ok(resp)) => {
+                        Some(resp.error.unwrap_or_else(|| "TUN service rejected stop".into()))
+                    },
+                    Ok(Err(err)) => Some(err),
+                    Err(err) => Some(format!("TUN service stop task join failed: {err}")),
+                };
+                if let Some(err) = failure {
+                    let msg = format!("Failed to stop TUN service: {err}");
+                    self.set_error(&msg, app_handle);
+                    bail!(msg);
                 }
+                self.service_mode.store(false, Ordering::SeqCst);
             }
         } else {
             // Terminate local child (SOCKS5 on Windows, any mode on Unix)
@@ -705,6 +759,16 @@ impl ProcessController {
         self.push_log("outline-client stopped".to_string(), app_handle);
         self.emit_status_change(app_handle);
         Ok(())
+    }
+
+    fn mark_start_cancelled(&self, app_handle: Option<&tauri::AppHandle>) {
+        {
+            let mut state_lock = self.state.write().unwrap();
+            *state_lock = ProcessState::Stopped;
+        }
+        self.cleanup_temp_config();
+        self.push_log("outline-client start cancelled by stop".to_string(), app_handle);
+        self.emit_status_change(app_handle);
     }
 
     fn cleanup_temp_config(&self) {
