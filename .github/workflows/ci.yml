@@ -357,7 +357,27 @@ jobs:
         shell: bash
         env:
           AR_x86_64_pc_windows_msvc: lib.exe
-        run: cargo test -p outline-windows --lib --target x86_64-pc-windows-msvc
+        run: |
+          manifest="${RUNNER_TEMP}/outline-windows-tests.manifest"
+          cat > "${manifest}" <<'EOF'
+          <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+          <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+            <dependency>
+              <dependentAssembly>
+                <assemblyIdentity
+                  type="win32"
+                  name="Microsoft.Windows.Common-Controls"
+                  version="6.0.0.0"
+                  processorArchitecture="*"
+                  publicKeyToken="6595b64144ccf1df"
+                  language="*"/>
+              </dependentAssembly>
+            </dependency>
+          </assembly>
+          EOF
+          manifest_win="$(cygpath -w "${manifest}")"
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C link-arg=/MANIFEST:EMBED -C link-arg=/MANIFESTINPUT:${manifest_win}" \
+            cargo test -p outline-windows --lib --target x86_64-pc-windows-msvc
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: OutlineProxy-Windows-preview
