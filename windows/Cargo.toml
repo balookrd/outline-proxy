@@ -43,6 +43,7 @@ windows-sys = { version = "0.59", features = [
 
 [dev-dependencies]
 tempfile = { workspace = true }
+tokio = { workspace = true, features = ["macros"] }
 
 [build-dependencies]
 tauri-build = { version = "2", default-features = false }
