@@ -106,7 +106,13 @@ pub(crate) struct SerialPacketWriter {
 #[cfg(any(windows, test))]
 struct PacketWriteJob {
     packet: Vec<u8>,
-    done: tokio::sync::oneshot::Sender<Result<()>>,
+    completion: PacketWriteCompletion,
+}
+
+#[cfg(any(windows, test))]
+enum PacketWriteCompletion {
+    Await(tokio::sync::oneshot::Sender<Result<()>>),
+    Report(Box<dyn FnOnce(anyhow::Error) + Send + 'static>),
 }
 
 #[cfg(any(windows, test))]
@@ -119,7 +125,7 @@ pub(crate) struct PendingPacketWrite {
 impl PendingPacketWrite {
     pub(crate) async fn wait(self) -> Result<()> {
         match self.rx.await {
-            Ok(result) => result.map_err(tag_local_tun_write_error),
+            Ok(result) => result,
             Err(_) => Err(tag_local_tun_write_error(anyhow::Error::msg("TUN writer task stopped"))),
         }
     }
@@ -135,19 +141,25 @@ impl SerialPacketWriter {
         let (tx, mut rx) = tokio::sync::mpsc::channel::<PacketWriteJob>(capacity);
         tokio::spawn(async move {
             while let Some(job) = rx.recv().await {
-                let result = write(job.packet).await;
-                let _ = job.done.send(result);
+                let result = write(job.packet).await.map_err(tag_local_tun_write_error);
+                match job.completion {
+                    PacketWriteCompletion::Await(done) => {
+                        let _ = done.send(result);
+                    },
+                    PacketWriteCompletion::Report(on_error) => {
+                        if let Err(err) = result {
+                            on_error(err);
+                        }
+                    },
+                }
             }
         });
         Self { tx }
     }
 
-    /// Enqueue a packet without waiting. A full queue or stopped worker fails
-    /// immediately so the TUN read loop never blocks behind retries.
-    pub(crate) fn submit(&self, packet: Vec<u8>) -> Result<PendingPacketWrite> {
-        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
-        match self.tx.try_send(PacketWriteJob { packet, done: done_tx }) {
-            Ok(()) => Ok(PendingPacketWrite { rx: done_rx }),
+    fn enqueue(&self, job: PacketWriteJob) -> Result<()> {
+        match self.tx.try_send(job) {
+            Ok(()) => Ok(()),
             Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
                 Err(tag_local_tun_write_error(anyhow::Error::msg("TUN write queue full")))
             },
@@ -157,25 +169,33 @@ impl SerialPacketWriter {
         }
     }
 
+    /// Enqueue a packet without waiting. A full queue or stopped worker fails
+    /// immediately so the TUN read loop never blocks behind retries.
+    pub(crate) fn submit(&self, packet: Vec<u8>) -> Result<PendingPacketWrite> {
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        self.enqueue(PacketWriteJob {
+            packet,
+            completion: PacketWriteCompletion::Await(done_tx),
+        })?;
+        Ok(PendingPacketWrite { rx: done_rx })
+    }
+
     /// Enqueue and await the actual write result.
     pub(crate) async fn send(&self, packet: Vec<u8>) -> Result<()> {
         self.submit(packet)?.wait().await
     }
 
     /// Enqueue without waiting and report a deferred worker failure to
-    /// `on_error` from a background task. Immediate submission failures are
-    /// returned to the caller.
+    /// `on_error` directly from the serial worker (no per-packet waiter task).
+    /// Immediate submission failures are returned to the caller.
     pub(crate) fn submit_with_report<F>(&self, packet: Vec<u8>, on_error: F) -> Result<()>
     where
         F: FnOnce(anyhow::Error) + Send + 'static,
     {
-        let pending = self.submit(packet)?;
-        tokio::spawn(async move {
-            if let Err(err) = pending.wait().await {
-                on_error(err);
-            }
-        });
-        Ok(())
+        self.enqueue(PacketWriteJob {
+            packet,
+            completion: PacketWriteCompletion::Report(Box::new(on_error)),
+        })
     }
 }
 
