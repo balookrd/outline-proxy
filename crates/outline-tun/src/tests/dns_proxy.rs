@@ -116,10 +116,16 @@ async fn falls_back_to_secondary_dns_when_primary_times_out() {
         .unwrap();
     let mut q = vec![0x55, 0x66, 0x01, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0];
     q.extend_from_slice(b"\x03api\x06openai\x03com\x00\x00\x01\x00\x01");
+    let started = std::time::Instant::now();
     client.send_to(&q, proxy_addr).await.unwrap();
     let mut r = [0u8; 512];
     let (n, _) = client.recv_from(&mut r).await.unwrap();
+    let elapsed = started.elapsed();
     assert_eq!(r[n - 1], 0xCC);
+    assert!(
+        elapsed < std::time::Duration::from_millis(500),
+        "a silent primary DNS server must not delay the secondary by the full upstream timeout: {elapsed:?}"
+    );
 
     drop(silent);
     handle.abort();

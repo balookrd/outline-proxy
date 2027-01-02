@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpSocket, TcpStream, UdpSocket};
 use tokio::time::timeout;
@@ -19,11 +20,13 @@ pub struct DnsProxyConfig {
     pub listen: SocketAddr,
     /// Hostnames of VPN entry uplinks resolved via physical interface bypass.
     pub uplink_hosts: Vec<String>,
-    /// Upstream DNS servers used for uplink hostnames (bypassing `utun`), tried in order.
+    /// Upstream DNS servers used for uplink hostnames (bypassing `utun`), queried concurrently;
+    /// the first successful response wins.
     pub bootstrap_dns: Vec<SocketAddr>,
     /// Physical interface index (`IP_BOUND_IF` on macOS) for bypass queries.
     pub bypass_if_index: Option<u32>,
-    /// Upstream DNS servers used for all other queries (routed through the tunnel), tried in order.
+    /// Upstream DNS servers used for all other queries (routed through the tunnel), queried
+    /// concurrently; the first successful response wins.
     pub tunnel_dns: Vec<SocketAddr>,
 }
 
@@ -216,24 +219,44 @@ async fn resolve_query(
         .is_some_and(|name| is_uplink_host(name, &cfg.uplink_hosts));
 
     let upstreams = if is_bypass { &cfg.bootstrap_dns } else { &cfg.tunnel_dns };
-    let mut last_err = anyhow::anyhow!("no upstream DNS servers configured");
+    if upstreams.is_empty() {
+        return Err(anyhow::anyhow!("no upstream DNS servers configured"));
+    }
+    let mut queries = FuturesUnordered::new();
     for &upstream in upstreams {
-        let result = match transport {
-            UpstreamTransport::Udp => {
-                query_single_upstream_udp(req, upstream, is_bypass, cfg.bypass_if_index).await
-            },
-            UpstreamTransport::Tcp => {
-                query_single_upstream_tcp(req, upstream, is_bypass, cfg.bypass_if_index).await
-            },
-        };
+        queries.push(query_single_upstream(
+            req,
+            upstream,
+            transport,
+            is_bypass,
+            cfg.bypass_if_index,
+        ));
+    }
+    let mut last_err = anyhow::anyhow!("no upstream DNS servers configured");
+    while let Some(result) = queries.next().await {
         match result {
             Ok(resp) => return Ok(resp),
-            Err(err) => {
-                last_err = err;
-            },
+            Err(err) => last_err = err,
         }
     }
     Err(last_err)
+}
+
+async fn query_single_upstream(
+    req: &[u8],
+    upstream: SocketAddr,
+    transport: UpstreamTransport,
+    is_bypass: bool,
+    bypass_if_index: Option<u32>,
+) -> Result<Vec<u8>> {
+    match transport {
+        UpstreamTransport::Udp => {
+            query_single_upstream_udp(req, upstream, is_bypass, bypass_if_index).await
+        },
+        UpstreamTransport::Tcp => {
+            query_single_upstream_tcp(req, upstream, is_bypass, bypass_if_index).await
+        },
+    }
 }
 
 async fn query_single_upstream_udp(
