@@ -2,6 +2,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+#[cfg(any(windows, test))]
+use anyhow::Context;
 use anyhow::Result;
 use dashmap::DashMap;
 use tokio::sync::Mutex;
@@ -254,7 +256,9 @@ impl TunTcpEngine {
         };
         #[cfg(any(windows, test))]
         if let Some(writer) = self.inner.writer.queued_writer() {
-            let pending = writer.submit(packet.to_vec())?;
+            let pending = writer
+                .submit(packet.to_vec())
+                .context("failed to write packet to Wintun")?;
             drop(active);
             return pending.wait().await;
         }
@@ -281,7 +285,9 @@ impl TunTcpEngine {
             for chunk in &packet.payload {
                 flattened.extend_from_slice(chunk);
             }
-            let pending = writer.submit(flattened)?;
+            let pending = writer
+                .submit(flattened)
+                .context("failed to write data packet to Wintun")?;
             drop(active);
             return pending.wait().await;
         }

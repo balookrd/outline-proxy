@@ -142,6 +142,24 @@ async fn serial_packet_writer_propagates_worker_failure_to_caller() {
 }
 
 #[tokio::test]
+async fn serial_packet_writer_reports_failure_when_worker_panics() {
+    let (failed_tx, failed_rx) = tokio::sync::oneshot::channel();
+    let writer = SerialPacketWriter::spawn(4, |_packet: Vec<u8>| async move {
+        panic!("simulated Wintun worker panic")
+    });
+    writer
+        .submit_with_report(vec![1], move |error| {
+            let _ = failed_tx.send(error.to_string());
+        })
+        .expect("packet accepted into the queue");
+    let error = tokio::time::timeout(std::time::Duration::from_secs(1), failed_rx)
+        .await
+        .expect("deferred result delivered")
+        .expect("error callback called");
+    assert!(error.contains("TUN writer task stopped"), "unexpected error: {error}");
+}
+
+#[tokio::test]
 async fn serial_packet_writer_reports_deferred_failure_after_submission() {
     let (failed_tx, failed_rx) = tokio::sync::oneshot::channel();
     let writer = SerialPacketWriter::spawn(4, |_packet: Vec<u8>| async move {

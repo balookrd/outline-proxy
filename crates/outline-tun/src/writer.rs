@@ -106,13 +106,22 @@ pub(crate) struct SerialPacketWriter {
 #[cfg(any(windows, test))]
 struct PacketWriteJob {
     packet: Vec<u8>,
-    completion: PacketWriteCompletion,
+    completion: Option<PacketWriteCompletion>,
 }
 
 #[cfg(any(windows, test))]
 enum PacketWriteCompletion {
     Await(tokio::sync::oneshot::Sender<Result<()>>),
     Report(Box<dyn FnOnce(anyhow::Error) + Send + 'static>),
+}
+
+#[cfg(any(windows, test))]
+impl Drop for PacketWriteJob {
+    fn drop(&mut self) {
+        if let Some(PacketWriteCompletion::Report(on_error)) = self.completion.take() {
+            on_error(tag_local_tun_write_error(anyhow::Error::msg("TUN writer task stopped")));
+        }
+    }
 }
 
 #[cfg(any(windows, test))]
@@ -140,17 +149,19 @@ impl SerialPacketWriter {
     {
         let (tx, mut rx) = tokio::sync::mpsc::channel::<PacketWriteJob>(capacity);
         tokio::spawn(async move {
-            while let Some(job) = rx.recv().await {
-                let result = write(job.packet).await.map_err(tag_local_tun_write_error);
-                match job.completion {
-                    PacketWriteCompletion::Await(done) => {
+            while let Some(mut job) = rx.recv().await {
+                let packet = std::mem::take(&mut job.packet);
+                let result = write(packet).await.map_err(tag_local_tun_write_error);
+                match job.completion.take() {
+                    Some(PacketWriteCompletion::Await(done)) => {
                         let _ = done.send(result);
                     },
-                    PacketWriteCompletion::Report(on_error) => {
+                    Some(PacketWriteCompletion::Report(on_error)) => {
                         if let Err(err) = result {
                             on_error(err);
                         }
                     },
+                    None => {},
                 }
             }
         });
@@ -160,10 +171,14 @@ impl SerialPacketWriter {
     fn enqueue(&self, job: PacketWriteJob) -> Result<()> {
         match self.tx.try_send(job) {
             Ok(()) => Ok(()),
-            Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+            Err(tokio::sync::mpsc::error::TrySendError::Full(mut job)) => {
+                // The caller receives the submission error synchronously, so
+                // do not also fire its deferred error callback on drop.
+                job.completion = None;
                 Err(tag_local_tun_write_error(anyhow::Error::msg("TUN write queue full")))
             },
-            Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
+            Err(tokio::sync::mpsc::error::TrySendError::Closed(mut job)) => {
+                job.completion = None;
                 Err(tag_local_tun_write_error(anyhow::Error::msg("TUN writer task stopped")))
             },
         }
@@ -175,7 +190,7 @@ impl SerialPacketWriter {
         let (done_tx, done_rx) = tokio::sync::oneshot::channel();
         self.enqueue(PacketWriteJob {
             packet,
-            completion: PacketWriteCompletion::Await(done_tx),
+            completion: Some(PacketWriteCompletion::Await(done_tx)),
         })?;
         Ok(PendingPacketWrite { rx: done_rx })
     }
@@ -194,7 +209,7 @@ impl SerialPacketWriter {
     {
         self.enqueue(PacketWriteJob {
             packet,
-            completion: PacketWriteCompletion::Report(Box::new(on_error)),
+            completion: Some(PacketWriteCompletion::Report(Box::new(on_error))),
         })
     }
 }
