@@ -10,6 +10,10 @@ use tokio::time::timeout;
 use tracing::{debug, warn};
 
 const UPSTREAM_TIMEOUT: Duration = Duration::from_millis(1500);
+/// How long the preferred system resolver may delay fallback queries before
+/// the proxy proceeds without it. Keeps a silent system resolver from adding
+/// the full upstream timeout while still giving its private DNS view priority.
+const SYSTEM_DNS_GRACE: Duration = Duration::from_millis(250);
 const TCP_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_CONCURRENT_QUERIES: usize = 128;
 const DNS_NOERROR: u8 = 0;
@@ -224,13 +228,21 @@ async fn resolve_query(
     let mut negative: Option<(usize, Vec<u8>)> = None;
     let mut last_err = None;
     if is_bypass && let Some(system) = cfg.system_dns {
-        match query_single_upstream(req, system, transport, true, cfg.bypass_if_index).await {
+        match timeout(
+            SYSTEM_DNS_GRACE,
+            query_single_upstream(req, system, transport, true, cfg.bypass_if_index),
+        )
+        .await
+        {
             // The system resolver may have a private view of the uplink hostname.
-            Ok(resp) if matches!(dns_response_rcode(&resp), Some(DNS_NOERROR | DNS_NXDOMAIN)) => {
+            Ok(Ok(resp))
+                if matches!(dns_response_rcode(&resp), Some(DNS_NOERROR | DNS_NXDOMAIN)) =>
+            {
                 return Ok(resp);
             },
-            Ok(resp) => negative = Some((0, resp)),
-            Err(err) => last_err = Some(err),
+            Ok(Ok(resp)) => negative = Some((0, resp)),
+            Ok(Err(err)) => last_err = Some(err),
+            Err(_) => {},
         }
     }
 

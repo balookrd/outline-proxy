@@ -222,6 +222,25 @@ async fn uplink_preserves_system_nxdomain_and_retries_servfail() {
 }
 
 #[tokio::test]
+async fn silent_system_dns_does_not_delay_fallback_queries() {
+    let silent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let silent_addr = silent.local_addr().unwrap();
+    let answer = [192, 0, 2, 55];
+    let (public, _public_task) = udp_resolver(Duration::ZERO, 0, Some(answer)).await;
+
+    let started = std::time::Instant::now();
+    let response = resolve_from_two_servers(true, silent_addr, public).await;
+    let elapsed = started.elapsed();
+    assert!(response.ends_with(&answer));
+    assert!(
+        elapsed < Duration::from_millis(1000),
+        "a silent system resolver must not delay fallback by the full upstream timeout: {elapsed:?}"
+    );
+
+    drop(silent);
+}
+
+#[tokio::test]
 async fn tunnel_dns_prefers_success_over_fast_nxdomain_and_servfail() {
     let answer = [192, 0, 2, 1];
     for rcode in [3, 2] {
