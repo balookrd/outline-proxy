@@ -482,19 +482,11 @@ impl UplinkManager {
         let now = Instant::now();
         let split_report = split_health_report(self.inner.probe.dns.is_some(), &result);
         self.emit_split_health_log(&uplink.name, split_report);
-        if uplink.transport == UplinkTransport::Owf
-            && (!result.tcp_carrier_ok || (result.udp_applicable && !result.udp_carrier_ok))
-        {
-            if split_report.needs_carrier_reset() {
-                tracing::debug!(
-                    uplink = %uplink.name,
-                    diagnosis = split_report.diagnosis_label(),
-                    "split health check detected stalled OWF carrier"
-                );
-            }
-            self.maybe_reset_stalled_owf_carrier(uplink);
-        }
         let min_failures = self.inner.probe.min_failures as u32;
+        let min_failure_streak = min_failures.max(1);
+        let mut tcp_reached_min_failures = false;
+        let mut udp_reached_min_failures = false;
+        let mut owf_carrier_reset_due = false;
         let rtt_ewma_alpha = self.inner.load_balancing.rtt_ewma_alpha;
         let load_balancing = self.inner.load_balancing.clone();
         let pin_duration = self.inner.load_balancing.mode_downgrade_duration;
@@ -548,6 +540,8 @@ impl UplinkManager {
                         shuffle_wires,
                         uplink_total_wires,
                     );
+                    tcp_reached_min_failures =
+                        status.tcp.consecutive_failures >= min_failure_streak;
                     // Probe-driven failover: when the primary wire has failed
                     // `min_failures` consecutive probes and a fallback exists,
                     // advance `active_wire` so the next session that lands on
@@ -591,6 +585,8 @@ impl UplinkManager {
                             shuffle_wires,
                             uplink_total_wires,
                         );
+                        udp_reached_min_failures =
+                            status.udp.consecutive_failures >= min_failure_streak;
                         udp_transitioned_to_fallback = advance_active_wire_on_probe_failure(
                             &mut status.udp,
                             uplink_total_wires,
@@ -625,7 +621,22 @@ impl UplinkManager {
             if result.tcp_ok && (!result.udp_applicable || result.udp_ok) {
                 status.last_error = None;
             }
+            let tcp_carrier_failed = !result.tcp_carrier_ok && tcp_reached_min_failures;
+            let udp_carrier_failed =
+                result.udp_applicable && !result.udp_carrier_ok && udp_reached_min_failures;
+            owf_carrier_reset_due = uplink.transport == UplinkTransport::Owf
+                && self.inner.probe.ws.enabled
+                && split_report.needs_carrier_reset()
+                && (tcp_carrier_failed || udp_carrier_failed);
         });
+        if owf_carrier_reset_due {
+            tracing::debug!(
+                uplink = %uplink.name,
+                diagnosis = split_report.diagnosis_label(),
+                "split health check detected stalled OWF carrier"
+            );
+            self.maybe_reset_stalled_owf_carrier(uplink);
+        }
         // Reactive walk-up: a successful probe at the **capped** carrier
         // bumps `consecutive_successes`. When that counter crosses
         // `min_failures`, lift the cap one rank toward configured (or
@@ -905,3 +916,7 @@ impl UplinkManager {
         warn!(uplink = %uplink.name, error = %format!("{error:#}"), "uplink probe failed");
     }
 }
+
+#[cfg(test)]
+#[path = "tests/outcome.rs"]
+mod tests;

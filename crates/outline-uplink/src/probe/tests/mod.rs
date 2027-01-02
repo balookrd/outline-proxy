@@ -495,6 +495,14 @@ fn split_health_report_distinguishes_dns_tcp_and_owf_carrier() {
     assert!(!dns_failed.dns_ok);
     assert!(!dns_failed.needs_carrier_reset());
     assert_eq!(dns_failed.diagnosis_label(), "dns_failed");
+
+    let dns_failed_with_carrier_flag =
+        SplitHealthReport::from_probe_outcome(false, &carrier_stalled);
+    assert!(!dns_failed_with_carrier_flag.dns_ok);
+    assert!(
+        !dns_failed_with_carrier_flag.needs_carrier_reset(),
+        "a DNS failure must not be counted as a stalled OWF carrier"
+    );
 }
 
 #[test]

@@ -148,7 +148,7 @@ impl SplitHealthReport {
     }
 
     pub fn needs_carrier_reset(&self) -> bool {
-        !self.owf_carrier_ok
+        self.dns_ok && !self.owf_carrier_ok
     }
 
     pub fn diagnosis_label(&self) -> &'static str {
