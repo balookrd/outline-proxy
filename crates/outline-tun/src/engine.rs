@@ -695,11 +695,28 @@ async fn process_inbound_tun_packet(
                             "fragmented local IPv6 ICMP echo reply to minimum MTU"
                         );
                     }
-                    if let Err(error) = writer.write_packets(&replies).await {
+                    let packet_len = packet.len();
+                    let mut write_error = None;
+                    for reply in &replies {
+                        if let Err(error) = writer
+                            .write_packet_or_report(reply.clone(), move |error| {
+                                warn!(
+                                    error = %format!("{error:#}"),
+                                    packet_len,
+                                    "failed to write local ICMP echo reply to TUN"
+                                );
+                            })
+                            .await
+                        {
+                            write_error = Some(error);
+                            break;
+                        }
+                    }
+                    if let Some(error) = write_error {
                         metrics::record_tun_packet("down", ip_family_name(version_nibble), "error");
                         warn!(
                             error = %format!("{error:#}"),
-                            packet_len = packet.len(),
+                            packet_len,
                             "failed to write local ICMP echo reply to TUN"
                         );
                     } else {

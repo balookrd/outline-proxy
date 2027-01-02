@@ -59,10 +59,35 @@ enum SharedTunWriterInner {
 
 /// Serializes packet writes through a bounded queue so a slow or full Wintun
 /// send ring never parks the single TUN read loop while a write is retried.
+/// Submission is non-blocking: callers get an immediate error when the queue
+/// is full, and an accepted packet's actual write result is delivered through
+/// [`PendingPacketWrite`].
 #[cfg(any(windows, test))]
 #[derive(Clone)]
 pub(crate) struct SerialPacketWriter {
-    tx: tokio::sync::mpsc::Sender<Vec<u8>>,
+    tx: tokio::sync::mpsc::Sender<PacketWriteJob>,
+}
+
+#[cfg(any(windows, test))]
+struct PacketWriteJob {
+    packet: Vec<u8>,
+    done: tokio::sync::oneshot::Sender<Result<()>>,
+}
+
+#[cfg(any(windows, test))]
+#[derive(Debug)]
+pub(crate) struct PendingPacketWrite {
+    rx: tokio::sync::oneshot::Receiver<Result<()>>,
+}
+
+#[cfg(any(windows, test))]
+impl PendingPacketWrite {
+    pub(crate) async fn wait(self) -> Result<()> {
+        match self.rx.await {
+            Ok(result) => result,
+            Err(_) => Err(anyhow::Error::msg("TUN writer task stopped")),
+        }
+    }
 }
 
 #[cfg(any(windows, test))]
@@ -72,25 +97,50 @@ impl SerialPacketWriter {
         W: FnMut(Vec<u8>) -> Fut + Send + 'static,
         Fut: std::future::Future<Output = Result<()>> + Send + 'static,
     {
-        let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<u8>>(capacity);
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<PacketWriteJob>(capacity);
         tokio::spawn(async move {
-            while let Some(packet) = rx.recv().await {
-                if let Err(err) = write(packet).await {
-                    tracing::warn!(
-                        error = %format!("{err:#}"),
-                        "failed to write packet to TUN writer"
-                    );
-                }
+            while let Some(job) = rx.recv().await {
+                let result = write(job.packet).await;
+                let _ = job.done.send(result);
             }
         });
         Self { tx }
     }
 
+    /// Enqueue a packet without waiting. A full queue or stopped worker fails
+    /// immediately so the TUN read loop never blocks behind retries.
+    pub(crate) fn submit(&self, packet: Vec<u8>) -> Result<PendingPacketWrite> {
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        match self.tx.try_send(PacketWriteJob { packet, done: done_tx }) {
+            Ok(()) => Ok(PendingPacketWrite { rx: done_rx }),
+            Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+                Err(anyhow::Error::msg("TUN write queue full"))
+            },
+            Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
+                Err(anyhow::Error::msg("TUN writer task stopped"))
+            },
+        }
+    }
+
+    /// Enqueue and await the actual write result.
     pub(crate) async fn send(&self, packet: Vec<u8>) -> Result<()> {
-        self.tx
-            .send(packet)
-            .await
-            .map_err(|_| anyhow::Error::msg("TUN writer task stopped"))
+        self.submit(packet)?.wait().await
+    }
+
+    /// Enqueue without waiting and report a deferred worker failure to
+    /// `on_error` from a background task. Immediate submission failures are
+    /// returned to the caller.
+    pub(crate) fn submit_with_report<F>(&self, packet: Vec<u8>, on_error: F) -> Result<()>
+    where
+        F: FnOnce(anyhow::Error) + Send + 'static,
+    {
+        let pending = self.submit(packet)?;
+        tokio::spawn(async move {
+            if let Err(err) = pending.wait().await {
+                on_error(err);
+            }
+        });
+        Ok(())
     }
 }
 
@@ -129,6 +179,49 @@ impl SharedTunWriter {
             #[cfg(unix)]
             af_hdr: false,
         }
+    }
+
+    /// Write one IP packet without blocking the caller on a queued writer's
+    /// retry loop. Queued-writer failures after enqueue are delivered to
+    /// `on_error`; immediate submission errors are returned to the caller.
+    /// On non-queued backends this is the ordinary awaited write.
+    pub(crate) async fn write_packet_or_report<F>(&self, packet: Vec<u8>, on_error: F) -> Result<()>
+    where
+        F: FnOnce(anyhow::Error) + Send + 'static,
+    {
+        #[cfg(windows)]
+        if let SharedTunWriterInner::Wintun(writer) = &self.inner {
+            writer.submit_with_report(packet, on_error)?;
+            return Ok(());
+        }
+        let _ = on_error;
+        self.write_packet(&packet).await
+    }
+
+    /// Queued-writer counterpart of [`Self::write_data_packet`].
+    pub(crate) async fn write_data_packet_or_report<F>(
+        &self,
+        header: &[u8],
+        payload: &[Bytes],
+        gso: Option<VirtioNetHdr>,
+        on_error: F,
+    ) -> Result<()>
+    where
+        F: FnOnce(anyhow::Error) + Send + 'static,
+    {
+        #[cfg(windows)]
+        if let SharedTunWriterInner::Wintun(writer) = &self.inner {
+            let total_len = header.len() + payload.iter().map(|c| c.len()).sum::<usize>();
+            let mut packet = Vec::with_capacity(total_len);
+            packet.extend_from_slice(header);
+            for chunk in payload {
+                packet.extend_from_slice(chunk);
+            }
+            writer.submit_with_report(packet, on_error)?;
+            return Ok(());
+        }
+        let _ = on_error;
+        self.write_data_packet(header, payload, gso).await
     }
 
     /// Write one IP packet to the TUN device.
@@ -262,14 +355,6 @@ impl SharedTunWriter {
                 Ok(())
             },
         }
-    }
-
-    /// Write a batch of IP packets to the TUN device, one `write(2)` per packet.
-    pub(crate) async fn write_packets(&self, packets: &[Vec<u8>]) -> Result<()> {
-        for packet in packets {
-            self.write_packet(packet).await?;
-        }
-        Ok(())
     }
 }
 

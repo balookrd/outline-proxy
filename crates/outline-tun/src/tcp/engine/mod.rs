@@ -268,6 +268,57 @@ impl TunTcpEngine {
             .await
     }
 
+    async fn write_scoped_packet_or_report<F>(&self, packet: Vec<u8>, on_error: F) -> Result<()>
+    where
+        F: FnOnce(anyhow::Error) + Send + 'static,
+    {
+        let _active = if let Some(scope) = &self.scope {
+            let active = scope.write_active.read().await;
+            if !*active {
+                return Ok(());
+            }
+            Some(active)
+        } else {
+            None
+        };
+        self.inner.writer.write_packet_or_report(packet, on_error).await
+    }
+
+    async fn write_scoped_data_or_report<F>(
+        &self,
+        packet: &ServerDataPacket,
+        on_error: F,
+    ) -> Result<()>
+    where
+        F: FnOnce(anyhow::Error) + Send + 'static,
+    {
+        let _active = if let Some(scope) = &self.scope {
+            let active = scope.write_active.read().await;
+            if !*active {
+                return Ok(());
+            }
+            Some(active)
+        } else {
+            None
+        };
+        self.inner
+            .writer
+            .write_data_packet_or_report(&packet.header, &packet.payload, packet.vnet, on_error)
+            .await
+    }
+
+    pub(super) async fn write_unscoped_packet_or_log(&self, packet: &[u8]) -> Result<()> {
+        self.inner
+            .writer
+            .write_packet_or_report(packet.to_vec(), |error| {
+                tracing::warn!(
+                    error = %format!("{error:#}"),
+                    "failed to write packet to TUN"
+                );
+            })
+            .await
+    }
+
     // Only a SYN with a strictly newer negotiated timestamp can replace a
     // TIME-WAIT incarnation. Other states and ambiguous timestamps retain the
     // normal validation path.
@@ -341,7 +392,18 @@ impl TunTcpEngine {
         key: &TcpFlowKey,
         packet: &[u8],
     ) -> Result<()> {
-        if let Err(error) = self.write_scoped_packet(packet).await {
+        let engine = self.clone();
+        let key_for_error = key.clone();
+        let on_error = move |error: anyhow::Error| {
+            tracing::warn!(
+                error = %format!("{error:#}"),
+                "failed to write packet to TUN; closing TCP flow"
+            );
+            tokio::spawn(async move {
+                engine.close_flow(&key_for_error, "write_tun_error").await;
+            });
+        };
+        if let Err(error) = self.write_scoped_packet_or_report(packet.to_vec(), on_error).await {
             self.close_flow(key, "write_tun_error").await;
             return Err(error);
         }
@@ -361,7 +423,18 @@ impl TunTcpEngine {
         key: &TcpFlowKey,
         packet: &ServerDataPacket,
     ) -> Result<()> {
-        if let Err(error) = self.write_server_data_packet(packet).await {
+        let engine = self.clone();
+        let key_for_error = key.clone();
+        let on_error = move |error: anyhow::Error| {
+            tracing::warn!(
+                error = %format!("{error:#}"),
+                "failed to write data packet to TUN; closing TCP flow"
+            );
+            tokio::spawn(async move {
+                engine.close_flow(&key_for_error, "write_tun_error").await;
+            });
+        };
+        if let Err(error) = self.write_scoped_data_or_report(packet, on_error).await {
             self.close_flow(key, "write_tun_error").await;
             return Err(error);
         }

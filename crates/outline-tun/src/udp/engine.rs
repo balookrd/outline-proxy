@@ -662,7 +662,15 @@ impl TunUdpEngine {
             },
             _ => return Ok(()),
         };
-        self.inner.writer.write_packet(&icmp).await
+        self.inner
+            .writer
+            .write_packet_or_report(icmp, |error| {
+                debug!(
+                    error = %format!("{error:#}"),
+                    "failed to emit ICMP PTB after TUN UDP oversize drop"
+                );
+            })
+            .await
     }
 
     /// Handle the first packet of a flow that resolved to `via = "direct"`:

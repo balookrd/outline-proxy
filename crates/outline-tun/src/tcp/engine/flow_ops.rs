@@ -65,7 +65,7 @@ impl TunTcpEngine {
     ) -> Result<()> {
         if (packet.flags & TCP_FLAG_SYN) == 0 || (packet.flags & TCP_FLAG_ACK) != 0 {
             let reset = build_reset_response(&packet)?;
-            self.inner.writer.write_packet(&reset).await?;
+            self.write_unscoped_packet_or_log(&reset).await?;
             metrics::record_tun_packet("down", ip_family_from_version(packet.version), "tcp_rst");
             return Ok(());
         }
@@ -81,7 +81,7 @@ impl TunTcpEngine {
             },
             TunRoute::Drop { reason } => {
                 let reset = build_reset_response(&packet)?;
-                self.inner.writer.write_packet(&reset).await?;
+                self.write_unscoped_packet_or_log(&reset).await?;
                 metrics::record_tun_packet(
                     "down",
                     ip_family_from_version(packet.version),
@@ -540,7 +540,7 @@ impl TunTcpEngine {
         };
 
         if let Some(packet) = rst_packet {
-            let _ = self.inner.writer.write_packet(&packet).await;
+            let _ = self.write_unscoped_packet_or_log(&packet).await;
             #[cfg(test)]
             super::trace_teardown("rst");
             metrics::record_tun_packet("down", ip_family_from_version(key.version), "tcp_rst");
