@@ -511,6 +511,8 @@ impl UplinkManager {
                 status.udp.owf_failback_hold = None;
                 status.tcp.h1_cap_until = None;
                 status.udp.h1_cap_until = None;
+                status.tcp.consecutive_carrier_failures = 0;
+                status.udp.consecutive_carrier_failures = 0;
                 for slot in &mut status.tcp.fallback_mode_downgrades {
                     slot.descent.reset();
                 }

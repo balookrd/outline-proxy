@@ -108,6 +108,21 @@ fn application_failure_does_not_count_toward_carrier_reset_min_failures() {
     );
 }
 
+#[tokio::test]
+async fn network_reset_clears_owf_carrier_failure_streak() {
+    let manager = owf_manager(2, true, false);
+    apply(&manager, outcome(false, false, false, None));
+    assert!(gate_keys(&manager).is_empty());
+
+    manager.reset_for_network_change().await;
+
+    apply(&manager, outcome(false, false, false, None));
+    assert!(
+        gate_keys(&manager).is_empty(),
+        "a single carrier failure after network change must not continue the old streak"
+    );
+}
+
 #[test]
 fn dns_probe_timeout_does_not_reset_owf_carriers() {
     let manager = owf_manager(1, false, true);
