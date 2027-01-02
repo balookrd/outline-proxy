@@ -539,6 +539,36 @@ async fn endpoint_unreachable_is_cached_across_consecutive_dials_until_network_r
 }
 
 #[tokio::test]
+async fn tcp_unreachable_cache_does_not_suppress_udp_dial_to_same_endpoint() {
+    let manager = sample_manager_with_three_fallbacks().await;
+    let candidate = manager.tcp_candidates_for_test(0).await;
+
+    let tcp: Result<(u8, u8)> = manager
+        .dial_over_wires(&candidate, TransportKind::Tcp, true, |_wire| async move {
+            Err(anyhow!("l4 unreachable").context(outline_transport::EndpointUnreachable))
+        })
+        .await;
+    assert!(tcp.is_err());
+
+    let udp_attempts = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&udp_attempts);
+    let udp: Result<(u8, u8)> = manager
+        .dial_over_wires(&candidate, TransportKind::Udp, true, move |wire| {
+            let seen = Arc::clone(&seen);
+            async move {
+                seen.fetch_add(1, Ordering::SeqCst);
+                Ok(WireAttempt::Built(wire))
+            }
+        })
+        .await;
+    assert!(
+        udp.is_ok(),
+        "TCP L4 failure must not hide the UDP/QUIC dial at the same host:port"
+    );
+    assert_eq!(udp_attempts.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
 async fn network_reset_clears_owf_failback_hold_and_h1_cap() {
     let manager = sample_manager_with_three_fallbacks().await;
     let now = tokio::time::Instant::now();

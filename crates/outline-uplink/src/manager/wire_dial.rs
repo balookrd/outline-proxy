@@ -23,6 +23,7 @@ const DEAD_ENDPOINT_TTL: std::time::Duration = std::time::Duration::from_secs(5)
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct WireEndpointKey {
+    transport: TransportKind,
     host: String,
     port: u16,
     fwmark: Option<u32>,
@@ -45,6 +46,7 @@ fn wire_endpoint_key(
     let host = url.host_str()?.to_ascii_lowercase();
     let port = url.port_or_known_default()?;
     Some(WireEndpointKey {
+        transport,
         host,
         port,
         fwmark: spec.fwmark,
