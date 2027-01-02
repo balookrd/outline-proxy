@@ -52,9 +52,46 @@ enum SharedTunWriterInner {
     #[cfg(unix)]
     Async(Arc<AsyncFd<std::fs::File>>),
     #[cfg(windows)]
-    Wintun(Arc<wintun::Session>),
+    Wintun(SerialPacketWriter),
     #[cfg(test)]
     Blocking(Arc<parking_lot::Mutex<std::fs::File>>),
+}
+
+/// Serializes packet writes through a bounded queue so a slow or full Wintun
+/// send ring never parks the single TUN read loop while a write is retried.
+#[cfg(any(windows, test))]
+#[derive(Clone)]
+pub(crate) struct SerialPacketWriter {
+    tx: tokio::sync::mpsc::Sender<Vec<u8>>,
+}
+
+#[cfg(any(windows, test))]
+impl SerialPacketWriter {
+    pub(crate) fn spawn<W, Fut>(capacity: usize, mut write: W) -> Self
+    where
+        W: FnMut(Vec<u8>) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<()>> + Send + 'static,
+    {
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<u8>>(capacity);
+        tokio::spawn(async move {
+            while let Some(packet) = rx.recv().await {
+                if let Err(err) = write(packet).await {
+                    tracing::warn!(
+                        error = %format!("{err:#}"),
+                        "failed to write packet to TUN writer"
+                    );
+                }
+            }
+        });
+        Self { tx }
+    }
+
+    pub(crate) async fn send(&self, packet: Vec<u8>) -> Result<()> {
+        self.tx
+            .send(packet)
+            .await
+            .map_err(|_| anyhow::Error::msg("TUN writer task stopped"))
+    }
 }
 
 impl SharedTunWriter {
@@ -73,8 +110,13 @@ impl SharedTunWriter {
 
     #[cfg(windows)]
     pub(crate) fn from_wintun_session(session: Arc<wintun::Session>) -> Self {
+        const WINTUN_WRITE_QUEUE_CAPACITY: usize = 1024;
+        let writer = SerialPacketWriter::spawn(WINTUN_WRITE_QUEUE_CAPACITY, move |packet| {
+            let session = Arc::clone(&session);
+            async move { retry_wintun_send(|| write_wintun_packet(&session, &packet)).await }
+        });
         Self {
-            inner: SharedTunWriterInner::Wintun(session),
+            inner: SharedTunWriterInner::Wintun(writer),
         }
     }
 
@@ -110,11 +152,10 @@ impl SharedTunWriter {
                 .await
                 .context("failed to write packet to TUN"),
             #[cfg(windows)]
-            SharedTunWriterInner::Wintun(session) => {
-                retry_wintun_send(|| write_wintun_packet(session, packet))
-                    .await
-                    .context("failed to write packet to Wintun")
-            },
+            SharedTunWriterInner::Wintun(writer) => writer
+                .send(packet.to_vec())
+                .await
+                .context("failed to write packet to Wintun"),
             #[cfg(test)]
             SharedTunWriterInner::Blocking(mutex) => mutex
                 .lock()
@@ -147,11 +188,10 @@ impl SharedTunWriter {
                 .await
                 .context("failed to write GSO segment to TUN"),
             #[cfg(windows)]
-            SharedTunWriterInner::Wintun(session) => {
-                retry_wintun_send(|| write_wintun_packet(session, packet))
-                    .await
-                    .context("failed to write GSO segment to Wintun")
-            },
+            SharedTunWriterInner::Wintun(writer) => writer
+                .send(packet.to_vec())
+                .await
+                .context("failed to write GSO segment to Wintun"),
             #[cfg(test)]
             SharedTunWriterInner::Blocking(mutex) => mutex
                 .lock()
@@ -198,8 +238,15 @@ impl SharedTunWriter {
                 .await
                 .context("failed to write data packet to TUN"),
             #[cfg(windows)]
-            SharedTunWriterInner::Wintun(session) => {
-                retry_wintun_send(|| write_wintun_data_packet(session, header, payload))
+            SharedTunWriterInner::Wintun(writer) => {
+                let total_len = header.len() + payload.iter().map(|c| c.len()).sum::<usize>();
+                let mut packet = Vec::with_capacity(total_len);
+                packet.extend_from_slice(header);
+                for chunk in payload {
+                    packet.extend_from_slice(chunk);
+                }
+                writer
+                    .send(packet)
                     .await
                     .context("failed to write data packet to Wintun")
             },
@@ -378,28 +425,6 @@ fn write_wintun_packet(session: &Arc<wintun::Session>, packet: &[u8]) -> Result<
         .allocate_send_packet(size)
         .context("failed to allocate Wintun send packet")?;
     pkt.bytes_mut().copy_from_slice(packet);
-    session.send_packet(pkt);
-    Ok(())
-}
-
-#[cfg(windows)]
-fn write_wintun_data_packet(
-    session: &Arc<wintun::Session>,
-    header: &[u8],
-    payload: &[Bytes],
-) -> Result<()> {
-    let total_len = header.len() + payload.iter().map(|c| c.len()).sum::<usize>();
-    let size = u16::try_from(total_len).context("data packet too large for Wintun")?;
-    let mut pkt = session
-        .allocate_send_packet(size)
-        .context("failed to allocate Wintun send packet")?;
-    let buf = pkt.bytes_mut();
-    buf[..header.len()].copy_from_slice(header);
-    let mut offset = header.len();
-    for chunk in payload {
-        buf[offset..offset + chunk.len()].copy_from_slice(chunk);
-        offset += chunk.len();
-    }
     session.send_packet(pkt);
     Ok(())
 }
