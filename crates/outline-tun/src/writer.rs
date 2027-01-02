@@ -227,6 +227,19 @@ impl SharedTunWriter {
         }
     }
 
+    #[cfg(any(windows, test))]
+    pub(crate) fn queued_writer(&self) -> Option<&SerialPacketWriter> {
+        #[cfg(windows)]
+        if let SharedTunWriterInner::Wintun(writer) = &self.inner {
+            return Some(writer);
+        }
+        #[cfg(test)]
+        if let SharedTunWriterInner::Queued(writer) = &self.inner {
+            return Some(writer);
+        }
+        None
+    }
+
     /// Write one IP packet without blocking the caller on a queued writer's
     /// retry loop. Queued-writer failures after enqueue are delivered to
     /// `on_error`; immediate submission errors are returned to the caller.

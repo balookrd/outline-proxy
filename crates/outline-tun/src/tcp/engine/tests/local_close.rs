@@ -314,6 +314,63 @@ async fn close_flow_with_owf_writer_records_client_cancel_and_sends_reset() {
 }
 
 #[tokio::test]
+async fn background_scoped_write_releases_gate_while_waiting_for_wintun() {
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+    let release_rx = Arc::new(Mutex::new(Some(release_rx)));
+    let started = Arc::new(tokio::sync::Notify::new());
+    let serial = {
+        let started = Arc::clone(&started);
+        let release_rx = Arc::clone(&release_rx);
+        crate::writer::SerialPacketWriter::spawn(4, move |packet: Vec<u8>| {
+            let started = Arc::clone(&started);
+            let release_rx = Arc::clone(&release_rx);
+            async move {
+                if packet[0] == 1 {
+                    started.notify_one();
+                    if let Some(rx) = release_rx.lock().await.take() {
+                        let _ = rx.await;
+                    }
+                }
+                Ok(())
+            }
+        })
+    };
+    let writer = crate::writer::SharedTunWriter::from_serial_writer(serial);
+    let first = writer.clone();
+    let first_task = tokio::spawn(async move { first.write_packet(&[1]).await });
+    started.notified().await;
+
+    let manager = build_test_manager("http://127.0.0.1:1/".parse().unwrap()).await;
+    let engine = TunTcpEngine::new(
+        writer,
+        crate::TunRouting::from_single_manager(manager.clone()),
+        128,
+        Duration::from_secs(60),
+        false,
+        test_tun_tcp_config(),
+        Arc::new(outline_transport::DnsCache::default()),
+    );
+    let key = test_flow_key(40205);
+    let state = eviction_test_flow_state(&engine, &manager, key.clone(), 43, Instant::now());
+    engine
+        .insert_flow(key.clone(), Arc::new(Mutex::new(state)))
+        .await
+        .unwrap();
+    let flow = engine.lookup_flow(&key).await.unwrap();
+    let scoped = engine.for_flow(key.clone(), flow).await;
+    let background = tokio::spawn(async move { scoped.write_scoped_packet(&[2]).await });
+    tokio::time::sleep(Duration::from_millis(10)).await;
+
+    tokio::time::timeout(Duration::from_millis(250), engine.close_flow(&key, "client_rst"))
+        .await
+        .expect("close_flow must not wait for a background queued write");
+
+    let _ = release_tx.send(());
+    first_task.await.unwrap().unwrap();
+    background.await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn full_tun_write_queue_does_not_block_ack_handler_on_close_flow() {
     use std::net::Ipv4Addr;
 

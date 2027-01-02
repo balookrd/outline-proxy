@@ -236,11 +236,14 @@ impl TunTcpEngine {
         Some(flow)
     }
 
-    // Hold the incarnation's read gate through the syscall. Retirement takes
-    // the write gate before publishing a replacement, so a delayed write cannot
-    // reach the device after the replacement's SYNACK.
+    // Hold the incarnation's read gate until a queued write is enqueued.
+    // Retirement takes the write gate before publishing a replacement, so a
+    // delayed write cannot reach the device after the replacement's SYNACK.
+    // On a queued backend the gate is released once the packet is enqueued,
+    // before awaiting the worker/retry result, so a client RST teardown on the
+    // shared read loop never waits behind Wintun backpressure.
     async fn write_scoped_packet(&self, packet: &[u8]) -> Result<()> {
-        let _active = if let Some(scope) = &self.scope {
+        let active = if let Some(scope) = &self.scope {
             let active = scope.write_active.read().await;
             if !*active {
                 return Ok(());
@@ -249,11 +252,18 @@ impl TunTcpEngine {
         } else {
             None
         };
+        #[cfg(any(windows, test))]
+        if let Some(writer) = self.inner.writer.queued_writer() {
+            let pending = writer.submit(packet.to_vec())?;
+            drop(active);
+            return pending.wait().await;
+        }
+        let _active = active;
         self.inner.writer.write_packet(packet).await
     }
 
     async fn write_scoped_data(&self, packet: &ServerDataPacket) -> Result<()> {
-        let _active = if let Some(scope) = &self.scope {
+        let active = if let Some(scope) = &self.scope {
             let active = scope.write_active.read().await;
             if !*active {
                 return Ok(());
@@ -262,6 +272,20 @@ impl TunTcpEngine {
         } else {
             None
         };
+        #[cfg(any(windows, test))]
+        if let Some(writer) = self.inner.writer.queued_writer() {
+            let total_len =
+                packet.header.len() + packet.payload.iter().map(|chunk| chunk.len()).sum::<usize>();
+            let mut flattened = Vec::with_capacity(total_len);
+            flattened.extend_from_slice(&packet.header);
+            for chunk in &packet.payload {
+                flattened.extend_from_slice(chunk);
+            }
+            let pending = writer.submit(flattened)?;
+            drop(active);
+            return pending.wait().await;
+        }
+        let _active = active;
         self.inner
             .writer
             .write_data_packet(&packet.header, &packet.payload, packet.vnet)
