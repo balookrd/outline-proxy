@@ -666,7 +666,9 @@ impl TunUdpEngine {
                                     &error,
                                 );
                             },
-                            ReaderStop::CleanClose | ReaderStop::NonCarrierClose => {},
+                            ReaderStop::CleanClose
+                            | ReaderStop::NonCarrierClose
+                            | ReaderStop::LocalTunWrite => {},
                         }
                         match select_candidate_and_connect(
                             &manager,
@@ -1360,6 +1362,17 @@ impl TunUdpEngine {
                         error = %format!("{error:#}"),
                         "TUN UDP flow reader stopped"
                     );
+                } else if matches!(stop, ReaderStop::LocalTunWrite) {
+                    metrics::record_tun_packet(
+                        "down",
+                        ip_family_from_version(key.version),
+                        "error",
+                    );
+                    warn!(
+                        flow_id,
+                        error = %format!("{error:#}"),
+                        "TUN UDP flow reader stopped on local TUN write error"
+                    );
                 } else if let ReaderStop::PayloadIntegrity(cause) = stop {
                     manager.report_payload_integrity_failure(
                         uplink_index,
@@ -1487,10 +1500,17 @@ pub(super) enum ReaderStop {
     /// `TargetConnectRejected`, `OwfServerReset`, `OwfConfigRejected`,
     /// `OwfH1FlowCapReached`) delivered over a healthy carrier.
     NonCarrierClose,
+    /// Failed to write a downlink datagram to the local TUN / Wintun device
+    /// (for example a full or stopped write queue). Local backpressure must
+    /// not penalise or downgrade a healthy upstream carrier.
+    LocalTunWrite,
 }
 
 impl ReaderStop {
     pub(super) fn classify(error: &anyhow::Error) -> Self {
+        if crate::writer::is_local_tun_write_error(error) {
+            return Self::LocalTunWrite;
+        }
         if is_clean_carrier_close(error) {
             return Self::CleanClose;
         }
@@ -1518,6 +1538,7 @@ impl ReaderStop {
     pub(super) fn close_reason(&self) -> &'static str {
         match self {
             Self::CleanClose | Self::NonCarrierClose => "closed",
+            Self::LocalTunWrite => "write_tun_error",
             Self::PayloadIntegrity(_) => "payload_error",
             Self::CarrierFailure => "read_error",
         }

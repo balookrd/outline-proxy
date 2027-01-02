@@ -160,6 +160,60 @@ fn clean_ws_close_neither_escalates_nor_counts_as_payload_corruption() {
     assert_eq!(stop.close_reason(), "closed");
 }
 
+#[tokio::test]
+async fn full_wintun_queue_does_not_escalate_to_carrier() {
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+    let release_rx = Arc::new(Mutex::new(Some(release_rx)));
+    let started = Arc::new(tokio::sync::Notify::new());
+    let serial = {
+        let started = Arc::clone(&started);
+        let release_rx = Arc::clone(&release_rx);
+        crate::writer::SerialPacketWriter::spawn(1, move |packet: Vec<u8>| {
+            let started = Arc::clone(&started);
+            let release_rx = Arc::clone(&release_rx);
+            async move {
+                if packet[0] == 1 {
+                    started.notify_one();
+                    if let Some(rx) = release_rx.lock().await.take() {
+                        let _ = rx.await;
+                    }
+                }
+                Ok(())
+            }
+        })
+    };
+    let writer = crate::writer::SharedTunWriter::from_serial_writer(serial);
+    let first = {
+        let writer = writer.clone();
+        tokio::spawn(async move { writer.write_packet(&[1]).await })
+    };
+    started.notified().await;
+    let second = {
+        let writer = writer.clone();
+        tokio::spawn(async move { writer.write_packet(&[2]).await })
+    };
+    tokio::task::yield_now().await;
+
+    let err = writer
+        .write_packet(&[3])
+        .await
+        .expect_err("full queue must fail immediately");
+    assert!(
+        err.to_string().contains("write packet") || format!("{err:#}").contains("queue full"),
+        "unexpected error: {err:#}"
+    );
+    let stop = ReaderStop::classify(&err);
+    assert!(
+        !stop.escalates_to_carrier(),
+        "local TUN write queue backpressure must not escalate to carrier, got {stop:?}"
+    );
+    assert_eq!(stop.close_reason(), "write_tun_error");
+
+    let _ = release_tx.send(());
+    first.await.unwrap().unwrap();
+    second.await.unwrap().unwrap();
+}
+
 #[test]
 fn udp_response_sources_from_client_dialled_addr_across_family_mismatch() {
     // Regression: with QUIC/UDP destination override the exit can resolve the

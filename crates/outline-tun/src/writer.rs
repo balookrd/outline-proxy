@@ -22,6 +22,39 @@ use outline_metrics as metrics;
 
 use crate::vnet::VirtioNetHdr;
 
+/// Marker wrapper attached to errors originating from writing to the local TUN
+/// or Wintun device (including a full or stopped write queue), so callers can
+/// avoid charging a healthy upstream carrier for local backpressure or device
+/// errors.
+#[derive(Debug)]
+pub(crate) struct LocalTunWriteError(anyhow::Error);
+
+impl std::fmt::Display for LocalTunWriteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.0, f)
+    }
+}
+
+impl std::error::Error for LocalTunWriteError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.0.as_ref())
+    }
+}
+
+pub(crate) fn is_local_tun_write_error(error: &anyhow::Error) -> bool {
+    error
+        .chain()
+        .any(|cause| cause.downcast_ref::<LocalTunWriteError>().is_some())
+}
+
+fn tag_local_tun_write_error(error: anyhow::Error) -> anyhow::Error {
+    if is_local_tun_write_error(&error) {
+        error
+    } else {
+        anyhow::Error::new(LocalTunWriteError(error))
+    }
+}
+
 /// A cheaply-cloneable handle for writing IP packets to a TUN device.
 ///
 /// Production path wraps the TUN fd (set to `O_NONBLOCK`) in
@@ -86,8 +119,8 @@ pub(crate) struct PendingPacketWrite {
 impl PendingPacketWrite {
     pub(crate) async fn wait(self) -> Result<()> {
         match self.rx.await {
-            Ok(result) => result,
-            Err(_) => Err(anyhow::Error::msg("TUN writer task stopped")),
+            Ok(result) => result.map_err(tag_local_tun_write_error),
+            Err(_) => Err(tag_local_tun_write_error(anyhow::Error::msg("TUN writer task stopped"))),
         }
     }
 }
@@ -116,10 +149,10 @@ impl SerialPacketWriter {
         match self.tx.try_send(PacketWriteJob { packet, done: done_tx }) {
             Ok(()) => Ok(PendingPacketWrite { rx: done_rx }),
             Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
-                Err(anyhow::Error::msg("TUN write queue full"))
+                Err(tag_local_tun_write_error(anyhow::Error::msg("TUN write queue full")))
             },
             Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
-                Err(anyhow::Error::msg("TUN writer task stopped"))
+                Err(tag_local_tun_write_error(anyhow::Error::msg("TUN writer task stopped")))
             },
         }
     }
@@ -267,7 +300,7 @@ impl SharedTunWriter {
         let vnet = self.gso_enabled.then_some(VirtioNetHdr::NONE);
         #[cfg(unix)]
         let af_hdr = self.af_hdr;
-        match &self.inner {
+        let result = match &self.inner {
             #[cfg(unix)]
             SharedTunWriterInner::Async(fd) => fd
                 .async_io(Interest::WRITABLE, |f| write_tun_packet(f, packet, vnet, af_hdr))
@@ -288,7 +321,8 @@ impl SharedTunWriter {
                 .send(packet.to_vec())
                 .await
                 .context("failed to write packet to Wintun"),
-        }
+        };
+        result.map_err(tag_local_tun_write_error)
     }
 
     /// Write a TCP super-segment for kernel TSO: the `header` carries the GSO
@@ -308,7 +342,7 @@ impl SharedTunWriter {
         let af_hdr = self.af_hdr;
         #[cfg(windows)]
         let _ = header;
-        match &self.inner {
+        let result = match &self.inner {
             #[cfg(unix)]
             SharedTunWriterInner::Async(fd) => fd
                 .async_io(Interest::WRITABLE, |f| write_tun_packet(f, packet, Some(header), af_hdr))
@@ -329,7 +363,8 @@ impl SharedTunWriter {
                 .send(packet.to_vec())
                 .await
                 .context("failed to write GSO segment to Wintun"),
-        }
+        };
+        result.map_err(tag_local_tun_write_error)
     }
 
     /// Write one downlink data packet whose IP/TCP `header` and `payload` chunks
@@ -361,7 +396,7 @@ impl SharedTunWriter {
         let af_hdr = self.af_hdr;
         #[cfg(windows)]
         let _ = gso;
-        match &self.inner {
+        let result = match &self.inner {
             #[cfg(unix)]
             SharedTunWriterInner::Async(fd) => fd
                 .async_io(Interest::WRITABLE, |f| {
@@ -406,7 +441,8 @@ impl SharedTunWriter {
                     .await
                     .context("failed to write data packet to Wintun")
             },
-        }
+        };
+        result.map_err(tag_local_tun_write_error)
     }
 }
 
