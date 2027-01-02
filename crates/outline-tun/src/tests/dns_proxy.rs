@@ -132,6 +132,68 @@ async fn falls_back_to_secondary_dns_when_primary_times_out() {
 }
 
 #[tokio::test]
+async fn public_nxdomain_does_not_override_slower_system_dns_answer() {
+    let system = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let system_addr = system.local_addr().unwrap();
+    let public = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let public_addr = public.local_addr().unwrap();
+
+    tokio::spawn(async move {
+        let mut buf = [0u8; 512];
+        let (len, peer) = system.recv_from(&mut buf).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        let mut resp = buf[..len].to_vec();
+        resp[2] = 0x81;
+        resp[3] = 0x80;
+        resp[6] = 0;
+        resp[7] = 1;
+        resp.push(0xAA);
+        system.send_to(&resp, peer).await.unwrap();
+    });
+    tokio::spawn(async move {
+        let mut buf = [0u8; 512];
+        let (len, peer) = public.recv_from(&mut buf).await.unwrap();
+        let mut resp = buf[..len].to_vec();
+        resp[2] = 0x81;
+        resp[3] = 0x83;
+        resp[6] = 0;
+        resp[7] = 0;
+        resp.push(0xEE);
+        public.send_to(&resp, peer).await.unwrap();
+    });
+
+    let probe_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let proxy_addr = probe_sock.local_addr().unwrap();
+    drop(probe_sock);
+
+    let handle = spawn_dns_proxy(DnsProxyConfig {
+        listen: proxy_addr,
+        uplink_hosts: vec!["edge1.example.com".to_string()],
+        bootstrap_dns: vec![system_addr, public_addr],
+        bypass_if_index: None,
+        tunnel_dns: vec![system_addr, public_addr],
+    })
+    .await
+    .unwrap();
+
+    let client = UdpSocket::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+        .await
+        .unwrap();
+    let mut q = vec![0x77, 0x88, 0x01, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0];
+    q.extend_from_slice(b"\x05edge1\x07example\x03com\x00\x00\x01\x00\x01");
+    client.send_to(&q, proxy_addr).await.unwrap();
+    let mut r = [0u8; 512];
+    let (n, _) = client.recv_from(&mut r).await.unwrap();
+    assert_eq!(
+        r[n - 1],
+        0xAA,
+        "public NXDOMAIN must not win over the system resolver's positive answer"
+    );
+
+    handle.abort();
+}
+
+#[tokio::test]
 async fn serves_tcp_dns_queries_via_tcp_upstream() {
     let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let upstream_addr = upstream.local_addr().unwrap();

@@ -223,23 +223,50 @@ async fn resolve_query(
         return Err(anyhow::anyhow!("no upstream DNS servers configured"));
     }
     let mut queries = FuturesUnordered::new();
-    for &upstream in upstreams {
-        queries.push(query_single_upstream(
-            req,
-            upstream,
-            transport,
-            is_bypass,
-            cfg.bypass_if_index,
-        ));
+    for (index, &upstream) in upstreams.iter().enumerate() {
+        queries.push(async move {
+            (
+                index,
+                query_single_upstream(req, upstream, transport, is_bypass, cfg.bypass_if_index)
+                    .await,
+            )
+        });
     }
+    let mut done = vec![false; upstreams.len()];
+    let mut negative: Option<(usize, Vec<u8>)> = None;
     let mut last_err = anyhow::anyhow!("no upstream DNS servers configured");
-    while let Some(result) = queries.next().await {
+    while let Some((index, result)) = queries.next().await {
+        done[index] = true;
         match result {
-            Ok(resp) => return Ok(resp),
+            Ok(resp) => {
+                // A successful (rcode 0) answer from any upstream wins
+                // immediately. An error answer from a fallback must not beat
+                // an earlier upstream that is still resolving: the system
+                // resolver can legitimately return an internal address where
+                // a public resolver returns NXDOMAIN.
+                if index == 0 || dns_response_rcode_zero(&resp) {
+                    return Ok(resp);
+                }
+                if negative.as_ref().is_none_or(|(best, _)| index < *best) {
+                    negative = Some((index, resp));
+                }
+            },
             Err(err) => last_err = err,
         }
+        if let Some((index, _)) = negative.as_ref()
+            && (0..*index).all(|earlier| done[earlier])
+        {
+            return Ok(negative.take().expect("negative candidate present").1);
+        }
+    }
+    if let Some((_, resp)) = negative {
+        return Ok(resp);
     }
     Err(last_err)
+}
+
+fn dns_response_rcode_zero(resp: &[u8]) -> bool {
+    resp.len() >= 12 && (resp[3] & 0x0f) == 0
 }
 
 async fn query_single_upstream(
