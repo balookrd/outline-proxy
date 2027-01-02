@@ -74,6 +74,8 @@ fn test_process_controller_status_response() {
 #[test]
 fn test_process_controller_lifecycle_with_mock_process() {
     tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let _proxy_guard = super::SYSTEM_PROXY_TEST_LOCK.lock().await;
+
         // Create a mock executable script
         let temp_dir = tempfile::tempdir().unwrap();
         #[cfg(unix)]

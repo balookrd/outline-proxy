@@ -2,6 +2,8 @@ use crate::proxy_manager::SystemProxyManager;
 
 #[test]
 fn test_system_proxy_manager_toggle() {
+    let _guard = super::SYSTEM_PROXY_TEST_LOCK.blocking_lock();
+
     // Disable first
     SystemProxyManager::disable().expect("disable proxy");
     assert!(!SystemProxyManager::is_enabled().expect("check is_enabled"));
