@@ -213,6 +213,136 @@ async fn scoped_sni_reroute_can_evict_a_different_carrier_flow() {
 }
 
 #[tokio::test]
+async fn sni_reroute_carrier_eviction_does_not_block_an_incoming_rst() {
+    use tokio::net::TcpListener;
+
+    use super::super::super::state_machine::TcpFlowStatus;
+    use super::super::super::{TCP_FLAG_ACK, TCP_FLAG_RST, UpstreamCarrier, UpstreamWriter};
+    use super::{build_client_packet, open_flow, tls_client_hello_with_sni};
+
+    let manager = build_test_manager("http://127.0.0.1:1/".parse().unwrap()).await;
+    let (writer, mut capture) = TunCapture::new().await;
+    let table = outline_routing::SharedRoutingTable::new(
+        outline_routing::RoutingTable::compile(&outline_routing::RoutingTableConfig {
+            rules: vec![outline_routing::RouteRule {
+                inline_prefixes: Vec::new(),
+                files: Vec::new(),
+                inline_domains: vec!["example.com".to_string()],
+                domain_files: Vec::new(),
+                file_poll: Duration::from_secs(60),
+                target: outline_routing::RouteTarget::Group("test".into()),
+                fallback: None,
+                invert: false,
+            }],
+            default_target: outline_routing::RouteTarget::Direct,
+            default_fallback: None,
+        })
+        .await
+        .unwrap(),
+    );
+    let registry = outline_uplink::UplinkRegistry::from_single_manager(manager.clone());
+    let dispatch = crate::TunRouting::new(registry, Some(table), None, None, false);
+    let config = crate::config::TunTcpConfig {
+        route_by_sni: true,
+        ..test_tun_tcp_config()
+    };
+    let engine = super::super::TunTcpEngine::new(
+        writer,
+        dispatch,
+        8,
+        Duration::from_secs(60),
+        false,
+        config,
+        Arc::new(outline_transport::DnsCache::default()),
+    );
+    let slots = Arc::new(CarrierSlots::new(1));
+    engine.set_carrier_slots(Arc::clone(&slots));
+
+    // Occupy the only carrier slot with a flow whose writer mutex is held, so
+    // evicting it parks in the bounded writer teardown.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let accept = tokio::spawn(async move { listener.accept().await.unwrap().0 });
+    let stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let _peer = accept.await.unwrap();
+    let (_read_half, write_half) = stream.into_split();
+    let busy_carrier =
+        Arc::new(Mutex::new(UpstreamCarrier::new(UpstreamWriter::Direct(write_half))));
+    let _busy = busy_carrier.lock().await;
+
+    let victim = test_flow_key(40141);
+    let mut victim_state =
+        eviction_test_flow_state(&engine, &manager, victim.clone(), 1, Instant::now());
+    victim_state.routing.upstream_carrier = Some(Arc::clone(&busy_carrier));
+    engine
+        .insert_flow(victim.clone(), Arc::new(Mutex::new(victim_state)))
+        .await
+        .unwrap();
+    assert_eq!(slots.in_use(), 1);
+
+    let client_ip = std::net::Ipv4Addr::new(10, 0, 0, 2);
+    let remote_ip = std::net::Ipv4Addr::new(8, 8, 8, 8);
+    let (client_port, remote_port) = (40142u16, 443u16);
+    let server_next_seq =
+        open_flow(&engine, &mut capture, client_ip, remote_ip, client_port, remote_port, 700).await;
+
+    // The literal IP route is direct; the ClientHello's SNI re-routes the flow
+    // to the tunnelled group and triggers carrier-budget eviction.
+    let hello = tls_client_hello_with_sni("example.com");
+    engine
+        .handle_packet_unverified(&build_client_packet(
+            client_ip,
+            remote_ip,
+            client_port,
+            remote_port,
+            701,
+            server_next_seq,
+            4096,
+            TCP_FLAG_ACK,
+            &hello,
+        ))
+        .await
+        .unwrap();
+
+    let victim_flow = engine.lookup_flow(&victim).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            if victim_flow.lock().await.status == TcpFlowStatus::Closed {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("victim flow must enter retirement");
+
+    // While the victim's writer teardown is parked, an RST for the rerouting
+    // flow must still be processed by the shared packet loop.
+    let rst_seq = 701 + hello.len() as u32;
+    let engine = &engine;
+    tokio::time::timeout(
+        Duration::from_millis(500),
+        engine.handle_packet_unverified(&build_client_packet(
+            client_ip,
+            remote_ip,
+            client_port,
+            remote_port,
+            rst_seq,
+            server_next_seq,
+            4096,
+            TCP_FLAG_RST | TCP_FLAG_ACK,
+            &[],
+        )),
+    )
+    .await
+    .expect("processing a client RST must not wait for another flow's writer teardown")
+    .unwrap();
+
+    let key = test_flow_key(client_port);
+    assert!(!engine.inner.flows.contains_key(&key), "the reset flow was retired");
+}
+
+#[tokio::test]
 async fn stalled_retirements_cannot_grow_the_flow_table_without_bound() {
     let (engine, manager, _slots) = engine_with_carrier_cap(0, 1).await;
     let now = Instant::now();

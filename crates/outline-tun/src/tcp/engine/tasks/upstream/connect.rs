@@ -223,10 +223,12 @@ impl TunTcpEngine {
                     )
                 };
                 let now_tunnelled = matches!(new_route, crate::TunRoute::Group { .. });
-                // Keep this incarnation alive while claiming a replacement
-                // slot and publishing the SNI route.
-                let active = write_active.read().await;
-                if !*active {
+                // Check that this incarnation is still alive, but do not hold
+                // the read gate across carrier eviction: retiring the victim
+                // can wait up to the writer teardown timeout, and teardown of
+                // this flow (a client RST on the shared TUN read loop) needs
+                // the write gate.
+                if !*write_active.read().await {
                     return;
                 }
 
@@ -269,7 +271,6 @@ impl TunTcpEngine {
                                         flow_id,
                                         "TUN TCP carrier limit reached during SNI re-routing and no flow could be evicted; aborting"
                                     );
-                                    drop(active);
                                     engine
                                         .abort_flow_with_rst_if_id(&key, flow_id, "carrier_limit")
                                         .await;
@@ -284,6 +285,13 @@ impl TunTcpEngine {
                     None
                 };
 
+                // Re-check activity under the read gate before publishing the
+                // route. The gate is held only for this short state update, so
+                // a concurrent teardown can retire the flow promptly.
+                let active = write_active.read().await;
+                if !*active {
+                    return;
+                }
                 route = new_route.clone();
                 // Publish the re-resolved route so metrics, the pump's group
                 // label, and any carrier-migration re-dial see the group the SNI
