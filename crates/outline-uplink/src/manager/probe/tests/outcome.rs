@@ -30,10 +30,20 @@ fn outcome(
     udp_carrier_ok: bool,
     dns_probe_ok: Option<bool>,
 ) -> ProbeOutcome {
+    outcome_with_udp(tcp_ok, tcp_carrier_ok, false, udp_carrier_ok, dns_probe_ok)
+}
+
+fn outcome_with_udp(
+    tcp_ok: bool,
+    tcp_carrier_ok: bool,
+    udp_ok: bool,
+    udp_carrier_ok: bool,
+    dns_probe_ok: Option<bool>,
+) -> ProbeOutcome {
     ProbeOutcome {
         tcp_ok,
         tcp_carrier_ok,
-        udp_ok: false,
+        udp_ok,
         udp_carrier_ok,
         udp_applicable: true,
         dns_probe_ok,
@@ -76,6 +86,25 @@ fn single_owf_probe_failure_does_not_reset_pooled_carriers() {
     assert!(
         gate_keys(&manager).iter().any(|key| key == "edge.example.com:443"),
         "repeated carrier failures at min_failures should allow the reset gate"
+    );
+}
+
+#[test]
+fn application_failure_does_not_count_toward_carrier_reset_min_failures() {
+    let manager = owf_manager(2, true, false);
+    apply(&manager, outcome_with_udp(false, true, true, true, None));
+    assert!(gate_keys(&manager).is_empty());
+
+    apply(&manager, outcome_with_udp(false, false, true, true, None));
+    assert!(
+        gate_keys(&manager).is_empty(),
+        "one carrier failure after an application failure is still below min_failures=2"
+    );
+
+    apply(&manager, outcome_with_udp(false, false, true, true, None));
+    assert!(
+        gate_keys(&manager).iter().any(|key| key == "edge.example.com:443"),
+        "two consecutive carrier failures should open the reset gate"
     );
 }
 

@@ -40,6 +40,12 @@ pub(crate) struct PerTransportStatus {
     /// affects health, cooldown, penalty or carrier descent.
     pub(crate) h1_cap_until: Option<Instant>,
     pub(crate) consecutive_failures: u32,
+    /// Consecutive probes on which the *outer carrier* itself failed.
+    /// Separate from [`Self::consecutive_failures`], which also counts
+    /// application/exit-leg failures while the carrier is healthy; OWF reset
+    /// thresholds key on this counter so an app failure cannot shorten the
+    /// carrier-failure streak.
+    pub(crate) consecutive_carrier_failures: u32,
     pub(crate) consecutive_successes: u32,
     /// Consecutive data-plane (runtime) failures observed by the dispatch
     /// path on this transport. Separate from `consecutive_failures`, which

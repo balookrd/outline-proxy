@@ -484,8 +484,8 @@ impl UplinkManager {
         self.emit_split_health_log(&uplink.name, split_report);
         let min_failures = self.inner.probe.min_failures as u32;
         let min_failure_streak = min_failures.max(1);
-        let mut tcp_reached_min_failures = false;
-        let mut udp_reached_min_failures = false;
+        let mut tcp_carrier_reached_min_failures = false;
+        let mut udp_carrier_reached_min_failures = false;
         let mut owf_carrier_reset_due = false;
         let rtt_ewma_alpha = self.inner.load_balancing.rtt_ewma_alpha;
         let load_balancing = self.inner.load_balancing.clone();
@@ -530,6 +530,24 @@ impl UplinkManager {
             status.udp.latency = result.udp_latency;
             status.tcp.rtt_ewma.record(result.tcp_latency, rtt_ewma_alpha, now);
             status.udp.rtt_ewma.record(result.udp_latency, rtt_ewma_alpha, now);
+            if result.tcp_carrier_ok || tcp_skip_escalation {
+                status.tcp.consecutive_carrier_failures = 0;
+            } else {
+                status.tcp.consecutive_carrier_failures =
+                    status.tcp.consecutive_carrier_failures.saturating_add(1);
+                tcp_carrier_reached_min_failures =
+                    status.tcp.consecutive_carrier_failures >= min_failure_streak;
+            }
+            if result.udp_applicable {
+                if result.udp_carrier_ok || udp_skip_escalation {
+                    status.udp.consecutive_carrier_failures = 0;
+                } else {
+                    status.udp.consecutive_carrier_failures =
+                        status.udp.consecutive_carrier_failures.saturating_add(1);
+                    udp_carrier_reached_min_failures =
+                        status.udp.consecutive_carrier_failures >= min_failure_streak;
+                }
+            }
             if !result.tcp_ok {
                 if !tcp_skip_escalation {
                     record_transport_failure(
@@ -540,8 +558,6 @@ impl UplinkManager {
                         shuffle_wires,
                         uplink_total_wires,
                     );
-                    tcp_reached_min_failures =
-                        status.tcp.consecutive_failures >= min_failure_streak;
                     // Probe-driven failover: when the primary wire has failed
                     // `min_failures` consecutive probes and a fallback exists,
                     // advance `active_wire` so the next session that lands on
@@ -585,8 +601,6 @@ impl UplinkManager {
                             shuffle_wires,
                             uplink_total_wires,
                         );
-                        udp_reached_min_failures =
-                            status.udp.consecutive_failures >= min_failure_streak;
                         udp_transitioned_to_fallback = advance_active_wire_on_probe_failure(
                             &mut status.udp,
                             uplink_total_wires,
@@ -621,9 +635,9 @@ impl UplinkManager {
             if result.tcp_ok && (!result.udp_applicable || result.udp_ok) {
                 status.last_error = None;
             }
-            let tcp_carrier_failed = !result.tcp_carrier_ok && tcp_reached_min_failures;
+            let tcp_carrier_failed = !result.tcp_carrier_ok && tcp_carrier_reached_min_failures;
             let udp_carrier_failed =
-                result.udp_applicable && !result.udp_carrier_ok && udp_reached_min_failures;
+                result.udp_applicable && !result.udp_carrier_ok && udp_carrier_reached_min_failures;
             owf_carrier_reset_due = uplink.transport == UplinkTransport::Owf
                 && self.inner.probe.ws.enabled
                 && split_report.needs_carrier_reset()
