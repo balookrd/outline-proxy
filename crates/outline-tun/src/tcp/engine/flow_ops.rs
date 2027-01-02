@@ -208,7 +208,24 @@ impl TunTcpEngine {
             commit_flow_changes(&mut state, &self.inner.tcp);
             build_flow_syn_ack_packet(&state, server_isn, packet.sequence_number.wrapping_add(1))?
         };
-        scoped.write_tun_packet_or_close_flow(&key, &syn_ack).await?;
+        let engine_for_error = scoped.clone();
+        let key_for_error = key.clone();
+        let on_error = move |error: anyhow::Error| {
+            tracing::warn!(
+                error = %format!("{error:#}"),
+                "failed to write SYN/ACK packet to TUN; closing TCP flow"
+            );
+            tokio::spawn(async move {
+                engine_for_error.close_flow(&key_for_error, "write_tun_error").await;
+            });
+        };
+        if let Err(error) = scoped.write_scoped_packet_or_report(syn_ack, on_error).await {
+            // No upstream carrier or per-flow task exists yet, so closing
+            // synchronously avoids leaving a half-open entry for a retried SYN
+            // and cannot wait on upstream teardown.
+            scoped.close_flow(&key, "write_tun_error").await;
+            return Err(error);
+        }
         metrics::record_tun_packet("down", ip_family_from_version(packet.version), "tcp_synack");
         scoped.spawn_upstream_connect(
             key,

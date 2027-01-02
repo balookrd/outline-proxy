@@ -55,6 +55,8 @@ enum SharedTunWriterInner {
     Wintun(SerialPacketWriter),
     #[cfg(test)]
     Blocking(Arc<parking_lot::Mutex<std::fs::File>>),
+    #[cfg(test)]
+    Queued(SerialPacketWriter),
 }
 
 /// Serializes packet writes through a bounded queue so a slow or full Wintun
@@ -181,6 +183,17 @@ impl SharedTunWriter {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn from_serial_writer(writer: SerialPacketWriter) -> Self {
+        Self {
+            inner: SharedTunWriterInner::Queued(writer),
+            #[cfg(unix)]
+            gso_enabled: false,
+            #[cfg(unix)]
+            af_hdr: false,
+        }
+    }
+
     /// Write one IP packet without blocking the caller on a queued writer's
     /// retry loop. Queued-writer failures after enqueue are delivered to
     /// `on_error`; immediate submission errors are returned to the caller.
@@ -191,6 +204,11 @@ impl SharedTunWriter {
     {
         #[cfg(windows)]
         if let SharedTunWriterInner::Wintun(writer) = &self.inner {
+            writer.submit_with_report(packet, on_error)?;
+            return Ok(());
+        }
+        #[cfg(test)]
+        if let SharedTunWriterInner::Queued(writer) = &self.inner {
             writer.submit_with_report(packet, on_error)?;
             return Ok(());
         }
@@ -211,6 +229,17 @@ impl SharedTunWriter {
     {
         #[cfg(windows)]
         if let SharedTunWriterInner::Wintun(writer) = &self.inner {
+            let total_len = header.len() + payload.iter().map(|c| c.len()).sum::<usize>();
+            let mut packet = Vec::with_capacity(total_len);
+            packet.extend_from_slice(header);
+            for chunk in payload {
+                packet.extend_from_slice(chunk);
+            }
+            writer.submit_with_report(packet, on_error)?;
+            return Ok(());
+        }
+        #[cfg(test)]
+        if let SharedTunWriterInner::Queued(writer) = &self.inner {
             let total_len = header.len() + payload.iter().map(|c| c.len()).sum::<usize>();
             let mut packet = Vec::with_capacity(total_len);
             packet.extend_from_slice(header);
@@ -254,6 +283,11 @@ impl SharedTunWriter {
                 .lock()
                 .write_all(packet)
                 .context("failed to write packet to TUN"),
+            #[cfg(test)]
+            SharedTunWriterInner::Queued(writer) => writer
+                .send(packet.to_vec())
+                .await
+                .context("failed to write packet to Wintun"),
         }
     }
 
@@ -290,6 +324,11 @@ impl SharedTunWriter {
                 .lock()
                 .write_all(packet)
                 .context("failed to write GSO segment to TUN"),
+            #[cfg(test)]
+            SharedTunWriterInner::Queued(writer) => writer
+                .send(packet.to_vec())
+                .await
+                .context("failed to write GSO segment to Wintun"),
         }
     }
 
@@ -353,6 +392,19 @@ impl SharedTunWriter {
                         .context("failed to write data packet payload to TUN")?;
                 }
                 Ok(())
+            },
+            #[cfg(test)]
+            SharedTunWriterInner::Queued(writer) => {
+                let total_len = header.len() + payload.iter().map(|c| c.len()).sum::<usize>();
+                let mut packet = Vec::with_capacity(total_len);
+                packet.extend_from_slice(header);
+                for chunk in payload {
+                    packet.extend_from_slice(chunk);
+                }
+                writer
+                    .send(packet)
+                    .await
+                    .context("failed to write data packet to Wintun")
             },
         }
     }

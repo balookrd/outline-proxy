@@ -312,3 +312,103 @@ async fn close_flow_with_owf_writer_records_client_cancel_and_sends_reset() {
         "local TUN close must not be recorded as dropped:\nbefore={before}\nafter={after}"
     );
 }
+
+#[tokio::test]
+async fn full_tun_write_queue_does_not_block_ack_handler_on_close_flow() {
+    use std::net::Ipv4Addr;
+
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+    let release_rx = Arc::new(Mutex::new(Some(release_rx)));
+    let started = Arc::new(tokio::sync::Notify::new());
+    let serial = {
+        let started = Arc::clone(&started);
+        let release_rx = Arc::clone(&release_rx);
+        crate::writer::SerialPacketWriter::spawn(1, move |packet: Vec<u8>| {
+            let started = Arc::clone(&started);
+            let release_rx = Arc::clone(&release_rx);
+            async move {
+                if packet == [1] {
+                    started.notify_one();
+                    if let Some(rx) = release_rx.lock().await.take() {
+                        let _ = rx.await;
+                    }
+                }
+                Ok(())
+            }
+        })
+    };
+    let writer = crate::writer::SharedTunWriter::from_serial_writer(serial);
+    let first = writer.clone();
+    let first_task = tokio::spawn(async move { first.write_packet(&[1]).await });
+    started.notified().await;
+    let second = writer.clone();
+    let second_task = tokio::spawn(async move { second.write_packet(&[2]).await });
+    tokio::task::yield_now().await;
+
+    let manager = build_test_manager("http://127.0.0.1:1/".parse().unwrap()).await;
+    let engine = TunTcpEngine::new(
+        writer,
+        crate::TunRouting::from_single_manager(manager.clone()),
+        128,
+        Duration::from_secs(60),
+        false,
+        test_tun_tcp_config(),
+        Arc::new(outline_transport::DnsCache::default()),
+    );
+    let (stream, peer) = socket_pair().await;
+    let (_read_half, write_half) = stream.into_split();
+    let carrier = Arc::new(Mutex::new(UpstreamCarrier::new(UpstreamWriter::Direct(write_half))));
+    // Hold the carrier mutex so close_flow cannot finish until we release it
+    // (or UPSTREAM_WRITER_TEARDOWN_TIMEOUT expires after 2 seconds).
+    let carrier_guard = Arc::clone(&carrier).lock_owned().await;
+
+    let key = test_flow_key(40204);
+    let mut state = eviction_test_flow_state(&engine, &manager, key.clone(), 42, Instant::now());
+    let (close_signal, mut close_rx) = watch::channel(false);
+    state.status = crate::tcp::state_machine::TcpFlowStatus::Established;
+    state.rcv_nxt = 1001;
+    state.server_seq = 2001;
+    state.signals.close_signal = close_signal;
+    state.routing.upstream_carrier = Some(carrier);
+    engine
+        .insert_flow(key.clone(), Arc::new(Mutex::new(state)))
+        .await
+        .unwrap();
+
+    // Send a FIN+ACK so the packet handler immediately attempts to write an
+    // ACK into the already-full Wintun write queue.
+    let pkt = super::build_client_packet(
+        Ipv4Addr::new(10, 0, 0, 2),
+        Ipv4Addr::new(8, 8, 8, 8),
+        40204,
+        443,
+        1001,
+        2001,
+        4096,
+        crate::tcp::TCP_FLAG_FIN | crate::tcp::TCP_FLAG_ACK,
+        b"",
+    );
+    let elapsed_start = Instant::now();
+    let result =
+        tokio::time::timeout(Duration::from_millis(250), engine.handle_packet_unverified(&pkt))
+            .await
+            .expect("full write queue must not stall the shared TUN read loop in close_flow");
+    assert!(result.is_err(), "full write queue must surface an error");
+    assert!(
+        elapsed_start.elapsed() < Duration::from_millis(250),
+        "ACK handler returned slowly: {:?}",
+        elapsed_start.elapsed()
+    );
+
+    drop(carrier_guard);
+    drop(peer);
+    let _ = release_tx.send(());
+    first_task.await.unwrap().unwrap();
+    second_task.await.unwrap().unwrap();
+
+    tokio::time::timeout(Duration::from_secs(2), close_rx.changed())
+        .await
+        .expect("background close_flow must still tear down the flow")
+        .unwrap();
+    assert!(*close_rx.borrow());
+}

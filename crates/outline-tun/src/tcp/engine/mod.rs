@@ -268,7 +268,11 @@ impl TunTcpEngine {
             .await
     }
 
-    async fn write_scoped_packet_or_report<F>(&self, packet: Vec<u8>, on_error: F) -> Result<()>
+    pub(super) async fn write_scoped_packet_or_report<F>(
+        &self,
+        packet: Vec<u8>,
+        on_error: F,
+    ) -> Result<()>
     where
         F: FnOnce(anyhow::Error) + Send + 'static,
     {
@@ -387,6 +391,14 @@ impl TunTcpEngine {
         true
     }
 
+    fn spawn_close_on_write_tun_error(&self, key: &TcpFlowKey) {
+        let engine = self.clone();
+        let key_for_error = key.clone();
+        tokio::spawn(async move {
+            engine.close_flow(&key_for_error, "write_tun_error").await;
+        });
+    }
+
     pub(super) async fn write_tun_packet_or_close_flow(
         &self,
         key: &TcpFlowKey,
@@ -404,7 +416,7 @@ impl TunTcpEngine {
             });
         };
         if let Err(error) = self.write_scoped_packet_or_report(packet.to_vec(), on_error).await {
-            self.close_flow(key, "write_tun_error").await;
+            self.spawn_close_on_write_tun_error(key);
             return Err(error);
         }
         Ok(())
@@ -435,7 +447,7 @@ impl TunTcpEngine {
             });
         };
         if let Err(error) = self.write_scoped_data_or_report(packet, on_error).await {
-            self.close_flow(key, "write_tun_error").await;
+            self.spawn_close_on_write_tun_error(key);
             return Err(error);
         }
         Ok(())
