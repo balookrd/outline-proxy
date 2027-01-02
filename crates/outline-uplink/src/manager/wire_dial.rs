@@ -14,6 +14,7 @@ use std::collections::HashSet;
 use anyhow::{Result, anyhow};
 use tracing::{debug, warn};
 
+use crate::config::TransportMode;
 use crate::types::{TransportKind, UplinkCandidate, UplinkManager};
 use crate::wire_spec::{Plane, WireSpec};
 
@@ -24,6 +25,7 @@ const DEAD_ENDPOINT_TTL: std::time::Duration = std::time::Duration::from_secs(5)
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct WireEndpointKey {
     transport: TransportKind,
+    dial_mode: TransportMode,
     host: String,
     port: u16,
     fwmark: Option<u32>,
@@ -47,6 +49,7 @@ fn wire_endpoint_key(
     let port = url.port_or_known_default()?;
     Some(WireEndpointKey {
         transport,
+        dial_mode: spec.dial_mode(plane),
         host,
         port,
         fwmark: spec.fwmark,

@@ -569,6 +569,45 @@ async fn tcp_unreachable_cache_does_not_suppress_udp_dial_to_same_endpoint() {
 }
 
 #[tokio::test]
+async fn h2_tcp_unreachable_cache_does_not_suppress_h3_dial_to_same_endpoint() {
+    use crate::config::TransportMode;
+    use crate::types::UplinkManager;
+
+    let mut uplink = super::uplink_with_three_fallbacks();
+    uplink.tcp_mode = TransportMode::XhttpH2;
+    let mut h3 = uplink.fallbacks[0].clone();
+    h3.tcp_mode = TransportMode::XhttpH3;
+    uplink.fallbacks = vec![h3];
+    let manager = UplinkManager::new_for_test(
+        "main",
+        vec![uplink],
+        super::test_probe_cfg(),
+        super::test_lb(),
+    )
+    .unwrap();
+    let candidate = manager.tcp_candidates_for_test(0).await;
+
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&attempts);
+    let result: Result<(u8, u8)> = manager
+        .dial_over_wires(&candidate, TransportKind::Tcp, true, move |wire| {
+            let seen = Arc::clone(&seen);
+            async move {
+                seen.fetch_add(1, Ordering::SeqCst);
+                if wire == 0 {
+                    Err(anyhow!("l4 unreachable").context(outline_transport::EndpointUnreachable))
+                } else {
+                    Ok(WireAttempt::Built(wire))
+                }
+            }
+        })
+        .await;
+    let (_, wire) = result.expect("H3 wire on the same host:port must still be attempted");
+    assert_eq!(wire, 1);
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
 async fn network_reset_clears_owf_failback_hold_and_h1_cap() {
     let manager = sample_manager_with_three_fallbacks().await;
     let now = tokio::time::Instant::now();

@@ -8,7 +8,7 @@ use std::net::SocketAddr;
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 #[derive(Default)]
 pub enum TransportMode {
