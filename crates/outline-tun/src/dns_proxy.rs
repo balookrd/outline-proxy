@@ -226,14 +226,14 @@ async fn resolve_query(
         .is_some_and(|name| is_uplink_host(name, &cfg.uplink_hosts));
 
     let system_active = is_bypass && cfg.system_dns.is_some();
-    let mut system_fut = Box::pin(async {
+    let mut system_fut = std::pin::pin!(async {
         if let Some(system) = cfg.system_dns.filter(|_| is_bypass) {
             query_single_upstream(req, system, transport, true, cfg.bypass_if_index).await
         } else {
             std::future::pending::<Result<Vec<u8>>>().await
         }
     });
-    let mut grace = Box::pin(tokio::time::sleep(SYSTEM_DNS_GRACE));
+    let mut grace = std::pin::pin!(tokio::time::sleep(SYSTEM_DNS_GRACE));
     let mut system_pending = system_active;
     let mut grace_expired = !system_active;
     let upstreams = if is_bypass { &cfg.bootstrap_dns } else { &cfg.tunnel_dns };
