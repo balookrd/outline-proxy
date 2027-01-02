@@ -387,7 +387,7 @@ pub(super) fn build_macos_dns_proxy_config_from_hosts(
 pub(super) fn build_macos_dns_proxy_config_with_bootstrap(
     uplink_hosts: Vec<String>,
     bypass_if_index: Option<u32>,
-    bootstrap_dns: Option<std::net::SocketAddr>,
+    system_dns: Option<std::net::SocketAddr>,
 ) -> outline_tun::DnsProxyConfig {
     let cf_dns =
         std::net::SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::new(1, 1, 1, 1)), 53);
@@ -401,17 +401,11 @@ pub(super) fn build_macos_dns_proxy_config_with_bootstrap(
     let google_secondary =
         std::net::SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::new(8, 8, 4, 4)), 53);
     let tunnel_dns = vec![cf_dns, google_dns];
-    let mut bootstrap_list = Vec::with_capacity(3);
-    if let Some(sys_dns) = bootstrap_dns
-        && !tunnel_dns.contains(&sys_dns)
-    {
-        bootstrap_list.push(sys_dns);
-    }
-    for fallback in [cf_secondary, google_secondary] {
-        if !bootstrap_list.contains(&fallback) {
-            bootstrap_list.push(fallback);
-        }
-    }
+    let system_dns = system_dns.filter(|addr| !tunnel_dns.contains(addr));
+    let bootstrap_dns = [cf_secondary, google_secondary]
+        .into_iter()
+        .filter(|&addr| Some(addr) != system_dns)
+        .collect();
     outline_tun::DnsProxyConfig {
         // Loopback is reachable regardless of the resolver's interface scope
         // (the DNS key belongs to the en0/Wi-Fi service) and is not hijacked by
@@ -419,7 +413,8 @@ pub(super) fn build_macos_dns_proxy_config_with_bootstrap(
         // intercepts port 53 traffic to non-loopback addresses.
         listen: std::net::SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 53),
         uplink_hosts,
-        bootstrap_dns: bootstrap_list,
+        system_dns,
+        bootstrap_dns,
         bypass_if_index,
         tunnel_dns,
     }

@@ -1,9 +1,15 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 
-use super::{DnsProxyConfig, is_uplink_host, parse_dns_qname, spawn_dns_proxy};
+use outline_net::task::AbortOnDrop;
+
+use super::{
+    DnsProxyConfig, UpstreamTransport, is_uplink_host, parse_dns_qname, resolve_query,
+    spawn_dns_proxy,
+};
 
 #[test]
 fn parses_standard_dns_query_name() {
@@ -54,6 +60,7 @@ async fn routes_uplink_queries_to_bootstrap_and_others_to_tunnel_dns() {
     let handle = spawn_dns_proxy(DnsProxyConfig {
         listen: proxy_addr,
         uplink_hosts: vec!["edge1.example.com".to_string()],
+        system_dns: None,
         bootstrap_dns: vec![bootstrap_addr],
         bypass_if_index: None,
         tunnel_dns: vec![tunnel_addr],
@@ -104,6 +111,7 @@ async fn falls_back_to_secondary_dns_when_primary_times_out() {
     let handle = spawn_dns_proxy(DnsProxyConfig {
         listen: proxy_addr,
         uplink_hosts: vec![],
+        system_dns: None,
         bootstrap_dns: vec![silent_addr, secondary_addr],
         bypass_if_index: None,
         tunnel_dns: vec![silent_addr, secondary_addr],
@@ -131,66 +139,99 @@ async fn falls_back_to_secondary_dns_when_primary_times_out() {
     handle.abort();
 }
 
-#[tokio::test]
-async fn public_nxdomain_does_not_override_slower_system_dns_answer() {
-    let system = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let system_addr = system.local_addr().unwrap();
-    let public = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let public_addr = public.local_addr().unwrap();
-
-    tokio::spawn(async move {
-        let mut buf = [0u8; 512];
-        let (len, peer) = system.recv_from(&mut buf).await.unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
-        let mut resp = buf[..len].to_vec();
-        resp[2] = 0x81;
-        resp[3] = 0x80;
-        resp[6] = 0;
-        resp[7] = 1;
-        resp.push(0xAA);
-        system.send_to(&resp, peer).await.unwrap();
+async fn udp_resolver(
+    delay: Duration,
+    rcode: u8,
+    answer: Option<[u8; 4]>,
+) -> (SocketAddr, AbortOnDrop) {
+    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let addr = socket.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        let mut buf = [0; 512];
+        let (len, peer) = socket.recv_from(&mut buf).await.unwrap();
+        tokio::time::sleep(delay).await;
+        let mut response = buf[..len].to_vec();
+        response[2] = 0x81;
+        response[3] = 0x80 | rcode;
+        if let Some(ip) = answer {
+            response[7] = 1;
+            response.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4]);
+            response.extend_from_slice(&ip);
+        }
+        socket.send_to(&response, peer).await.unwrap();
     });
-    tokio::spawn(async move {
-        let mut buf = [0u8; 512];
-        let (len, peer) = public.recv_from(&mut buf).await.unwrap();
-        let mut resp = buf[..len].to_vec();
-        resp[2] = 0x81;
-        resp[3] = 0x83;
-        resp[6] = 0;
-        resp[7] = 0;
-        resp.push(0xEE);
-        public.send_to(&resp, peer).await.unwrap();
-    });
+    (addr, AbortOnDrop::new(task))
+}
 
-    let probe_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let proxy_addr = probe_sock.local_addr().unwrap();
-    drop(probe_sock);
-
-    let handle = spawn_dns_proxy(DnsProxyConfig {
-        listen: proxy_addr,
-        uplink_hosts: vec!["edge1.example.com".to_string()],
-        bootstrap_dns: vec![system_addr, public_addr],
+async fn resolve_from_two_servers(
+    uplink: bool,
+    primary: SocketAddr,
+    fallback: SocketAddr,
+) -> Vec<u8> {
+    let cfg = DnsProxyConfig {
+        listen: "127.0.0.1:0".parse().unwrap(),
+        uplink_hosts: if uplink {
+            vec!["edge1.example.com".into()]
+        } else {
+            vec![]
+        },
+        system_dns: uplink.then_some(primary),
+        bootstrap_dns: vec![fallback],
         bypass_if_index: None,
-        tunnel_dns: vec![system_addr, public_addr],
-    })
+        tunnel_dns: vec![primary, fallback],
+    };
+    let mut query = vec![0x77, 0x88, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+    query.extend_from_slice(b"\x05edge1\x07example\x03com\x00\x00\x01\x00\x01");
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        resolve_query(&query, &cfg, UpstreamTransport::Udp),
+    )
     .await
-    .unwrap();
+    .expect("resolver deadline")
+    .expect("DNS response")
+}
 
-    let client = UdpSocket::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
-        .await
-        .unwrap();
-    let mut q = vec![0x77, 0x88, 0x01, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0];
-    q.extend_from_slice(b"\x05edge1\x07example\x03com\x00\x00\x01\x00\x01");
-    client.send_to(&q, proxy_addr).await.unwrap();
-    let mut r = [0u8; 512];
-    let (n, _) = client.recv_from(&mut r).await.unwrap();
-    assert_eq!(
-        r[n - 1],
-        0xAA,
-        "public NXDOMAIN must not win over the system resolver's positive answer"
-    );
+#[tokio::test]
+async fn uplink_uses_system_dns_before_a_faster_public_resolver() {
+    let system_ip = [192, 0, 2, 1];
+    let public_ip = [192, 0, 2, 2];
+    for (rcode, address) in [(0, Some(public_ip)), (0, None), (3, None)] {
+        let (system, _system_task) =
+            udp_resolver(Duration::from_millis(40), 0, Some(system_ip)).await;
+        let (public, _public_task) = udp_resolver(Duration::ZERO, rcode, address).await;
 
-    handle.abort();
+        let response = resolve_from_two_servers(true, system, public).await;
+        assert!(response.ends_with(&system_ip), "public reply replaced the system answer");
+    }
+}
+
+#[tokio::test]
+async fn uplink_preserves_system_nxdomain_and_retries_servfail() {
+    let public_ip = [192, 0, 2, 2];
+    for rcode in [3, 2] {
+        let (system, _system_task) = udp_resolver(Duration::from_millis(40), rcode, None).await;
+        let (public, _public_task) = udp_resolver(Duration::ZERO, 0, Some(public_ip)).await;
+
+        let response = resolve_from_two_servers(true, system, public).await;
+        if rcode == 3 {
+            assert_eq!(response[3] & 15, 3, "system NXDOMAIN is definitive for uplink names");
+        } else {
+            assert!(response.ends_with(&public_ip), "fallback should answer after system SERVFAIL");
+        }
+    }
+}
+
+#[tokio::test]
+async fn tunnel_dns_prefers_success_over_fast_nxdomain_and_servfail() {
+    let answer = [192, 0, 2, 1];
+    for rcode in [3, 2] {
+        let (primary, _primary_task) = udp_resolver(Duration::ZERO, rcode, None).await;
+        let (fallback, _fallback_task) =
+            udp_resolver(Duration::from_millis(40), 0, Some(answer)).await;
+
+        let response = resolve_from_two_servers(false, primary, fallback).await;
+        assert!(response.ends_with(&answer), "rcode {rcode} preempted the successful reply");
+    }
 }
 
 #[tokio::test]
@@ -217,6 +258,7 @@ async fn serves_tcp_dns_queries_via_tcp_upstream() {
     let handle = spawn_dns_proxy(DnsProxyConfig {
         listen: proxy_addr,
         uplink_hosts: vec![],
+        system_dns: None,
         bootstrap_dns: vec![upstream_addr],
         bypass_if_index: None,
         tunnel_dns: vec![upstream_addr],

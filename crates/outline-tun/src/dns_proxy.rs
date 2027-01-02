@@ -12,6 +12,8 @@ use tracing::{debug, warn};
 const UPSTREAM_TIMEOUT: Duration = Duration::from_millis(1500);
 const TCP_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_CONCURRENT_QUERIES: usize = 128;
+const DNS_NOERROR: u8 = 0;
+const DNS_NXDOMAIN: u8 = 3;
 
 /// Configuration for the built-in TUN DNS proxy.
 #[derive(Debug, Clone)]
@@ -20,13 +22,14 @@ pub struct DnsProxyConfig {
     pub listen: SocketAddr,
     /// Hostnames of VPN entry uplinks resolved via physical interface bypass.
     pub uplink_hosts: Vec<String>,
-    /// Upstream DNS servers used for uplink hostnames (bypassing `utun`), queried concurrently;
-    /// the first successful response wins.
+    /// System resolver tried first for uplink hostnames, over the physical interface.
+    pub system_dns: Option<SocketAddr>,
+    /// Fallback resolvers for uplink hostnames, queried concurrently over the physical interface.
     pub bootstrap_dns: Vec<SocketAddr>,
     /// Physical interface index (`IP_BOUND_IF` on macOS) for bypass queries.
     pub bypass_if_index: Option<u32>,
     /// Upstream DNS servers used for all other queries (routed through the tunnel), queried
-    /// concurrently; the first successful response wins.
+    /// concurrently; the first NOERROR response wins.
     pub tunnel_dns: Vec<SocketAddr>,
 }
 
@@ -218,55 +221,49 @@ async fn resolve_query(
         .as_deref()
         .is_some_and(|name| is_uplink_host(name, &cfg.uplink_hosts));
 
-    let upstreams = if is_bypass { &cfg.bootstrap_dns } else { &cfg.tunnel_dns };
-    if upstreams.is_empty() {
-        return Err(anyhow::anyhow!("no upstream DNS servers configured"));
+    let mut negative: Option<(usize, Vec<u8>)> = None;
+    let mut last_err = None;
+    if is_bypass && let Some(system) = cfg.system_dns {
+        match query_single_upstream(req, system, transport, true, cfg.bypass_if_index).await {
+            // The system resolver may have a private view of the uplink hostname.
+            Ok(resp) if matches!(dns_response_rcode(&resp), Some(DNS_NOERROR | DNS_NXDOMAIN)) => {
+                return Ok(resp);
+            },
+            Ok(resp) => negative = Some((0, resp)),
+            Err(err) => last_err = Some(err),
+        }
     }
+
+    let upstreams = if is_bypass { &cfg.bootstrap_dns } else { &cfg.tunnel_dns };
     let mut queries = FuturesUnordered::new();
-    for (index, &upstream) in upstreams.iter().enumerate() {
+    for (priority, &upstream) in (1..).zip(upstreams) {
         queries.push(async move {
             (
-                index,
+                priority,
                 query_single_upstream(req, upstream, transport, is_bypass, cfg.bypass_if_index)
                     .await,
             )
         });
     }
-    let mut done = vec![false; upstreams.len()];
-    let mut negative: Option<(usize, Vec<u8>)> = None;
-    let mut last_err = anyhow::anyhow!("no upstream DNS servers configured");
-    while let Some((index, result)) = queries.next().await {
-        done[index] = true;
+    while let Some((priority, result)) = queries.next().await {
         match result {
+            Ok(resp) if dns_response_rcode(&resp) == Some(DNS_NOERROR) => return Ok(resp),
             Ok(resp) => {
-                // A successful (rcode 0) answer from any upstream wins
-                // immediately. An error answer from a fallback must not beat
-                // an earlier upstream that is still resolving: the system
-                // resolver can legitimately return an internal address where
-                // a public resolver returns NXDOMAIN.
-                if index == 0 || dns_response_rcode_zero(&resp) {
-                    return Ok(resp);
-                }
-                if negative.as_ref().is_none_or(|(best, _)| index < *best) {
-                    negative = Some((index, resp));
+                if negative.as_ref().is_none_or(|(best, _)| priority < *best) {
+                    negative = Some((priority, resp));
                 }
             },
-            Err(err) => last_err = err,
-        }
-        if let Some((index, _)) = negative.as_ref()
-            && (0..*index).all(|earlier| done[earlier])
-        {
-            return Ok(negative.take().expect("negative candidate present").1);
+            Err(err) => last_err = Some(err),
         }
     }
     if let Some((_, resp)) = negative {
         return Ok(resp);
     }
-    Err(last_err)
+    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("no upstream DNS servers configured")))
 }
 
-fn dns_response_rcode_zero(resp: &[u8]) -> bool {
-    resp.len() >= 12 && (resp[3] & 0x0f) == 0
+fn dns_response_rcode(resp: &[u8]) -> Option<u8> {
+    (resp.len() >= 12).then(|| resp[3] & 0x0f)
 }
 
 async fn query_single_upstream(

@@ -363,6 +363,19 @@ fn build_macos_dns_proxy_config_populates_listen_and_uplink_hosts() {
 }
 
 #[test]
+fn build_macos_dns_proxy_config_keeps_system_resolver_separate_from_fallbacks() {
+    use super::tun::build_macos_dns_proxy_config_with_bootstrap;
+
+    let system = "192.168.1.1:53".parse().unwrap();
+    let cfg = build_macos_dns_proxy_config_with_bootstrap(vec![], None, Some(system));
+    assert_eq!(cfg.system_dns, Some(system));
+    assert_eq!(
+        cfg.bootstrap_dns,
+        vec!["1.0.0.1:53".parse().unwrap(), "8.8.4.4:53".parse().unwrap()]
+    );
+}
+
+#[test]
 fn parse_scutil_ipv4_dns_picks_first_non_tun_resolver() {
     use super::tun::parse_scutil_ipv4_dns;
 
