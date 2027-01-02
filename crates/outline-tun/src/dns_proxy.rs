@@ -225,53 +225,83 @@ async fn resolve_query(
         .as_deref()
         .is_some_and(|name| is_uplink_host(name, &cfg.uplink_hosts));
 
-    let mut negative: Option<(usize, Vec<u8>)> = None;
-    let mut last_err = None;
-    if is_bypass && let Some(system) = cfg.system_dns {
-        match timeout(
-            SYSTEM_DNS_GRACE,
-            query_single_upstream(req, system, transport, true, cfg.bypass_if_index),
-        )
-        .await
-        {
-            // The system resolver may have a private view of the uplink hostname.
-            Ok(Ok(resp))
-                if matches!(dns_response_rcode(&resp), Some(DNS_NOERROR | DNS_NXDOMAIN)) =>
-            {
-                return Ok(resp);
-            },
-            Ok(Ok(resp)) => negative = Some((0, resp)),
-            Ok(Err(err)) => last_err = Some(err),
-            Err(_) => {},
+    let system_active = is_bypass && cfg.system_dns.is_some();
+    let mut system_fut = Box::pin(async {
+        if let Some(system) = cfg.system_dns.filter(|_| is_bypass) {
+            query_single_upstream(req, system, transport, true, cfg.bypass_if_index).await
+        } else {
+            std::future::pending::<Result<Vec<u8>>>().await
         }
-    }
-
+    });
+    let mut grace = Box::pin(tokio::time::sleep(SYSTEM_DNS_GRACE));
+    let mut system_pending = system_active;
+    let mut grace_expired = !system_active;
     let upstreams = if is_bypass { &cfg.bootstrap_dns } else { &cfg.tunnel_dns };
     let mut queries = FuturesUnordered::new();
-    for (priority, &upstream) in (1..).zip(upstreams) {
-        queries.push(async move {
-            (
-                priority,
-                query_single_upstream(req, upstream, transport, is_bypass, cfg.bypass_if_index)
-                    .await,
-            )
-        });
-    }
-    while let Some((priority, result)) = queries.next().await {
-        match result {
-            Ok(resp) if dns_response_rcode(&resp) == Some(DNS_NOERROR) => return Ok(resp),
-            Ok(resp) => {
-                if negative.as_ref().is_none_or(|(best, _)| priority < *best) {
-                    negative = Some((priority, resp));
+    let mut fallbacks_started = false;
+    let mut fallback_remaining = 0usize;
+    let mut negative: Option<(usize, Vec<u8>)> = None;
+    let mut last_err: Option<anyhow::Error> = None;
+
+    loop {
+        if !fallbacks_started && (grace_expired || !system_pending) {
+            fallbacks_started = true;
+            fallback_remaining = upstreams.len();
+            for (priority, &upstream) in (1..).zip(upstreams) {
+                queries.push(async move {
+                    (
+                        priority,
+                        query_single_upstream(
+                            req,
+                            upstream,
+                            transport,
+                            is_bypass,
+                            cfg.bypass_if_index,
+                        )
+                        .await,
+                    )
+                });
+            }
+        }
+        if fallback_remaining == 0 && !system_pending {
+            if let Some((_, resp)) = negative {
+                return Ok(resp);
+            }
+            return Err(
+                last_err.unwrap_or_else(|| anyhow::anyhow!("no upstream DNS servers configured"))
+            );
+        }
+        tokio::select! {
+            biased;
+            system_result = system_fut.as_mut(), if system_pending => {
+                system_pending = false;
+                match system_result {
+                    Ok(resp)
+                        if matches!(dns_response_rcode(&resp), Some(DNS_NOERROR | DNS_NXDOMAIN)) =>
+                    {
+                        return Ok(resp);
+                    },
+                    Ok(resp) => negative = Some((0, resp)),
+                    Err(err) => last_err = Some(err),
                 }
             },
-            Err(err) => last_err = Some(err),
+            _ = grace.as_mut(), if !grace_expired => {
+                grace_expired = true;
+            },
+            Some((priority, result)) = queries.next(), if fallback_remaining > 0 => {
+                fallback_remaining -= 1;
+                match result {
+                    Ok(resp) if dns_response_rcode(&resp) == Some(DNS_NOERROR) => return Ok(resp),
+                    Ok(resp) => {
+                        if negative.as_ref().is_none_or(|(best, _)| priority < *best) {
+                            negative = Some((priority, resp));
+                        }
+                    },
+                    Err(err) => last_err = Some(err),
+                }
+            },
         }
     }
-    if let Some((_, resp)) = negative {
-        return Ok(resp);
-    }
-    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("no upstream DNS servers configured")))
 }
 
 fn dns_response_rcode(resp: &[u8]) -> Option<u8> {

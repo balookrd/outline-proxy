@@ -241,6 +241,46 @@ async fn silent_system_dns_does_not_delay_fallback_queries() {
 }
 
 #[tokio::test]
+async fn system_dns_answer_after_grace_wins_while_fallback_is_slower() {
+    let system_ip = [192, 0, 2, 7];
+    let public_ip = [192, 0, 2, 8];
+    let (system, _system_task) = udp_resolver(Duration::from_millis(300), 0, Some(system_ip)).await;
+    let (public, _public_task) = udp_resolver(Duration::from_millis(600), 0, Some(public_ip)).await;
+
+    let response = resolve_from_two_servers(true, system, public).await;
+    assert!(
+        response.ends_with(&system_ip),
+        "a system resolver reply after the grace window should still win while fallbacks are pending"
+    );
+}
+
+#[tokio::test]
+async fn silent_system_dns_without_fallbacks_preserves_timeout_error() {
+    tokio::time::pause();
+    let silent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let silent_addr = silent.local_addr().unwrap();
+    let cfg = DnsProxyConfig {
+        listen: "127.0.0.1:0".parse().unwrap(),
+        uplink_hosts: vec!["edge1.example.com".into()],
+        system_dns: Some(silent_addr),
+        bootstrap_dns: Vec::new(),
+        bypass_if_index: None,
+        tunnel_dns: Vec::new(),
+    };
+    let mut query = vec![0x77, 0x88, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+    query.extend_from_slice(b"\x05edge1\x07example\x03com\x00\x00\x01\x00\x01");
+    let error = resolve_query(&query, &cfg, UpstreamTransport::Udp)
+        .await
+        .expect_err("a silent system resolver with no fallbacks must time out");
+    let rendered = format!("{error:#}");
+    assert!(
+        rendered.contains("timeout"),
+        "expected the real DNS timeout reason, got: {rendered}"
+    );
+    drop(silent);
+}
+
+#[tokio::test]
 async fn tunnel_dns_prefers_success_over_fast_nxdomain_and_servfail() {
     let answer = [192, 0, 2, 1];
     for rcode in [3, 2] {
