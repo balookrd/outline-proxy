@@ -608,6 +608,72 @@ async fn h2_tcp_unreachable_cache_does_not_suppress_h3_dial_to_same_endpoint() {
 }
 
 #[tokio::test]
+async fn downgraded_h3_uplink_h2_tcp_failure_does_not_suppress_h3_uplink_on_same_endpoint() {
+    use crate::config::TransportMode;
+    use crate::types::UplinkManager;
+
+    let mut downgraded = super::uplink_with_three_fallbacks();
+    downgraded.name = "downgraded".to_string();
+    downgraded.tcp_mode = TransportMode::XhttpH3;
+    downgraded.fallbacks = vec![downgraded.fallbacks[0].clone()];
+
+    let mut healthy_h3 = super::uplink_with_three_fallbacks();
+    healthy_h3.name = "healthy-h3".to_string();
+    healthy_h3.tcp_mode = TransportMode::XhttpH3;
+    healthy_h3.fallbacks = vec![healthy_h3.fallbacks[0].clone()];
+
+    let manager = UplinkManager::new_for_test(
+        "main",
+        vec![downgraded, healthy_h3],
+        super::test_probe_cfg(),
+        super::test_lb(),
+    )
+    .unwrap();
+    let now = tokio::time::Instant::now();
+    manager.inner.with_status_mut(0, |status| {
+        status
+            .tcp
+            .descent
+            .seed_window(now + std::time::Duration::from_secs(60), TransportMode::XhttpH2);
+    });
+    assert_eq!(manager.effective_tcp_mode_for_wire(0, 0).await, TransportMode::XhttpH2);
+    assert_eq!(manager.effective_tcp_mode_for_wire(1, 0).await, TransportMode::XhttpH3);
+
+    let downgraded_candidate = manager.tcp_candidates_for_test(0).await;
+    let first: Result<(u8, u8)> = manager
+        .dial_over_wires(&downgraded_candidate, TransportKind::Tcp, true, |wire| async move {
+            if wire == 0 {
+                Err(anyhow!("tcp l4 unreachable").context(outline_transport::EndpointUnreachable))
+            } else {
+                Err(anyhow!("fallback unused"))
+            }
+        })
+        .await;
+    assert!(first.is_err());
+
+    let healthy_candidate = manager.tcp_candidates_for_test(1).await;
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&attempts);
+    let second: Result<(u8, u8)> = manager
+        .dial_over_wires(&healthy_candidate, TransportKind::Tcp, true, move |wire| {
+            let seen = Arc::clone(&seen);
+            async move {
+                seen.fetch_add(1, Ordering::SeqCst);
+                if wire == 0 {
+                    Ok(WireAttempt::Built(wire))
+                } else {
+                    Err(anyhow!("should succeed on H3 wire 0"))
+                }
+            }
+        })
+        .await;
+    let (_, wire) = second
+        .expect("H2 TCP failure on a downgraded uplink must not suppress H3 on same host:port");
+    assert_eq!(wire, 0);
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
 async fn network_reset_clears_owf_failback_hold_and_h1_cap() {
     let manager = sample_manager_with_three_fallbacks().await;
     let now = tokio::time::Instant::now();

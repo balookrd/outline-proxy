@@ -38,6 +38,7 @@ fn wire_endpoint_key(
     candidate: &UplinkCandidate,
     wire: u8,
     transport: TransportKind,
+    dial_mode: TransportMode,
 ) -> Option<WireEndpointKey> {
     let spec = WireSpec::of(&candidate.uplink, wire)?;
     let plane = match transport {
@@ -49,7 +50,7 @@ fn wire_endpoint_key(
     let port = url.port_or_known_default()?;
     Some(WireEndpointKey {
         transport,
-        dial_mode: spec.dial_mode(plane),
+        dial_mode,
         host,
         port,
         fwmark: spec.fwmark,
@@ -141,7 +142,11 @@ impl UplinkManager {
             if wire == 0 && allow_fallbacks && self.owf_primary_held(candidate.index, transport) {
                 continue;
             }
-            let ep_key = wire_endpoint_key(candidate, wire, transport);
+            let dial_mode = match transport {
+                TransportKind::Tcp => self.effective_tcp_mode_for_wire_now(candidate.index, wire),
+                TransportKind::Udp => self.effective_udp_mode_for_wire_now(candidate.index, wire),
+            };
+            let ep_key = wire_endpoint_key(candidate, wire, transport, dial_mode);
             let cached_dead = if allow_fallbacks {
                 if let Some(ref key) = ep_key {
                     let now = tokio::time::Instant::now();
