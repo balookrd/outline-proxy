@@ -112,6 +112,9 @@ struct PacketWriteJob {
 #[cfg(any(windows, test))]
 enum PacketWriteCompletion {
     Await(tokio::sync::oneshot::Sender<Result<()>>),
+    /// Invoked by the worker on failure, or from [`PacketWriteJob::drop`] if
+    /// the worker exits or panics. Must not block or panic: it may run during
+    /// stack unwinding.
     Report(Box<dyn FnOnce(anyhow::Error) + Send + 'static>),
 }
 
@@ -203,6 +206,9 @@ impl SerialPacketWriter {
     /// Enqueue without waiting and report a deferred worker failure to
     /// `on_error` directly from the serial worker (no per-packet waiter task).
     /// Immediate submission failures are returned to the caller.
+    ///
+    /// `on_error` may also be invoked from `Drop` during worker panic or
+    /// shutdown unwinding; it must be non-blocking and must not panic.
     pub(crate) fn submit_with_report<F>(&self, packet: Vec<u8>, on_error: F) -> Result<()>
     where
         F: FnOnce(anyhow::Error) + Send + 'static,
